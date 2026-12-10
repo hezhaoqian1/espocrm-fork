@@ -61,6 +61,7 @@ use Espo\ORM\Metadata as OrmMetadata;
 use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
@@ -765,24 +766,51 @@ class RecordServiceTest extends TestCase
         return $repo;
     }
 
-    private function assertCompilesForMysqlAndPostgres(Select $query): void
+    /**
+     * @return array{mysql: string, pgsql: string}
+     */
+    private function assertCompilesForMysqlAndPostgres(Select $query): array
     {
         $dataProvider = $this->createMock(MetadataDataProvider::class);
         $dataProvider->method('get')->willReturn($this->rawDefsMap);
         $ormMetadata = new OrmMetadata($dataProvider);
 
-        $pdo = $this->createMock(PDO::class);
-        $pdo->method('quote')
+        $mysqlPdo = $this->createMock(PDO::class);
+        $mysqlPdo->method('quote')
+            ->willReturnCallback(static fn (string $v): string => "'" . str_replace(
+                ['\\', "\0", "\n", "\r", "'", '"', "\x1a"],
+                ['\\\\', '\\0', '\\n', '\\r', "\\'", '\\"', '\\Z'],
+                $v,
+            ) . "'");
+
+        $pgPdo = $this->createMock(PDO::class);
+        $pgPdo->method('quote')
             ->willReturnCallback(static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'");
 
-        $mysqlComposer = new MysqlQueryComposer($pdo, $this->entityFactory, $ormMetadata);
-        $pgComposer = new PostgresqlQueryComposer($pdo, $this->entityFactory, $ormMetadata);
+        $mysqlComposer = new MysqlQueryComposer($mysqlPdo, $this->entityFactory, $ormMetadata);
+        $pgComposer = new PostgresqlQueryComposer($pgPdo, $this->entityFactory, $ormMetadata);
 
         $mysqlSql = $mysqlComposer->compose($query);
         $pgSql = $pgComposer->compose($query);
 
         $this->assertNotSame('', $mysqlSql);
         $this->assertNotSame('', $pgSql);
+
+        return [
+            'mysql' => $mysqlSql,
+            'pgsql' => $pgSql,
+        ];
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getSelectedExpressions(Select $query): array
+    {
+        return array_map(
+            static fn (Selection $selection): string => $selection->getExpression()->getValue(),
+            $query->getSelect(),
+        );
     }
 
     public function testPrepareCollectionBatchLoadsTwentyNotificationsInConstantQueries(): void
@@ -934,12 +962,19 @@ class RecordServiceTest extends TestCase
             ->method('execute')
             ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
                 $this->assertInstanceOf(Select::class, $query);
-                $this->assertCompilesForMysqlAndPostgres($query);
+                $compiled = $this->assertCompilesForMysqlAndPostgres($query);
+                $selectedExpressions = $this->getSelectedExpressions($query);
 
                 $from = $query->getFrom();
                 $executedQueries[$from] = ($executedQueries[$from] ?? 0) + 1;
 
                 if ($from === Attachment::ENTITY_TYPE) {
+                    $this->assertContains(Field::CREATED_AT, $selectedExpressions);
+                    $this->assertStringContainsString("attachment.parent_type = 'Note'", $compiled['mysql']);
+                    $this->assertStringContainsString('attachment.deleted = 0', $compiled['mysql']);
+                    $this->assertStringContainsString('"attachment"."parent_type" = \'Note\'', $compiled['pgsql']);
+                    $this->assertStringContainsString('"attachment"."deleted" = false', $compiled['pgsql']);
+
                     return $this->createStatementFromRows([
                         [
                             'id' => 'att-1',
@@ -963,23 +998,72 @@ class RecordServiceTest extends TestCase
                 }
 
                 if ($from === User::ENTITY_TYPE) {
-                    return $this->createStatementFromRows([
+                    $joins = $query->getRaw()['joins'] ?? [];
+                    $this->assertCount(1, $joins);
+                    $this->assertSame('NoteUser', $joins[0][0]);
+                    $this->assertSame('noteUser', $joins[0][1]);
+                    $this->assertSame(
+                        [
+                            'noteUser.userId:' => 'user.id',
+                            'noteUser.noteId' => ['note-13', 'note-16'],
+                            'noteUser.deleted' => false,
+                        ],
+                        $joins[0][2],
+                    );
+
+                    $this->assertStringContainsString('noteUser.user_id = user.id', $compiled['mysql']);
+                    $this->assertStringContainsString("noteUser.note_id IN ('note-13','note-16')", $compiled['mysql']);
+                    $this->assertStringContainsString('noteUser.deleted = 0', $compiled['mysql']);
+                    $this->assertStringContainsString('user.user_name AS `userName`', $compiled['mysql']);
+
+                    $this->assertStringContainsString('"noteUser"."user_id" = "user"."id"', $compiled['pgsql']);
+                    $this->assertStringContainsString('"noteUser"."note_id" IN (\'note-13\',\'note-16\')', $compiled['pgsql']);
+                    $this->assertStringContainsString('"noteUser"."deleted" = false', $compiled['pgsql']);
+                    $this->assertStringContainsString('"user"."user_name" AS "userName"', $compiled['pgsql']);
+
+                    $userRows = [
                         [
                             'id' => 'u-1',
                             'name' => 'John Doe',
-                            'userName' => 'jdoe',
                             '__ownerId' => 'note-13',
                         ],
                         [
                             'id' => 'u-2',
                             'name' => null,
-                            'userName' => 'fallback_user',
                             '__ownerId' => 'note-16',
                         ],
-                    ]);
+                    ];
+
+                    if (in_array('userName', $selectedExpressions, true)) {
+                        $userRows[0]['userName'] = 'jdoe';
+                        $userRows[1]['userName'] = 'fallback_user';
+                    }
+
+                    $this->assertContains('userName', $selectedExpressions, 'User query must select userName');
+
+                    return $this->createStatementFromRows($userRows);
                 }
 
                 if ($from === Team::ENTITY_TYPE) {
+                    $joins = $query->getRaw()['joins'] ?? [];
+                    $this->assertCount(1, $joins);
+                    $this->assertSame(
+                        [
+                            'noteTeam.teamId:' => 'team.id',
+                            'noteTeam.noteId' => ['note-14', 'note-16'],
+                            'noteTeam.deleted' => false,
+                        ],
+                        $joins[0][2],
+                    );
+
+                    $this->assertStringContainsString('noteTeam.team_id = team.id', $compiled['mysql']);
+                    $this->assertStringContainsString("noteTeam.note_id IN ('note-14','note-16')", $compiled['mysql']);
+                    $this->assertStringContainsString('noteTeam.deleted = 0', $compiled['mysql']);
+
+                    $this->assertStringContainsString('"noteTeam"."team_id" = "team"."id"', $compiled['pgsql']);
+                    $this->assertStringContainsString('"noteTeam"."note_id" IN (\'note-14\',\'note-16\')', $compiled['pgsql']);
+                    $this->assertStringContainsString('"noteTeam"."deleted" = false', $compiled['pgsql']);
+
                     return $this->createStatementFromRows([
                         [
                             'id' => 't-1',
@@ -995,6 +1079,25 @@ class RecordServiceTest extends TestCase
                 }
 
                 if ($from === Portal::ENTITY_TYPE) {
+                    $joins = $query->getRaw()['joins'] ?? [];
+                    $this->assertCount(1, $joins);
+                    $this->assertSame(
+                        [
+                            'notePortal.portalId:' => 'portal.id',
+                            'notePortal.noteId' => ['note-15'],
+                            'notePortal.deleted' => false,
+                        ],
+                        $joins[0][2],
+                    );
+
+                    $this->assertStringContainsString('notePortal.portal_id = portal.id', $compiled['mysql']);
+                    $this->assertStringContainsString("notePortal.note_id IN ('note-15')", $compiled['mysql']);
+                    $this->assertStringContainsString('notePortal.deleted = 0', $compiled['mysql']);
+
+                    $this->assertStringContainsString('"notePortal"."portal_id" = "portal"."id"', $compiled['pgsql']);
+                    $this->assertStringContainsString('"notePortal"."note_id" IN (\'note-15\')', $compiled['pgsql']);
+                    $this->assertStringContainsString('"notePortal"."deleted" = false', $compiled['pgsql']);
+
                     return $this->createStatementFromRows([
                         [
                             'id' => 'p-1',
@@ -1896,7 +1999,11 @@ class RecordServiceTest extends TestCase
             ->method('execute')
             ->willReturnCallback(function (Query $query) use (&$countQueries, &$updateQueries): PDOStatement {
                 if ($query instanceof Select) {
-                    $this->assertCompilesForMysqlAndPostgres($query);
+                    $compiled = $this->assertCompilesForMysqlAndPostgres($query);
+                    $this->assertStringContainsString('COUNT(notification.id) AS `count`', $compiled['mysql']);
+                    $this->assertStringContainsString('GROUP BY notification.action_id', $compiled['mysql']);
+                    $this->assertStringContainsString('COUNT("notification"."id") AS "count"', $compiled['pgsql']);
+                    $this->assertStringContainsString('GROUP BY "notification"."action_id"', $compiled['pgsql']);
                     $countQueries++;
 
                     return $this->createStatementFromRows([
@@ -1924,6 +2031,65 @@ class RecordServiceTest extends TestCase
         $this->assertSame(4, $items[2]->get('groupedCount'));
     }
 
+    public function testGetActionGroupedCountMapAcceptsIntegerActionIdFromDatabase(): void
+    {
+        $user = $this->createUser('u-int-act');
+
+        $this->preferencesProvider->method('tryGet')->willReturn(null);
+        $this->config->method('get')->with('notificationGrouping')->willReturn(true);
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')->willReturn(SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        $notif1 = $this->createNotification('n1', ['type' => Notification::TYPE_ASSIGN, 'actionId' => '1001']);
+        $notif2 = $this->createNotification('n2', ['type' => Notification::TYPE_ASSIGN, 'actionId' => '2002']);
+        $notif3 = $this->createNotification('n3', ['type' => Notification::TYPE_ASSIGN, 'actionId' => '1001']);
+
+        $notifSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $notifSelectBuilder->method('find')->willReturn(
+            new EntityCollection([$notif1, $notif2, $notif3], Notification::ENTITY_TYPE),
+        );
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo->method('clone')->willReturn($notifSelectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Notification::class)
+            ->willReturn($notifRepo);
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query): PDOStatement {
+                if ($query instanceof Select) {
+                    $this->assertCompilesForMysqlAndPostgres($query);
+
+                    return $this->createStatementFromRows([
+                        ['actionId' => 1001, 'count' => '5'],
+                        ['actionId' => 2002, 'count' => 3],
+                        ['actionId' => '', 'count' => 99],
+                    ]);
+                }
+
+                if ($query instanceof Update) {
+                    return $this->createStatementFromRows([]);
+                }
+
+                throw new \RuntimeException('Unexpected query: ' . $query::class);
+            });
+
+        $recordCollection = $this->service->get($user, SearchParams::create()->withMaxSize(10));
+        $items = [...$recordCollection->getCollection()];
+
+        $this->assertSame(5, $items[0]->get('groupedCount'));
+        $this->assertSame(3, $items[1]->get('groupedCount'));
+        $this->assertSame(5, $items[2]->get('groupedCount'));
+    }
+
     public function testPrepareCollectionAttachmentQueryFiltersAndOrdersCorrectly(): void
     {
         $user = $this->createUser();
@@ -1939,11 +2105,12 @@ class RecordServiceTest extends TestCase
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
 
         $capturedQuery = null;
+        $capturedCompiled = null;
         $this->queryExecutor
             ->method('execute')
-            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery, &$capturedCompiled): PDOStatement {
                 $this->assertInstanceOf(Select::class, $query);
-                $this->assertCompilesForMysqlAndPostgres($query);
+                $capturedCompiled = $this->assertCompilesForMysqlAndPostgres($query);
                 $capturedQuery = $query;
 
                 return $this->createStatementFromRows([]);
@@ -1952,6 +2119,19 @@ class RecordServiceTest extends TestCase
         $this->service->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $user);
 
         $this->assertInstanceOf(Select::class, $capturedQuery);
+        $this->assertIsArray($capturedCompiled);
+        $this->assertContains(Field::CREATED_AT, $this->getSelectedExpressions($capturedQuery));
+
+        $this->assertStringContainsString("attachment.parent_id IN ('note-1')", $capturedCompiled['mysql']);
+        $this->assertStringContainsString("attachment.parent_type = 'Note'", $capturedCompiled['mysql']);
+        $this->assertStringContainsString('attachment.deleted = 0', $capturedCompiled['mysql']);
+        $this->assertStringContainsString('ORDER BY attachment.created_at ASC, attachment.name ASC', $capturedCompiled['mysql']);
+
+        $this->assertStringContainsString('"attachment"."parent_id" IN (\'note-1\')', $capturedCompiled['pgsql']);
+        $this->assertStringContainsString('"attachment"."parent_type" = \'Note\'', $capturedCompiled['pgsql']);
+        $this->assertStringContainsString('"attachment"."deleted" = false', $capturedCompiled['pgsql']);
+        $this->assertStringContainsString('ORDER BY "attachment"."created_at" ASC, "attachment"."name" ASC', $capturedCompiled['pgsql']);
+
         $raw = $capturedQuery->getRaw();
         $this->assertSame(Attachment::ENTITY_TYPE, $capturedQuery->getFrom());
         $this->assertSame(
@@ -1972,5 +2152,123 @@ class RecordServiceTest extends TestCase
             ],
             $raw['whereClause'],
         );
+    }
+
+    public function testPrepareCollectionArrayOrderByWithPhpComputedAttributeFallsBackPerNote(): void
+    {
+        $this->rawDefsMap[Attachment::ENTITY_TYPE]['attributes']['computedSortKey'] = [
+            'type' => AttributeType::VARCHAR,
+            'notStorable' => true,
+        ];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['attachmentsIds']['orderBy'] = [
+            ['computedSortKey', Order::ASC],
+            [Field::NAME, Order::ASC],
+        ];
+        $this->rawDefsMap[Team::ENTITY_TYPE]['attributes']['computedRank'] = [
+            'type' => AttributeType::INT,
+            'notStorable' => true,
+        ];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['teamsIds']['orderBy'] = [
+            ['computedRank', Order::DESC],
+        ];
+        $this->rebuildDefs();
+
+        $user = $this->createUser();
+
+        $note = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadLinkMultipleField'])
+            ->getMock();
+        $note->setMultiple([
+            'id' => 'note-computed-order',
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_TEAMS,
+        ]);
+        $note->setAsNotNew();
+        $note->setAsFetched();
+
+        $fallbackFields = [];
+        $note->expects($this->exactly(2))
+            ->method('loadLinkMultipleField')
+            ->willReturnCallback(static function (string $field) use (&$fallbackFields): void {
+                $fallbackFields[] = $field;
+            });
+
+        $notif = $this->createNotification('notif-computed-order', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-computed-order',
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-computed-order' => $note], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->service->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $user);
+
+        $this->assertSame([Note::FIELD_ATTACHMENTS, Field::TEAMS], $fallbackFields);
+    }
+
+    public function testPrepareCollectionManyManyJoinConditionsAreExplicitlyQualified(): void
+    {
+        $user = $this->createUser();
+        $noteId = "note'\\1";
+        $note = $this->createNote($noteId, [
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_USERS,
+        ]);
+        $notif = $this->createNotification('notif-mm', [
+            'type' => Notification::TYPE_USER_REACTION,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $noteId,
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, [$noteId => $note], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        $capturedQuery = null;
+        $capturedCompiled = null;
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery, &$capturedCompiled): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $capturedCompiled = $this->assertCompilesForMysqlAndPostgres($query);
+                $capturedQuery = $query;
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $this->service->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $user);
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        $this->assertIsArray($capturedCompiled);
+        $this->assertSame(User::ENTITY_TYPE, $capturedQuery->getFrom());
+
+        $joins = $capturedQuery->getRaw()['joins'] ?? [];
+        $this->assertCount(1, $joins);
+        $this->assertSame('NoteUser', $joins[0][0]);
+        $this->assertSame('noteUser', $joins[0][1]);
+        $this->assertSame(
+            [
+                'noteUser.userId:' => 'user.id',
+                'noteUser.noteId' => [$noteId],
+                'noteUser.deleted' => false,
+            ],
+            $joins[0][2],
+        );
+
+        $this->assertStringContainsString('noteUser.user_id = user.id', $capturedCompiled['mysql']);
+        $this->assertStringContainsString("noteUser.note_id IN ('note\\'\\\\1')", $capturedCompiled['mysql']);
+        $this->assertStringContainsString('noteUser.deleted = 0', $capturedCompiled['mysql']);
+
+        $this->assertStringContainsString('"noteUser"."user_id" = "user"."id"', $capturedCompiled['pgsql']);
+        $this->assertStringContainsString('"noteUser"."note_id" IN (\'note\'\'\\1\')', $capturedCompiled['pgsql']);
+        $this->assertStringContainsString('"noteUser"."deleted" = false', $capturedCompiled['pgsql']);
     }
 }

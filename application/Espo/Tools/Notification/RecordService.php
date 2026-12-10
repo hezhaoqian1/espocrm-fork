@@ -690,19 +690,47 @@ class RecordService
             $selectAttributes[] = 'type';
         }
 
+        /** @var string[] $orderColumns */
+        $orderColumns = [];
+
         if (is_string($orderBy)) {
-            if ($this->isPhpComputedAttribute($foreignEntityDefs, $orderBy)) {
+            $orderColumns[] = $orderBy;
+        } elseif (is_array($orderBy)) {
+            foreach ($orderBy as $item) {
+                $col = null;
+
+                if (is_string($item)) {
+                    $col = $item;
+                } elseif ($item instanceof Order) {
+                    $col = $item->getExpression()->getValue();
+                } elseif ($item instanceof Expr) {
+                    $col = $item->getValue();
+                } elseif (is_array($item) && isset($item[0])) {
+                    $col = $item[0] instanceof Expr ? $item[0]->getValue() : $item[0];
+                }
+
+                if (is_string($col) && $col !== '') {
+                    $orderColumns[] = $col;
+                }
+            }
+        }
+
+        foreach ($orderColumns as $col) {
+            if (str_contains($col, '.')) {
+                continue;
+            }
+
+            if ($this->isPhpComputedAttribute($foreignEntityDefs, $col)) {
                 $this->fallbackLoadNoteLinkMultiple($notes, $field);
 
                 return;
             }
 
             if (
-                !in_array($orderBy, $selectAttributes, true) &&
-                !str_contains($orderBy, '.') &&
-                $foreignEntityDefs->hasAttribute($orderBy)
+                !in_array($col, $selectAttributes, true) &&
+                $foreignEntityDefs->hasAttribute($col)
             ) {
-                $selectAttributes[] = $orderBy;
+                $selectAttributes[] = $col;
             }
         }
 
@@ -755,9 +783,9 @@ class RecordService
                     ucfirst((string) $middleName),
                     $middleAlias,
                     [
-                        $distantKey . ':' => $foreignKey,
-                        $nearKey => $chunk,
-                        Attribute::DELETED => false,
+                        $middleAlias . '.' . $distantKey . ':' => $fromAlias . '.' . $foreignKey,
+                        $middleAlias . '.' . $nearKey => $chunk,
+                        $middleAlias . '.' . Attribute::DELETED => false,
                     ],
                 );
             } else {
@@ -1153,7 +1181,7 @@ class RecordService
 
     /**
      * @param EntityCollection<Notification> $collection
-     * @return array<string, int>
+     * @return array<int|string, int>
      */
     private function getActionGroupedCountMap(EntityCollection $collection, string $userId): array
     {
@@ -1176,7 +1204,7 @@ class RecordService
             return [];
         }
 
-        /** @var array<string, int> $groupedCountMap */
+        /** @var array<int|string, int> $groupedCountMap */
         $groupedCountMap = [];
 
         foreach (array_chunk(array_values($actionIdMap), self::BATCH_SIZE) as $chunk) {
@@ -1196,11 +1224,11 @@ class RecordService
             foreach ($rows as $row) {
                 $actionId = $row[Notification::ATTR_ACTION_ID] ?? null;
 
-                if (!is_string($actionId)) {
+                if ((!is_string($actionId) && !is_int($actionId)) || $actionId === '') {
                     continue;
                 }
 
-                $groupedCountMap[$actionId] = (int) ($row['count'] ?? 0);
+                $groupedCountMap[(string) $actionId] = (int) ($row['count'] ?? 0);
             }
         }
 
