@@ -1576,6 +1576,129 @@ class UserStreamAccessTest extends BaseTestCase
     }
 
     /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testHalfBrokenForeignKeysFailClosedInFindAndFindOwn(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'halfbroken-fk-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $viewer = $this->createUser([
+            'userName' => 'halfbroken-fk-viewer',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $sharedAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'HalfBroken FK Shared Account',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $this->subscribeUser($admin, $sharedAccount);
+
+        $legitNote = $this->createPost($sharedAccount, 'Legit note', $admin->getId());
+
+        $relNullNote = $this->createPost($sharedAccount, 'Related type with null id', $admin->getId());
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Note::ENTITY_TYPE)
+                ->set([
+                    'type' => Note::TYPE_RELATE,
+                    'relatedType' => Opportunity::ENTITY_TYPE,
+                    'relatedId' => null,
+                ])
+                ->where(['id' => $relNullNote->getId()])
+                ->build()
+        );
+
+        $relEmptyNote = $this->createPost($sharedAccount, 'Related type with empty id', $admin->getId());
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Note::ENTITY_TYPE)
+                ->set([
+                    'type' => Note::TYPE_RELATE,
+                    'relatedType' => Opportunity::ENTITY_TYPE,
+                    'relatedId' => '',
+                ])
+                ->where(['id' => $relEmptyNote->getId()])
+                ->build()
+        );
+
+        $parNullNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $parNullNote
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_ALL)
+            ->set('isGlobal', true)
+            ->setPost('Parent type with null id');
+        $em->saveEntity($parNullNote, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Note::ENTITY_TYPE)
+                ->set([
+                    'parentType' => Account::ENTITY_TYPE,
+                    'parentId' => null,
+                ])
+                ->where(['id' => $parNullNote->getId()])
+                ->build()
+        );
+
+        $parEmptyNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $parEmptyNote
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_ALL)
+            ->set('isGlobal', true)
+            ->setPost('Parent type with empty id');
+        $em->saveEntity($parEmptyNote, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Note::ENTITY_TYPE)
+                ->set([
+                    'parentType' => Account::ENTITY_TYPE,
+                    'parentId' => '',
+                ])
+                ->where(['id' => $parEmptyNote->getId()])
+                ->build()
+        );
+
+        $this->authenticate('halfbroken-fk-viewer');
+        $service = $this->getInjectableFactory()->create(UserRecordService::class);
+
+        $findIds = $this->extractIds($service->find($admin->getId(), SearchParams::create()->withMaxSize(50)));
+        $findOwnIds = $this->extractIds($service->findOwn($admin->getId(), SearchParams::create()->withMaxSize(50)));
+
+        $this->assertContains($legitNote->getId(), $findIds);
+        $this->assertNotContains($relNullNote->getId(), $findIds);
+        $this->assertNotContains($relEmptyNote->getId(), $findIds);
+        $this->assertNotContains($parNullNote->getId(), $findIds);
+        $this->assertNotContains($parEmptyNote->getId(), $findIds);
+
+        $this->assertContains($legitNote->getId(), $findOwnIds);
+        $this->assertNotContains($relNullNote->getId(), $findOwnIds);
+        $this->assertNotContains($relEmptyNote->getId(), $findOwnIds);
+        $this->assertNotContains($parNullNote->getId(), $findOwnIds);
+        $this->assertNotContains($parEmptyNote->getId(), $findOwnIds);
+    }
+
+    /**
      * @param RecordCollection<Note> $collection
      * @return string[]
      */

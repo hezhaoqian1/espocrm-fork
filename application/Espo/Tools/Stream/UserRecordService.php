@@ -60,6 +60,15 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 
+/**
+ * @phpstan-type FindQueryContext array{
+ *   activePortalIds: ?string[],
+ *   notAllEntityTypes: ?string[],
+ *   onlyTeamEntityTypes: ?string[],
+ *   onlyOwnEntityTypes: ?string[],
+ *   portalCanReadEmail: ?bool,
+ * }
+ */
 class UserRecordService
 {
     private const string FILTER_POSTS = 'posts';
@@ -96,39 +105,45 @@ class UserRecordService
     {
         $this->ignoreWhereClauseCache = [];
 
-        $user = $this->resolveTargetUser($userId);
+        try {
+            $user = $this->resolveTargetUser($userId);
 
-        $offset = max(0, $searchParams->getOffset() ?? 0);
-        $maxSize = $searchParams->getMaxSize();
-        $maxSize = $maxSize !== null ? max(0, $maxSize) : null;
+            $offset = max(0, $searchParams->getOffset() ?? 0);
+            $maxSize = $searchParams->getMaxSize();
+            $maxSize = $maxSize !== null ? max(0, $maxSize) : null;
 
-        $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
-            ->select($this->queryHelper->getUserQuerySelect())
-            ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC);
+            $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
+                ->select($this->queryHelper->getUserQuerySelect())
+                ->leftJoin(Field::CREATED_BY)
+                ->order('number', Order::DESC);
 
-        $needsNoteAclFilter = $user->getId() !== $this->user->getId() && !$this->acl->checkAdmin();
+            $queryContext = $this->buildFindQueryContext($user, $searchParams);
 
-        if (!$needsNoteAclFilter) {
-            if ($maxSize !== null) {
-                $baseBuilder->limit(0, $offset + $maxSize + 1);
+            $needsNoteAclFilter = $user->getId() !== $this->user->getId() && !$this->acl->checkAdmin();
+
+            if (!$needsNoteAclFilter) {
+                if ($maxSize !== null) {
+                    $baseBuilder->limit(0, $offset + $maxSize + 1);
+                }
+
+                $queryList = $this->buildFindQueryList($user, $baseBuilder, $searchParams, false, $queryContext);
+
+                return $this->processQueryList($queryList, $offset, $maxSize);
             }
 
-            $queryList = $this->buildFindQueryList($user, $baseBuilder, $searchParams, false);
+            $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+            $this->applyAllowedStreamParentTypePushdown($baseBuilder);
 
-            return $this->processQueryList($queryList, $offset, $maxSize);
+            return $this->processFilteredQueryList(
+                $baseBuilder,
+                fn (SelectBuilder $iterationBuilder): array =>
+                    $this->buildFindQueryList($user, $iterationBuilder, $searchParams, true, $queryContext),
+                $offset,
+                $maxSize,
+            );
+        } finally {
+            $this->ignoreWhereClauseCache = [];
         }
-
-        $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
-        $this->applyAllowedStreamParentTypePushdown($baseBuilder);
-
-        return $this->processFilteredQueryList(
-            $baseBuilder,
-            fn (SelectBuilder $iterationBuilder): array =>
-                $this->buildFindQueryList($user, $iterationBuilder, $searchParams, true),
-            $offset,
-            $maxSize,
-        );
     }
 
     /**
@@ -143,75 +158,79 @@ class UserRecordService
     {
         $this->ignoreWhereClauseCache = [];
 
-        $user = $this->resolveTargetUser($userId);
+        try {
+            $user = $this->resolveTargetUser($userId);
 
-        $offset = max(0, $searchParams->getOffset() ?? 0);
-        $maxSize = $searchParams->getMaxSize();
-        $maxSize = $maxSize !== null ? max(0, $maxSize) : null;
+            $offset = max(0, $searchParams->getOffset() ?? 0);
+            $maxSize = $searchParams->getMaxSize();
+            $maxSize = $maxSize !== null ? max(0, $maxSize) : null;
 
-        $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
-            ->select($this->queryHelper->getUserQuerySelect())
-            ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC);
+            $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
+                ->select($this->queryHelper->getUserQuerySelect())
+                ->leftJoin(Field::CREATED_BY)
+                ->order('number', Order::DESC);
 
-        $needsNoteAclFilter = !$this->acl->checkAdmin();
+            $needsNoteAclFilter = !$this->acl->checkAdmin();
 
-        if (!$needsNoteAclFilter) {
-            if ($maxSize !== null) {
-                $baseBuilder->limit(0, $offset + $maxSize + 1);
+            if (!$needsNoteAclFilter) {
+                if ($maxSize !== null) {
+                    $baseBuilder->limit(0, $offset + $maxSize + 1);
+                }
+
+                $queryList = [
+                    (clone $baseBuilder)
+                        ->where(['createdById' => $user->getId()])
+                        ->build(),
+                ];
+
+                return $this->processQueryList($queryList, $offset, $maxSize);
             }
 
-            $queryList = [
-                (clone $baseBuilder)
-                    ->where(['createdById' => $user->getId()])
-                    ->build(),
-            ];
+            $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
 
-            return $this->processQueryList($queryList, $offset, $maxSize);
-        }
+            if ($this->user->isPortal()) {
+                $baseBuilder->where(['isInternal' => false]);
+            }
 
-        $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+            if ($user->getId() !== $this->user->getId()) {
+                $allowedStreamParentTypes = $this->getAllowedStreamParentTypeList();
 
-        if ($this->user->isPortal()) {
-            $baseBuilder->where(['isInternal' => false]);
-        }
-
-        if ($user->getId() !== $this->user->getId()) {
-            $allowedStreamParentTypes = $this->getAllowedStreamParentTypeList();
-
-            $standaloneCondition = AndGroup::create(
-                Cond::equal(Expr::column('parentId'), null),
-                Cond::equal(Expr::column('type'), Note::TYPE_POST),
-                $this->buildRequesterStandaloneCondition(),
-            );
-
-            if ($allowedStreamParentTypes !== []) {
-                $baseBuilder->where(
-                    OrGroup::create(
-                        AndGroup::create(
-                            Cond::notEqual(Expr::column('parentId'), null),
-                            Cond::in(Expr::column('parentType'), $allowedStreamParentTypes),
-                        ),
-                        $standaloneCondition,
-                    )
+                $standaloneCondition = AndGroup::create(
+                    Cond::equal(Expr::column('parentId'), null),
+                    Cond::equal(Expr::column('type'), Note::TYPE_POST),
+                    $this->buildRequesterStandaloneCondition(),
                 );
-            } else {
-                $baseBuilder->where($standaloneCondition);
-            }
-        } else {
-            $this->applyAllowedStreamParentTypePushdown($baseBuilder);
-        }
 
-        return $this->processFilteredQueryList(
-            $baseBuilder,
-            fn (SelectBuilder $iterationBuilder): array => [
-                (clone $iterationBuilder)
-                    ->where(['createdById' => $user->getId()])
-                    ->build(),
-            ],
-            $offset,
-            $maxSize,
-        );
+                if ($allowedStreamParentTypes !== []) {
+                    $baseBuilder->where(
+                        OrGroup::create(
+                            AndGroup::create(
+                                Cond::notEqual(Expr::column('parentId'), null),
+                                Cond::in(Expr::column('parentType'), $allowedStreamParentTypes),
+                            ),
+                            $standaloneCondition,
+                        )
+                    );
+                } else {
+                    $baseBuilder->where($standaloneCondition);
+                }
+            } else {
+                $this->applyAllowedStreamParentTypePushdown($baseBuilder);
+            }
+
+            return $this->processFilteredQueryList(
+                $baseBuilder,
+                fn (SelectBuilder $iterationBuilder): array => [
+                    (clone $iterationBuilder)
+                        ->where(['createdById' => $user->getId()])
+                        ->build(),
+                ],
+                $offset,
+                $maxSize,
+            );
+        } finally {
+            $this->ignoreWhereClauseCache = [];
+        }
     }
 
     /**
@@ -253,6 +272,41 @@ class UserRecordService
     }
 
     /**
+     * @return FindQueryContext
+     */
+    private function buildFindQueryContext(User $user, SearchParams $searchParams): array
+    {
+        if ($user->isPortal()) {
+            $aclManager = $this->getUserAclManager($user);
+
+            return [
+                'activePortalIds' => $this->queryHelper->getActivePortalIdList($user),
+                'notAllEntityTypes' => $this->helper->getNotAllEntityTypeList($user),
+                'onlyTeamEntityTypes' => null,
+                'onlyOwnEntityTypes' => null,
+                'portalCanReadEmail' =>
+                    $aclManager !== null &&
+                    $aclManager->tryCheck($user, Email::ENTITY_TYPE, Table::ACTION_READ),
+            ];
+        }
+
+        $needsAccessLists = $searchParams->getPrimaryFilter() !== self::FILTER_POSTS;
+
+        return [
+            'activePortalIds' => null,
+            'notAllEntityTypes' => null,
+            'onlyTeamEntityTypes' => $needsAccessLists ?
+                $this->helper->getOnlyTeamEntityTypeList($user) :
+                null,
+            'onlyOwnEntityTypes' => $needsAccessLists ?
+                $this->helper->getOnlyOwnEntityTypeList($user) :
+                null,
+            'portalCanReadEmail' => null,
+        ];
+    }
+
+    /**
+     * @param FindQueryContext $queryContext
      * @return Select[]
      */
     private function buildFindQueryList(
@@ -260,13 +314,22 @@ class UserRecordService
         SelectBuilder $baseBuilder,
         SearchParams $searchParams,
         bool $applyRequesterStandalonePushdown = false,
+        ?array $queryContext = null,
     ): array {
+        $queryContext ??= $this->buildFindQueryContext($user, $searchParams);
+
         $queryList = [];
 
-        $this->buildSubscriptionQueries($user, $baseBuilder, $queryList, $searchParams);
-        $this->buildSubscriptionSuperQuery($user, $baseBuilder, $queryList, $searchParams);
+        $this->buildSubscriptionQueries($user, $baseBuilder, $queryList, $searchParams, $queryContext);
+        $this->buildSubscriptionSuperQuery($user, $baseBuilder, $queryList, $searchParams, $queryContext);
         $this->buildPostedToUserQuery($user, $baseBuilder, $queryList, $applyRequesterStandalonePushdown);
-        $this->buildPostedToPortalQuery($user, $baseBuilder, $queryList, $applyRequesterStandalonePushdown);
+        $this->buildPostedToPortalQuery(
+            $user,
+            $baseBuilder,
+            $queryList,
+            $applyRequesterStandalonePushdown,
+            $queryContext,
+        );
         $this->buildPostedToTeamsQuery($user, $baseBuilder, $queryList, $applyRequesterStandalonePushdown);
         $this->buildPostedByUserQuery($user, $baseBuilder, $queryList, $applyRequesterStandalonePushdown);
         $this->buildPostedToGlobalQuery($user, $baseBuilder, $queryList);
@@ -381,11 +444,13 @@ class UserRecordService
 
     /**
      * @param Select[] $queryList
+     * @param FindQueryContext $queryContext
      */
     private function buildSubscriptionQueriesPortal(
         User $user,
         SelectBuilder $builder,
-        array &$queryList
+        array &$queryList,
+        array $queryContext,
     ): void {
 
         if (!$user->isPortal()) {
@@ -396,19 +461,26 @@ class UserRecordService
             'isInternal' => false,
         ]);
 
+        $notAllEntityTypes = $queryContext['notAllEntityTypes'] ?? $this->helper->getNotAllEntityTypeList($user);
+
         $orGroup = [
             [
                 'relatedId' => null,
             ],
             [
                 'relatedId!=' => null,
-                'relatedType!=' => $this->helper->getNotAllEntityTypeList($user),
+                'relatedType!=' => $notAllEntityTypes,
             ],
         ];
 
-        $aclManager = $this->getUserAclManager($user);
+        $canReadEmail = $queryContext['portalCanReadEmail'];
 
-        if ($aclManager && $aclManager->check($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+        if ($canReadEmail === null) {
+            $aclManager = $this->getUserAclManager($user);
+            $canReadEmail = $aclManager !== null && $aclManager->tryCheck($user, Email::ENTITY_TYPE, Table::ACTION_READ);
+        }
+
+        if ($canReadEmail) {
             $orGroup[] = [
                 'relatedId!=' => null,
                 'relatedType' => Email::ENTITY_TYPE,
@@ -435,12 +507,14 @@ class UserRecordService
     /**
      * @param SearchParams $searchParams
      * @param Select[] $queryList
+     * @param FindQueryContext $queryContext
      */
     private function buildSubscriptionQueries(
         User $user,
         SelectBuilder $baseBuilder,
         array &$queryList,
-        SearchParams $searchParams
+        SearchParams $searchParams,
+        array $queryContext,
     ): void {
 
         $ignoreWhereClause = $this->getSubscriptionIgnoreWhereClause($user);
@@ -460,7 +534,7 @@ class UserRecordService
             ->where($ignoreWhereClause);
 
         if ($user->isPortal()) {
-            $this->buildSubscriptionQueriesPortal($user, $builder, $queryList);
+            $this->buildSubscriptionQueriesPortal($user, $builder, $queryList, $queryContext);
 
             return;
         }
@@ -476,18 +550,22 @@ class UserRecordService
             user: $user,
             baseBuilder: $builder,
             queryList: $queryList,
+            onlyTeamEntityTypeList: $queryContext['onlyTeamEntityTypes'],
+            onlyOwnEntityTypeList: $queryContext['onlyOwnEntityTypes'],
         );
     }
 
     /**
      * @param SearchParams $searchParams
      * @param Select[] $queryList
+     * @param FindQueryContext $queryContext
      */
     private function buildSubscriptionSuperQuery(
         User $user,
         SelectBuilder $baseBuilder,
         array &$queryList,
-        SearchParams $searchParams
+        SearchParams $searchParams,
+        array $queryContext,
     ): void {
 
         if ($user->isPortal()) {
@@ -542,6 +620,8 @@ class UserRecordService
             baseBuilder: $builder,
             queryList: $queryList,
             super: true,
+            onlyTeamEntityTypeList: $queryContext['onlyTeamEntityTypes'],
+            onlyOwnEntityTypeList: $queryContext['onlyOwnEntityTypes'],
         );
     }
 
@@ -579,12 +659,14 @@ class UserRecordService
 
     /**
      * @param Select[] $queryList
+     * @param FindQueryContext $queryContext
      */
     private function buildPostedToPortalQuery(
         User $user,
         SelectBuilder $baseBuilder,
         array &$queryList,
         bool $applyRequesterPushdown = false,
+        ?array $queryContext = null,
     ): void {
         $builder = $baseBuilder;
 
@@ -595,7 +677,11 @@ class UserRecordService
             $builder = (clone $baseBuilder)->where(['createdById' => $this->user->getId()]);
         }
 
-        $query = $this->queryHelper->buildPostedToPortalQuery($user, $builder);
+        $query = $this->queryHelper->buildPostedToPortalQuery(
+            $user,
+            $builder,
+            $queryContext['activePortalIds'] ?? null,
+        );
 
         if (!$query) {
             return;
@@ -1021,9 +1107,20 @@ class UserRecordService
             $parentType = $note->getParentType();
             $parentId = $note->getParentId();
 
+            $hasRelatedType = $relatedType !== null && $relatedType !== '';
+            $hasRelatedId = $relatedId !== null && $relatedId !== '';
+            $hasParentType = $parentType !== null && $parentType !== '';
+            $hasParentId = $parentId !== null && $parentId !== '';
+
+            // Half-broken foreign keys fail closed in checkNoteAccess(); skip prefetching entirely
+            // and never send empty string IDs into `WHERE id IN (...)`.
+            if ($hasRelatedType !== $hasRelatedId || $hasParentType !== $hasParentId) {
+                continue;
+            }
+
             $relatedKnownDenied = false;
 
-            if ($relatedType !== null && $relatedId !== null) {
+            if ($relatedType !== null && $relatedType !== '' && $relatedId !== null && $relatedId !== '') {
                 $relatedKey = $relatedType . ':' . $relatedId;
 
                 if (array_key_exists($relatedKey, $relatedAccessCache)) {
@@ -1041,7 +1138,7 @@ class UserRecordService
 
             $parentKnownDenied = false;
 
-            if ($parentType !== null && $parentId !== null) {
+            if ($parentType !== null && $parentType !== '' && $parentId !== null && $parentId !== '') {
                 $parentKey = $parentType . ':' . $parentId;
 
                 if (array_key_exists($parentKey, $parentAccessCache)) {
@@ -1065,7 +1162,9 @@ class UserRecordService
 
             if (
                 $relatedType !== null &&
+                $relatedType !== '' &&
                 $relatedId !== null &&
+                $relatedId !== '' &&
                 !array_key_exists($relatedType . ':' . $relatedId, $relatedAccessCache)
             ) {
                 $idsByType[$relatedType][$relatedId] = true;
@@ -1073,7 +1172,9 @@ class UserRecordService
 
             if (
                 $parentType !== null &&
+                $parentType !== '' &&
                 $parentId !== null &&
+                $parentId !== '' &&
                 !array_key_exists($parentType . ':' . $parentId, $parentAccessCache)
             ) {
                 $idsByType[$parentType][$parentId] = true;
@@ -1182,9 +1283,18 @@ class UserRecordService
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
 
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
+        $hasRelatedType = $relatedType !== null && $relatedType !== '';
+        $hasRelatedId = $relatedId !== null && $relatedId !== '';
+
+        if ($hasRelatedType !== $hasRelatedId || $hasParentType !== $hasParentId) {
+            return false;
+        }
+
         // Fast-reject known-denied parents BEFORE inspecting uncached $related so skipped prefetches
         // can never poison $relatedAccessCache or $deniedRelatedByType.
-        if ($parentType !== null && $parentId !== null) {
+        if ($parentType !== null && $parentType !== '' && $parentId !== null && $parentId !== '') {
             if (
                 !$this->metadata->get(['scopes', $parentType, 'stream']) ||
                 !$this->entityManager->hasRepository($parentType) ||
@@ -1201,7 +1311,7 @@ class UserRecordService
             }
         }
 
-        if ($relatedType !== null && $relatedId !== null) {
+        if ($relatedType !== null && $relatedType !== '' && $relatedId !== null && $relatedId !== '') {
             if (
                 !$this->entityManager->hasRepository($relatedType) ||
                 !$this->acl->tryCheck($relatedType, Table::ACTION_READ)
@@ -1241,7 +1351,7 @@ class UserRecordService
             }
         }
 
-        if ($parentType !== null && $parentId !== null) {
+        if ($parentType !== null && $parentType !== '' && $parentId !== null && $parentId !== '') {
             if (
                 !$this->metadata->get(['scopes', $parentType, 'stream']) ||
                 !$this->entityManager->hasRepository($parentType)
