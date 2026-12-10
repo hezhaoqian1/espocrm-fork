@@ -117,7 +117,7 @@ class RecordService
 
         $searchParams = $searchParams->withPrimaryFilter('updates');
 
-        return $this->findInternal($scope, $id, $searchParams);
+        return $this->findInternal($scope, $id, $searchParams, isAuditUpdates: true);
     }
 
     /**
@@ -175,9 +175,13 @@ class RecordService
      * @throws Forbidden
      * @throws BadRequest
      */
-    private function findInternal(string $scope, string $id, SearchParams $searchParams): RecordCollection
-    {
-        $builder = $this->prepareSelectBuilder($scope, $id, $searchParams);
+    private function findInternal(
+        string $scope,
+        string $id,
+        SearchParams $searchParams,
+        bool $isAuditUpdates = false
+    ): RecordCollection {
+        $builder = $this->prepareSelectBuilder($scope, $id, $searchParams, $isAuditUpdates);
 
         $offset = $searchParams->getOffset();
         $maxSize = $searchParams->getMaxSize();
@@ -300,30 +304,36 @@ class RecordService
     /**
      * @param array<string|int, mixed> $where
      */
-    private function applyIgnore(array &$where): void
+    private function applyIgnore(array &$where, ?string $auditTargetScope = null): void
     {
         $ignoreScopeList = $this->helper->getIgnoreScopeList($this->user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($this->user);
 
-        if ($ignoreRelatedScopeList === []) {
-            return;
+        if ($auditTargetScope !== null) {
+            $ignoreScopeList = array_values(
+                array_diff($ignoreScopeList, [$auditTargetScope])
+            );
         }
 
-        $where[] = [
-            'OR' => [
-                'relatedType' => null,
-                'relatedType!=' => $ignoreRelatedScopeList,
-            ]
-        ];
+        if ($ignoreRelatedScopeList !== []) {
+            $where[] = [
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ]
+            ];
+        }
 
-        $where[] = [
-            'OR' => [
-                'parentType' => null,
-                'parentType!=' => $ignoreScopeList,
-            ]
-        ];
+        if ($ignoreScopeList !== []) {
+            $where[] = [
+                'OR' => [
+                    'parentType' => null,
+                    'parentType!=' => $ignoreScopeList,
+                ]
+            ];
+        }
 
-        if (!in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList)) {
+        if (!in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
             return;
         }
 
@@ -490,8 +500,12 @@ class RecordService
      * @throws BadRequest
      * @throws Forbidden
      */
-    private function prepareSelectBuilder(string $scope, string $id, SearchParams $searchParams): SelectBuilder
-    {
+    private function prepareSelectBuilder(
+        string $scope,
+        string $id,
+        SearchParams $searchParams,
+        bool $isAuditUpdates = false
+    ): SelectBuilder {
         $builder = $this->queryHelper->buildBaseQueryBuilder($searchParams);
 
         $where = $this->user->isPortal() ?
@@ -515,7 +529,7 @@ class RecordService
 
         $this->applyPortalAccess($builder, $where);
         $this->applyAccess($builder, $id, $scope, $where);
-        $this->applyIgnore($where);
+        $this->applyIgnore($where, $isAuditUpdates ? $scope : null);
 
         $builder->where($where);
 

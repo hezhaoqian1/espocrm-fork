@@ -196,27 +196,27 @@ class UserRecordService
         $ignoreScopeList = $this->helper->getIgnoreScopeList($user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($user);
 
-        if (empty($ignoreScopeList)) {
-            return [];
-        }
-
         $whereClause = [];
 
-        $whereClause[] = [
-            'OR' => [
-                'relatedType' => null,
-                'relatedType!=' => $ignoreRelatedScopeList,
-            ]
-        ];
+        if ($ignoreRelatedScopeList !== []) {
+            $whereClause[] = [
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ]
+            ];
+        }
 
-        $whereClause[] = [
-            'OR' => [
-                'parentType' => null,
-                'parentType!=' => $ignoreScopeList,
-            ]
-        ];
+        if ($ignoreScopeList !== []) {
+            $whereClause[] = [
+                'OR' => [
+                    'parentType' => null,
+                    'parentType!=' => $ignoreScopeList,
+                ]
+            ];
+        }
 
-        if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList)) {
+        if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
             $whereClause[] = [
                 'type!=' => [
                     Note::TYPE_EMAIL_RECEIVED,
@@ -608,7 +608,7 @@ class UserRecordService
 
         $this->massNotePreparator->prepare($collection);
 
-        if ($stoppedByBudget && $maxSize !== null && count($collection) === $maxSize) {
+        if ($stoppedByBudget && $maxSize !== null && count($collection) > 0) {
             return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_MORE);
         }
 

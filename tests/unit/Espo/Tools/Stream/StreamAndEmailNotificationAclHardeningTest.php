@@ -39,7 +39,10 @@ use Espo\Core\Htmlizer\Htmlizer;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
@@ -69,6 +72,7 @@ use Espo\ORM\SthCollection;
 use Espo\Tools\EmailNotification\Processor as EmailNotificationProcessor;
 use Espo\Tools\Stream\MassNotePreparator;
 use Espo\Tools\Stream\NoteAccessControl;
+use Espo\Tools\Stream\RecordService as StreamRecordService;
 use Espo\Tools\Stream\RecordService\Helper as StreamHelper;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
@@ -639,5 +643,301 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
         $this->assertObjectNotHasProperty('emailName', $unavailNote->getData());
         $this->assertFalse($unavailNote->has('relatedName'));
         $this->assertFalse($unavailNote->has('post'));
+    }
+
+    public function testStreamRecordServiceApplyIgnoreEnforcesParentStreamAclEvenWhenAllScopesReadable(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+        $user->method('isPortal')->willReturn(false);
+        $user->method('isEffectiveAdmin')->willReturn(false);
+
+        $account = $this->createMock(Entity::class);
+        $account->method('getId')->willReturn('acc-1');
+        $account->method('getEntityType')->willReturn('Account');
+
+        $capturedQueries = [];
+
+        $noteSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $noteSelectBuilder->method('find')->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $noteSelectBuilder->method('count')->willReturn(0);
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('clone')->willReturnCallback(
+            static function (\Espo\ORM\Query\Select $query) use (&$capturedQueries, $noteSelectBuilder): RDBSelectBuilder {
+                $capturedQueries[] = $query;
+
+                return $noteSelectBuilder;
+            }
+        );
+
+        $attachmentSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $attachmentSelectBuilder->method('find')->willReturn(new EntityCollection([], 'Attachment'));
+        $attachmentSelectBuilder->method('count')->willReturn(0);
+
+        $attachmentRepo = $this->createMock(RDBRepository::class);
+        $attachmentRepo->method('clone')->willReturnCallback(
+            static function (\Espo\ORM\Query\Select $query) use (&$capturedQueries, $attachmentSelectBuilder): RDBSelectBuilder {
+                $capturedQueries[] = $query;
+
+                return $attachmentSelectBuilder;
+            }
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($account);
+        $em->method('getRDBRepositoryByClass')->willReturnCallback(
+            static fn (string $cls): RDBRepository => $cls === Note::class ? $noteRepo : $attachmentRepo
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Acl\Permission::AUDIT)->willReturn(Table::LEVEL_YES);
+
+        $ignoreParentScopes = ['Opportunity', 'Case'];
+        $ignoreRelatedScopes = [];
+
+        $helper = $this->createMock(StreamHelper::class);
+        $helper->method('getOnlyTeamEntityTypeList')->willReturn([]);
+        $helper->method('getOnlyOwnEntityTypeList')->willReturn([]);
+        $helper->method('getIgnoreScopeList')->willReturnCallback(
+            static function (User $u, bool $forParent = false) use (&$ignoreParentScopes, &$ignoreRelatedScopes): array {
+                return $forParent ? $ignoreParentScopes : $ignoreRelatedScopes;
+            }
+        );
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(
+            static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE)
+        );
+
+        $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreSelectBuilder->method('from')->willReturnSelf();
+        $coreSelectBuilder->method('withSearchParams')->willReturnSelf();
+        $coreSelectBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreSelectBuilder->method('withWherePermissionCheck')->willReturnSelf();
+        $coreSelectBuilder->method('buildQueryBuilder')->willReturnCallback(
+            static fn (): SelectBuilder => SelectBuilder::create()->from('Attachment')
+        );
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($coreSelectBuilder);
+
+        $service = new StreamRecordService(
+            $em,
+            $user,
+            $acl,
+            $this->createMock(NoteAccessControl::class),
+            $helper,
+            $queryHelper,
+            $this->createMock(NoteHelper::class),
+            $this->createMock(MassNotePreparator::class),
+            $selectBuilderFactory,
+        );
+
+        // 1. find(): READ!=no for all scopes ($ignoreRelatedScopes=[]), STREAM=no for Opportunity/Case.
+        $capturedQueries = [];
+        $service->find('Account', 'acc-1', SearchParams::create());
+        $this->assertNotEmpty($capturedQueries);
+        $findWhere = json_encode($capturedQueries[0]->getRaw()['whereClause'] ?? []);
+        $this->assertIsString($findWhere);
+        $this->assertStringContainsString(
+            '"parentType!=":["Opportunity","Case"]',
+            $findWhere,
+            'Stream RecordService::find() must enforce ACTION_STREAM=no parentType exclusion even when all scopes are readable.'
+        );
+        $this->assertStringNotContainsString(
+            '"relatedType!=":[]',
+            $findWhere,
+            'Stream RecordService::find() must not emit empty relatedType!= [] predicates.'
+        );
+
+        // 2. getPinned(): same protection.
+        $capturedQueries = [];
+        $service->getPinned('Account', 'acc-1');
+        $this->assertNotEmpty($capturedQueries);
+        $pinnedWhere = json_encode($capturedQueries[0]->getRaw()['whereClause'] ?? []);
+        $this->assertIsString($pinnedWhere);
+        $this->assertStringContainsString(
+            '"parentType!=":["Opportunity","Case"]',
+            $pinnedWhere,
+            'Stream RecordService::getPinned() must enforce parentType exclusion when all scopes are readable.'
+        );
+
+        // 3. findUpdates(): when Account itself has read=all, stream=no, audit=yes, Account updates remain allowed
+        // while child Opportunity (stream=no) updates stay excluded.
+        $ignoreParentScopes = ['Account', 'Opportunity'];
+        $capturedQueries = [];
+        $service->findUpdates('Account', 'acc-1', SearchParams::create());
+        $this->assertNotEmpty($capturedQueries);
+        $updatesWhere = json_encode($capturedQueries[0]->getRaw()['whereClause'] ?? []);
+        $this->assertIsString($updatesWhere);
+        $this->assertStringContainsString(
+            '"parentType!=":["Opportunity"]',
+            $updatesWhere,
+            'Stream RecordService::findUpdates() must exclude child stream=no scopes while keeping audited target scope.'
+        );
+        $this->assertStringNotContainsString(
+            '"parentType!=":["Account"',
+            $updatesWhere,
+            'Stream RecordService::findUpdates() must not hide target scope own audit updates when stream=no.'
+        );
+    }
+
+    public function testUserRecordServiceGetSubscriptionIgnoreWhereClauseGuardsBothListsIndependently(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+
+        $ignoreParentScopes = ['Opportunity'];
+        $ignoreRelatedScopes = [];
+
+        $helper = $this->createMock(StreamHelper::class);
+        $helper->method('getIgnoreScopeList')->willReturnCallback(
+            static function (User $u, bool $forParent = false) use (&$ignoreParentScopes, &$ignoreRelatedScopes): array {
+                return $forParent ? $ignoreParentScopes : $ignoreRelatedScopes;
+            }
+        );
+
+        $svc = new UserRecordService(
+            $this->createMock(EntityManager::class),
+            $user,
+            $this->createMock(Acl::class),
+            $this->createMock(UserAclManagerProvider::class),
+            $this->createMock(NoteAccessControl::class),
+            $helper,
+            $this->createMock(QueryHelper::class),
+            $this->createMock(NoteHelper::class),
+            $this->createMock(MassNotePreparator::class),
+        );
+
+        $method = new ReflectionMethod($svc, 'getSubscriptionIgnoreWhereClause');
+
+        // Case A: parent stream=no only ($ignoreRelatedScopes=[]). Must emit parentType!= without empty relatedType!= [].
+        $clauseA = $method->invoke($svc, $user);
+        $jsonA = json_encode($clauseA);
+        $this->assertIsString($jsonA);
+        $this->assertStringContainsString('"parentType!=":["Opportunity"]', $jsonA);
+        $this->assertStringNotContainsString('"relatedType!=":[]', $jsonA);
+
+        // Case B: related read=no only ($ignoreParentScopes=[]). Must still emit relatedType!= and Email exclusion.
+        $ignoreParentScopes = [];
+        $ignoreRelatedScopes = [Email::ENTITY_TYPE, 'Opportunity'];
+
+        $clauseB = $method->invoke($svc, $user);
+        $jsonB = json_encode($clauseB);
+        $this->assertIsString($jsonB);
+        $this->assertStringContainsString('"relatedType!=":["Email","Opportunity"]', $jsonB);
+        $this->assertStringContainsString('"type!=":["EmailReceived","EmailSent"]', $jsonB);
+        $this->assertStringNotContainsString('"parentType!=":[]', $jsonB);
+    }
+
+    public function testUserRecordServiceReturnsHasMoreWhenDeniedScanBudgetStopsWithPartialPage(): void
+    {
+        $caller = $this->createMock(User::class);
+        $caller->method('getId')->willReturn('u-caller');
+        $caller->method('isEffectiveAdmin')->willReturn(false);
+        $caller->method('isPortal')->willReturn(false);
+
+        $target = $this->createMock(User::class);
+        $target->method('getId')->willReturn('u-target');
+        $target->method('isEffectiveAdmin')->willReturn(false);
+        $target->method('isPortal')->willReturn(false);
+
+        // Stream: 2 readable notes at top (numbers 5000, 4999), followed by 2,000 denied notes (4998..2999),
+        // followed by more readable notes (2998..). With maxSize=5, denied scan budget (2000) stops at 2 kept notes.
+        $allNotes = [
+            $this->makeNote('n-ok-1', Note::TYPE_POST, ['number' => 5000]),
+            $this->makeNote('n-ok-2', Note::TYPE_POST, ['number' => 4999]),
+        ];
+        for ($i = 0; $i < 2100; $i++) {
+            $allNotes[] = $this->makeNote('n-deny-' . $i, Note::TYPE_POST, ['number' => 4998 - $i]);
+        }
+        $allNotes[] = $this->makeNote('n-ok-3', Note::TYPE_POST, ['number' => 100]);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('u-target')->willReturn($target);
+
+        $cursorIndex = 0;
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $sthMock = $this->createMock(SthCollection::class);
+        $noteRepo->method('findBySql')->willReturn($sthMock);
+
+        $collFactory = $this->createMock(CollectionFactory::class);
+        $collFactory->method('createFromSthCollection')->willReturnCallback(
+            static function () use (&$allNotes, &$cursorIndex): EntityCollection {
+                $slice = array_slice($allNotes, $cursorIndex, 50);
+                $cursorIndex += count($slice);
+
+                return new EntityCollection($slice, Note::ENTITY_TYPE);
+            }
+        );
+
+        $composer = $this->createMock(QueryComposerWrapper::class);
+        $composer->method('compose')->willReturn('SELECT 1');
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepositoryByClass')->willReturnCallback(
+            static fn (string $cls): RDBRepository => $cls === User::class ? $userRepo : $noteRepo
+        );
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryComposer')->willReturn($composer);
+        $em->method('getCollectionFactory')->willReturn($collFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkUserPermission')->willReturn(true);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('tryCheck')->willReturnCallback(
+            static fn (mixed $subject): bool => $subject instanceof Note && str_starts_with($subject->getId(), 'n-ok-')
+        );
+
+        $helper = $this->createMock(StreamHelper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(
+            static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE)
+        );
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number', 'type', 'post', 'data']);
+        $queryHelper->method('buildPostedToUserQuery')->willReturnCallback(
+            static fn (User $u, SelectBuilder $b) => (clone $b)->build()
+        );
+        $queryHelper->method('buildPostedByUserQuery')->willReturnCallback(
+            static fn (User $u, SelectBuilder $b) => (clone $b)->build()
+        );
+
+        $svc = new UserRecordService(
+            $em,
+            $caller,
+            $acl,
+            $this->createMock(UserAclManagerProvider::class),
+            $this->createMock(NoteAccessControl::class),
+            $helper,
+            $queryHelper,
+            $this->createMock(NoteHelper::class),
+            $this->createMock(MassNotePreparator::class),
+        );
+
+        $result = $svc->find('u-target', SearchParams::create()->withMaxSize(5)->withOffset(0));
+
+        $this->assertCount(2, $result->getCollection());
+        $this->assertSame(
+            RecordCollection::TOTAL_HAS_MORE,
+            $result->getTotal(),
+            'UserRecordService must return TOTAL_HAS_MORE when MAX_DENIED_SCAN stops with a non-empty partial page.'
+        );
+
+        // When 0 readable notes were found before hitting MAX_DENIED_SCAN, return TOTAL_HAS_NO_MORE to prevent infinite loop.
+        $allNotes = array_slice($allNotes, 2);
+        $cursorIndex = 0;
+
+        $emptyResult = $svc->find('u-target', SearchParams::create()->withMaxSize(5)->withOffset(0));
+        $this->assertCount(0, $emptyResult->getCollection());
+        $this->assertSame(
+            RecordCollection::TOTAL_HAS_NO_MORE,
+            $emptyResult->getTotal(),
+            'UserRecordService must return TOTAL_HAS_NO_MORE when 0 readable items were found before budget stop.'
+        );
     }
 }
