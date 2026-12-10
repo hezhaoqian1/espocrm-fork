@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -20005,6 +20005,244 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
 }
 catch {
     Add-HarnessTestResult -Id 'T83-AUDIT-4401' -Name 'AUDIT-4401 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T84: AUDIT-4501 Q45-01..Q45-05 (\A[A-Za-z0-9_]+\z DB guards across all 5 remaining entrypoints, full-string anchored \G ProofJson signature grammar handling =P;Foo:: inside quotes & #-1 & rejecting malformed classes/tabs, router.php /install/ directory index + \z prefix routes + CR/LF 400, check-env str_ends_with & filter_has_var -> 141, http-smoke PS -AdminPassword/-DbPassword & auth header redaction without prefix corruption & CategoryTree physical sweep, docs84 parity)
+try {
+    $t84Dir = Join-Path $tmpRoot ("qa-harness-t84-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t84Dir -Force | Out-Null
+    try {
+        $vlbPath84 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $cePath84 = Join-Path $PSScriptRoot 'check-env.php'
+        $iaPath84 = Join-Path $PSScriptRoot 'install-app.php'
+        $routerPath84 = Join-Path $PSScriptRoot 'router.php'
+        $grPath84 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $hsPath84 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $rrPath84 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vrPath84 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+
+        $runPhp84 = {
+            param([string[]]$PhpFlags, [string]$ScriptFile, [string[]]$ScriptArgs)
+            $prevN84 = $PSNativeCommandUseErrorActionPreference
+            $raw84 = @(); $ec84 = 0
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw84 = @(& $toolchain.PhpBin @PhpFlags $ScriptFile @ScriptArgs 2>&1)
+                $ec84 = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN84 }
+            $txt84 = (($raw84 | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $stdoutTxt84 = ((@($raw84 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $obj84 = $null; $jsonOk84 = $false
+            if ($txt84.StartsWith('{')) { try { $obj84 = $txt84 | ConvertFrom-Json; $jsonOk84 = ($null -ne $obj84) } catch { $obj84 = $null } }
+            $stdoutObj84 = $null; $stdoutJsonOk84 = $false
+            if ($stdoutTxt84.StartsWith('{')) { try { $stdoutObj84 = $stdoutTxt84 | ConvertFrom-Json; $stdoutJsonOk84 = ($null -ne $stdoutObj84) } catch { $stdoutObj84 = $null } }
+            return [PSCustomObject]@{ ExitCode = $ec84; Raw = $txt84; JsonClean = $jsonOk84; Obj = $obj84; StdoutJsonClean = $stdoutJsonOk84; StdoutObj = $stdoutObj84 }
+        }
+
+        # Q45-01: upfront \A[A-Za-z0-9_]+\z DB/schema guards in check-env.php, install-app.php, verify-live-bugs.php, run-regression.ps1, verify-repro.ps1
+        $q4501Fail = [System.Collections.Generic.List[string]]::new()
+        $nonExist84 = Join-Path $t84Dir 'nonexist84'
+        foreach ($ceDb84 in @(
+            @{ Tag = 'ce-sql'; Val = 'bad; DROP DATABASE x' },
+            @{ Tag = 'ce-nl'; Val = "valid_db`n" }
+        )) {
+            $rCeDb84 = & $runPhp84 @('-d', 'opcache.enable_cli=0') $cePath84 @("--db-names=$($ceDb84.Val)", '--json')
+            $ceDbOk84 = if ($null -ne $rCeDb84.Obj) { [bool]$rCeDb84.Obj.ok } else { $true }
+            $ceDbCli84 = @(if ($null -ne $rCeDb84.Obj) { $rCeDb84.Obj.checks | Where-Object { $_.name -eq 'PHP CLI Arguments' } })
+            if ($rCeDb84.ExitCode -ne 1 -or -not $rCeDb84.JsonClean -or $ceDbOk84 -or $ceDbCli84.Count -ne 1) {
+                $q4501Fail.Add("$($ceDb84.Tag)(ec=$($rCeDb84.ExitCode),ok=$ceDbOk84)")
+            }
+        }
+        $rCeNoPreg84 = & $runPhp84 @('-d', 'opcache.enable_cli=0', '-d', 'disable_functions=preg_match') $cePath84 @('--db-names=bad;db', '--json')
+        $ceNoPregCli84 = @(if ($null -ne $rCeNoPreg84.Obj) { $rCeNoPreg84.Obj.checks | Where-Object { $_.name -eq 'PHP CLI Arguments' } })
+        if ($rCeNoPreg84.ExitCode -ne 1 -or -not $rCeNoPreg84.JsonClean -or $ceNoPregCli84.Count -ne 1) {
+            $q4501Fail.Add("ce-nopreg-baddb(ec=$($rCeNoPreg84.ExitCode),json=$($rCeNoPreg84.JsonClean))")
+        }
+        $rCeDbPos84 = & $runPhp84 @('-d', 'opcache.enable_cli=0') $cePath84 @('--db-names=schema_a, schema_b', '--json')
+        $ceDbPosOk84 = if ($null -ne $rCeDbPos84.Obj) { [bool]$rCeDbPos84.Obj.ok } else { $false }
+        if ($rCeDbPos84.ExitCode -ne 0 -or -not $rCeDbPos84.JsonClean -or -not $ceDbPosOk84) {
+            $q4501Fail.Add("ce-dbnames-pos(ec=$($rCeDbPos84.ExitCode),ok=$ceDbPosOk84)")
+        }
+        $rIaDb84 = & $runPhp84 @('-d', 'opcache.enable_cli=0') $iaPath84 @('--target-dir', $nonExist84, '--db-name', 'bad; DROP DATABASE x')
+        $iaDbErr84 = if ($null -ne $rIaDb84.StdoutObj -and $null -ne $rIaDb84.StdoutObj.PSObject.Properties['error']) { [string]$rIaDb84.StdoutObj.error } else { 'NONE' }
+        if ($rIaDb84.ExitCode -ne 1 -or -not $rIaDb84.StdoutJsonClean -or $iaDbErr84 -notmatch 'db-name') {
+            $q4501Fail.Add("ia-bad-dbname(ec=$($rIaDb84.ExitCode),err=$iaDbErr84)")
+        }
+        $rVlbDb84 = & $runPhp84 @('-d', 'opcache.enable_cli=0') $vlbPath84 @('--target-dir', $nonExist84, '--db-name', "valid_db`n")
+        $vlbDbErr84 = if ($null -ne $rVlbDb84.StdoutObj -and $null -ne $rVlbDb84.StdoutObj.PSObject.Properties['error']) { [string]$rVlbDb84.StdoutObj.error } else { 'NONE' }
+        if ($rVlbDb84.ExitCode -ne 1 -or -not $rVlbDb84.StdoutJsonClean -or $vlbDbErr84 -notmatch 'db-name') {
+            $q4501Fail.Add("vlb-bad-dbname(ec=$($rVlbDb84.ExitCode),err=$vlbDbErr84)")
+        }
+        $rrThrew84 = $false
+        try { & $rrPath84 -Suite unit -SkipInstallSmoke -DbHost '10.0.0.1' -ReportPath (Join-Path $t84Dir 'rr-bad1.md') -TestDbName "valid_db`n" *> $null } catch { if ($_.Exception.Message -match 'TestDbName') { $rrThrew84 = $true } }
+        if (-not $rrThrew84) { $q4501Fail.Add('rr-accepted-bad-testdb') }
+        $rrInstThrew84 = $false
+        try { & $rrPath84 -Suite unit -SkipInstallSmoke -DbHost '10.0.0.1' -ReportPath (Join-Path $t84Dir 'rr-bad2.md') -InstallDbName 'bad;db' *> $null } catch { if ($_.Exception.Message -match 'InstallDbName') { $rrInstThrew84 = $true } }
+        if (-not $rrInstThrew84) { $q4501Fail.Add('rr-accepted-bad-installdb') }
+        $vrThrew84 = $false
+        try { & $vrPath84 -FixCommit HEAD -TestPath tests/unit/Espo/ORM/UtilTest.php -DbHost '10.0.0.1' -TestDbName "valid_db`n" *> $null } catch { if ($_.Exception.Message -match 'TestDbName') { $vrThrew84 = $true } }
+        if (-not $vrThrew84) { $q4501Fail.Add('vr-accepted-bad-testdb') }
+        $q4501Ok = ($q4501Fail.Count -eq 0)
+
+        # Q45-02: generate-report.ps1 full-string \G grammar handles =P;Foo:: inside quotes & negative int #-1 while rejecting \::, A..B::, A.::, and tab-separated with data set
+        $q4502Fail = [System.Collections.Generic.List[string]]::new()
+        $passXml84 = Join-Path $t84Dir 'pass84.xml'
+        [System.IO.File]::WriteAllText($passXml84, '<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.1"><testsuite name="OkSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testPass" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $makeProof84 = {
+            param([string]$SigJson, [int]$Total = 1)
+            $sigEsc = $SigJson.Replace('\', '\\').Replace('"', '\"').Replace("`t", '\t')
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ((1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' }) -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+        }
+        foreach ($sc84 in @(
+            @{ Tag = 'dp-eqP-class-in-quotes'; Sig = 'CsvTest::testParse with data set "mode=P;Foo::bar"=P'; Total = 1; Expect = 'PASS' },
+            @{ Tag = 'dp-eqF-class-in-quotes'; Sig = 'CsvTest::testParse with data set "a=F;B::c"=P'; Total = 1; Expect = 'PASS' },
+            @{ Tag = 'dp-neg-int'; Sig = 'CsvTest::testParse with data set #-1=P'; Total = 1; Expect = 'PASS' },
+            @{ Tag = 'dp-multi-quotes'; Sig = 'CsvTest::testParse with data set "mode=P;Foo::bar"=P;Espo\Tests\BTest::testB with data set #-1=P'; Total = 2; Expect = 'PASS' },
+            @{ Tag = 'bad-bs-only'; Sig = '\::testFake=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'bad-dotdot'; Sig = 'A..B::testFake=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'bad-traildot'; Sig = 'A.::testFake=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'bad-tab-dp'; Sig = "CaseA::testA`twith data set`t#0=P"; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'bad-lead-semi'; Sig = ';CaseA::testA=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'bad-unicode-digit'; Sig = ('CsvTest::testParse with data set #' + [char]0x0661 + '=P'); Total = 1; Expect = 'FAIL' }
+        )) {
+            $pf84 = Join-Path $t84Dir ("proof84-$($sc84.Tag).json")
+            $md84 = Join-Path $t84Dir ("report84-$($sc84.Tag).md")
+            [System.IO.File]::WriteAllText($pf84, (& $makeProof84 $sc84.Sig $sc84.Total), [System.Text.UTF8Encoding]::new($false))
+            $prevN84g = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath84 -JunitFiles @($passXml84) -ProofJson @($pf84) -OutputPath $md84 *> $null
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN84g }
+            $txtMd84 = if (Test-Path -LiteralPath $md84) { Get-Content -LiteralPath $md84 -Raw -Encoding UTF8 } else { '' }
+            if ($txtMd84 -notmatch ('\|\s*Overall Status\s*\|\s*\*\*' + $sc84.Expect + '\*\*\s*\|')) {
+                $q4502Fail.Add("sig:$($sc84.Tag)(not-$($sc84.Expect))")
+            }
+        }
+        $q4502Ok = ($q4502Fail.Count -eq 0)
+
+        # Q45-03: router.php dispatches /install & /install/ to /install/index.php (keeping /install/css/install.css static) and rejects %0a/%0d CR/LF with 400
+        $q4503Fail = [System.Collections.Generic.List[string]]::new()
+        $fakePub84 = Join-Path $t84Dir 'r84-app\public'
+        New-Item -ItemType Directory -Path (Join-Path $fakePub84 'install\css'), (Join-Path $fakePub84 'portal'), (Join-Path $fakePub84 'api\v1') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fakePub84 'index.php'), '<?php echo "IDX:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub84 'install\index.php'), '<?php echo "INSTALL_IDX:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub84 'install\css\install.css'), 'body{}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub84 'portal\index.php'), '<?php echo "PORTAL_IDX";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub84 'api\v1\index.php'), '<?php echo "API_IDX";', [System.Text.UTF8Encoding]::new($false))
+        $r84ProbePhp = Join-Path $t84Dir 'probe-r84.php'
+        @'
+<?php
+declare(strict_types=1);
+$_SERVER['DOCUMENT_ROOT'] = $argv[1];
+$_SERVER['REQUEST_URI'] = $argv[3];
+unset($_SERVER['SCRIPT_NAME'], $_SERVER['SCRIPT_FILENAME']);
+http_response_code(200);
+ob_start();
+$ret = require $argv[2];
+$body = (string) ob_get_clean();
+echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => $body]);
+'@ | Set-Content -LiteralPath $r84ProbePhp -Encoding UTF8 -NoNewline
+
+        foreach ($rc84 in @(
+            @{ Uri = '/install/'; ExpectCode = 200; ExpectRet = $true; MustBody = 'INSTALL_IDX:/install/index.php' },
+            @{ Uri = '/install'; ExpectCode = 200; ExpectRet = $true; MustBody = 'INSTALL_IDX:/install/index.php' },
+            @{ Uri = '/install/css/install.css'; ExpectCode = 200; ExpectRet = $false; MustBody = '' },
+            @{ Uri = '/portal%0a'; ExpectCode = 400; ExpectRet = $true; MustBody = '' },
+            @{ Uri = '/api/v1%0a'; ExpectCode = 400; ExpectRet = $true; MustBody = '' },
+            @{ Uri = '/oauth%0d'; ExpectCode = 400; ExpectRet = $true; MustBody = '' }
+        )) {
+            $resR84 = & $runPhp84 @() $r84ProbePhp @($fakePub84, $routerPath84, $rc84.Uri)
+            $r84Code = if ($null -ne $resR84.Obj) { [int]$resR84.Obj.code } else { -1 }
+            $r84Body = if ($null -ne $resR84.Obj) { [string]$resR84.Obj.body } else { $resR84.Raw }
+            $r84Ret = if ($null -ne $resR84.Obj) { [bool]$resR84.Obj.returned } else { $false }
+            if ($resR84.ExitCode -ne 0 -or -not $resR84.JsonClean -or $r84Ret -ne $rc84.ExpectRet -or $r84Code -ne $rc84.ExpectCode -or ($rc84.MustBody -ne '' -and $r84Body -notlike "*$($rc84.MustBody)*")) {
+                $q4503Fail.Add("r84:$($rc84.Uri)(ret=$r84Ret,code=$r84Code,body=$r84Body)")
+            }
+        }
+        $q4503Ok = ($q4503Fail.Count -eq 0)
+
+        # Q45-04: check-env.php enforces str_ends_with & filter_has_var (139 -> 141) cleanly without exit=255
+        $q4504Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($fn84 in @('str_ends_with', 'filter_has_var')) {
+            $rFn84 = & $runPhp84 @('-d', 'opcache.enable_cli=0', '-d', "disable_functions=$fn84") $cePath84 @('--json')
+            $fnOk84 = if ($null -ne $rFn84.Obj) { [bool]$rFn84.Obj.ok } else { $true }
+            if ($rFn84.ExitCode -ne 1 -or -not $rFn84.JsonClean -or $fnOk84) {
+                $q4504Fail.Add("fn:$fn84(ec=$($rFn84.ExitCode),json=$($rFn84.JsonClean))")
+            }
+            else {
+                $cap84 = @(if ($null -ne $rFn84.Obj) { $rFn84.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                $capVal84 = if ($cap84.Count -ge 1) { [string]$cap84[0].value } else { 'MISSING' }
+                if ($cap84.Count -ne 1 -or $cap84[0].status -ne 'FAIL' -or $capVal84 -notmatch ("\b" + [regex]::Escape($fn84) + "\b")) {
+                    $q4504Fail.Add("fn:$fn84(bad-check:$capVal84)")
+                }
+            }
+        }
+        $q4504Ok = ($q4504Fail.Count -eq 0)
+
+        # Q45-05: http-smoke short-secret redacts PS -AdminPassword/-DbPassword & auth headers/apiKey without corrupting hyphenated longer tokens, and reproSweepNewEntities physically deletes soft-deleted CategoryTree rows
+        $q4505Fail = [System.Collections.Generic.List[string]]::new()
+        $regSecFn84 = Get-AstFunctionDefinition -ScriptPath $hsPath84 -FunctionName 'Register-QaSecretValue'
+        $protSecFn84 = Get-AstFunctionDefinition -ScriptPath $hsPath84 -FunctionName 'Protect-QaSecretText'
+        if ($null -ne $regSecFn84 -and $null -ne $protSecFn84) {
+            $secRes84 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $regSecFn84.Extent.Text
+                Invoke-Expression $protSecFn84.Extent.Text
+                Register-QaSecretValue -Value 'a' -MinLength 1
+                Register-QaSecretValue -Value 'x1' -MinLength 1
+                return [PSCustomObject]@{
+                    PsUnq     = Protect-QaSecretText -Text 'http-smoke.ps1 -AdminPassword a -DbPassword x1'
+                    PsQuot    = Protect-QaSecretText -Text 'http-smoke.ps1 -AdminPassword "a" -DbPassword ''x1'''
+                    Bearer    = Protect-QaSecretText -Text 'Authorization: Bearer a'
+                    EspoAuth  = Protect-QaSecretText -Text 'Espo-Authorization: a'
+                    EspoAuth0 = Protect-QaSecretText -Text 'Espo-Authorization:a'
+                    ApiKey    = Protect-QaSecretText -Text '{"apiKey":"a"}'
+                    HyphenPw  = Protect-QaSecretText -Text '--admin-password=a-other-longer-pw'
+                }
+            }
+            if ($secRes84.PsUnq -cne 'http-smoke.ps1 -AdminPassword [REDACTED] -DbPassword [REDACTED]') { $q4505Fail.Add("ps-unq:$($secRes84.PsUnq)") }
+            if ($secRes84.PsQuot -cne 'http-smoke.ps1 -AdminPassword "[REDACTED]" -DbPassword ''[REDACTED]''') { $q4505Fail.Add("ps-quot:$($secRes84.PsQuot)") }
+            if ($secRes84.Bearer -cne 'Authorization: Bearer [REDACTED]') { $q4505Fail.Add("bearer:$($secRes84.Bearer)") }
+            if ($secRes84.EspoAuth -cne 'Espo-Authorization: [REDACTED]') { $q4505Fail.Add("espo-auth:$($secRes84.EspoAuth)") }
+            if ($secRes84.EspoAuth0 -cne 'Espo-Authorization:[REDACTED]') { $q4505Fail.Add("espo-auth0:$($secRes84.EspoAuth0)") }
+            if ($secRes84.ApiKey -cne '{"apiKey":"[REDACTED]"}') { $q4505Fail.Add("apikey:$($secRes84.ApiKey)") }
+            if ($secRes84.HyphenPw -cne '--admin-password=a-other-longer-pw') { $q4505Fail.Add("hyphen-corrupt:$($secRes84.HyphenPw)") }
+        }
+        else { $q4505Fail.Add('hs-missing-secret-fns') }
+
+        $vlbSrc84 = Get-Content -LiteralPath $vlbPath84 -Raw -Encoding UTF8
+        $sweepM84 = [regex]::Match($vlbSrc84, 'function\s+reproSweepNewEntities\s*\([^)]*\)[^{]*\{(?<body>.*?)\r?\n\}', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        $sweepBody84 = if ($sweepM84.Success) { $sweepM84.Groups['body'].Value } else { '' }
+        if ($sweepBody84 -notmatch '(?s)DocumentFolder::ENTITY_TYPE\s*\|\|\s*\$entityType\s*===\s*KnowledgeBaseCategory::ENTITY_TYPE\s*\)\s*\{\s*\$deleteByAttr\(\$entityType,\s*''id'',\s*\$newIds\)') {
+            $q4505Fail.Add('sweep-missing-cattree-phys-delete')
+        }
+        $q4505Ok = ($q4505Fail.Count -eq 0)
+
+        # Docs84 parity: 141 runtime funcs (str_ends_with, filter_has_var) & 84 harness checks (T1..T84)
+        $qaDoc84 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc84 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs84Ok = ($qaDoc84 -match '(?:8[4-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[4-9]|9[0-9])`?') -and ($qaDoc84 -notmatch '83\s*项\s*`?T1\.\.T83`?') `
+            -and ($qaDoc84 -match '(?:14[1-9]|1[5-9][0-9])\s*项') -and ($qaDoc84 -notmatch '139\s*项') `
+            -and ($qaDoc84 -match '\bstr_ends_with\b') -and ($qaDoc84 -match '\bfilter_has_var\b') `
+            -and ($winDoc84 -match '(?:14[1-9]|1[5-9][0-9])\s*项') -and ($winDoc84 -notmatch '139\s*项') `
+            -and ($winDoc84 -match '\bstr_ends_with\b') -and ($winDoc84 -match '\bfilter_has_var\b')
+
+        $ok84 = $q4501Ok -and $q4502Ok -and $q4503Ok -and $q4504Ok -and $q4505Ok -and $docs84Ok
+        Add-HarnessTestResult `
+            -Id 'T84-AUDIT-4501' `
+            -Name 'AUDIT-4501 Q45-01..Q45-05 (all-5 DB/schema \A..\z guards, full-string \G ProofJson grammar, router /install/ & \z & CR/LF 400, str_ends_with/filter_has_var -> 141, PS short-secret redaction & CategoryTree physical sweep, docs84)' `
+            -Passed $ok84 `
+            -Detail "q4501=$q4501Ok([$($q4501Fail -join ';')]), q4502=$q4502Ok([$($q4502Fail -join ';')]), q4503=$q4503Ok([$($q4503Fail -join ';')]), q4504=$q4504Ok([$($q4504Fail -join ';')]), q4505=$q4505Ok([$($q4505Fail -join ';')]), docs84=$docs84Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t84Dir) { Remove-QaDirectorySafe -Path $t84Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T84-AUDIT-4501' -Name 'AUDIT-4501 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -29,6 +29,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($TestDbName -cnotmatch '\A[A-Za-z0-9_]+\z') {
+    throw "Invalid -TestDbName '$TestDbName': only [A-Za-z0-9_] characters are allowed."
+}
+if ($InstallDbName -cnotmatch '\A[A-Za-z0-9_]+\z') {
+    throw "Invalid -InstallDbName '$InstallDbName': only [A-Za-z0-9_] characters are allowed."
+}
+
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb

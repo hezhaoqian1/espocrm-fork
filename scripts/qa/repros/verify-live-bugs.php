@@ -1682,6 +1682,13 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 }
             }
 
+            if (
+                $entityType === DocumentFolder::ENTITY_TYPE
+                || $entityType === KnowledgeBaseCategory::ENTITY_TYPE
+            ) {
+                $deleteByAttr($entityType, 'id', $newIds);
+            }
+
             if ($entityType === EmailFilter::ENTITY_TYPE && $defs->hasEntity(ArrayValue::ENTITY_TYPE)) {
                 $delAv = $em->getQueryBuilder()
                     ->delete()
@@ -25746,6 +25753,9 @@ try {
 
     if ($explicitEmptyNonEmptyOpt !== null) {
         throw new InvalidArgumentException("Invalid --{$explicitEmptyNonEmptyOpt} value: must not be empty.");
+    }
+    if (preg_match('/\A[A-Za-z0-9_]+\z/', $dbName) !== 1) {
+        throw new InvalidArgumentException("Invalid --db-name value '{$dbName}': only [A-Za-z0-9_] characters are allowed.");
     }
 
     $realTargetDir = realpath($targetDir);

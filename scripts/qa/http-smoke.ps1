@@ -259,13 +259,21 @@ function Protect-QaSecretText {
         $esc = [regex]::Escape($shortSecret)
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|["'']?(?:password|adminPassword|dbPassword|secret|token)["'']?)(\s*[:=]\s*)(["'']?)' + $esc + '(\3)(?![A-Za-z0-9_])',
-            '$1$2$3[REDACTED]$4'
+            '(?i)(--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|Espo-Authorization(?:-By-Token)?|["'']?(?:password|adminPassword|dbPassword|apiKey|secret|token)["'']?)(\s*[:=]\s*)(?:(["''])' + $esc + '\3|' + $esc + '(?=\z|[\s,;)\]}&]))',
+            {
+                param($m)
+                $q = $m.Groups[3].Value
+                return $m.Groups[1].Value + $m.Groups[2].Value + $q + '[REDACTED]' + $q
+            }
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(--(?:admin-password|db-password)\s+)(["'']?)' + $esc + '(\2)(?![A-Za-z0-9_])',
-            '$1$2[REDACTED]$3'
+            '(?i)((?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword)|Authorization\s*:\s*Bearer)\s+)(?:(["''])' + $esc + '\2|' + $esc + '(?=\z|[\s,;)\]}&]))',
+            {
+                param($m)
+                $q = $m.Groups[2].Value
+                return $m.Groups[1].Value + $q + '[REDACTED]' + $q
+            }
         )
     }
 

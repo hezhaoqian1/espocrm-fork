@@ -54,6 +54,10 @@ if (
     || str_contains($decodedRawPath, '..')
     || str_contains($rawPath, "\0")
     || str_contains($decodedRawPath, "\0")
+    || str_contains($rawPath, "\r")
+    || str_contains($rawPath, "\n")
+    || str_contains($decodedRawPath, "\r")
+    || str_contains($decodedRawPath, "\n")
 ) {
     http_response_code(400);
     echo 'Bad Request';
@@ -140,14 +144,14 @@ $isWindowsFs = PHP_OS_FAMILY === 'Windows';
 $routeFlags = $isWindowsFs ? 'i' : '';
 $decodedNormPath = str_replace('\\', '/', $decodedUriPath);
 
-if (preg_match('#^/api/v1/portal-access(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
+if (preg_match('#^/api/v1/portal-access(?:/|\z)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/api/v1/portal-access/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'portal-access' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/api/v1(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
+if (preg_match('#^/api/v1(?:/|\z)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/api/v1/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'index.php'
@@ -168,28 +172,28 @@ if (preg_match('#^/oauth-callback\.php\z#' . $routeFlags, $decodedNormPath) === 
     );
 }
 
-if (preg_match('#^/install/index\.php\z#' . $routeFlags, $decodedNormPath) === 1) {
+if (preg_match('#^/install(?:/|/index\.php)?\z#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/install/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/portal(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
+if (preg_match('#^/portal(?:/|\z)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/portal/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'portal' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/oauth(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
+if (preg_match('#^/oauth(?:/|\z)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/oauth/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'oauth' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/\.well-known(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
+if (preg_match('#^/\.well-known(?:/|\z)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/.well-known/index.php',
         $docRoot . DIRECTORY_SEPARATOR . '.well-known' . DIRECTORY_SEPARATOR . 'index.php'

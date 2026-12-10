@@ -291,6 +291,9 @@ try {
     if ($explicitEmptyNonEmptyOpt !== null) {
         throw new InvalidArgumentException("Invalid --{$explicitEmptyNonEmptyOpt} value: must not be empty.");
     }
+    if (preg_match('/\A[A-Za-z0-9_]+\z/', $dbName) !== 1) {
+        throw new InvalidArgumentException("Invalid --db-name value '{$dbName}': only [A-Za-z0-9_] characters are allowed.");
+    }
 
     $realTargetDir = realpath($targetDir);
     if ($realTargetDir === false || !is_dir($realTargetDir)) {

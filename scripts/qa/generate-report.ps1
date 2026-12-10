@@ -805,26 +805,24 @@ foreach ($pf in $validProofFiles) {
                     $runSigOk = $false
                 }
                 else {
-                    $sigEntries = @($sigVal -csplit '(?<==(?:P|F|E|FE|S)\s*);(?=\s*[A-Za-z_\\][A-Za-z0-9_.\\]*::)')
-                    if ($sigEntries.Count -ne [int]$runItem.total) {
+                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:[\\.][A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#-?[0-9]+|"[^"\r\n]*"))?)=P'
+                    $sigMatches = [regex]::Matches($sigVal, '(?:\A|(?!\A)\G;)' + $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
+                    if ($sigMatches.Count -ne [int]$runItem.total) {
                         $runSigOk = $false
                     }
                     else {
-                        $seenSigIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-                        foreach ($sigEntry in $sigEntries) {
-                            if ($sigEntry -cnotmatch '\A(?<id>[^\r\n]+)=P\z') {
-                                $runSigOk = $false
-                                break
-                            }
-                            $idPart = $Matches['id']
-                            if (
-                                $idPart -cne $idPart.Trim() -or
-                                $idPart -cnotmatch '\A[A-Za-z_\\][A-Za-z0-9_.\\]*::[A-Za-z_][A-Za-z0-9_]*(?:\s+with data set\s+(?:#\d+|"[^"\r\n]*"))?\z' -or
-                                $idPart -cmatch '=(?:P|F|E|FE|S)\z' -or
-                                (-not $seenSigIds.Add($idPart))
-                            ) {
-                                $runSigOk = $false
-                                break
+                        $lastMatch = $sigMatches[$sigMatches.Count - 1]
+                        if (($lastMatch.Index + $lastMatch.Length) -ne $sigVal.Length) {
+                            $runSigOk = $false
+                        }
+                        else {
+                            $seenSigIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                            foreach ($sigMatch in $sigMatches) {
+                                $idPart = $sigMatch.Groups['id'].Value
+                                if (-not $seenSigIds.Add($idPart)) {
+                                    $runSigOk = $false
+                                    break
+                                }
                             }
                         }
                     }

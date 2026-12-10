@@ -23,6 +23,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($TestDbName -cnotmatch '\A[A-Za-z0-9_]+\z') {
+    throw "Invalid -TestDbName '$TestDbName': only [A-Za-z0-9_] characters are allowed."
+}
+
 if ($AllowUnfixedError) {
     if ([string]::IsNullOrWhiteSpace($ExpectedErrorPattern)) {
         throw '-AllowUnfixedError requires a non-empty -ExpectedErrorPattern regex matching the expected unfixed exception/message.'
