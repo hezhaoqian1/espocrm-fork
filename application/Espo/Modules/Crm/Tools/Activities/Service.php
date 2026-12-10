@@ -659,7 +659,7 @@ class Service
                     ->select()
                     ->clone($query);
 
-                if ($maxSize) {
+                if ($maxSize !== null) {
                     $subBuilder->limit(0, $offset + $maxSize + 1);
                 }
 
@@ -701,17 +701,23 @@ class Service
             $row = $sth->fetch(PDO::FETCH_ASSOC);
 
             $totalCount = $row['count'];
+
+            if ($maxSize === 0) {
+                return RecordCollection::create(new EntityCollection(), $totalCount);
+            }
         }
 
         $builder->order('dateStart', 'DESC');
 
         if ($scope === User::ENTITY_TYPE) {
-            $maxSizeQ++;
+            if ($maxSizeQ !== null) {
+                $maxSizeQ++;
+            }
         } else {
             $builder->order(Field::CREATED_AT, 'DESC');
         }
 
-        if ($maxSize) {
+        if ($maxSizeQ !== null) {
             $builder->limit($offset, $maxSizeQ);
         }
 
@@ -720,6 +726,13 @@ class Service
         $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
 
         $rowList = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $hasMore = false;
+
+        if ($scope === User::ENTITY_TYPE && $maxSize !== null && count($rowList) > $maxSize) {
+            $hasMore = true;
+            $rowList = array_slice($rowList, 0, $maxSize);
+        }
 
         $collection = new EntityCollection();
 
@@ -747,7 +760,10 @@ class Service
         }
 
         if ($scope === User::ENTITY_TYPE) {
-            return RecordCollection::createNoCount($collection, $maxSize);
+            return RecordCollection::create(
+                $collection,
+                $hasMore ? RecordCollection::TOTAL_HAS_MORE : RecordCollection::TOTAL_HAS_NO_MORE
+            );
         }
 
         return RecordCollection::create($collection, $totalCount);

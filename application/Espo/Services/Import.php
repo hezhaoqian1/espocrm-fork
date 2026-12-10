@@ -35,6 +35,7 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
+use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 
@@ -79,7 +80,11 @@ class Import extends Record
 
         $recordService = $this->recordServiceContainer->get($foreignEntityType);
 
-        $listLoadProcessor->processCollection($collection);
+        $loadProcessorParams = FieldLoaderParams
+            ::create()
+            ->withSelect($searchParams->getSelect());
+
+        $listLoadProcessor->processCollection($collection, $loadProcessorParams);
 
         foreach ($collection as $e) {
             $recordService->prepareEntityForOutput($e);

@@ -30,6 +30,7 @@
 namespace tests\unit\Espo\Tools\ActionHistory;
 
 use Espo\Core\FieldProcessing\ListLoadProcessor;
+use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Utils\Metadata;
@@ -63,9 +64,14 @@ class ServiceTest extends TestCase
 
     /**
      * @param Entity[] $rows
+     * @param array<int, array{?int, ?int}> $capturedLimits
+     * @param-out array<int, array{?int, ?int}> $capturedLimits
      */
-    private function createService(array $rows, ListLoadProcessor $listLoadProcessor): Service
-    {
+    private function createService(
+        array $rows,
+        ListLoadProcessor $listLoadProcessor,
+        array &$capturedLimits = [],
+    ): Service {
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with('scopes')->willReturn([
             'Account' => ['object' => true],
@@ -76,7 +82,13 @@ class ServiceTest extends TestCase
         $selectBuilder->method('order')->willReturnSelf();
         $selectBuilder->method('select')->willReturnSelf();
         $selectBuilder->method('group')->willReturnSelf();
-        $selectBuilder->method('limit')->willReturnSelf();
+        $selectBuilder
+            ->method('limit')
+            ->willReturnCallback(static function (?int $offset = null, ?int $limit = null) use ($selectBuilder, &$capturedLimits): RDBSelectBuilder {
+                $capturedLimits[] = [$offset, $limit];
+
+                return $selectBuilder;
+            });
         $selectBuilder->method('find')->willReturn(
             new EntityCollection($rows, ActionHistoryRecord::ENTITY_TYPE)
         );
@@ -108,13 +120,20 @@ class ServiceTest extends TestCase
         $rowOverflow = $this->createHistoryRow('Account', 'acc-overflow');
 
         $batchedTargets = [];
+        $capturedLimits = [];
 
         $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
         $listLoadProcessor->expects($this->never())->method('process');
         $listLoadProcessor
             ->expects($this->once())
             ->method('processCollection')
-            ->willReturnCallback(function (iterable $collection) use (&$batchedTargets): void {
+            ->willReturnCallback(function (iterable $collection, ?FieldLoaderParams $params = null) use (&$batchedTargets): void {
+                $this->assertInstanceOf(FieldLoaderParams::class, $params);
+                $this->assertSame(
+                    ['targetId', 'targetType', 'targetName', 'number', 'createdAt'],
+                    $params->getSelect()
+                );
+
                 foreach ($collection as $entity) {
                     $this->assertFalse(
                         $entity->has('id'),
@@ -127,9 +146,11 @@ class ServiceTest extends TestCase
                 }
             });
 
-        $service = $this->createService([$row1, $row2, $rowOverflow], $listLoadProcessor);
+        $service = $this->createService([$row1, $row2, $rowOverflow], $listLoadProcessor, $capturedLimits);
 
         $result = $service->getLastViewed(2, 0);
+
+        $this->assertSame([[0, 3]], $capturedLimits);
 
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
 
@@ -158,21 +179,30 @@ class ServiceTest extends TestCase
         $row1 = $this->createHistoryRow('Account', 'acc-1');
         $row2 = $this->createHistoryRow('Contact', 'con-1');
 
+        $capturedLimits = [];
+
         $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
         $listLoadProcessor->expects($this->never())->method('process');
         $listLoadProcessor
             ->expects($this->once())
             ->method('processCollection')
-            ->willReturnCallback(function (iterable $collection): void {
+            ->willReturnCallback(function (iterable $collection, ?FieldLoaderParams $params = null): void {
+                $this->assertInstanceOf(FieldLoaderParams::class, $params);
+                $this->assertSame(
+                    ['targetId', 'targetType', 'targetName', 'number', 'createdAt'],
+                    $params->getSelect()
+                );
+
                 foreach ($collection as $entity) {
                     $entity->set('targetName', 'Loaded-' . $entity->get('targetId'));
                 }
             });
 
-        $service = $this->createService([$row1, $row2], $listLoadProcessor);
+        $service = $this->createService([$row1, $row2], $listLoadProcessor, $capturedLimits);
 
         $result = $service->getLastViewed(5, 0);
 
+        $this->assertSame([[0, 6]], $capturedLimits);
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
 
         $items = iterator_to_array($result->getCollection());
@@ -181,5 +211,62 @@ class ServiceTest extends TestCase
         $this->assertSame('Loaded-con-1', $items[1]->get('targetName'));
         $this->assertNotEmpty($items[0]->get('id'));
         $this->assertNotEmpty($items[1]->get('id'));
+    }
+
+    public function testGetLastViewedWithZeroMaxSizeProbesOneRowAndSkipsLoaderWhenRowExists(): void
+    {
+        $probeRow = $this->createHistoryRow('Account', 'acc-1');
+        $capturedLimits = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor->expects($this->never())->method('processCollection');
+
+        $service = $this->createService([$probeRow], $listLoadProcessor, $capturedLimits);
+
+        $result = $service->getLastViewed(0, 0);
+
+        $this->assertSame([[0, 1]], $capturedLimits);
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+        $this->assertSame([], iterator_to_array($result->getCollection()));
+        $this->assertFalse($probeRow->has('id'));
+        $this->assertFalse($probeRow->has('targetName'));
+    }
+
+    public function testGetLastViewedWithZeroMaxSizeReturnsHasNoMoreWhenEmpty(): void
+    {
+        $capturedLimits = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor->expects($this->never())->method('processCollection');
+
+        $service = $this->createService([], $listLoadProcessor, $capturedLimits);
+
+        $result = $service->getLastViewed(0, 0);
+
+        $this->assertSame([[0, 1]], $capturedLimits);
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
+        $this->assertSame([], iterator_to_array($result->getCollection()));
+    }
+
+    public function testGetLastViewedWithNullMaxSizeDefaultsToZeroProbe(): void
+    {
+        $probeRow = $this->createHistoryRow('Account', 'acc-1');
+        $capturedLimits = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor->expects($this->never())->method('processCollection');
+
+        $service = $this->createService([$probeRow], $listLoadProcessor, $capturedLimits);
+
+        $result = $service->getLastViewed(null, null);
+
+        $this->assertSame([[0, 1]], $capturedLimits);
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+        $this->assertSame([], iterator_to_array($result->getCollection()));
+        $this->assertFalse($probeRow->has('id'));
+        $this->assertFalse($probeRow->has('targetName'));
     }
 }

@@ -32,6 +32,8 @@ namespace tests\unit\Espo\Modules\Crm\Tools\Activities;
 use Espo\Core\Acl;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
+use Espo\Core\ORM\Helper as OrmHelper;
+use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
 use Espo\Core\Select\Helpers\RelationQueryHelper;
@@ -41,7 +43,9 @@ use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\ServiceFactory;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Entities\User;
+use Espo\Modules\Crm\Tools\Activities\FetchParams;
 use Espo\Modules\Crm\Tools\Activities\Service;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\CollectionFactory;
@@ -49,11 +53,15 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Query\Query;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
+use Espo\ORM\Query\Union;
 use Espo\ORM\QueryBuilder;
 use Espo\ORM\QueryComposer\QueryComposerWrapper;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\SthCollection;
+use Espo\Repositories\Email as EmailRepository;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
 
@@ -404,5 +412,352 @@ class ServiceTest extends TestCase
         $this->assertInstanceOf(FieldLoaderParams::class, $capturedParams);
 
         return $capturedParams->getSelect();
+    }
+
+    private function createEmailEntity(): Email
+    {
+        return new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'dateSent' => ['type' => Entity::DATETIME],
+                'status' => ['type' => Entity::VARCHAR],
+                'createdAt' => ['type' => Entity::DATETIME],
+            ],
+        ]);
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     * @param Query[] $executedQueries
+     * @param-out Query[] $executedQueries
+     * @param string[] $preparedEmailIds
+     * @param-out string[] $preparedEmailIds
+     * @param int $hydratedCount
+     * @param-out int $hydratedCount
+     */
+    private function createUserHistoryService(
+        array $rows,
+        array &$executedQueries = [],
+        array &$preparedEmailIds = [],
+        int &$hydratedCount = 0,
+    ): Service {
+        $entityManager = $this->createMock(EntityManager::class);
+
+        $user = new User(
+            User::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'type' => ['type' => Entity::VARCHAR],
+                    'contactId' => ['type' => Entity::ID],
+                ],
+            ],
+            $entityManager,
+            $this->createMock(OrmHelper::class),
+        );
+        $user->set('id', 'user-1');
+        $user->set('type', User::TYPE_REGULAR);
+
+        $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreSelectBuilder->method('from')->willReturnSelf();
+        $coreSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
+        $coreSelectBuilder->method('buildQueryBuilder')->willReturnCallback(
+            static fn (): OrmSelectBuilder => OrmSelectBuilder::create()->from(Email::ENTITY_TYPE)
+        );
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($coreSelectBuilder);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->with('historyEntityList')->willReturn([Email::ENTITY_TYPE]);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(static function (mixed $path): mixed {
+            if ($path === 'scopes.Email.activity') {
+                return true;
+            }
+
+            if ($path === ['scopes', Email::ENTITY_TYPE, 'historyStatusList']) {
+                return [Email::STATUS_ARCHIVED, Email::STATUS_SENT];
+            }
+
+            return null;
+        });
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkUserPermission')->with($user, Acl\Permission::USER_CALENDAR)->willReturn(true);
+        $acl->method('checkScope')->with(Email::ENTITY_TYPE)->willReturn(true);
+
+        $serviceFactory = $this->createMock(ServiceFactory::class);
+        $serviceFactory->method('checkExists')->willReturn(false);
+
+        $pdoStatement = $this->createMock(PDOStatement::class);
+        $pdoStatement->method('fetchAll')->willReturn($rows);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor
+            ->method('execute')
+            ->willReturnCallback(static function (Query $query) use ($pdoStatement, &$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $pdoStatement;
+            });
+
+        $emailRepository = $this->createMock(EmailRepository::class);
+        $emailRepository
+            ->method('loadFromField')
+            ->willReturnCallback(static function (Email $email) use (&$preparedEmailIds): void {
+                $preparedEmailIds[] = 'from:' . $email->getId();
+            });
+        $emailRepository
+            ->method('loadNameHash')
+            ->willReturnCallback(static function (Email $email) use (&$preparedEmailIds): void {
+                $preparedEmailIds[] = 'nameHash:' . $email->getId();
+            });
+
+        $entityManager->method('getEntityById')->with(User::ENTITY_TYPE, 'user-1')->willReturn($user);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+        $entityManager->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($emailRepository);
+        $entityManager
+            ->method('getNewEntity')
+            ->with(Email::ENTITY_TYPE)
+            ->willReturnCallback(function () use (&$hydratedCount): Email {
+                $hydratedCount++;
+
+                return $this->createEmailEntity();
+            });
+
+        return new Service(
+            listLoadProcessor: $this->createMock(ListLoadProcessor::class),
+            recordServiceContainer: $this->createMock(RecordServiceContainer::class),
+            selectBuilderFactory: $selectBuilderFactory,
+            config: $config,
+            metadata: $metadata,
+            acl: $acl,
+            serviceFactory: $serviceFactory,
+            entityManager: $entityManager,
+            user: $user,
+            relationQueryHelper: $this->createMock(RelationQueryHelper::class),
+        );
+    }
+
+    public function testGetHistoryForUserSlicesOverflowRowBeforeHydrationAndPrepareEntity(): void
+    {
+        $executedQueries = [];
+        $preparedEmailIds = [];
+        $hydratedCount = 0;
+
+        $service = $this->createUserHistoryService(
+            rows: [
+                ['_scope' => Email::ENTITY_TYPE, 'id' => 'e1', 'name' => 'Mail 1', 'dateStart' => '2026-01-03 10:00:00'],
+                ['_scope' => Email::ENTITY_TYPE, 'id' => 'e2', 'name' => 'Mail 2', 'dateStart' => '2026-01-02 10:00:00'],
+                ['_scope' => Email::ENTITY_TYPE, 'id' => 'e-overflow', 'name' => 'Mail 3', 'dateStart' => '2026-01-01 10:00:00'],
+            ],
+            executedQueries: $executedQueries,
+            preparedEmailIds: $preparedEmailIds,
+            hydratedCount: $hydratedCount,
+        );
+
+        $result = $service->getHistory(User::ENTITY_TYPE, 'user-1', new FetchParams(2, 0, null));
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+        $items = iterator_to_array($result->getCollection());
+        $this->assertCount(2, $items);
+        $this->assertSame(['e1', 'e2'], array_map(static fn (Entity $e): string => $e->getId(), $items));
+        $this->assertSame('2026-01-03 10:00:00', $items[0]->get('dateSent'));
+        $this->assertSame('2026-01-02 10:00:00', $items[1]->get('dateSent'));
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Union::class, $executedQueries[0]);
+        $unionRaw = $executedQueries[0]->getRaw();
+        $this->assertSame(0, $unionRaw['offset']);
+        $this->assertSame(3, $unionRaw['limit']);
+        /** @var Select[] $subQueries */
+        $subQueries = $unionRaw['queries'];
+        $this->assertCount(1, $subQueries);
+        $this->assertSame(0, $subQueries[0]->getOffset());
+        $this->assertSame(3, $subQueries[0]->getLimit());
+
+        $this->assertSame(
+            2,
+            $hydratedCount,
+            'Overflow row must be sliced before entity hydration.'
+        );
+        $this->assertSame(
+            ['from:e1', 'nameHash:e1', 'from:e2', 'nameHash:e2'],
+            $preparedEmailIds,
+            'Overflow row must never invoke EmailRepository::loadFromField() or loadNameHash().'
+        );
+    }
+
+    public function testGetHistoryForUserWithNoOverflowReturnsTotalHasNoMore(): void
+    {
+        $executedQueries = [];
+        $preparedEmailIds = [];
+        $hydratedCount = 0;
+
+        $service = $this->createUserHistoryService(
+            rows: [
+                ['_scope' => Email::ENTITY_TYPE, 'id' => 'e1', 'name' => 'Mail 1', 'dateStart' => '2026-01-03 10:00:00'],
+                ['_scope' => Email::ENTITY_TYPE, 'id' => 'e2', 'name' => 'Mail 2', 'dateStart' => '2026-01-02 10:00:00'],
+            ],
+            executedQueries: $executedQueries,
+            preparedEmailIds: $preparedEmailIds,
+            hydratedCount: $hydratedCount,
+        );
+
+        $result = $service->getHistory(User::ENTITY_TYPE, 'user-1', new FetchParams(2, 0, null));
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
+        $items = iterator_to_array($result->getCollection());
+        $this->assertCount(2, $items);
+        $this->assertSame(2, $hydratedCount);
+        $this->assertSame(['from:e1', 'nameHash:e1', 'from:e2', 'nameHash:e2'], $preparedEmailIds);
+    }
+
+    public function testGetHistoryForUserWithZeroMaxSizeProbesSingleRowWithoutHydrationOrPrepareEntity(): void
+    {
+        $executedQueries = [];
+        $preparedEmailIds = [];
+        $hydratedCount = 0;
+
+        $serviceWithRow = $this->createUserHistoryService(
+            rows: [
+                ['_scope' => Email::ENTITY_TYPE, 'id' => 'e-probe', 'name' => 'Probe Mail', 'dateStart' => '2026-01-03 10:00:00'],
+            ],
+            executedQueries: $executedQueries,
+            preparedEmailIds: $preparedEmailIds,
+            hydratedCount: $hydratedCount,
+        );
+
+        $resultWithRow = $serviceWithRow->getHistory(User::ENTITY_TYPE, 'user-1', new FetchParams(0, 5, null));
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $resultWithRow->getTotal());
+        $this->assertSame([], iterator_to_array($resultWithRow->getCollection()));
+        $this->assertSame(0, $hydratedCount);
+        $this->assertSame([], $preparedEmailIds);
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Union::class, $executedQueries[0]);
+        $unionRaw = $executedQueries[0]->getRaw();
+        $this->assertSame(5, $unionRaw['offset'] ?? null);
+        $this->assertSame(1, $unionRaw['limit'] ?? null);
+        /** @var Select[] $subQueries */
+        $subQueries = $unionRaw['queries'];
+        $this->assertCount(1, $subQueries);
+        $this->assertSame(0, $subQueries[0]->getOffset());
+        $this->assertSame(6, $subQueries[0]->getLimit());
+
+        $executedQueriesEmpty = [];
+        $preparedEmailIdsEmpty = [];
+        $hydratedCountEmpty = 0;
+
+        $serviceEmpty = $this->createUserHistoryService(
+            rows: [],
+            executedQueries: $executedQueriesEmpty,
+            preparedEmailIds: $preparedEmailIdsEmpty,
+            hydratedCount: $hydratedCountEmpty,
+        );
+
+        $resultEmpty = $serviceEmpty->getHistory(User::ENTITY_TYPE, 'user-1', new FetchParams(0, 0, null));
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $resultEmpty->getTotal());
+        $this->assertSame([], iterator_to_array($resultEmpty->getCollection()));
+        $this->assertSame(0, $hydratedCountEmpty);
+        $this->assertSame([], $preparedEmailIdsEmpty);
+        $this->assertCount(1, $executedQueriesEmpty);
+        $this->assertInstanceOf(Union::class, $executedQueriesEmpty[0]);
+        $this->assertSame(1, $executedQueriesEmpty[0]->getRaw()['limit'] ?? null);
+    }
+
+    public function testGetHistoryForNonUserScopeWithZeroMaxSizeSkipsUnionDataQueryAndReturnsCount(): void
+    {
+        $account = new BaseEntity('Account', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $account->set('id', 'acc-1');
+
+        $meetingSeed = new BaseEntity('Meeting', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'dateStartDate' => ['type' => Entity::DATE],
+                'dateEndDate' => ['type' => Entity::DATE],
+            ],
+        ]);
+
+        $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreSelectBuilder->method('from')->willReturnSelf();
+        $coreSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
+        $coreSelectBuilder->method('buildQueryBuilder')->willReturnCallback(
+            static fn (): OrmSelectBuilder => OrmSelectBuilder::create()->from('Meeting')
+        );
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($coreSelectBuilder);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->with('historyEntityList')->willReturn(['Meeting']);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(static function (mixed $path): mixed {
+            if ($path === 'scopes.Meeting.activity') {
+                return true;
+            }
+
+            if ($path === ['scopes', 'Meeting', 'historyStatusList']) {
+                return ['Held', 'Not Held'];
+            }
+
+            return null;
+        });
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->with($account, Acl\Table::ACTION_READ)->willReturn(true);
+        $acl->method('checkScope')->with('Meeting')->willReturn(true);
+
+        $serviceFactory = $this->createMock(ServiceFactory::class);
+        $serviceFactory->method('checkExists')->willReturn(false);
+
+        $countStatement = $this->createMock(PDOStatement::class);
+        $countStatement->expects($this->once())->method('fetch')->willReturn(['count' => 42]);
+        $countStatement->expects($this->never())->method('fetchAll');
+
+        $executedQueries = [];
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(static function (Query $query) use ($countStatement, &$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $countStatement;
+            });
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getEntityById')->with('Account', 'acc-1')->willReturn($account);
+        $entityManager->method('getNewEntity')->with('Meeting')->willReturn($meetingSeed);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $service = new Service(
+            listLoadProcessor: $this->createMock(ListLoadProcessor::class),
+            recordServiceContainer: $this->createMock(RecordServiceContainer::class),
+            selectBuilderFactory: $selectBuilderFactory,
+            config: $config,
+            metadata: $metadata,
+            acl: $acl,
+            serviceFactory: $serviceFactory,
+            entityManager: $entityManager,
+            user: $this->createMock(User::class),
+            relationQueryHelper: $this->createMock(RelationQueryHelper::class),
+        );
+
+        $result = $service->getHistory('Account', 'acc-1', new FetchParams(0, 0, null));
+
+        $this->assertSame(42, $result->getTotal());
+        $this->assertSame([], iterator_to_array($result->getCollection()));
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Select::class, $executedQueries[0]);
     }
 }

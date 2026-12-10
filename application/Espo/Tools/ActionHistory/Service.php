@@ -34,10 +34,12 @@ use Espo\Core\Record\ActionHistory\Action;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Entities\ActionHistoryRecord;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
+use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\Util;
 use Espo\Entities\User;
+use Espo\ORM\EntityCollection;
 
 class Service
 {
@@ -86,10 +88,22 @@ class Service
         $recordCollection = RecordCollection::createNoCount($collection, $maxSize);
         $resultCollection = $recordCollection->getCollection();
 
-        $this->listLoadProcessor->processCollection($resultCollection);
+        if (!$resultCollection instanceof EntityCollection || count($resultCollection) > 0) {
+            $loadProcessorParams = FieldLoaderParams
+                ::create()
+                ->withSelect([
+                    'targetId',
+                    'targetType',
+                    'targetName',
+                    'number',
+                    Field::CREATED_AT,
+                ]);
 
-        foreach ($resultCollection as $entity) {
-            $entity->set('id', Util::generateId());
+            $this->listLoadProcessor->processCollection($resultCollection, $loadProcessorParams);
+
+            foreach ($resultCollection as $entity) {
+                $entity->set('id', Util::generateId());
+            }
         }
 
         return $recordCollection;

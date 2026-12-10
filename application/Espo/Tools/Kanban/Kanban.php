@@ -149,7 +149,7 @@ class Kanban
 
         $maxSize = $searchParams->getMaxSize();
 
-        if ($this->countDisabled && $maxSize) {
+        if ($this->countDisabled && $maxSize !== null) {
             $searchParams = $searchParams->withMaxSize($maxSize + 1);
         }
 
@@ -187,15 +187,16 @@ class Kanban
             ]);
 
             $itemQuery = $itemSelectBuilder->build();
-
-            $newOrder = $itemQuery->getOrder();
-
-            array_unshift($newOrder, [
-                'COALESCE:(kanbanOrder.order, ' . ($this->maxOrderNumber + 1) . ')',
-                'ASC',
-            ]);
+            $countItemQuery = $itemQuery;
 
             if ($this->userId && !$this->orderDisabled) {
+                $newOrder = $itemQuery->getOrder();
+
+                array_unshift($newOrder, [
+                    'COALESCE:(kanbanOrder.order, ' . ($this->maxOrderNumber + 1) . ')',
+                    'ASC',
+                ]);
+
                 $group = mb_substr($status, 0, self::MAX_GROUP_LENGTH);
 
                 $itemQuery = $this->entityManager
@@ -221,7 +222,7 @@ class Kanban
                 ->find();
 
             if (!$this->countDisabled) {
-                $totalSub = $repository->clone($itemQuery)->count();
+                $totalSub = $repository->clone($countItemQuery)->count();
             } else {
                 $recordCollection = Collection::createNoCount($collectionSub, $maxSize);
 

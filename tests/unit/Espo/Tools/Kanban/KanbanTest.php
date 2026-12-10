@@ -42,6 +42,7 @@ use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
 use Espo\ORM\Repository\RDBRepository;
@@ -78,6 +79,8 @@ class KanbanTest extends TestCase
      * @param-out ?Select $capturedBaseQuery
      * @param array<string, Select> $capturedQueriesByStatus
      * @param-out array<string, Select> $capturedQueriesByStatus
+     * @param array<string, Select> $capturedCountQueriesByStatus
+     * @param-out array<string, Select> $capturedCountQueriesByStatus
      */
     private function createKanban(
         array $statusList,
@@ -91,6 +94,7 @@ class KanbanTest extends TestCase
         ?SearchParams &$capturedSearchParams = null,
         ?Select &$capturedBaseQuery = null,
         array &$capturedQueriesByStatus = [],
+        array &$capturedCountQueriesByStatus = [],
     ): Kanban {
         $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
         $coreSelectBuilder->method('from')->willReturnSelf();
@@ -135,6 +139,7 @@ class KanbanTest extends TestCase
                     $expectNoCount,
                     &$log,
                     &$capturedQueriesByStatus,
+                    &$capturedCountQueriesByStatus,
                 ): RDBSelectBuilder {
                     $where = $query->getWhere()?->getRaw() ?? [];
                     $status = $where['status'] ?? null;
@@ -167,7 +172,14 @@ class KanbanTest extends TestCase
                             $rdbSelectBuilder
                                 ->method('count')
                                 ->willReturnCallback(
-                                    static function () use ($countsByStatus, $status, &$log): int {
+                                    static function () use (
+                                        $countsByStatus,
+                                        $status,
+                                        $query,
+                                        &$log,
+                                        &$capturedCountQueriesByStatus,
+                                    ): int {
+                                        $capturedCountQueriesByStatus[$status] = $query;
                                         $log[] = 'count:' . $status;
 
                                         return $countsByStatus[$status] ?? 0;
@@ -583,12 +595,12 @@ class KanbanTest extends TestCase
             ->getResult();
 
         $this->assertNotNull($capturedSearchParams);
-        $this->assertSame(0, $capturedSearchParams->getMaxSize());
+        $this->assertSame(1, $capturedSearchParams->getMaxSize());
         $this->assertNotNull($capturedBaseQuery);
-        $this->assertSame(0, $capturedBaseQuery->getLimit());
+        $this->assertSame(1, $capturedBaseQuery->getLimit());
         $this->assertSame(['Not Started', 'Completed'], array_keys($capturedQueriesByStatus));
-        $this->assertSame(0, $capturedQueriesByStatus['Not Started']->getLimit());
-        $this->assertSame(0, $capturedQueriesByStatus['Completed']->getLimit());
+        $this->assertSame(1, $capturedQueriesByStatus['Not Started']->getLimit());
+        $this->assertSame(1, $capturedQueriesByStatus['Completed']->getLimit());
 
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
 
@@ -653,5 +665,74 @@ class KanbanTest extends TestCase
             ],
             $log
         );
+    }
+
+    public function testStageCountQueryOmitsKanbanOrderLeftJoinWhenUserOrderingEnabled(): void
+    {
+        $t1 = $this->createTask('t1', 'Not Started');
+        $t2 = $this->createTask('t2', 'Completed');
+
+        $capturedQueriesByStatus = [];
+        $capturedCountQueriesByStatus = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor->expects($this->once())->method('processCollection');
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->exactly(2))->method('prepareEntityForOutput');
+
+        $kanban = $this->createKanban(
+            statusList: ['Not Started', 'Completed'],
+            collectionsByStatus: [
+                'Not Started' => new EntityCollection([$t1], 'Task'),
+                'Completed' => new EntityCollection([$t2], 'Task'),
+            ],
+            countsByStatus: [
+                'Not Started' => 1,
+                'Completed' => 1,
+            ],
+            overallTotal: 2,
+            listLoadProcessor: $listLoadProcessor,
+            recordService: $recordService,
+            capturedQueriesByStatus: $capturedQueriesByStatus,
+            capturedCountQueriesByStatus: $capturedCountQueriesByStatus,
+        );
+
+        $result = $kanban
+            ->setEntityType('Task')
+            ->setUserId('user-1')
+            ->setOrderDisabled(false)
+            ->setSearchParams(SearchParams::create())
+            ->getResult();
+
+        $this->assertSame(2, $result->getTotal());
+        $this->assertSame(['Not Started', 'Completed'], array_keys($capturedQueriesByStatus));
+        $this->assertSame(['Not Started', 'Completed'], array_keys($capturedCountQueriesByStatus));
+
+        foreach (['Not Started', 'Completed'] as $status) {
+            $findQuery = $capturedQueriesByStatus[$status];
+            $findJoins = $findQuery->getJoins();
+            $this->assertCount(1, $findJoins);
+            $this->assertSame('KanbanOrder', $findJoins[0]->getTarget());
+            $this->assertSame('kanbanOrder', $findJoins[0]->getAlias());
+            $this->assertSame(JoinType::left, $findJoins[0]->getType());
+            $findOrder = $findQuery->getOrder();
+            $this->assertCount(1, $findOrder);
+            $this->assertSame('COALESCE:(kanbanOrder.order, 51)', $findOrder[0]->getExpression()->getValue());
+
+            $countQuery = $capturedCountQueriesByStatus[$status];
+            $this->assertSame(
+                [],
+                $countQuery->getJoins(),
+                'Per-stage COUNT(*) query must NOT join KanbanOrder.'
+            );
+            $this->assertSame(
+                [],
+                $countQuery->getOrder(),
+                'Per-stage COUNT(*) query must NOT carry KanbanOrder COALESCE ORDER BY.'
+            );
+            $this->assertSame(['status' => $status], $countQuery->getWhere()?->getRaw());
+        }
     }
 }

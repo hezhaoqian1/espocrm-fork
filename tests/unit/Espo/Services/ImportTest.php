@@ -31,6 +31,7 @@ namespace tests\unit\Espo\Services;
 
 use Espo\Core\Acl;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
+use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
 use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Record\Service as RecordService;
@@ -92,8 +93,11 @@ class ImportTest extends TestCase
         $listLoadProcessor
             ->expects($this->once())
             ->method('processCollection')
-            ->with($this->identicalTo($collection))
-            ->willReturnCallback(function (iterable $items) use (&$log): void {
+            ->with($this->identicalTo($collection), $this->isInstanceOf(FieldLoaderParams::class))
+            ->willReturnCallback(function (iterable $items, ?FieldLoaderParams $params = null) use (&$log): void {
+                $this->assertInstanceOf(FieldLoaderParams::class, $params);
+                $this->assertNull($params->getSelect());
+
                 $ids = [];
 
                 foreach ($items as $e) {
@@ -139,5 +143,80 @@ class ImportTest extends TestCase
             ],
             $log
         );
+    }
+
+    public function testFindLinkedForwardsSearchParamsSelectToListLoadProcessor(): void
+    {
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('get')->with('entityType')->willReturn('Task');
+
+        $t1 = new BaseEntity('Task', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $t1->set('id', 't1');
+        $t2 = new BaseEntity('Task', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $t2->set('id', 't2');
+
+        $collection = new EntityCollection([$t1, $t2], 'Task');
+
+        $select = ['id', 'name', 'parentId', 'parentType', 'parentName'];
+        $searchParams = SearchParams::fromRaw(['select' => $select]);
+
+        $query = Select::fromRaw(['from' => 'Task']);
+
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('from')->with('Task')->willReturnSelf();
+        $selectBuilder->method('withStrictAccessControl')->willReturnSelf();
+        $selectBuilder->method('withSearchParams')->with($searchParams)->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($query);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($selectBuilder);
+
+        $repository = $this->createMock(ImportRepository::class);
+        $repository->method('getById')->with('import-2')->willReturn($importEntity);
+        $repository->method('findResultRecords')->with($importEntity, 'updated', $query)->willReturn($collection);
+        $repository->method('countResultRecords')->with($importEntity, 'updated', $query)->willReturn(2);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepository')->with('Import')->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+
+        $capturedParams = null;
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor
+            ->expects($this->once())
+            ->method('processCollection')
+            ->with($this->identicalTo($collection), $this->isInstanceOf(FieldLoaderParams::class))
+            ->willReturnCallback(static function (iterable $items, ?FieldLoaderParams $params = null) use (&$capturedParams): void {
+                $capturedParams = $params;
+            });
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory
+            ->method('create')
+            ->with(ListLoadProcessor::class)
+            ->willReturn($listLoadProcessor);
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->exactly(2))->method('prepareEntityForOutput');
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Task')->willReturn($recordService);
+
+        $service = new ImportService($selectBuilderFactory);
+        $service->setEntityManager($entityManager);
+        $service->setAcl($acl);
+        $service->setInjectableFactory($injectableFactory);
+        $service->setRecordServiceContainer($recordServiceContainer);
+
+        $result = $service->findLinked('import-2', 'updated', $searchParams);
+
+        $this->assertSame(2, $result->getTotal());
+        $this->assertSame($collection, $result->getCollection());
+        $this->assertInstanceOf(FieldLoaderParams::class, $capturedParams);
+        $this->assertSame($select, $capturedParams->getSelect());
     }
 }
