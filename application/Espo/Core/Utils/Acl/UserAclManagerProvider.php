@@ -30,9 +30,13 @@
 namespace Espo\Core\Utils\Acl;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Utils\Config;
 use Espo\Entities\Portal;
 use Espo\Entities\User;
+use Espo\ORM\Collection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
 use Espo\Core\AclManager;
 use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\ApplicationState;
@@ -49,7 +53,8 @@ class UserAclManagerProvider
         private EntityManager $entityManager,
         private AclManager $aclManager,
         private PortalAclManagerContainer $portalAclManagerContainer,
-        private ApplicationState $applicationState
+        private ApplicationState $applicationState,
+        private ?Config $config = null,
     ) {}
 
     /**
@@ -74,14 +79,35 @@ class UserAclManagerProvider
         $aclManager = $this->aclManager;
 
         if ($user->isPortal() && !$this->applicationState->isPortal()) {
-            /** @var ?Portal $portal */
-            $portal = $this->entityManager
+            if (!$user->hasId()) {
+                throw new NotAvailable("Portal user has no ID.");
+            }
+
+            /** @var Collection<Portal> $portalList */
+            $portalList = $this->entityManager
                 ->getRDBRepository(User::ENTITY_TYPE)
-                ->getRelation($user, 'portals')
-                ->findOne();
+                ->getRelation($user, User::LINK_PORTALS)
+                ->where(['isActive' => true])
+                ->order(Attribute::ID, Order::ASC)
+                ->find();
+
+            $defaultPortalId = $this->config?->get('defaultPortalId');
+            $portal = null;
+
+            foreach ($portalList as $item) {
+                if ($portal === null) {
+                    $portal = $item;
+                }
+
+                if ($defaultPortalId && $item->getId() === $defaultPortalId) {
+                    $portal = $item;
+
+                    break;
+                }
+            }
 
             if (!$portal) {
-                throw new NotAvailable("No portal for portal user '" . $user->getId() . "'.");
+                throw new NotAvailable("No active portal for portal user '" . $user->getId() . "'.");
             }
 
             $aclManager = $this->portalAclManagerContainer->get($portal);

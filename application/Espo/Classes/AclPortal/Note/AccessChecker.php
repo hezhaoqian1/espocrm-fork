@@ -33,6 +33,7 @@ use Espo\Core\Name\Field;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\Core\Acl\AccessEntityCREDChecker;
 use Espo\Core\Acl\ScopeData;
 use Espo\Core\ORM\EntityManager;
@@ -112,7 +113,36 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if ($entity->getTargetType() === Note::TARGET_PORTALS) {
-            return in_array($user->getPortalId(), $entity->getLinkMultipleIdList('portals'));
+            $portalIds = $entity->getLinkMultipleIdList(Note::LINK_PORTALS);
+
+            if ($portalIds === []) {
+                return false;
+            }
+
+            $portalId = $user->getPortalId();
+
+            if ($portalId !== null) {
+                return in_array($portalId, $portalIds, true);
+            }
+
+            if (!$user->hasId()) {
+                return false;
+            }
+
+            $activePortals = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->getRelation($user, User::LINK_PORTALS)
+                ->select([Attribute::ID])
+                ->where(['isActive' => true])
+                ->find();
+
+            $userPortalIds = [];
+
+            foreach ($activePortals as $portal) {
+                $userPortalIds[] = $portal->getId();
+            }
+
+            return array_intersect($userPortalIds, $portalIds) !== [];
         }
 
         return false;

@@ -29,9 +29,13 @@
 
 namespace Espo\Tools\EmailNotification;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\AclManager;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Entities\Email;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
@@ -51,7 +55,8 @@ use LogicException;
 
 class AssignmentProcessor
 {
-    private ?Htmlizer $htmlizer = null;
+    /** @var array<string, Htmlizer> */
+    private array $htmlizerMap = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -61,7 +66,8 @@ class AssignmentProcessor
         private TemplateFileManager $templateFileManager,
         private Metadata $metadata,
         private Language $language,
-        private Log $log
+        private Log $log,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function process(AssignmentProcessorData $data): void
@@ -86,7 +92,12 @@ class AssignmentProcessor
             return;
         }
 
-        if ($user->isPortal()) {
+        if (
+            !$user->isActive() ||
+            $user->isPortal() ||
+            $user->isSystem() ||
+            $user->isApi()
+        ) {
             return;
         }
 
@@ -106,6 +117,10 @@ class AssignmentProcessor
             return;
         }
 
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return;
+        }
+
         $assignerUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $assignerUserId);
 
         $entity = $this->entityManager->getEntityById($entityType, $entityId);
@@ -122,13 +137,31 @@ class AssignmentProcessor
             return;
         }
 
-        $this->loadParentNameFields($entity);
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return;
+        }
 
-        if (!$entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
+        try {
+            if (!$aclManager->checkEntityRead($user, $entity)) {
+                return;
+            }
+        } catch (NotImplemented) {
+            return;
+        }
+
+        if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
+            if (!in_array($userId, $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS), true)) {
+                return;
+            }
+        } else {
             if ($entity->get('assignedUserId') !== $userId) {
                 return;
             }
         }
+
+        $this->loadParentNameFields($entity, $user, $aclManager);
 
         $emailAddress = $user->get('emailAddress');
 
@@ -156,14 +189,16 @@ class AssignmentProcessor
 
         $templateData['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($templateData['entityType']);
 
-        $subject = $this->getHtmlizer()->render(
+        $htmlizer = $this->getHtmlizer($user);
+
+        $subject = $htmlizer->render(
             entity: $entity,
             template: $subjectTpl,
             additionalData: $templateData,
             skipLinks: true
         );
 
-        $body = $this->getHtmlizer()->render(
+        $body = $htmlizer->render(
             entity: $entity,
             template: $bodyTpl,
             additionalData: $templateData,
@@ -187,23 +222,68 @@ class AssignmentProcessor
         }
     }
 
-    private function getHtmlizer(): Htmlizer
+    private function getHtmlizer(User $user): Htmlizer
     {
-        if (!$this->htmlizer) {
-            $this->htmlizer = $this->htmlizerFactory->create(true);
+        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+
+        if (!isset($this->htmlizerMap[$key])) {
+            $this->htmlizerMap[$key] = $this->htmlizerFactory->createForUser($user);
         }
 
-        return $this->htmlizer;
+        return $this->htmlizerMap[$key];
     }
 
-    private function loadParentNameFields(Entity $entity): void
+    private function loadParentNameFields(Entity $entity, User $user, AclManager $aclManager): void
     {
         $fieldDefs = $this->metadata->get(['entityDefs', $entity->getEntityType(), 'fields'], []);
 
         foreach ($fieldDefs as $field => $defs) {
-            if (isset($defs['type']) && $defs['type'] == FieldType::LINK_PARENT) {
-                $entity->loadParentNameField($field);
+            if (!isset($defs['type']) || $defs['type'] !== FieldType::LINK_PARENT) {
+                continue;
             }
+
+            if (!$aclManager->checkField($user, $entity->getEntityType(), $field)) {
+                $entity->set($field . 'Name', null);
+
+                continue;
+            }
+
+            $parentId = $entity->get($field . 'Id');
+            $parentType = $entity->get($field . 'Type');
+
+            if (!$parentId || !$parentType) {
+                $entity->set($field . 'Name', null);
+
+                continue;
+            }
+
+            if (!$this->entityManager->hasRepository($parentType)) {
+                $entity->set($field . 'Name', null);
+
+                continue;
+            }
+
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+            if (!$parent) {
+                $entity->set($field . 'Name', null);
+
+                continue;
+            }
+
+            try {
+                $canRead = $aclManager->checkEntityRead($user, $parent);
+            } catch (NotImplemented) {
+                $canRead = false;
+            }
+
+            if (!$canRead || !$aclManager->checkField($user, $parentType, Field::NAME)) {
+                $entity->set($field . 'Name', null);
+
+                continue;
+            }
+
+            $entity->set($field . 'Name', $parent->get(Field::NAME));
         }
     }
 }

@@ -29,7 +29,9 @@
 
 namespace Espo\Core\Htmlizer;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\InjectableFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\DateTime\DateTimeFactory;
 use Espo\Core\AclManager;
 use Espo\Entities\User;
@@ -43,7 +45,8 @@ class HtmlizerFactory
     public function __construct(
         private InjectableFactory $injectableFactory,
         private DateTimeFactory $dateTimeFactory,
-        private AclManager $aclManager
+        private AclManager $aclManager,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function create(bool $skipAcl = false, ?string $timeZone = null): Htmlizer
@@ -82,7 +85,18 @@ class HtmlizerFactory
         }
 
         if ($params->applyAcl) {
-            $deps['acl'] = $this->aclManager->createUserAcl($user);
+            try {
+                $aclManager = $this->userAclManagerProvider->get($user);
+            } catch (NotAvailable $e) {
+                if ($user->isPortal()) {
+                    throw $e;
+                }
+
+                $aclManager = $this->aclManager;
+            }
+
+            $deps['acl'] = $aclManager->createUserAcl($user);
+            $deps['aclManager'] = $aclManager;
             $deps['user'] = $user;
         }
 
