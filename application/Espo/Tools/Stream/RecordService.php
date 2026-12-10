@@ -43,6 +43,7 @@ use Espo\Entities\User;
 use Espo\Entities\Note;
 use Espo\Entities\Email;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\ORM\Query\Part\Condition;
@@ -101,6 +102,18 @@ class RecordService
             throw new Forbidden();
         }
 
+        if ($scope === User::ENTITY_TYPE && !$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+
+        try {
+            if (!$this->acl->checkScope($scope, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+        } catch (NotImplemented) {
+            throw new Forbidden();
+        }
+
         $entity = $this->entityManager->getEntityById($scope, $id);
 
         if (!$entity) {
@@ -108,10 +121,6 @@ class RecordService
         }
 
         if (!$this->acl->checkEntityRead($entity)) {
-            throw new Forbidden();
-        }
-
-        if ($entity instanceof User && !$this->user->isEffectiveAdmin()) {
             throw new Forbidden();
         }
 
@@ -305,34 +314,32 @@ class RecordService
         $ignoreScopeList = $this->helper->getIgnoreScopeList($this->user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($this->user);
 
-        if ($ignoreRelatedScopeList === []) {
-            return;
+        if ($ignoreRelatedScopeList !== []) {
+            $where[] = [
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ]
+            ];
         }
 
-        $where[] = [
-            'OR' => [
-                'relatedType' => null,
-                'relatedType!=' => $ignoreRelatedScopeList,
-            ]
-        ];
-
-        $where[] = [
-            'OR' => [
-                'parentType' => null,
-                'parentType!=' => $ignoreScopeList,
-            ]
-        ];
-
-        if (!in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList)) {
-            return;
+        if ($ignoreScopeList !== []) {
+            $where[] = [
+                'OR' => [
+                    'parentType' => null,
+                    'parentType!=' => $ignoreScopeList,
+                ]
+            ];
         }
 
-        $where[] = [
-            'type!=' => [
-                Note::TYPE_EMAIL_RECEIVED,
-                Note::TYPE_EMAIL_SENT,
-            ]
-        ];
+        if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList)) {
+            $where[] = [
+                'type!=' => [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ]
+            ];
+        }
     }
 
     /**
@@ -415,13 +422,27 @@ class RecordService
             throw new Forbidden();
         }
 
+        try {
+            if (
+                !$this->acl->checkScope($scope, Table::ACTION_READ) ||
+                !$this->acl->checkScope($scope, Table::ACTION_STREAM)
+            ) {
+                throw new Forbidden("No stream access.");
+            }
+        } catch (NotImplemented) {
+            throw new Forbidden("No stream access.");
+        }
+
         $entity = $this->entityManager->getEntityById($scope, $id);
 
         if (!$entity) {
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->checkEntity($entity, Table::ACTION_STREAM)) {
+        if (
+            !$this->acl->checkEntityRead($entity) ||
+            !$this->acl->checkEntity($entity, Table::ACTION_STREAM)
+        ) {
             throw new Forbidden("No stream access.");
         }
     }

@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
@@ -73,6 +74,7 @@ class GlobalRecordService
 
         $maxSize = $searchParams->getMaxSize() ?? 0;
         $entityTypeList = $this->getEntityTypeList();
+        $ignoreRelatedScopeList = $this->getIgnoreRelatedScopeList();
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
@@ -83,6 +85,8 @@ class GlobalRecordService
         $ignoreList = [];
         /** @var array{string, string}[] $allowList */
         $allowList = [];
+        /** @var array<string, bool> $relatedAccessCache */
+        $relatedAccessCache = [];
 
         $list = [];
         $i = 0;
@@ -91,7 +95,13 @@ class GlobalRecordService
         while (true) {
             $queryList = [];
 
-            $this->buildBelongToParentQuery($iterationBuilder, $queryList, $entityTypeList, $ignoreList);
+            $this->buildBelongToParentQuery(
+                $iterationBuilder,
+                $queryList,
+                $entityTypeList,
+                $ignoreList,
+                $ignoreRelatedScopeList,
+            );
             $this->buildPostedToUserQuery($iterationBuilder, $queryList);
             $this->buildPostedToPortalQuery($iterationBuilder, $queryList);
             $this->buildPostedToTeamsQuery($iterationBuilder, $queryList);
@@ -112,7 +122,13 @@ class GlobalRecordService
 
             $list = array_merge(
                 $list,
-                $this->filter($subList, $ignoreList, $allowList),
+                $this->filter(
+                    $subList,
+                    $ignoreList,
+                    $allowList,
+                    $ignoreRelatedScopeList,
+                    $relatedAccessCache,
+                ),
             );
 
             if (count($list) >= $maxSize + 1) {
@@ -149,10 +165,17 @@ class GlobalRecordService
      * @param Note[] $noteList
      * @param array{string, string}[] $ignoreList
      * @param array{string, string}[] $allowList
+     * @param string[] $ignoreRelatedScopeList
+     * @param array<string, bool> $relatedAccessCache
      * @return Note[]
      */
-    private function filter(array $noteList, array &$ignoreList, array &$allowList): array
-    {
+    private function filter(
+        array $noteList,
+        array &$ignoreList,
+        array &$allowList,
+        array $ignoreRelatedScopeList,
+        array &$relatedAccessCache,
+    ): array {
         /** @var Note[] $outputList */
         $outputList = [];
 
@@ -174,10 +197,75 @@ class GlobalRecordService
                 $this->addToList($note, $allowList);
             }
 
+            if (!$this->checkRelatedAccess($note, $ignoreRelatedScopeList, $relatedAccessCache)) {
+                continue;
+            }
+
             $outputList[] = $note;
         }
 
         return $outputList;
+    }
+
+    /**
+     * @param string[] $ignoreRelatedScopeList
+     * @param array<string, bool> $relatedAccessCache
+     */
+    private function checkRelatedAccess(
+        Note $note,
+        array $ignoreRelatedScopeList,
+        array &$relatedAccessCache,
+    ): bool {
+        $relatedType = $note->getRelatedType();
+
+        if ($ignoreRelatedScopeList !== []) {
+            if ($relatedType && in_array($relatedType, $ignoreRelatedScopeList, true)) {
+                return false;
+            }
+
+            if (
+                in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true) &&
+                in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true)
+            ) {
+                return false;
+            }
+        }
+
+        $relatedId = $note->getRelatedId();
+
+        if ($relatedId && !$relatedType) {
+            return false;
+        }
+
+        if (!$relatedType || !$relatedId) {
+            return true;
+        }
+
+        $cacheKey = $relatedType . "\0" . $relatedId;
+
+        if (array_key_exists($cacheKey, $relatedAccessCache)) {
+            return $relatedAccessCache[$cacheKey];
+        }
+
+        if (!$this->entityManager->hasRepository($relatedType)) {
+            $relatedAccessCache[$cacheKey] = false;
+
+            return false;
+        }
+
+        $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+        try {
+            $allowed = $related !== null ?
+                $this->acl->checkEntityRead($related) :
+                $this->acl->checkReadAll($relatedType);
+        } catch (Acl\Exceptions\NotImplemented) {
+            $allowed = false;
+        }
+
+        $relatedAccessCache[$cacheKey] = $allowed;
+
+        return $allowed;
     }
 
     /**
@@ -214,16 +302,23 @@ class GlobalRecordService
         $parentType = $note->getParentType();
         $parentId = $note->getParentId();
 
-        if (!$note->getParentType()) {
+        if (!$parentType) {
             // Only proper records are fetched.
             return true;
         }
 
-        if (!$parentType || !$parentId) {
+        if (!$parentId) {
             return false;
         }
 
-        if (!$this->acl->checkScope($parentType, Acl\Table::ACTION_STREAM)) {
+        try {
+            if (
+                !$this->acl->checkScope($parentType, Acl\Table::ACTION_READ) ||
+                !$this->acl->checkScope($parentType, Acl\Table::ACTION_STREAM)
+            ) {
+                return false;
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
             return false;
         }
 
@@ -233,7 +328,13 @@ class GlobalRecordService
             return false;
         }
 
-        return $this->acl->checkEntityStream($parent);
+        try {
+            return
+                $this->acl->checkEntityRead($parent) &&
+                $this->acl->checkEntityStream($parent);
+        } catch (Acl\Exceptions\NotImplemented) {
+            return false;
+        }
     }
 
     /**
@@ -244,7 +345,7 @@ class GlobalRecordService
         $list = [];
 
         /** @var array<string, array<string, mixed>> $scopes */
-        $scopes = $this->metadata->get('scopes');
+        $scopes = $this->metadata->get('scopes') ?? [];
 
         foreach ($scopes as $scope => $item) {
             if (
@@ -254,14 +355,51 @@ class GlobalRecordService
                 continue;
             }
 
-            if (
-                !$this->acl->checkScope($scope, Acl\Table::ACTION_READ) ||
-                !$this->acl->checkScope($scope, Acl\Table::ACTION_STREAM)
-            ) {
+            try {
+                $hasAccess =
+                    $this->acl->checkScope($scope, Acl\Table::ACTION_READ) &&
+                    $this->acl->checkScope($scope, Acl\Table::ACTION_STREAM);
+            } catch (Acl\Exceptions\NotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
                 continue;
             }
 
             $list[] = $scope;
+        }
+
+        return $list;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getIgnoreRelatedScopeList(): array
+    {
+        $list = [];
+
+        /** @var array<string, array<string, mixed>> $scopes */
+        $scopes = $this->metadata->get('scopes') ?? [];
+
+        foreach ($scopes as $scope => $item) {
+            if (
+                empty($item['entity']) ||
+                empty($item['object'])
+            ) {
+                continue;
+            }
+
+            try {
+                $hasAccess = $this->acl->checkScope($scope, Acl\Table::ACTION_READ);
+            } catch (Acl\Exceptions\NotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
+                $list[] = $scope;
+            }
         }
 
         return $list;
@@ -273,6 +411,10 @@ class GlobalRecordService
      */
     private function preCheck(SearchParams $searchParams): void
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         if (!$this->acl->checkScope(self::SCOPE_NAME)) {
             throw new Forbidden();
         }
@@ -374,13 +516,19 @@ class GlobalRecordService
      * @param Select[] $queryList
      * @param string[] $entityTypeList
      * @param array{string, string}[] $ignoreList
+     * @param string[] $ignoreRelatedScopeList
      */
     private function buildBelongToParentQuery(
         SelectBuilder $builder,
         array &$queryList,
         array $entityTypeList,
         array $ignoreList,
+        array $ignoreRelatedScopeList,
     ): void {
+
+        if ($entityTypeList === []) {
+            return;
+        }
 
         $ignoreWhere = [];
 
@@ -396,6 +544,24 @@ class GlobalRecordService
         $baseBuilder = (clone $builder)
             ->where(['parentType' => $entityTypeList])
             ->where($ignoreWhere);
+
+        if ($ignoreRelatedScopeList !== []) {
+            $baseBuilder->where([
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ],
+            ]);
+
+            if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
+                $baseBuilder->where([
+                    'type!=' => [
+                        Note::TYPE_EMAIL_RECEIVED,
+                        Note::TYPE_EMAIL_SENT,
+                    ],
+                ]);
+            }
+        }
 
         $this->queryHelper->buildAccessQueries(
             user: $this->user,
