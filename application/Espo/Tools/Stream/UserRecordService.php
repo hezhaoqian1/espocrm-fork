@@ -66,6 +66,7 @@ class UserRecordService
         private QueryHelper $queryHelper,
         private NoteHelper $noteHelper,
         private MassNotePreparator $massNotePreparator,
+        private NoteBatchLoader $noteBatchLoader,
     ) {}
 
     /**
@@ -190,11 +191,6 @@ class UserRecordService
         }
 
         return $whereClause;
-    }
-
-    private function loadNoteAdditionalFields(Note $note): void
-    {
-        $note->loadAdditionalFields();
     }
 
     private function getUserAclManager(User $user): ?AclManager
@@ -466,12 +462,13 @@ class UserRecordService
             ->getCollectionFactory()
             ->createFromSthCollection($sthCollection);
 
+        $this->noteBatchLoader->loadAdditionalFields($collection);
+
         foreach ($collection as $e) {
-            $this->loadNoteAdditionalFields($e);
             $this->noteAccessControl->apply($e, $user);
-            $this->noteHelper->prepare($e);
         }
 
+        $this->noteHelper->prepareCollection($collection);
         $this->massNotePreparator->prepare($collection);
 
         return RecordCollection::createNoCount($collection, $maxSize);

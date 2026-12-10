@@ -165,6 +165,36 @@ class ListLoader implements LoaderInterface, BatchLoader
     }
 
     /**
+     * Load a single link-multiple or attachment-multiple field for a batch of entities
+     * of the same entity type, regardless of `noLoad` metadata.
+     *
+     * @param CoreEntity[] $entities
+     * @internal
+     */
+    public function loadFieldForEntities(string $entityType, array $entities, string $field): void
+    {
+        if ($entities === []) {
+            return;
+        }
+
+        if (!$this->ormDefs->hasEntity($entityType)) {
+            $this->fallbackPerEntity($entities, $field);
+
+            return;
+        }
+
+        $entityDefs = $this->ormDefs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($field)) {
+            $this->fallbackPerEntity($entities, $field);
+
+            return;
+        }
+
+        $this->loadFieldBatch($entityDefs, $entities, $field);
+    }
+
+    /**
      * @param CoreEntity[] $entitiesToLoad
      */
     private function loadFieldBatch(EntityDefs $entityDefs, array $entitiesToLoad, string $field): void

@@ -60,6 +60,7 @@ class GlobalRecordService
         private NoteAccessControl $noteAccessControl,
         private NoteHelper $noteHelper,
         private MassNotePreparator $massNotePreparator,
+        private NoteBatchLoader $noteBatchLoader,
     ) {}
 
     /**
@@ -134,12 +135,13 @@ class GlobalRecordService
         /** @var Collection<Note> $collection */
         $collection = $this->entityManager->getCollectionFactory()->create(null, $list);
 
+        $this->noteBatchLoader->loadAdditionalFields($collection);
+
         foreach ($collection as $note) {
-            $note->loadAdditionalFields();
             $this->noteAccessControl->apply($note, $this->user);
-            $this->noteHelper->prepare($note);
         }
 
+        $this->noteHelper->prepareCollection($collection);
         $this->massNotePreparator->prepare($collection);
 
         return RecordCollection::createNoCount($collection, $maxSize);

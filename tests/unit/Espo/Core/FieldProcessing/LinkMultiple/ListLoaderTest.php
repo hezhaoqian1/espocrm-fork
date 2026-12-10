@@ -1767,4 +1767,86 @@ class ListLoaderTest extends TestCase
 
         $this->assertSame(['accounts'], $c1->loadedFields);
     }
+
+    public function testLoadFieldForEntitiesBatchLoadsNoLoadFieldInSingleQuery(): void
+    {
+        $noteRaw = [
+            'fields' => [
+                'users' => [
+                    'type' => FieldType::LINK_MULTIPLE,
+                    'noLoad' => true,
+                ],
+            ],
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'usersIds' => [
+                    'type' => AttributeType::JSON_ARRAY,
+                    'notStorable' => true,
+                    AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                ],
+                'usersNames' => [
+                    'type' => AttributeType::JSON_OBJECT,
+                    'notStorable' => true,
+                ],
+            ],
+            'relations' => [
+                'users' => [
+                    'type' => RelationType::MANY_MANY,
+                    'entity' => 'Team',
+                    'relationName' => 'noteUser',
+                    'midKeys' => ['noteId', 'userId'],
+                ],
+            ],
+        ];
+        $this->rebuildDefs(['Note' => $noteRaw]);
+
+        $n1 = $this->createEntity('Note', 'n1');
+        $n2 = $this->createEntity('Note', 'n2');
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                ['__ownerId' => 'n1', 'id' => 'u1', 'name' => 'Alice'],
+                ['__ownerId' => 'n1', 'id' => 'u2', 'name' => 'Bob'],
+            ]));
+
+        $this->loader->loadFieldForEntities('Note', [$n1, $n2], 'users');
+
+        $this->assertSame(['u1', 'u2'], $n1->get('usersIds'));
+        $this->assertSame('Alice', $n1->get('usersNames')->u1);
+        $this->assertSame('Bob', $n1->get('usersNames')->u2);
+        $this->assertSame(['u1', 'u2'], $n1->getFetched('usersIds'));
+
+        $this->assertSame([], $n2->get('usersIds'));
+        $this->assertEquals((object) [], $n2->get('usersNames'));
+        $this->assertSame([], $n2->getFetched('usersIds'));
+    }
+
+    public function testLoadFieldForEntitiesEmptyListExecutesNoQueries(): void
+    {
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader->loadFieldForEntities('Account', [], 'teams');
+    }
+
+    public function testLoadFieldForEntitiesFallsBackPerEntityWhenEntityMissingInDefs(): void
+    {
+        $entity = new class ('UnknownType', ['attributes' => ['id' => ['type' => AttributeType::ID]]]) extends CoreEntity {
+            /** @var string[] */
+            public array $loadedFields = [];
+
+            public function loadLinkMultipleField(string $field, ?array $columns = null): void
+            {
+                $this->loadedFields[] = $field;
+            }
+        };
+        $entity->set('id', 'x1');
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader->loadFieldForEntities('UnknownType', [$entity], 'teams');
+
+        $this->assertSame(['teams'], $entity->loadedFields);
+    }
 }

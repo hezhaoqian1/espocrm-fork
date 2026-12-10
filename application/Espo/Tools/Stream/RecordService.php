@@ -66,6 +66,7 @@ class RecordService
         private NoteHelper $noteHelper,
         private MassNotePreparator $massNotePreparator,
         private SelectBuilderFactory $selectBuilderFactory,
+        private NoteBatchLoader $noteBatchLoader,
     ) {}
 
     /**
@@ -159,10 +160,7 @@ class RecordService
             ->clone($builder->build())
             ->find();
 
-        foreach ($collection as $item) {
-            $this->prepareNote($item, $scope, $id);
-        }
-
+        $this->prepareNotes($collection, $scope, $id);
         $this->massNotePreparator->prepare($collection);
 
         return $collection;
@@ -193,10 +191,7 @@ class RecordService
             ->clone($builder->build())
             ->find();
 
-        foreach ($collection as $e) {
-            $this->prepareNote($e, $scope, $id);
-        }
-
+        $this->prepareNotes($collection, $scope, $id);
         $this->massNotePreparator->prepare($collection);
 
         $count = $this->entityManager
@@ -377,32 +372,18 @@ class RecordService
         ];
     }
 
-    private function prepareNote(Note $note, string $scope, string $id): void
+    /**
+     * @param iterable<Note> $collection
+     */
+    private function prepareNotes(iterable $collection, string $scope, string $id): void
     {
-        if (
-            $note->getType() === Note::TYPE_POST ||
-            $note->getType() === Note::TYPE_EMAIL_RECEIVED ||
-            $note->getType() === Note::TYPE_EMAIL_SENT
-        ) {
-            $note->loadAttachments();
+        $this->noteBatchLoader->loadForRecord($collection, $scope, $id);
+
+        foreach ($collection as $note) {
+            $this->noteAccessControl->apply($note, $this->user);
         }
 
-        if (
-            $note->getParentId() && $note->getParentType() &&
-            ($note->getParentId() !== $id || $note->getParentType() !== $scope)
-        ) {
-            $note->loadParentNameField(Field::PARENT);
-        }
-
-        if ($note->getRelatedId() && $note->getRelatedType()) {
-            $note->loadParentNameField('related');
-        }
-
-        $this->noteAccessControl->apply($note, $this->user);
-
-        if ($note->getType() === Note::TYPE_UPDATE) {
-            $this->noteHelper->prepare($note);
-        }
+        $this->noteHelper->prepareCollection($collection);
     }
 
     /**
