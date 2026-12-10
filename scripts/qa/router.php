@@ -52,12 +52,9 @@ $isDeniedConfigPath = static function (string $path): bool {
 if (
     str_contains($rawPath, '..')
     || str_contains($decodedRawPath, '..')
-    || str_contains($rawPath, "\0")
-    || str_contains($decodedRawPath, "\0")
-    || str_contains($rawPath, "\r")
-    || str_contains($rawPath, "\n")
-    || str_contains($decodedRawPath, "\r")
-    || str_contains($decodedRawPath, "\n")
+    || preg_match('/[\x00-\x1F\x7F]/', $rawPath) === 1
+    || preg_match('/[\x00-\x1F\x7F]/', $decodedRawPath) === 1
+    || ($requestUri !== '' && !str_starts_with($requestUri, '/'))
 ) {
     http_response_code(400);
     echo 'Bad Request';
@@ -81,7 +78,7 @@ $hasDisallowedPathSegment = static function (string $path): bool {
         || $path === '.';
 };
 
-$parsedPath = parse_url($requestUri, PHP_URL_PATH);
+$parsedPath = $rawPath === '' ? '/' : parse_url('http://localhost' . $requestUri, PHP_URL_PATH);
 if (
     $hasDisallowedPathSegment($normRawPath)
     || $hasDisallowedPathSegment($normDecodedRawPath)

@@ -634,7 +634,7 @@ foreach ($pf in $validProofFiles) {
         if (
             ($proofObj.fixShortSha -isnot [string]) -or
             [string]::IsNullOrWhiteSpace($proofObj.fixShortSha) -or
-            ($proofObj.fixShortSha.Trim() -notmatch '^[0-9a-fA-F]{7,40}$')
+            ($proofObj.fixShortSha -cnotmatch '\A[0-9a-fA-F]{7,40}\z')
         ) {
             $schemaIssues.Add("'fixShortSha' must be a non-empty 7-40 char hex SHA string")
         }
@@ -709,7 +709,10 @@ foreach ($pf in $validProofFiles) {
             -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -ge [int]$uObj.total)
         $unfixedFailuresValid = $false
         $unfixedErrRecs = [System.Collections.Generic.List[object]]::new()
-        $unfixedFailRecCount = 0
+        $unfixedFailedTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $unfixedErrorTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $unfixedAllFaultTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^\r\n]*"))?\z'
         if ($uObj.PSObject.Properties['failures'] -and ($uObj.failures -is [System.Array])) {
             $allFailRecsWellFormed = $true
             foreach ($frItem in $uObj.failures) {
@@ -719,21 +722,25 @@ foreach ($pf in $validProofFiles) {
                 }
                 $frKind = if ($frItem.PSObject.Properties['kind'] -and ($frItem.kind -is [string])) { $frItem.kind } else { '' }
                 $frTest = if ($frItem.PSObject.Properties['test'] -and ($frItem.test -is [string])) { $frItem.test } else { '' }
-                if ([string]::IsNullOrWhiteSpace($frTest) -or $frKind -notin @('failure', 'error')) {
+                if (($frTest -cnotmatch $strictFailTestIdPat) -or ($frKind -notin @('failure', 'error'))) {
                     $allFailRecsWellFormed = $false
                     break
                 }
                 if ($frKind -eq 'failure') {
-                    $unfixedFailRecCount++
+                    [void]$unfixedFailedTestIds.Add($frTest)
+                    [void]$unfixedAllFaultTestIds.Add($frTest)
                 }
                 elseif ($frKind -eq 'error') {
+                    [void]$unfixedErrorTestIds.Add($frTest)
+                    [void]$unfixedAllFaultTestIds.Add($frTest)
                     $unfixedErrRecs.Add($frItem)
                 }
             }
             if ($allFailRecsWellFormed -and $unfixedCountsValid) {
-                $failCountMatch = (([int]$uObj.failed -eq 0 -and $unfixedFailRecCount -eq 0) -or ([int]$uObj.failed -gt 0 -and $unfixedFailRecCount -ge [int]$uObj.failed))
-                $errCountMatch = (([int]$uObj.errors -eq 0 -and $unfixedErrRecs.Count -eq 0) -or ([int]$uObj.errors -gt 0 -and $unfixedErrRecs.Count -ge [int]$uObj.errors))
-                $unfixedFailuresValid = $failCountMatch -and $errCountMatch
+                $failCountMatch = ($unfixedFailedTestIds.Count -eq [int]$uObj.failed)
+                $errCountMatch = ($unfixedErrorTestIds.Count -eq [int]$uObj.errors)
+                $unionCountMatch = ($unfixedAllFaultTestIds.Count -eq ([int]$uObj.total - [int]$uObj.passed - $uSkippedCount))
+                $unfixedFailuresValid = $failCountMatch -and $errCountMatch -and $unionCountMatch
             }
         }
         $errPatternRegexValid = $true
@@ -805,7 +812,7 @@ foreach ($pf in $validProofFiles) {
                     $runSigOk = $false
                 }
                 else {
-                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:[\\.][A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#-?[0-9]+|"[^"\r\n]*"))?)=P'
+                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:[^"\r\n]|"(?!=(?:P|F|E|FE|S)(?:\z|;)))*"))?)=P'
                     $sigMatches = [regex]::Matches($sigVal, '(?:\A|(?!\A)\G;)' + $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
                     if ($sigMatches.Count -ne [int]$runItem.total) {
                         $runSigOk = $false
@@ -1199,7 +1206,7 @@ if ($parsedProofEntries.Count -gt 0) {
             $pParentCommit = if ($proof.PSObject.Properties['parentCommit']) { [string]$proof.parentCommit } else { '' }
             $pTouchedCount = if ($proof.PSObject.Properties['touchedApplicationFiles'] -and $null -ne $proof.touchedApplicationFiles) { @($proof.touchedApplicationFiles).Count } else { 0 }
             $pRepeatFixed = if ($proof.PSObject.Properties['repeatFixed']) { [string]$proof.repeatFixed } else { [string]@($proof.fixed.runs).Count }
-            $null = $sb.AppendLine("### Fix Commit ``$($proof.fixShortSha)`` — $pSubject (**$verdict**)")
+            $null = $sb.AppendLine("### Fix Commit ``$(Escape-MdCell ([string]$proof.fixShortSha))`` — $(Escape-MdCell $pSubject) (**$verdict**)")
             $null = $sb.AppendLine('')
             $null = $sb.AppendLine("- **Test Path**: ``$pTestPath``" + $(if (-not [string]::IsNullOrWhiteSpace($pFilter)) { " (filter: ``$pFilter``)" } else { '' }))
             $null = $sb.AppendLine("- **Parent Commit Tested (Unfixed)**: ``$pParentCommit``")

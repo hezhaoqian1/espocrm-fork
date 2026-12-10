@@ -17,6 +17,37 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$validatedDbNames = [System.Collections.Generic.List[string]]::new()
+if ($PSBoundParameters.ContainsKey('RequiredDbNames') -and $null -eq $RequiredDbNames) {
+    throw 'Invalid -RequiredDbNames value: must not be null (expected schema name(s) matching [A-Za-z0-9_]+).'
+}
+if ($null -ne $RequiredDbNames -and $RequiredDbNames.Count -gt 0) {
+    $seenDbNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rawDb in @($RequiredDbNames)) {
+        if ($null -eq $rawDb) {
+            continue
+        }
+        if ($rawDb -match '[\r\n]') {
+            throw 'Invalid -RequiredDbNames value: schema names must match [A-Za-z0-9_]+ without newlines.'
+        }
+        foreach ($tok in ($rawDb -split ',')) {
+            $trimmed = $tok.Trim(' ', "`t")
+            if ($trimmed -eq '') {
+                continue
+            }
+            if ($trimmed -cnotmatch '\A[A-Za-z0-9_]+\z') {
+                throw "Invalid -RequiredDbNames value '$trimmed': only ASCII [A-Za-z0-9_] characters are allowed."
+            }
+            if ($seenDbNames.Add($trimmed)) {
+                $validatedDbNames.Add($trimmed)
+            }
+        }
+    }
+    if ($validatedDbNames.Count -eq 0) {
+        throw 'Invalid -RequiredDbNames value: must contain at least one non-empty schema name matching [A-Za-z0-9_]+.'
+    }
+}
+
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
@@ -121,19 +152,8 @@ else {
         if ([string]::IsNullOrEmpty($DbPassword)) {
             $phpArgs.Add('--no-db-password')
         }
-        $normalizedDbNames = [System.Collections.Generic.List[string]]::new()
-        $seenDbNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-        foreach ($rawDb in @($RequiredDbNames)) {
-            if ([string]::IsNullOrWhiteSpace($rawDb)) { continue }
-            foreach ($tok in ($rawDb -split ',')) {
-                $trimmed = $tok.Trim()
-                if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $seenDbNames.Add($trimmed)) {
-                    $normalizedDbNames.Add($trimmed)
-                }
-            }
-        }
-        if ($normalizedDbNames.Count -gt 0) {
-            $phpArgs.Add("--db-names=$($normalizedDbNames -join ',')")
+        if ($validatedDbNames.Count -gt 0) {
+            $phpArgs.Add("--db-names=$($validatedDbNames -join ',')")
         }
     }
 
