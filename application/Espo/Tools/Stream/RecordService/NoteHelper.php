@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stream\RecordService;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
@@ -48,6 +49,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
+use RuntimeException;
 use stdClass;
 
 class NoteHelper
@@ -288,7 +290,7 @@ class NoteHelper
                     ->select([Attribute::ID, Field::NAME])
                     ->where([Attribute::ID => $allIds])
                     ->build();
-            } catch (Forbidden|BadRequest|NotAvailable) {
+            } catch (Forbidden|BadRequest|NotAvailable|NotImplemented|RuntimeException) {
                 $queryFailedByType[$foreignEntityType] = true;
 
                 continue;
@@ -318,6 +320,9 @@ class NoteHelper
             $hasDeletedAttribute = $defs !== null &&
                 $defs->getEntity($foreignEntityType)->hasAttribute(Attribute::DELETED);
 
+            /** @var array<string, true> $deletedExistingIds */
+            $deletedExistingIds = [];
+
             if ($aclManager !== null && $missingBecameIds !== [] && $hasDeletedAttribute) {
                 $deletedQuery = OrmSelectBuilder::create()
                     ->from($foreignEntityType)
@@ -334,20 +339,28 @@ class NoteHelper
                     ->find();
 
                 foreach ($deletedCollection as $deletedEntity) {
+                    $deletedId = $deletedEntity->getId();
+                    $deletedExistingIds[$deletedId] = true;
+
                     if (!$this->isSoftDeletedEntityReadable($aclManager, $user, $deletedEntity)) {
                         continue;
                     }
 
-                    $allowedDeletedBecameNamesByType[$foreignEntityType][$deletedEntity->getId()] =
+                    $allowedDeletedBecameNamesByType[$foreignEntityType][$deletedId] =
                         $deletedEntity->get(Field::NAME);
                 }
             }
 
+            if ($deletedExistingIds !== []) {
+                $existingIdsByType[$foreignEntityType] = $deletedExistingIds;
+            }
+
             if ($isAdmin && $missingBecameIds !== []) {
+                /** @var string[] $stillMissingBecameIds */
                 $stillMissingBecameIds = array_values(
                     array_diff(
                         $missingBecameIds,
-                        array_keys($allowedDeletedBecameNamesByType[$foreignEntityType] ?? [])
+                        array_map(strval(...), array_keys($deletedExistingIds))
                     )
                 );
 

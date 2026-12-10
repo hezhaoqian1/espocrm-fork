@@ -30,6 +30,7 @@
 namespace tests\unit\Espo\Tools\Stream\RecordService;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\BadRequest;
@@ -58,6 +59,7 @@ use Espo\ORM\Repository\Repository;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 
 class NoteHelperTest extends TestCase
@@ -359,7 +361,15 @@ class NoteHelperTest extends TestCase
 
     public function testSelectBuilderForbiddenAndBadRequestFailClosed(): void
     {
-        foreach ([new Forbidden(), new BadRequest()] as $exception) {
+        $exceptions = [
+            new Forbidden(),
+            new BadRequest(),
+            new NotAvailable('No portal.'),
+            new NotImplemented('No AccessControl filter.'),
+            new RuntimeException('Portal is not set.'),
+        ];
+
+        foreach ($exceptions as $exception) {
             $this->setUp();
 
             $was = (object) [
@@ -923,6 +933,116 @@ class NoteHelperTest extends TestCase
         $this->assertEquals((object) ['c3' => 'Contact Three'], $saved2->attributes->became->contactsNames);
     }
 
+    public function testSoftDeletedUnreadableEntitySkipsRedundantExistsQueryAndNeverFallsBackToSnapshot(): void
+    {
+        // Case 1: Only a soft-deleted unreadable record (system User) -> 3rd existsQueryBuilder must NOT run!
+        $became = (object) [
+            'usersIds' => ['u-sys-del'],
+            'usersNames' => (object) [
+                'u-sys-del' => 'System Snapshot Name',
+            ],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['users'], (object) [], $became),
+            $savedData,
+        );
+
+        $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
+        $this->mockMetadata('Opportunity', 'users', User::ENTITY_TYPE, hasDeletedAttribute: true);
+
+        $softDeletedSystemUser = $this->createMock(User::class);
+        $softDeletedSystemUser->method('getId')->willReturn('u-sys-del');
+        $softDeletedSystemUser->method('isSystem')->willReturn(true);
+
+        $this->defaultUser->method('isEffectiveAdmin')->willReturn(true);
+        $this->defaultUser->method('isSuperAdmin')->willReturn(false);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('checkLink')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('checkAdmin')->willReturn(true);
+        $this->userAclManagerProvider->method('get')->willReturn($aclManager);
+
+        // Expect ONLY 2 repo calls (live + soft-deleted), NO 3rd existsQueryBuilder call!
+        $this->mockAclQueryWithDeletedFallback(
+            User::ENTITY_TYPE,
+            $this->defaultUser,
+            ['u-sys-del'],
+            [],
+            ['u-sys-del'],
+            [$softDeletedSystemUser],
+            expectAdminExistsQuery: false,
+        );
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->became->usersNames);
+
+        // Case 2: Mixed soft-deleted unreadable ('u-sys-del') + hard-deleted ('u-purged') ->
+        // existsQueryBuilder queries ONLY ['u-purged'] (excluding 'u-sys-del').
+        $this->setUp();
+
+        $becameMixed = (object) [
+            'usersIds' => ['u-sys-del', 'u-purged'],
+            'usersNames' => (object) [
+                'u-sys-del' => 'System Snapshot Name',
+                'u-purged' => 'Purged User Snapshot',
+            ],
+        ];
+        $savedDataMixed = null;
+        $noteMixed = $this->createUpdateNote(
+            'Opportunity',
+            'opp2',
+            $this->createUpdateNoteData(['users'], (object) [], $becameMixed),
+            $savedDataMixed,
+        );
+
+        $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
+        $this->mockMetadata('Opportunity', 'users', User::ENTITY_TYPE, hasDeletedAttribute: true);
+
+        $softDeletedSystemUser2 = $this->createMock(User::class);
+        $softDeletedSystemUser2->method('getId')->willReturn('u-sys-del');
+        $softDeletedSystemUser2->method('isSystem')->willReturn(true);
+
+        $this->defaultUser->method('isEffectiveAdmin')->willReturn(true);
+        $this->defaultUser->method('isSuperAdmin')->willReturn(false);
+
+        $aclManager2 = $this->createMock(AclManager::class);
+        $aclManager2->method('checkField')->willReturn(true);
+        $aclManager2->method('checkLink')->willReturn(true);
+        $aclManager2->method('tryCheck')->willReturn(true);
+        $aclManager2->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager2->method('checkAdmin')->willReturn(true);
+        $this->userAclManagerProvider->method('get')->willReturn($aclManager2);
+
+        $this->mockAclQueryWithDeletedFallback(
+            User::ENTITY_TYPE,
+            $this->defaultUser,
+            ['u-sys-del', 'u-purged'],
+            [],
+            ['u-sys-del', 'u-purged'],
+            [$softDeletedSystemUser2],
+            expectAdminExistsQuery: true,
+            existingEntities: [],
+            expectedExistsIds: ['u-purged'],
+        );
+
+        $this->noteHelper->prepare($noteMixed);
+
+        $this->assertInstanceOf(stdClass::class, $savedDataMixed);
+        $this->assertEquals(
+            (object) ['u-purged' => 'Purged User Snapshot'],
+            $savedDataMixed->attributes->became->usersNames,
+        );
+        $this->assertFalse(property_exists($savedDataMixed->attributes->became->usersNames, 'u-sys-del'));
+    }
+
     /**
      * @param string[] $fields
      */
@@ -1102,6 +1222,7 @@ class NoteHelperTest extends TestCase
      * @param string[] $expectedDeletedIds
      * @param Entity[] $deletedEntities
      * @param Entity[] $existingEntities
+     * @param ?string[] $expectedExistsIds
      */
     private function mockAclQueryWithDeletedFallback(
         string $foreignEntityType,
@@ -1112,6 +1233,7 @@ class NoteHelperTest extends TestCase
         array $deletedEntities,
         bool $expectAdminExistsQuery = false,
         array $existingEntities = [],
+        ?array $expectedExistsIds = null,
     ): void {
         $liveBuilder = $this->createMock(SelectBuilder::class);
         $liveBuilder->expects($this->once())->method('from')->with($foreignEntityType)->willReturnSelf();
@@ -1152,6 +1274,7 @@ class NoteHelperTest extends TestCase
                     $foreignEntityType,
                     $expectedLiveIds,
                     $expectedDeletedIds,
+                    $expectedExistsIds,
                     $liveRdb,
                     $deletedRdb,
                     $existsRdb,
@@ -1179,7 +1302,10 @@ class NoteHelperTest extends TestCase
 
                     $this->assertSame($foreignEntityType, $raw['from'] ?? null);
                     $this->assertSame([Attribute::ID], $raw['select'] ?? null);
-                    $this->assertSame($expectedDeletedIds, $raw['whereClause'][Attribute::ID] ?? null);
+                    $this->assertSame(
+                        $expectedExistsIds ?? $expectedDeletedIds,
+                        $raw['whereClause'][Attribute::ID] ?? null,
+                    );
                     $this->assertArrayNotHasKey(Attribute::DELETED, $raw['whereClause'] ?? []);
                     $this->assertTrue((bool) ($raw['withDeleted'] ?? false));
 
