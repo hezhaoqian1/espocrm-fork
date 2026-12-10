@@ -36,6 +36,7 @@ use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
@@ -613,6 +614,379 @@ class StreamTextFilterAccessTest extends BaseTestCase
                 SearchParams::create()->withTextFilter('InternalStaffOnlyToken333')
             )->getCollection()
         );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWhereAndOrderByCreatedByGenderEnforceUserGenderAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $femaleAuthor = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'gender-female-author',
+            'firstName' => 'Fiona',
+            'lastName' => 'Author',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => true,
+            'gender' => 'Female',
+        ]);
+
+        $inactiveFemaleAuthor = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'gender-inactive-female-author',
+            'firstName' => 'Iris',
+            'lastName' => 'Inactive',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => false,
+            'gender' => 'Female',
+        ]);
+
+        $softDeletedFemaleAuthor = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'gender-softdeleted-female-author',
+            'firstName' => 'Delia',
+            'lastName' => 'Deleted',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => true,
+            'gender' => 'Female',
+        ]);
+
+        // Default regular user: User.read defaults to 'own', User.gender defaults to false (strictDefault).
+        $this->createUser('gender-default-user', [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        // Authorized internal user: explicit User.read = all AND User.gender = yes.
+        $this->createUser('gender-allowed-user', [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    'gender' => [Table::ACTION_READ => Table::LEVEL_YES],
+                ],
+            ],
+        ]);
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'Gender Check Portal',
+            'isActive' => true,
+        ], [SaveOption::SILENT => true]);
+
+        $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            Field::NAME => 'Gender Check Portal Role',
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => 'account',
+                    Table::ACTION_STREAM => 'account',
+                ],
+            ],
+        ], [SaveOption::SILENT => true]);
+        $em->getRDBRepositoryByClass(Portal::class)->getRelation($portal, 'portalRoles')->relate($portalRole);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Gender Check Account',
+        ], [SaveOption::SILENT => true]);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Gender Side Channel Case',
+            'accountId' => $account->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $this->createUser(
+            [
+                'userName' => 'gender-portal-user',
+                'lastName' => 'Gender Portal',
+                'portalsIds' => [$portal->getId()],
+                'accountsIds' => [$account->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    CaseObj::ENTITY_TYPE => [
+                        Table::ACTION_READ => 'account',
+                        Table::ACTION_STREAM => 'account',
+                    ],
+                ],
+            ],
+            isPortal: true,
+        );
+
+        $femalePost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $femalePost->setType(Note::TYPE_POST);
+        $femalePost->setParent($case);
+        $femalePost->setPost('Active female author post');
+        $em->saveEntity($femalePost, [SaveOption::CREATED_BY_ID => $femaleAuthor->getId()]);
+
+        $inactiveFemalePost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $inactiveFemalePost->setType(Note::TYPE_POST);
+        $inactiveFemalePost->setParent($case);
+        $inactiveFemalePost->setPost('Inactive female author post');
+        $em->saveEntity($inactiveFemalePost, [SaveOption::CREATED_BY_ID => $inactiveFemaleAuthor->getId()]);
+
+        $softDeletedFemalePost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $softDeletedFemalePost->setType(Note::TYPE_POST);
+        $softDeletedFemalePost->setParent($case);
+        $softDeletedFemalePost->setPost('Soft-deleted active female author post');
+        $em->saveEntity($softDeletedFemalePost, [SaveOption::CREATED_BY_ID => $softDeletedFemaleAuthor->getId()]);
+
+        // Soft-delete the active female user (deleted = 1 while isActive remains 1).
+        $em->removeEntity($softDeletedFemaleAuthor);
+
+        $genderWhere = SearchParams::create()->withWhere(
+            Item::fromRaw(['type' => 'equals', 'attribute' => 'createdByGender', 'value' => 'Female'])
+        );
+        $dottedGenderWhere = SearchParams::create()->withWhere(
+            Item::fromRaw(['type' => 'equals', 'attribute' => 'createdBy.gender', 'value' => 'Female'])
+        );
+        $genderOrderBy = SearchParams::create()->withOrderBy('createdByGender');
+
+        // 1. Positive control: admin sees active and inactive authors, but NOT soft-deleted author.
+        $adminRecordService = $this->getInjectableFactory()->create(RecordService::class);
+        $adminIds = $this->collectNoteIds(
+            $adminRecordService->find(CaseObj::ENTITY_TYPE, $case->getId(), $genderWhere)->getCollection()
+        );
+        $this->assertContains($femalePost->getId(), $adminIds);
+        $this->assertContains($inactiveFemalePost->getId(), $adminIds);
+        $this->assertNotContains($softDeletedFemalePost->getId(), $adminIds);
+
+        // 2. Default regular user is blocked from where[createdByGender], where[createdBy.gender], and orderBy.
+        $this->auth(userName: 'gender-default-user');
+        $this->reCreateApplication(reuse: true);
+        $defaultRecordService = $this->getInjectableFactory()->create(RecordService::class);
+
+        foreach ([$genderWhere, $dottedGenderWhere, $genderOrderBy] as $params) {
+            $threw = false;
+
+            try {
+                $defaultRecordService->find(CaseObj::ENTITY_TYPE, $case->getId(), $params);
+            } catch (Forbidden) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, 'Expected Forbidden for default user probing createdByGender.');
+        }
+
+        // 3. Positive control: User.read=all & User.gender=yes sees active colleague,
+        //    but NOT inactive or soft-deleted user (for BOTH where and pure orderBy).
+        $this->auth(userName: 'gender-allowed-user');
+        $this->reCreateApplication(reuse: true);
+        $allowedRecordService = $this->getInjectableFactory()->create(RecordService::class);
+
+        $allowedIds = $this->collectNoteIds(
+            $allowedRecordService->find(CaseObj::ENTITY_TYPE, $case->getId(), $genderWhere)->getCollection()
+        );
+        $this->assertContains($femalePost->getId(), $allowedIds);
+        $this->assertNotContains($inactiveFemalePost->getId(), $allowedIds);
+        $this->assertNotContains($softDeletedFemalePost->getId(), $allowedIds);
+
+        $allowedOrderOnlyIds = $this->collectNoteIds(
+            $allowedRecordService->find(CaseObj::ENTITY_TYPE, $case->getId(), $genderOrderBy)->getCollection()
+        );
+        $this->assertContains($femalePost->getId(), $allowedOrderOnlyIds);
+        $this->assertNotContains($inactiveFemalePost->getId(), $allowedOrderOnlyIds);
+        $this->assertNotContains($softDeletedFemalePost->getId(), $allowedOrderOnlyIds);
+
+        // 4. Portal user is blocked from where[createdByGender] and orderBy[createdByGender].
+        $this->auth(userName: 'gender-portal-user', portalId: $portal->getId());
+        $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
+        $this->setApplication($portalApp);
+        $portalRecordService = $this->getInjectableFactory()->create(RecordService::class);
+
+        foreach ([$genderWhere, $genderOrderBy] as $params) {
+            $threw = false;
+
+            try {
+                $portalRecordService->find(CaseObj::ENTITY_TYPE, $case->getId(), $params);
+            } catch (Forbidden) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, 'Expected Forbidden for portal user probing createdByGender.');
+        }
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWhereAttachmentsEnforceNoteAndEmailAttachmentsAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser('att-email-denied', [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    'attachments' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+
+        $this->createUser('att-email-allowed', [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Attachments Filter Case',
+        ], [SaveOption::SILENT => true]);
+
+        $email = $em->createEntity(Email::ENTITY_TYPE, [
+            Field::NAME => 'Email With Secret Attachment',
+            'status' => Email::STATUS_ARCHIVED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $postWithAttachment = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $postWithAttachment->setType(Note::TYPE_POST);
+        $postWithAttachment->setParent($case);
+        $postWithAttachment->setPost('Regular post with attachment');
+        $em->saveEntity($postWithAttachment);
+
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            Field::NAME => 'post-doc.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $postWithAttachment->getId(),
+            'field' => Note::FIELD_ATTACHMENTS,
+        ], [SaveOption::SILENT => true]);
+
+        $postWithoutAttachment = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $postWithoutAttachment->setType(Note::TYPE_POST);
+        $postWithoutAttachment->setParent($case);
+        $postWithoutAttachment->setPost('Regular post without attachment');
+        $em->saveEntity($postWithoutAttachment);
+
+        $emailNoteWithAttachment = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailNoteWithAttachment->setType(Note::TYPE_EMAIL_RECEIVED);
+        $emailNoteWithAttachment->setParent($case);
+        $emailNoteWithAttachment->setRelated($email);
+        $emailNoteWithAttachment->setData((object) [
+            'emailId' => $email->getId(),
+            'emailName' => 'Email With Secret Attachment',
+        ]);
+        $em->saveEntity($emailNoteWithAttachment);
+
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            Field::NAME => 'secret-email-doc.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $emailNoteWithAttachment->getId(),
+            'field' => Note::FIELD_ATTACHMENTS,
+        ], [SaveOption::SILENT => true]);
+
+        $attachmentsWhere = SearchParams::create()->withWhere(
+            Item::fromRaw(['type' => 'isLinked', 'attribute' => Note::FIELD_ATTACHMENTS])
+        );
+        $attachmentsIsNotLinkedWhere = SearchParams::create()->withWhere(
+            Item::fromRaw(['type' => 'isNotLinked', 'attribute' => Note::FIELD_ATTACHMENTS])
+        );
+
+        // 1. Email.attachments=no: excludes Email note across both isLinked and isNotLinked.
+        $this->auth(userName: 'att-email-denied');
+        $this->reCreateApplication(reuse: true);
+        $deniedService = $this->getInjectableFactory()->create(RecordService::class);
+
+        $deniedIds = $this->collectNoteIds(
+            $deniedService->find(CaseObj::ENTITY_TYPE, $case->getId(), $attachmentsWhere)->getCollection()
+        );
+        $this->assertContains($postWithAttachment->getId(), $deniedIds);
+        $this->assertNotContains($emailNoteWithAttachment->getId(), $deniedIds);
+
+        $deniedIsNotLinkedIds = $this->collectNoteIds(
+            $deniedService->find(CaseObj::ENTITY_TYPE, $case->getId(), $attachmentsIsNotLinkedWhere)->getCollection()
+        );
+        $this->assertContains($postWithoutAttachment->getId(), $deniedIsNotLinkedIds);
+        $this->assertNotContains($postWithAttachment->getId(), $deniedIsNotLinkedIds);
+        $this->assertNotContains($emailNoteWithAttachment->getId(), $deniedIsNotLinkedIds);
+
+        // 2. Positive control: Email.attachments=yes sees both Post and Email notes with attachments.
+        $this->auth(userName: 'att-email-allowed');
+        $this->reCreateApplication(reuse: true);
+        $allowedService = $this->getInjectableFactory()->create(RecordService::class);
+
+        $allowedIds = $this->collectNoteIds(
+            $allowedService->find(CaseObj::ENTITY_TYPE, $case->getId(), $attachmentsWhere)->getCollection()
+        );
+        $this->assertContains($postWithAttachment->getId(), $allowedIds);
+        $this->assertContains($emailNoteWithAttachment->getId(), $allowedIds);
+
+        // 3. Note.attachments=no (mandatory scopeFieldLevel): where[attachments] throws Forbidden.
+        $this->auth(userName: 'admin');
+        $this->reCreateApplication(reuse: true);
+        $this->getMetadata()->set('app', 'acl', [
+            'mandatory' => [
+                'scopeFieldLevel' => [
+                    Note::ENTITY_TYPE => [
+                        Note::FIELD_ATTACHMENTS => false,
+                    ],
+                ],
+            ],
+        ]);
+        $this->getMetadata()->save();
+
+        try {
+            $this->auth(userName: 'att-email-allowed');
+            $this->reCreateApplication(reuse: true);
+            $noteAttDeniedService = $this->getInjectableFactory()->create(RecordService::class);
+
+            $threw = false;
+
+            try {
+                $noteAttDeniedService->find(CaseObj::ENTITY_TYPE, $case->getId(), $attachmentsWhere);
+            } catch (Forbidden) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, 'Expected Forbidden when filtering on forbidden Note.attachments.');
+        } finally {
+            $this->auth(userName: 'admin');
+            $this->reCreateApplication(reuse: true);
+            $this->getMetadata()->delete('app', 'acl', ['mandatory.scopeFieldLevel.Note']);
+            $this->getMetadata()->save();
+        }
+    }
+
+    /**
+     * @param iterable<Note> $collection
+     * @return string[]
+     */
+    private function collectNoteIds(iterable $collection): array
+    {
+        $ids = [];
+
+        foreach ($collection as $note) {
+            $ids[] = $note->getId();
+        }
+
+        return $ids;
     }
 
     /**

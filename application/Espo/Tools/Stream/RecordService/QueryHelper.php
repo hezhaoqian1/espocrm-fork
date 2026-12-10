@@ -60,6 +60,17 @@ class QueryHelper
 {
     private const string EMAIL_FIELD_BODY = 'body';
     private const string EMAIL_FIELD_BODY_PLAIN = 'bodyPlain';
+    private const string EMAIL_FIELD_ATTACHMENTS = 'attachments';
+    private const string NOTE_FIELD_CREATED_BY_GENDER = 'createdByGender';
+    private const string USER_FIELD_GENDER = 'gender';
+    private const string CREATED_BY_GENDER_PATH = 'createdBy.gender';
+
+    /** @var string[] */
+    private const array ATTACHMENT_VIRTUAL_ATTRIBUTES = [
+        'attachmentsIds',
+        'attachmentsNames',
+        'attachmentsTypes',
+    ];
 
     /** @var string[] */
     private const array FORBIDDEN_SUPER_PARENT_ATTRIBUTES = [
@@ -96,11 +107,21 @@ class QueryHelper
     public function buildBaseQueryBuilder(SearchParams $searchParams): SelectBuilder
     {
         $where = $searchParams->getWhere();
+        $orderBy = $searchParams->getOrderBy();
 
         $this->checkWhere($where);
 
         $hasTextFilter = (bool) $searchParams->getTextFilter();
         $hasWherePost = $where !== null && $this->hasWhereAttribute($where, Note::FIELD_POST);
+        $hasWhereCreatedByGender = $where !== null && (
+            $this->hasWhereAttribute($where, self::NOTE_FIELD_CREATED_BY_GENDER) ||
+            $this->hasWhereAttribute($where, self::CREATED_BY_GENDER_PATH)
+        );
+        $hasOrderByCreatedByGender = $orderBy !== null && $orderBy !== '' && (
+            $this->attributeMatches($orderBy, self::NOTE_FIELD_CREATED_BY_GENDER) ||
+            $this->attributeMatches($orderBy, self::CREATED_BY_GENDER_PATH)
+        );
+        $hasWhereAttachments = $where !== null && $this->hasWhereAttachments($where);
         $textFilterSearchesPost = $hasTextFilter && $this->textFilterIncludesPost();
 
         $aclManager = null;
@@ -115,12 +136,25 @@ class QueryHelper
             return $aclManager;
         };
 
+        if ($hasWhereCreatedByGender && !$this->canFilterByCreatedByGender($resolveAclManager())) {
+            throw new Forbidden("Not allowed 'createdByGender' attribute in where.");
+        }
+
+        if ($hasOrderByCreatedByGender && !$this->canFilterByCreatedByGender($resolveAclManager())) {
+            throw new Forbidden("Not allowed 'createdByGender' attribute in orderBy.");
+        }
+
         if ($hasWherePost && !$this->canReadNotePost($resolveAclManager())) {
             throw new Forbidden("Forbidden attribute 'post' in where.");
         }
 
+        if ($hasWhereAttachments && !$this->canReadNoteAttachments($resolveAclManager())) {
+            throw new Forbidden("Forbidden attribute 'attachments' in where.");
+        }
+
         $forceEmptyResult = false;
         $excludeEmailNotes = false;
+        $excludeEmailRelatedNotes = false;
 
         if ($textFilterSearchesPost) {
             $resolvedAclManager = $resolveAclManager();
@@ -136,6 +170,13 @@ class QueryHelper
         if ($hasWherePost && !$excludeEmailNotes && !$forceEmptyResult) {
             if (!$this->canReadEmailPost($resolveAclManager())) {
                 $excludeEmailNotes = true;
+            }
+        }
+
+        if ($hasWhereAttachments && !$forceEmptyResult) {
+            if (!$this->canReadEmailAttachments($resolveAclManager())) {
+                $excludeEmailNotes = true;
+                $excludeEmailRelatedNotes = true;
             }
         }
 
@@ -177,13 +218,32 @@ class QueryHelper
 
         if ($forceEmptyResult) {
             $builder->where([Attribute::ID => null]);
-        } elseif ($excludeEmailNotes) {
-            $builder->where([
-                Note::FIELD_TYPE . '!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ],
-            ]);
+        } else {
+            if ($excludeEmailNotes) {
+                $builder->where([
+                    Note::FIELD_TYPE . '!=' => [
+                        Note::TYPE_EMAIL_RECEIVED,
+                        Note::TYPE_EMAIL_SENT,
+                    ],
+                ]);
+            }
+
+            if ($excludeEmailRelatedNotes) {
+                $builder->where([
+                    'OR' => [
+                        'relatedType' => null,
+                        'relatedType!=' => Email::ENTITY_TYPE,
+                    ],
+                ]);
+            }
+
+            if ($hasWhereCreatedByGender || $hasOrderByCreatedByGender) {
+                $resolvedAclManager = $resolveAclManager();
+
+                if ($resolvedAclManager !== null) {
+                    $this->applyCreatedByGenderMandatoryFilter($builder, $resolvedAclManager);
+                }
+            }
         }
 
         return $builder;
@@ -237,8 +297,14 @@ class QueryHelper
             ->build();
     }
 
-    public function buildPostedToPortalQuery(User $user, SelectBuilder $baseBuilder): ?Select
-    {
+    /**
+     * @param ?string[] $activePortalIdList
+     */
+    public function buildPostedToPortalQuery(
+        User $user,
+        SelectBuilder $baseBuilder,
+        ?array $activePortalIdList = null,
+    ): ?Select {
         if (!$user->isPortal()) {
             if ($this->aclManager->getPermissionLevel($user, Permission::PORTAL) !== Table::LEVEL_YES) {
                 return null;
@@ -255,7 +321,7 @@ class QueryHelper
                 ->build();
         }
 
-        $portalIdList = $this->getActivePortalIdList($user);
+        $portalIdList = $activePortalIdList ?? $this->getActivePortalIdList($user);
 
         if ($portalIdList === []) {
             return null;
@@ -346,16 +412,20 @@ class QueryHelper
      *
      * @param Select[] $queryList
      * @param bool $super True for 'superParent'.
+     * @param ?string[] $onlyTeamEntityTypeList
+     * @param ?string[] $onlyOwnEntityTypeList
      */
     public function buildAccessQueries(
         User $user,
         SelectBuilder $baseBuilder,
         array &$queryList,
         bool $super = false,
+        ?array $onlyTeamEntityTypeList = null,
+        ?array $onlyOwnEntityTypeList = null,
     ): void {
 
-        $onlyTeamEntityTypeList = $this->helper->getOnlyTeamEntityTypeList($user);
-        $onlyOwnEntityTypeList = $this->helper->getOnlyOwnEntityTypeList($user);
+        $onlyTeamEntityTypeList ??= $this->helper->getOnlyTeamEntityTypeList($user);
+        $onlyOwnEntityTypeList ??= $this->helper->getOnlyOwnEntityTypeList($user);
 
         $allBuilder = clone $baseBuilder;
 
@@ -523,14 +593,114 @@ class QueryHelper
             return false;
         }
 
-        if ($itemAttribute === $attribute) {
+        return $this->attributeMatches($itemAttribute, $attribute);
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function hasWhereAttachments(Item $item): bool
+    {
+        if ($this->hasWhereAttachmentsRecursive($item)) {
             return true;
         }
 
-        foreach (QueryUtil::getAllAttributesFromComplexExpression($itemAttribute) as $arg) {
+        try {
+            return $this->scanner->hasAttribute($item, Note::FIELD_ATTACHMENTS);
+        } catch (InvalidArgumentException $e) {
+            throw new BadRequest($e->getMessage());
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function hasWhereAttachmentsRecursive(Item $item): bool
+    {
+        if (in_array($item->getType(), self::NESTING_WHERE_TYPES, true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Bad where item.");
+            }
+
+            foreach ($value as $subRaw) {
+                if (!is_array($subRaw)) {
+                    throw new BadRequest("Bad where item.");
+                }
+
+                try {
+                    $subItem = Item::fromRaw($subRaw);
+                } catch (InvalidArgumentException $e) {
+                    throw new BadRequest($e->getMessage());
+                }
+
+                if ($this->hasWhereAttachmentsRecursive($subItem)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $itemAttribute = $item->getAttribute();
+
+        if ($itemAttribute === null || $itemAttribute === '') {
+            return false;
+        }
+
+        return $this->attributeReferencesAttachments($itemAttribute);
+    }
+
+    private function attributeMatches(string $expression, string $target): bool
+    {
+        $trimmedExpression = trim($expression);
+
+        if ($trimmedExpression === $target) {
+            return true;
+        }
+
+        foreach (QueryUtil::getAllAttributesFromComplexExpression($trimmedExpression) as $arg) {
             $trimmed = trim($arg);
 
-            if ($trimmed === $attribute || str_ends_with($trimmed, '.' . $attribute)) {
+            if ($trimmed === $target || str_ends_with($trimmed, '.' . $target)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function attributeReferencesAttachments(string $expression): bool
+    {
+        $trimmedExpression = trim($expression);
+
+        if ($this->isAttachmentAttributeName($trimmedExpression)) {
+            return true;
+        }
+
+        foreach (QueryUtil::getAllAttributesFromComplexExpression($trimmedExpression) as $arg) {
+            if ($this->isAttachmentAttributeName(trim($arg))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isAttachmentAttributeName(string $name): bool
+    {
+        if (
+            $name === Note::FIELD_ATTACHMENTS ||
+            str_ends_with($name, '.' . Note::FIELD_ATTACHMENTS) ||
+            str_starts_with($name, Note::FIELD_ATTACHMENTS . '.') ||
+            str_contains($name, '.' . Note::FIELD_ATTACHMENTS . '.')
+        ) {
+            return true;
+        }
+
+        foreach (self::ATTACHMENT_VIRTUAL_ATTRIBUTES as $virtualAttr) {
+            if ($name === $virtualAttr || str_ends_with($name, '.' . $virtualAttr)) {
                 return true;
             }
         }
@@ -600,10 +770,183 @@ class QueryHelper
             !in_array(self::EMAIL_FIELD_BODY_PLAIN, $forbiddenAttributes, true);
     }
 
+    private function canFilterByCreatedByGender(?AclManager $aclManager): bool
+    {
+        if (!$aclManager) {
+            return false;
+        }
+
+        if ($this->user->isEffectiveAdmin() && $aclManager->checkAdmin($this->user)) {
+            return true;
+        }
+
+        if ($this->user->isPortal()) {
+            return false;
+        }
+
+        if (
+            !$aclManager->checkField($this->user, Note::ENTITY_TYPE, self::NOTE_FIELD_CREATED_BY_GENDER) ||
+            in_array(
+                self::NOTE_FIELD_CREATED_BY_GENDER,
+                $aclManager->getScopeForbiddenAttributeList($this->user, Note::ENTITY_TYPE),
+                true
+            )
+        ) {
+            return false;
+        }
+
+        if (!$aclManager->tryCheck($this->user, User::ENTITY_TYPE, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if ($aclManager->getLevel($this->user, User::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
+
+        if (!$aclManager->checkField($this->user, User::ENTITY_TYPE, self::USER_FIELD_GENDER)) {
+            return false;
+        }
+
+        return !in_array(
+            self::USER_FIELD_GENDER,
+            $aclManager->getScopeForbiddenAttributeList($this->user, User::ENTITY_TYPE),
+            true
+        );
+    }
+
+    private function canReadNoteAttachments(?AclManager $aclManager): bool
+    {
+        if (!$aclManager) {
+            return false;
+        }
+
+        if (!$aclManager->checkField($this->user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS)) {
+            return false;
+        }
+
+        if (
+            in_array(
+                Note::FIELD_ATTACHMENTS,
+                $aclManager->getScopeForbiddenLinkList($this->user, Note::ENTITY_TYPE),
+                true
+            )
+        ) {
+            return false;
+        }
+
+        $forbiddenAttributes = $aclManager->getScopeForbiddenAttributeList($this->user, Note::ENTITY_TYPE);
+
+        if (in_array(Note::FIELD_ATTACHMENTS, $forbiddenAttributes, true)) {
+            return false;
+        }
+
+        foreach (self::ATTACHMENT_VIRTUAL_ATTRIBUTES as $virtualAttr) {
+            if (in_array($virtualAttr, $forbiddenAttributes, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function canReadEmailAttachments(?AclManager $aclManager): bool
+    {
+        if (!$aclManager) {
+            return false;
+        }
+
+        if (!$aclManager->tryCheck($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (!$aclManager->checkField($this->user, Email::ENTITY_TYPE, self::EMAIL_FIELD_ATTACHMENTS)) {
+            return false;
+        }
+
+        if (
+            in_array(
+                self::EMAIL_FIELD_ATTACHMENTS,
+                $aclManager->getScopeForbiddenLinkList($this->user, Email::ENTITY_TYPE),
+                true
+            )
+        ) {
+            return false;
+        }
+
+        $forbiddenAttributes = $aclManager->getScopeForbiddenAttributeList($this->user, Email::ENTITY_TYPE);
+
+        if (in_array(self::EMAIL_FIELD_ATTACHMENTS, $forbiddenAttributes, true)) {
+            return false;
+        }
+
+        foreach (self::ATTACHMENT_VIRTUAL_ATTRIBUTES as $virtualAttr) {
+            if (in_array($virtualAttr, $forbiddenAttributes, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function applyCreatedByGenderMandatoryFilter(SelectBuilder $builder, AclManager $aclManager): void
+    {
+        $isAdmin = $this->user->isEffectiveAdmin() && $aclManager->checkAdmin($this->user);
+
+        $excludedTypes = [User::TYPE_SYSTEM];
+
+        if (!$this->user->isSuperAdmin()) {
+            $excludedTypes[] = User::TYPE_SUPER_ADMIN;
+        }
+
+        if (!$isAdmin) {
+            $excludedTypes[] = User::TYPE_API;
+        }
+
+        if ($aclManager->getPermissionLevel($this->user, Permission::PORTAL) !== Table::LEVEL_YES) {
+            $excludedTypes[] = User::TYPE_PORTAL;
+        }
+
+        $typeAllowedClause = [
+            'OR' => [
+                ['createdBy.type' => null],
+                ['createdBy.type!=' => $excludedTypes],
+            ],
+        ];
+
+        $readableAuthorClause = $isAdmin ?
+            [
+                'OR' => [
+                    ['createdBy.id' => null],
+                    [
+                        'createdBy.deleted' => false,
+                        $typeAllowedClause,
+                    ],
+                ],
+            ] :
+            [
+                'createdBy.deleted' => false,
+                'createdBy.isActive' => true,
+                $typeAllowedClause,
+            ];
+
+        $orClauses = [
+            ['createdById' => null],
+            $readableAuthorClause,
+        ];
+
+        if ($this->user->hasId()) {
+            $orClauses[] = ['createdById' => $this->user->getId()];
+        }
+
+        $builder
+            ->leftJoin(Field::CREATED_BY)
+            ->where(['OR' => $orClauses]);
+    }
+
     /**
      * @return string[]
      */
-    private function getActivePortalIdList(User $user): array
+    public function getActivePortalIdList(User $user): array
     {
         if (!$user->hasId()) {
             return [];
