@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -128,18 +129,29 @@ class PostNotePin implements Action
      */
     private function checkParent(Note $note): void
     {
-        if (!$note->getParentType() || !$note->getParentId()) {
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+
+        if (!$parentType || !$parentId) {
             throw new Forbidden("No parent.");
         }
 
-        $parent = $this->entityManager->getEntityById($note->getParentType(), $note->getParentId());
+        if (!$this->entityManager->hasRepository($parentType)) {
+            throw new Forbidden("Parent not found.");
+        }
+
+        $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
         if (!$parent) {
             throw new Forbidden("Parent not found.");
         }
 
-        if (!$this->acl->checkEntityEdit($parent)) {
+        if (!$this->acl->tryCheck($parent, Table::ACTION_EDIT)) {
             throw new Forbidden("No parent edit access.");
+        }
+
+        if (!$this->acl->tryCheck($parent, Table::ACTION_STREAM)) {
+            throw new Forbidden("No parent stream access.");
         }
     }
 

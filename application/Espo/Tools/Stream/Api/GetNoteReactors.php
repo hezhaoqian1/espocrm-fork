@@ -29,20 +29,27 @@
 
 namespace Espo\Tools\Stream\Api;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Name\Field;
 use Espo\Core\Record\EntityProvider;
 use Espo\Core\Record\SearchParamsFetcher;
+use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\SelectBuilder;
 
 /**
@@ -55,6 +62,7 @@ class GetNoteReactors implements Action
         private SearchParamsFetcher $searchParamsFetcher,
         private SelectBuilderFactory $selectBuilderFactory,
         private EntityManager $entityManager,
+        private Acl $acl,
     ) {}
 
     public function process(Request $request): Response
@@ -62,24 +70,44 @@ class GetNoteReactors implements Action
         $id = $request->getRouteParam('id') ?? throw new BadRequest();
         $type = $request->getRouteParam('type') ?? throw new BadRequest();
 
-        $note = $this->entityProvider->getByClass(Note::class, $id);
-        $searchParams = $this->searchParamsFetcher->fetch($request);
+        if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access.");
+        }
 
-        $query = $this->selectBuilderFactory
+        $note = $this->entityProvider->getByClass(Note::class, $id);
+        $searchParams = $this->searchParamsFetcher->fetch($request)->withSelect(null);
+
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE);
+
+        $canReadName =
+            $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
+            !in_array(Field::NAME, $forbiddenAttributeList, true);
+
+        $canReadUserName =
+            $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
+            !in_array(User::FIELD_USER_NAME, $forbiddenAttributeList, true);
+
+        $selectAttributeList = [Attribute::ID];
+
+        if ($canReadName) {
+            $selectAttributeList[] = Field::NAME;
+        }
+
+        if ($canReadUserName) {
+            $selectAttributeList[] = User::FIELD_USER_NAME;
+        }
+
+        $queryBuilder = $this->selectBuilderFactory
             ->create()
             ->from(User::ENTITY_TYPE)
             ->withSearchParams($searchParams)
             ->withStrictAccessControl()
             ->withDefaultOrder()
             ->buildQueryBuilder()
-            ->select([
-                'id',
-                'name',
-                'userName',
-            ])
+            ->select($selectAttributeList)
             ->where(
                 Condition::in(
-                    Expression::column('id'),
+                    Expression::column(Attribute::ID),
                     SelectBuilder::create()
                         ->from(UserReaction::ENTITY_TYPE)
                         ->select('userId')
@@ -90,16 +118,55 @@ class GetNoteReactors implements Action
                         ])
                         ->build()
                 )
-            )
-            ->build();
+            );
+
+        if (!$canReadUserName) {
+            $direction = $searchParams->getOrder() === SearchParams::ORDER_DESC ?
+                Order::DESC :
+                Order::ASC;
+
+            $queryBuilder->order([[Attribute::ID, $direction]]);
+        }
+
+        $query = $queryBuilder->build();
 
         $repository = $this->entityManager->getRDBRepositoryByClass(User::class);
 
         $users = $repository->clone($query)->find();
         $count = $repository->clone($query)->count();
 
+        $list = [];
+
+        foreach ($users as $user) {
+            if (!$canReadName) {
+                $user->clear(Field::NAME);
+            }
+
+            if (!$canReadUserName) {
+                $user->clear(User::FIELD_USER_NAME);
+            }
+
+            foreach ($forbiddenAttributeList as $attribute) {
+                $user->clear($attribute);
+            }
+
+            $item = (object) [
+                Attribute::ID => $user->getId(),
+            ];
+
+            if ($canReadName) {
+                $item->name = $user->getName();
+            }
+
+            if ($canReadUserName) {
+                $item->userName = $user->getUserName();
+            }
+
+            $list[] = $item;
+        }
+
         return ResponseComposer::json([
-            'list' => $users->getValueMapList(),
+            'list' => $list,
             'total' => $count,
         ]);
     }
