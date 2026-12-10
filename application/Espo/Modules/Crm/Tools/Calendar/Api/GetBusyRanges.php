@@ -39,6 +39,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Modules\Crm\Tools\Calendar\Item as CalendarItem;
 use Espo\Modules\Crm\Tools\Calendar\Service;
 
@@ -56,6 +57,7 @@ class GetBusyRanges implements Action
         private Service $calendarService,
         private Acl $acl,
         private Config $config,
+        private Metadata $metadata,
     ) {}
 
     public function process(Request $request): Response
@@ -134,15 +136,31 @@ class GetBusyRanges implements Action
         }
 
         /** @var string[] $calendarEntityList */
-        $calendarEntityList = $this->config->get('calendarEntityList', []);
+        $calendarEntityList = $this->config->get('calendarEntityList', []) ?? [];
+        /** @var string[] $busyRangesEntityList */
+        $busyRangesEntityList = $this->config->get('busyRangesEntityList', []) ?? [];
 
         if ($entityType !== null && $entityType !== '') {
-            return in_array($entityType, $calendarEntityList, true) &&
-                $this->acl->tryCheck($entityType, Table::ACTION_READ);
+            $isCalendarScope =
+                in_array($entityType, $calendarEntityList, true) ||
+                in_array($entityType, $busyRangesEntityList, true) ||
+                (bool) $this->metadata->get(['scopes', $entityType, 'calendar']);
+
+            if (!$isCalendarScope) {
+                return false;
+            }
+
+            return $this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+                $this->acl->tryCheck($entityType, Table::ACTION_CREATE);
         }
 
-        foreach ($calendarEntityList as $scope) {
-            if ($this->acl->tryCheck($scope, Table::ACTION_READ)) {
+        $candidateScopeList = array_values(array_unique(array_merge($calendarEntityList, $busyRangesEntityList)));
+
+        foreach ($candidateScopeList as $scope) {
+            if (
+                $this->acl->tryCheck($scope, Table::ACTION_READ) ||
+                $this->acl->tryCheck($scope, Table::ACTION_CREATE)
+            ) {
                 return true;
             }
         }

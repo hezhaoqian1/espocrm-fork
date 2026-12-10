@@ -81,6 +81,8 @@ class Service
         'scope',
         'dateStart',
         'dateEnd',
+        'dateStartDate',
+        'dateEndDate',
         'isAllDay',
     ];
     /** @var array<string, string[]> */
@@ -168,7 +170,7 @@ class Service
                 continue;
             }
 
-            if (!$this->acl->checkScope($scope, Table::ACTION_READ)) {
+            if ($skipAcl ? !$this->acl->checkScope($scope) : !$this->acl->checkScope($scope, Table::ACTION_READ)) {
                 continue;
             }
 
@@ -1036,10 +1038,16 @@ class Service
         $scopeList = $this->getBusyRangesEntityList();
 
         if ($entityType !== null && $entityType !== '') {
-            if (
-                !in_array($entityType, $calendarEntityList, true) ||
-                !$this->acl->tryCheck($entityType, Table::ACTION_READ)
-            ) {
+            $isCalendarScope =
+                in_array($entityType, $calendarEntityList, true) ||
+                in_array($entityType, $scopeList, true) ||
+                (bool) $this->metadata->get(['scopes', $entityType, 'calendar']);
+
+            $hasEntityAccess =
+                $this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+                $this->acl->tryCheck($entityType, Table::ACTION_CREATE);
+
+            if (!$isCalendarScope || !$hasEntityAccess) {
                 throw new Forbidden();
             }
 

@@ -83,9 +83,9 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedId = $entity->getRelatedId();
 
         if ($parentId && $parentType) {
-            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+            $parent = $this->findEntityById($parentType, $parentId);
         } else if ($relatedId && $relatedType) {
-            $parent = $this->entityManager->getEntityById($relatedType, $relatedId);
+            $parent = $this->findEntityById($relatedType, $relatedId);
         }
 
         if (!$parent) {
@@ -146,9 +146,9 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedId = $entity->getRelatedId();
 
         if ($parentId && $parentType) {
-            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+            $parent = $this->findEntityById($parentType, $parentId);
         } else if ($relatedId && $relatedType) {
-            $parent = $this->entityManager->getEntityById($relatedType, $relatedId);
+            $parent = $this->findEntityById($relatedType, $relatedId);
         }
 
         if (!$parent) {
@@ -186,17 +186,26 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
-        $noteRelated = $note->getRelated();
+        $noteRelatedId = $note->getRelatedId();
+        $noteRelatedType = $note->getRelatedType();
 
-        if ($noteRelated && !$this->aclManager->tryCheck($user, $noteRelated)) {
-            return false;
+        if ($noteRelatedId) {
+            if (!$noteRelatedType) {
+                return false;
+            }
+
+            $noteRelated = $this->findEntityById($noteRelatedType, $noteRelatedId);
+
+            if (!$noteRelated || !$this->aclManager->tryCheck($user, $noteRelated)) {
+                return false;
+            }
         }
 
         $noteParentId = $note->getParentId();
         $noteParentType = $note->getParentType();
 
         if ($noteParentId && $noteParentType) {
-            $noteParent = $this->entityManager->getEntityById($noteParentType, $noteParentId);
+            $noteParent = $this->findEntityById($noteParentType, $noteParentId);
 
             if (!$noteParent) {
                 return false;
@@ -228,7 +237,7 @@ class AccessChecker implements AccessEntityCREDChecker
             $portalId = $user->getPortalId();
 
             if ($portalId !== null && $portalId !== '') {
-                return in_array($portalId, $notePortalIdList);
+                return in_array($portalId, $notePortalIdList, true);
             }
 
             $intersect = array_intersect(
@@ -246,5 +255,14 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         return false;
+    }
+
+    private function findEntityById(string $entityType, string $id): ?Entity
+    {
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return null;
+        }
+
+        return $this->entityManager->getEntityById($entityType, $id);
     }
 }

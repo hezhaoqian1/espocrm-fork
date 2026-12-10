@@ -97,6 +97,9 @@ class AccessCheckerTest extends TestCase
         $this->defaultAccessChecker = $this->createMock(DefaultAccessChecker::class);
         $this->aclManager = $this->createMock(AclManager::class);
         $this->entityManager = $this->createMock(EntityManager::class);
+        $this->entityManager->method('hasRepository')->willReturnCallback(
+            static fn (string $entityType): bool => $entityType !== 'UnknownEntity'
+        );
         $this->streamService = $this->createMock(StreamService::class);
 
         $this->checker = new AccessChecker(
@@ -305,7 +308,10 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
-        $this->entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-1')->willReturn($note);
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            [Note::ENTITY_TYPE, 'note-1', $note],
+            ['Email', 'email-1', $relatedEntity],
+        ]);
         $this->aclManager->method('tryCheck')->with($user, $relatedEntity)->willReturn(false);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
 
@@ -1084,11 +1090,15 @@ class AccessCheckerTest extends TestCase
         bool $isInternal = false,
         array $teams = [],
         array $portals = [],
+        ?string $relatedType = null,
+        ?string $relatedId = null,
     ): Note {
         $note = $this->createMock(Note::class);
         $note->method('getParentType')->willReturn($parentType);
         $note->method('getParentId')->willReturn($parentId);
         $note->method('getRelated')->willReturn($related);
+        $note->method('getRelatedType')->willReturn($relatedType ?? ($related ? $related->getEntityType() : null));
+        $note->method('getRelatedId')->willReturn($relatedId ?? ($related && $related->hasId() ? $related->getId() : null));
         $note->method('getTargetType')->willReturn($targetType);
         $note->method('getType')->willReturn($type);
         $note->method('getCreatedById')->willReturn($createdById);
@@ -1099,6 +1109,83 @@ class AccessCheckerTest extends TestCase
         ]);
 
         return $note;
+    }
+
+    public function testNoteWithDeletedOrOrphanedOrUnknownRelatedFailsClosedForInternalAndPortal(): void
+    {
+        $user = $this->createUserMock('user-1');
+        $portalUser = $this->createUserMock('portal-1', portalId: 'p-1');
+
+        $account = $this->createEntityMock('Account', 'acc-1');
+
+        // Soft-deleted Note.related: relatedId='email-deleted', relatedType='Email', DB returns null
+        $noteDeletedRelated = $this->createNoteMock(
+            parentType: 'Account',
+            parentId: 'acc-1',
+            related: null,
+            relatedType: 'Email',
+            relatedId: 'email-deleted',
+        );
+
+        // Orphaned Note.related: relatedId='email-orphan', relatedType=null
+        $noteOrphanedRelated = $this->createNoteMock(
+            parentType: 'Account',
+            parentId: 'acc-1',
+            related: null,
+            relatedType: null,
+            relatedId: 'email-orphan',
+        );
+
+        // Unknown Note.relatedType: hasRepository('UnknownEntity') === false; getRelated() would throw RuntimeException
+        $noteUnknownRelated = $this->createMock(Note::class);
+        $noteUnknownRelated->method('getParentType')->willReturn('Account');
+        $noteUnknownRelated->method('getParentId')->willReturn('acc-1');
+        $noteUnknownRelated->method('getRelatedType')->willReturn('UnknownEntity');
+        $noteUnknownRelated->method('getRelatedId')->willReturn('unk-1');
+        $noteUnknownRelated->method('getRelated')->willThrowException(new \RuntimeException('Unknown repository'));
+        $noteUnknownRelated->method('isInternal')->willReturn(false);
+
+        $attDeleted = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'n-del');
+        $attOrphaned = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'n-orph');
+        $attUnknown = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'n-unk');
+
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            [Note::ENTITY_TYPE, 'n-del', $noteDeletedRelated],
+            [Note::ENTITY_TYPE, 'n-orph', $noteOrphanedRelated],
+            [Note::ENTITY_TYPE, 'n-unk', $noteUnknownRelated],
+            ['Account', 'acc-1', $account],
+            ['Email', 'email-deleted', null],
+        ]);
+
+        $this->streamService->method('checkIsEnabled')->with('Account')->willReturn(true);
+        $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkEntityStream')->with($user, $account)->willReturn(true);
+        $this->portalAclManager->method('checkEntityStream')->with($portalUser, $account)->willReturn(true);
+
+        $this->assertFalse(
+            $this->checker->checkEntityRead($user, $attDeleted, $this->scopeData),
+            'Soft-deleting a restricted Note.related record must NOT grant internal read access to the Note attachment.'
+        );
+        $this->assertFalse(
+            $this->portalChecker->checkEntityRead($portalUser, $attDeleted, $this->scopeData),
+            'Soft-deleting a restricted Note.related record must NOT grant portal read access to the Note attachment.'
+        );
+        $this->assertFalse(
+            $this->checker->checkEntityRead($user, $attOrphaned, $this->scopeData),
+            'Orphaned Note.relatedId without relatedType must fail closed.'
+        );
+        $this->assertFalse(
+            $this->portalChecker->checkEntityRead($portalUser, $attOrphaned, $this->scopeData),
+            'Orphaned Note.relatedId without relatedType must fail closed in portal.'
+        );
+        $this->assertFalse(
+            $this->checker->checkEntityRead($user, $attUnknown, $this->scopeData),
+            'Unknown Note.relatedType must fail closed without throwing RuntimeException.'
+        );
+        $this->assertFalse(
+            $this->portalChecker->checkEntityRead($portalUser, $attUnknown, $this->scopeData),
+            'Unknown Note.relatedType must fail closed in portal without throwing RuntimeException.'
+        );
     }
 
     private function assertLinkManyThrowsForbidden(Attachment $attachment, string $message): void
