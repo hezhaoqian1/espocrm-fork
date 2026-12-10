@@ -259,6 +259,12 @@ class ListLoader implements LoaderInterface, BatchLoader
             }
         }
 
+        if ($this->hasPhpComputedSelectAttribute($foreignEntityDefs, $hasType, $columns, $attrToMiddleCol)) {
+            $this->fallbackPerEntity($entitiesToLoad, $field);
+
+            return;
+        }
+
         $selectAttributes = [Attribute::ID];
 
         if ($foreignEntityDefs->hasAttribute(Field::NAME)) {
@@ -477,6 +483,57 @@ class ListLoader implements LoaderInterface, BatchLoader
         foreach ($entities as $entity) {
             $entity->loadLinkMultipleField($field);
         }
+    }
+
+    /**
+     * @param array<string, string> $columns
+     * @param array<string, string> $attrToMiddleCol
+     */
+    private function hasPhpComputedSelectAttribute(
+        EntityDefs $foreignEntityDefs,
+        bool $hasType,
+        array $columns,
+        array $attrToMiddleCol,
+    ): bool {
+        $attributes = [];
+
+        if ($foreignEntityDefs->hasAttribute(Field::NAME)) {
+            $attributes[] = Field::NAME;
+        }
+
+        if ($hasType && $foreignEntityDefs->hasAttribute('type')) {
+            $attributes[] = 'type';
+        }
+
+        foreach ($columns as $foreignAttribute) {
+            $attributes[] = $foreignAttribute;
+        }
+
+        foreach ($attributes as $attr) {
+            if (isset($attrToMiddleCol[$attr])) {
+                continue;
+            }
+
+            if ($this->isPhpComputedAttribute($foreignEntityDefs, $attr)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isPhpComputedAttribute(EntityDefs $entityDefs, string $attribute): bool
+    {
+        if (!$entityDefs->hasAttribute($attribute)) {
+            return false;
+        }
+
+        $attrDefs = $entityDefs->getAttribute($attribute);
+
+        return
+            $attrDefs->isNotStorable() &&
+            $attrDefs->getType() !== Entity::FOREIGN &&
+            !$attrDefs->getParam('select');
     }
 
     /**

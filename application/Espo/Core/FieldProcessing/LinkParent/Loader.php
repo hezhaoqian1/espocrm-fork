@@ -40,6 +40,7 @@ use Espo\ORM\Defs as OrmDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 
 /**
  * @implements LoaderInterface<Entity>
@@ -169,6 +170,7 @@ class Loader implements LoaderInterface, BatchLoader
         if ($unloadedEntities !== []) {
             $this->collectUnloadedPendingParents(
                 $entityType,
+                $field,
                 $unloadedEntities,
                 $idAttribute,
                 $typeAttribute,
@@ -185,20 +187,30 @@ class Loader implements LoaderInterface, BatchLoader
         /** @var array<string, array<string, mixed>> $nameMap */
         $nameMap = [];
 
+        /** @var array<string, true> $nonRdbParentTypes */
+        $nonRdbParentTypes = [];
+
         foreach ($idsByType as $parentType => $idMap) {
-            if (
-                !$this->ormDefs->hasEntity($parentType) ||
-                !$this->ormDefs->getEntity($parentType)->hasAttribute(Field::NAME)
-            ) {
+            $repository = $this->entityManager->getRepository($parentType);
+
+            if (!$repository instanceof RDBRepository) {
+                $nonRdbParentTypes[$parentType] = true;
+
                 continue;
             }
 
-            $repository = $this->entityManager->getRDBRepository($parentType);
+            $nameAttr = $this->ormDefs->getEntity($parentType)->getAttribute(Field::NAME);
+            $canSelectNameOnly =
+                !$nameAttr->isNotStorable() ||
+                $nameAttr->getType() === Entity::FOREIGN ||
+                (bool) $nameAttr->getParam('select');
 
             foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
-                $collection = $repository
-                    ->select([Attribute::ID, Field::NAME])
-                    ->where([Attribute::ID => $chunk])
+                $collection = (
+                    $canSelectNameOnly
+                        ? $repository->select([Attribute::ID, Field::NAME])->where([Attribute::ID => $chunk])
+                        : $repository->where([Attribute::ID => $chunk])
+                )
                     ->sth()
                     ->find();
 
@@ -209,6 +221,12 @@ class Loader implements LoaderInterface, BatchLoader
         }
 
         foreach ($pending as [$entity, $parentType, $parentId, $toSetFetched]) {
+            if (isset($nonRdbParentTypes[$parentType])) {
+                $entity->loadParentNameField($field);
+
+                continue;
+            }
+
             $entityName = $nameMap[$parentType][$parentId] ?? null;
 
             $entity->set($nameAttribute, $entityName);
@@ -245,7 +263,9 @@ class Loader implements LoaderInterface, BatchLoader
         if (
             (!is_string($parentId) && !is_int($parentId)) ||
             !is_string($parentType) ||
-            !$this->entityManager->hasRepository($parentType)
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->ormDefs->hasEntity($parentType) ||
+            !$this->ormDefs->getEntity($parentType)->hasAttribute(Field::NAME)
         ) {
             return;
         }
@@ -263,6 +283,7 @@ class Loader implements LoaderInterface, BatchLoader
      */
     private function collectUnloadedPendingParents(
         string $entityType,
+        string $field,
         array $unloadedEntities,
         string $idAttribute,
         string $typeAttribute,
@@ -331,7 +352,15 @@ class Loader implements LoaderInterface, BatchLoader
             return;
         }
 
-        $repository = $this->entityManager->getRDBRepository($entityType);
+        $repository = $this->entityManager->getRepository($entityType);
+
+        if (!$repository instanceof RDBRepository) {
+            foreach ($withId as [$entity]) {
+                $entity->loadParentNameField($field);
+            }
+
+            return;
+        }
 
         /** @var array<string, array{mixed, mixed}> $hydratedMap */
         $hydratedMap = [];

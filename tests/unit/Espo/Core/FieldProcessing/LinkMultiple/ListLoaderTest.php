@@ -1478,4 +1478,293 @@ class ListLoaderTest extends TestCase
         $this->assertStringNotContainsString('"entityTeam"."n_o_t"', $pgSql);
         $this->assertStringNotContainsString('@relation.', $pgSql);
     }
+
+    public function testProcessBatchFallsBackPerEntityWhenForeignNameIsPhpComputedNotStorable(): void
+    {
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['fields']['phpNamedItems'] = ['type' => FieldType::LINK_MULTIPLE];
+        $accountRaw['attributes']['phpNamedItemsIds'] = [
+            'type' => AttributeType::JSON_ARRAY,
+            'notStorable' => true,
+            AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+        ];
+        $accountRaw['attributes']['phpNamedItemsNames'] = [
+            'type' => AttributeType::JSON_OBJECT,
+            'notStorable' => true,
+        ];
+        $accountRaw['relations']['phpNamedItems'] = [
+            'type' => RelationType::HAS_MANY,
+            'entity' => 'PhpNamedItem',
+            'foreignKey' => 'accountId',
+        ];
+
+        $this->rebuildDefs([
+            'Account' => $accountRaw,
+            'PhpNamedItem' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                    'firstName' => ['type' => AttributeType::VARCHAR],
+                    'lastName' => ['type' => AttributeType::VARCHAR],
+                    'name' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+        ]);
+
+        $defs = [
+            'attributes' => $this->rawDefsMap['Account']['attributes'],
+            'relations' => $this->rawDefsMap['Account']['relations'],
+        ];
+
+        $spy = new class ('Account', $defs) extends CoreEntity {
+            /** @var string[] */
+            public array $fallbackFields = [];
+
+            public function loadLinkMultipleField(string $field, ?array $columns = null): void
+            {
+                $this->fallbackFields[] = $field;
+            }
+        };
+        $spy->set('id', 'a1');
+        $spy->setAsNotNew();
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader->processBatch([$spy], Params::create()->withSelect(['id', 'phpNamedItemsIds', 'phpNamedItemsNames']));
+
+        $this->assertSame(['phpNamedItems'], $spy->fallbackFields);
+    }
+
+    public function testProcessBatchFallsBackPerEntityWhenNonMiddleTableColumnIsPhpComputedNotStorable(): void
+    {
+        $contactRaw = $this->rawDefsMap['Contact'];
+        $contactRaw['fields']['accounts']['columns']['computedLabel'] = 'virtualLabel';
+
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['virtualLabel'] = [
+            'type' => AttributeType::VARCHAR,
+            'notStorable' => true,
+        ];
+
+        $this->rebuildDefs([
+            'Contact' => $contactRaw,
+            'Account' => $accountRaw,
+        ]);
+
+        $defs = [
+            'attributes' => $this->rawDefsMap['Contact']['attributes'],
+            'relations' => $this->rawDefsMap['Contact']['relations'],
+        ];
+
+        $spy = new class ('Contact', $defs) extends CoreEntity {
+            /** @var string[] */
+            public array $fallbackFields = [];
+
+            public function loadLinkMultipleField(string $field, ?array $columns = null): void
+            {
+                $this->fallbackFields[] = $field;
+            }
+        };
+        $spy->set('id', 'c1');
+        $spy->setAsNotNew();
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader->processBatch([$spy], Params::create()->withSelect(['id', 'accountsColumns']));
+
+        $this->assertSame(['accounts'], $spy->fallbackFields);
+    }
+
+    public function testProcessBatchStaysBatchedForSqlSelectForeignAndRelationNotStorableNameAndColumns(): void
+    {
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['fields']['sqlNamedItems'] = [
+            'type' => FieldType::LINK_MULTIPLE,
+            'columns' => [
+                'foreignLabel' => 'parentLabel',
+                'sqlTag' => 'computedTag',
+            ],
+        ];
+        $accountRaw['attributes']['sqlNamedItemsIds'] = [
+            'type' => AttributeType::JSON_ARRAY,
+            'notStorable' => true,
+            AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+        ];
+        $accountRaw['attributes']['sqlNamedItemsNames'] = [
+            'type' => AttributeType::JSON_OBJECT,
+            'notStorable' => true,
+        ];
+        $accountRaw['attributes']['sqlNamedItemsColumns'] = [
+            'type' => AttributeType::JSON_OBJECT,
+            'notStorable' => true,
+        ];
+        $accountRaw['relations']['sqlNamedItems'] = [
+            'type' => RelationType::HAS_MANY,
+            'entity' => 'SqlNamedItem',
+            'foreignKey' => 'accountId',
+        ];
+
+        $this->rebuildDefs([
+            'Account' => $accountRaw,
+            'SqlNamedItem' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                    'name' => [
+                        'type' => AttributeType::VARCHAR,
+                        'notStorable' => true,
+                        'select' => ['select' => "CONCAT:(firstName, ' ', lastName)"],
+                    ],
+                    'parentLabel' => [
+                        'type' => Entity::FOREIGN,
+                        'notStorable' => true,
+                        'relation' => 'account',
+                        'foreign' => 'name',
+                    ],
+                    'computedTag' => [
+                        'type' => AttributeType::VARCHAR,
+                        'notStorable' => true,
+                        'select' => ['select' => "UPPER:(tag)"],
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+        ]);
+
+        $a1 = $this->createEntity('Account', 'a1');
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                [
+                    '__ownerId' => 'a1',
+                    'id' => 'item1',
+                    'name' => 'Grace Hopper',
+                    'parentLabel' => 'Acme',
+                    'computedTag' => 'VIP',
+                ],
+            ]));
+
+        $this->loader->processBatch(
+            [$a1],
+            Params::create()->withSelect(['id', 'sqlNamedItemsIds', 'sqlNamedItemsNames', 'sqlNamedItemsColumns']),
+        );
+
+        $this->assertSame(['item1'], $a1->get('sqlNamedItemsIds'));
+        $this->assertSame('Grace Hopper', $a1->get('sqlNamedItemsNames')->item1);
+        $this->assertSame('Acme', $a1->get('sqlNamedItemsColumns')->item1->foreignLabel);
+        $this->assertSame('VIP', $a1->get('sqlNamedItemsColumns')->item1->sqlTag);
+    }
+
+    public function testProcessBatchHydratesMariaDbRawPdoScalarAndJsonColumnTypesToStrictPhpTypes(): void
+    {
+        $contactRaw = $this->rawDefsMap['Contact'];
+        $contactRaw['fields']['accounts']['columns'] = [
+            'isInactive' => 'contactIsInactive',
+            'count' => 'contactCount',
+            'ratio' => 'contactRatio',
+            'tags' => 'contactTags',
+            'meta' => 'contactMeta',
+            'undeclaredCol' => 'nonExistentForeignAttr',
+        ];
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['contactCount'] = ['type' => AttributeType::INT, 'notStorable' => true];
+        $accountRaw['attributes']['contactRatio'] = ['type' => AttributeType::FLOAT, 'notStorable' => true];
+        $accountRaw['attributes']['contactTags'] = ['type' => AttributeType::JSON_ARRAY, 'notStorable' => true];
+        $accountRaw['attributes']['contactMeta'] = ['type' => AttributeType::JSON_OBJECT, 'notStorable' => true];
+        $accountRaw['relations']['contacts']['columnAttributeMap'] = [
+            'isInactive' => 'contactIsInactive',
+            'count' => 'contactCount',
+            'ratio' => 'contactRatio',
+            'tags' => 'contactTags',
+            'meta' => 'contactMeta',
+        ];
+        $this->rebuildDefs(['Contact' => $contactRaw, 'Account' => $accountRaw]);
+
+        $c1 = $this->createEntity('Contact', 'c1');
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                [
+                    '__ownerId' => 'c1',
+                    'id' => 'a1',
+                    'name' => 'RowOne',
+                    'contactIsInactive' => '1',
+                    'contactCount' => '42',
+                    'contactRatio' => '3.14',
+                    'contactTags' => '["a"]',
+                    'contactMeta' => '{"k":"v"}',
+                ],
+                [
+                    '__ownerId' => 'c1',
+                    'id' => 'a2',
+                    'name' => 'RowTwo',
+                    'contactIsInactive' => '0',
+                    'contactCount' => 0,
+                    'contactRatio' => '0.0',
+                    'contactTags' => '["b","c"]',
+                    'contactMeta' => '{"x":1}',
+                ],
+            ]));
+
+        $this->loader->processBatch(
+            [$c1],
+            Params::create()->withSelect(['id', 'accountsColumns']),
+        );
+
+        $cols = $c1->get('accountsColumns');
+
+        $this->assertTrue($cols->a1->isInactive);
+        $this->assertSame(42, $cols->a1->count);
+        $this->assertSame(3.14, $cols->a1->ratio);
+        $this->assertSame(['a'], $cols->a1->tags);
+        $this->assertInstanceOf(\stdClass::class, $cols->a1->meta);
+        $this->assertSame('v', $cols->a1->meta->k);
+        $this->assertObjectNotHasProperty('undeclaredCol', $cols->a1);
+
+        $this->assertFalse($cols->a2->isInactive);
+        $this->assertSame(0, $cols->a2->count);
+        $this->assertSame(0.0, $cols->a2->ratio);
+        $this->assertSame(['b', 'c'], $cols->a2->tags);
+        $this->assertInstanceOf(\stdClass::class, $cols->a2->meta);
+        $this->assertSame(1, $cols->a2->meta->x);
+    }
+
+    public function testProcessBatchFallsBackPerEntityForNonForeignNotStorableAttributeWithRelationParam(): void
+    {
+        // Standard EspoCRM virtual attributes like parentName (varchar, notStorable: true, relation: 'parent')
+        // are NOT SQL-selectable by BaseQueryComposer -> must fall back per entity instead of returning null.
+        $contactRaw = $this->rawDefsMap['Contact'];
+        $contactRaw['fields']['accounts']['columns'] = ['virtualRel' => 'parentLabel'];
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['parentLabel'] = [
+            'type' => AttributeType::VARCHAR,
+            'notStorable' => true,
+            'relation' => 'parent',
+        ];
+        $this->rebuildDefs(['Contact' => $contactRaw, 'Account' => $accountRaw]);
+
+        $c1 = new class ('Contact', $this->rawDefsMap['Contact']) extends \Espo\Core\ORM\Entity {
+            /** @var string[] */
+            public array $loadedFields = [];
+
+            public function loadLinkMultipleField(string $field, ?array $columns = null): void
+            {
+                $this->loadedFields[] = $field;
+            }
+        };
+        $c1->set('id', 'c1');
+        $c1->setAsNotNew();
+        $c1->setAsFetched();
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader->processBatch([$c1], Params::create()->withSelect(['id', 'accountsColumns']));
+
+        $this->assertSame(['accounts'], $c1->loadedFields);
+    }
 }

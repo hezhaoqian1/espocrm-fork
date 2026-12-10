@@ -43,9 +43,11 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\Repository\Repository;
 use Espo\ORM\Type\AttributeType;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class LoaderTest extends TestCase
 {
@@ -88,11 +90,76 @@ class LoaderTest extends TestCase
             ],
         ], 'NoName');
 
+        $phpComputedNameDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'firstName' => ['type' => AttributeType::VARCHAR],
+                'lastName' => ['type' => AttributeType::VARCHAR],
+                'name' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+            ],
+        ], 'PhpComputedName');
+
+        $sqlComputedNameDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'firstName' => ['type' => AttributeType::VARCHAR],
+                'lastName' => ['type' => AttributeType::VARCHAR],
+                'name' => [
+                    'type' => AttributeType::VARCHAR,
+                    'notStorable' => true,
+                    'select' => ['select' => "CONCAT:(firstName, ' ', lastName)"],
+                ],
+            ],
+        ], 'SqlComputedName');
+
+        $foreignComputedNameDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => [
+                    'type' => Entity::FOREIGN,
+                    'notStorable' => true,
+                ],
+            ],
+        ], 'ForeignComputedName');
+
+        $relationComputedNameDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => [
+                    'type' => AttributeType::VARCHAR,
+                    'notStorable' => true,
+                    'relation' => 'account',
+                    'foreign' => 'name',
+                ],
+            ],
+        ], 'RelationComputedName');
+
+        $nonRdbParentDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+            ],
+        ], 'NonRdbParent');
+
+        $nonRdbOwnerDefs = EntityDefs::fromRaw([
+            'fields' => [
+                'parent' => [
+                    'type' => FieldType::LINK_PARENT,
+                ],
+            ],
+        ], 'NonRdbOwner');
+
         $defsMap = [
             'Task' => $taskDefs,
             'Account' => $accountDefs,
             'Contact' => $contactDefs,
             'NoName' => $noNameDefs,
+            'PhpComputedName' => $phpComputedNameDefs,
+            'SqlComputedName' => $sqlComputedNameDefs,
+            'ForeignComputedName' => $foreignComputedNameDefs,
+            'RelationComputedName' => $relationComputedNameDefs,
+            'NonRdbParent' => $nonRdbParentDefs,
+            'NonRdbOwner' => $nonRdbOwnerDefs,
         ];
 
         $this->ormDefs = $this->createMock(OrmDefs::class);
@@ -261,6 +328,7 @@ class LoaderTest extends TestCase
 
     public function testProcessBatchEmptyListDoesNotQuery(): void
     {
+        $this->entityManager->expects($this->never())->method('getRepository');
         $this->entityManager->expects($this->never())->method('getRDBRepository');
 
         $this->loader->processBatch([], Params::create());
@@ -268,6 +336,7 @@ class LoaderTest extends TestCase
 
     public function testProcessBatchSkipsWhenSelectOmitsParent(): void
     {
+        $this->entityManager->expects($this->never())->method('getRepository');
         $this->entityManager->expects($this->never())->method('getRDBRepository');
 
         $task = $this->createTaskEntity([
@@ -334,7 +403,7 @@ class LoaderTest extends TestCase
         ]);
 
         $this->entityManager
-            ->method('getRDBRepository')
+            ->method('getRepository')
             ->willReturnCallback(function (string $type) use ($accountRepo, $contactRepo): RDBRepository {
                 if ($type === 'Account') {
                     return $accountRepo;
@@ -368,8 +437,8 @@ class LoaderTest extends TestCase
         $this->assertNull($t6->get('parentName'));
         $this->assertTrue($t6->hasFetched('parentName'));
         $this->assertFalse($t7->has('parentName'));
-        $this->assertNull($t8->get('parentName'));
-        $this->assertTrue($t8->hasFetched('parentName'));
+        $this->assertFalse($t8->has('parentName'));
+        $this->assertFalse($t8->hasFetched('parentName'));
 
         $this->assertSame('Acme Corp', $tNew->get('parentName'));
         $this->assertFalse($tNew->hasFetched('parentName'));
@@ -392,6 +461,7 @@ class LoaderTest extends TestCase
             em: $emForEntity,
         );
 
+        $this->entityManager->expects($this->never())->method('getRepository');
         $this->entityManager->expects($this->never())->method('getRDBRepository');
 
         $this->loader->processBatch([$partial], Params::create()->withSelect(['id', 'parentName']));
@@ -430,7 +500,7 @@ class LoaderTest extends TestCase
         $repo = $this->createMock(RDBRepository::class);
         $repo->method('select')->with(['id', 'name'])->willReturn($builder);
 
-        $this->entityManager->method('getRDBRepository')->with('Account')->willReturn($repo);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($repo);
 
         $this->loader->processBatch($tasks, Params::create());
 
@@ -476,7 +546,7 @@ class LoaderTest extends TestCase
         $repo = $this->createMock(RDBRepository::class);
         $repo->method('select')->with(['id', 'name'])->willReturn($builder);
 
-        $this->entityManager->method('getRDBRepository')->with('Account')->willReturn($repo);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($repo);
 
         $this->loader->processBatch(
             [$tValid, $tBadObject, $tBadArray],
@@ -532,7 +602,7 @@ class LoaderTest extends TestCase
         $accountRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($accountSelectBuilder);
 
         $this->entityManager
-            ->method('getRDBRepository')
+            ->method('getRepository')
             ->willReturnMap([
                 ['Task', $taskRepo],
                 ['Account', $accountRepo],
@@ -560,6 +630,7 @@ class LoaderTest extends TestCase
         $tNullType = $this->createTaskEntity(['id' => 't2', 'parentType' => null], partiallyLoaded: true);
 
         $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('getRepository');
         $this->entityManager->expects($this->never())->method('getRDBRepository');
 
         $this->loader->processBatch(
@@ -581,6 +652,7 @@ class LoaderTest extends TestCase
         $partialNoId = $this->createTaskEntity(['name' => 'No Id'], isNew: false, partiallyLoaded: true);
 
         $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('getRepository');
         $this->entityManager->expects($this->never())->method('getRDBRepository');
 
         $this->loader->processBatch(
@@ -620,11 +692,241 @@ class LoaderTest extends TestCase
 
         $contactRepo = $this->createMock(RDBRepository::class);
         $contactRepo->method('select')->with(['id', 'name'])->willReturn($contactBuilder);
-        $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+        $this->entityManager->method('getRepository')->with('Contact')->willReturn($contactRepo);
 
         $this->loader->processBatch([$task], Params::create());
 
         $this->assertSame('Jane Doe', $task->get('parentName'));
         $this->assertSame('Old Account', $task->getFetched('parentName'), 'Must NOT overwrite fetched parentName when parentType changed');
+    }
+
+    public function testProcessBatchOmitsSelectForPhpComputedNotStorableNameAndNarrowsSqlForeignAndRelationName(): void
+    {
+        $tPhp = $this->createTaskEntity(['id' => 't1', 'parentId' => 'php1', 'parentType' => 'PhpComputedName']);
+        $tSql = $this->createTaskEntity(['id' => 't2', 'parentId' => 'sql1', 'parentType' => 'SqlComputedName']);
+        $tForeign = $this->createTaskEntity(['id' => 't3', 'parentId' => 'for1', 'parentType' => 'ForeignComputedName']);
+        $tRel = $this->createTaskEntity(['id' => 't4', 'parentId' => 'rel1', 'parentType' => 'RelationComputedName']);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => in_array(
+                $type,
+                ['PhpComputedName', 'SqlComputedName', 'ForeignComputedName', 'RelationComputedName'],
+                true,
+            ));
+
+        $phpEntity = new class ('PhpComputedName', [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'firstName' => ['type' => AttributeType::VARCHAR],
+                'lastName' => ['type' => AttributeType::VARCHAR],
+                'name' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+            ],
+        ]) extends BaseEntity {
+            protected function _getName(): string
+            {
+                return trim((string) $this->get('firstName') . ' ' . (string) $this->get('lastName'));
+            }
+        };
+        $phpEntity->set(['id' => 'php1', 'firstName' => 'Ada', 'lastName' => 'Lovelace']);
+
+        $phpBuilder = $this->createMock(RDBSelectBuilder::class);
+        $phpBuilder->expects($this->once())->method('sth')->willReturnSelf();
+        $phpBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([$phpEntity], 'PhpComputedName'));
+
+        $phpRepo = $this->createMock(RDBRepository::class);
+        $phpRepo->expects($this->never())->method('select');
+        $phpRepo->expects($this->once())->method('where')->with(['id' => ['php1']])->willReturn($phpBuilder);
+
+        $makeNarrowRepo = function (string $type, string $id, string $name): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->expects($this->once())->method('where')->with(['id' => [$id]])->willReturnSelf();
+            $builder->expects($this->once())->method('sth')->willReturnSelf();
+            $builder->expects($this->once())->method('find')->willReturn(new EntityCollection([
+                $this->createForeignEntity($type, $id, $name),
+            ], $type));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($builder);
+
+            return $repo;
+        };
+
+        $makeFullRepo = function (string $type, string $id, string $name): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->expects($this->once())->method('sth')->willReturnSelf();
+            $builder->expects($this->once())->method('find')->willReturn(new EntityCollection([
+                $this->createForeignEntity($type, $id, $name),
+            ], $type));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->never())->method('select');
+            $repo->expects($this->once())->method('where')->with(['id' => [$id]])->willReturn($builder);
+
+            return $repo;
+        };
+
+        $repos = [
+            'PhpComputedName' => $phpRepo,
+            'SqlComputedName' => $makeNarrowRepo('SqlComputedName', 'sql1', 'Grace Hopper'),
+            'ForeignComputedName' => $makeNarrowRepo('ForeignComputedName', 'for1', 'Foreign Corp'),
+            // non-FOREIGN, notStorable, no SQL select with only 'relation' is NOT SQL-selectable by BaseQueryComposer -> must load full entity!
+            'RelationComputedName' => $makeFullRepo('RelationComputedName', 'rel1', 'Relation Corp'),
+        ];
+
+        $this->entityManager
+            ->method('getRepository')
+            ->willReturnCallback(fn (string $type): RDBRepository => $repos[$type]);
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnCallback(fn (string $type): RDBRepository => $repos[$type]);
+
+        $this->loader->processBatch([$tPhp, $tSql, $tForeign, $tRel], Params::create());
+
+        $this->assertSame('Ada Lovelace', $tPhp->get('parentName'));
+        $this->assertSame('Ada Lovelace', $tPhp->getFetched('parentName'));
+        $this->assertSame('Grace Hopper', $tSql->get('parentName'));
+        $this->assertSame('Foreign Corp', $tForeign->get('parentName'));
+        $this->assertSame('Relation Corp', $tRel->get('parentName'));
+    }
+
+    public function testProcessBatchDoesNotClobberExistingParentNameForNamelessParentType(): void
+    {
+        $taskWithExisting = $this->createTaskEntity([
+            'id' => 't1',
+            'parentId' => 'nn1',
+            'parentType' => 'NoName',
+            'parentName' => 'Keep Existing',
+        ]);
+        $taskWithoutName = $this->createTaskEntity([
+            'id' => 't2',
+            'parentId' => 'nn2',
+            'parentType' => 'NoName',
+        ]);
+
+        $this->entityManager->method('hasRepository')->with('NoName')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('getRepository');
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->loader->processBatch(
+            [$taskWithExisting, $taskWithoutName],
+            Params::create()->withSelect(['id', 'parentId', 'parentType', 'parentName']),
+        );
+
+        $this->assertSame('Keep Existing', $taskWithExisting->get('parentName'));
+        $this->assertSame('Keep Existing', $taskWithExisting->getFetched('parentName'));
+        $this->assertFalse($taskWithoutName->has('parentName'));
+        $this->assertFalse($taskWithoutName->hasFetched('parentName'));
+    }
+
+    public function testProcessBatchFallsBackPerEntityWhenParentRepositoryIsNotRdb(): void
+    {
+        $defs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'parentId' => ['type' => AttributeType::FOREIGN_ID],
+                'parentType' => ['type' => AttributeType::FOREIGN_TYPE],
+                'parentName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $spyNonRdb = new class ('Task', $defs) extends CoreEntity {
+            /** @var string[] */
+            public array $loadedFields = [];
+
+            public function loadParentNameField(string $field): void
+            {
+                $this->loadedFields[] = $field;
+                $this->set($field . 'Name', 'Fallback Parent Name');
+            }
+        };
+        $spyNonRdb->set(['id' => 't1', 'parentId' => 'nr1', 'parentType' => 'NonRdbParent']);
+        $spyNonRdb->setAsNotNew();
+        $spyNonRdb->setAsFetched();
+
+        $tRdb = $this->createTaskEntity(['id' => 't2', 'parentId' => 'acc1', 'parentType' => 'Account']);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => in_array($type, ['NonRdbParent', 'Account'], true));
+
+        $nonRdbRepo = $this->createMock(Repository::class);
+
+        $accountBuilder = $this->createMock(RDBSelectBuilder::class);
+        $accountBuilder->expects($this->once())->method('where')->with(['id' => ['acc1']])->willReturnSelf();
+        $accountBuilder->expects($this->once())->method('sth')->willReturnSelf();
+        $accountBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Account', 'acc1', 'Acme Corp'),
+        ], 'Account'));
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($accountBuilder);
+
+        $this->entityManager
+            ->method('getRepository')
+            ->willReturnCallback(fn (string $type): Repository => $type === 'Account' ? $accountRepo : $nonRdbRepo);
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnCallback(function (string $type) use ($accountRepo): RDBRepository {
+                if ($type === 'Account') {
+                    return $accountRepo;
+                }
+
+                throw new RuntimeException("Repository '$type' is not RDB.");
+            });
+
+        $this->loader->processBatch([$spyNonRdb, $tRdb], Params::create());
+
+        $this->assertSame(['parent'], $spyNonRdb->loadedFields);
+        $this->assertSame('Fallback Parent Name', $spyNonRdb->get('parentName'));
+        $this->assertSame('Acme Corp', $tRdb->get('parentName'));
+        $this->assertSame('Acme Corp', $tRdb->getFetched('parentName'));
+    }
+
+    public function testProcessBatchFallsBackPerEntityWhenOwnerRepositoryIsNotRdbForPartiallyLoadedEntity(): void
+    {
+        $defs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'parentId' => ['type' => AttributeType::FOREIGN_ID],
+                'parentType' => ['type' => AttributeType::FOREIGN_TYPE],
+                'parentName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $spyOwner = new class ('NonRdbOwner', $defs) extends CoreEntity {
+            /** @var string[] */
+            public array $loadedFields = [];
+
+            public function loadParentNameField(string $field): void
+            {
+                $this->loadedFields[] = $field;
+                $this->set($field . 'Name', 'Non-RDB Owner Fallback');
+            }
+        };
+        $spyOwner->set(['id' => 'o1']);
+        $spyOwner->setAsNotNew();
+        $spyOwner->setAsFetched();
+        $spyOwner->setAsPartiallyLoaded();
+
+        $this->entityManager->method('hasRepository')->with('NonRdbOwner')->willReturn(true);
+
+        $nonRdbRepo = $this->createMock(Repository::class);
+        $this->entityManager->method('getRepository')->with('NonRdbOwner')->willReturn($nonRdbRepo);
+        $this->entityManager->method('getRDBRepository')->with('NonRdbOwner')->willThrowException(
+            new RuntimeException("Repository 'NonRdbOwner' is not RDB.")
+        );
+
+        $this->loader->processBatch([$spyOwner], Params::create()->withSelect(['id', 'parentName']));
+
+        $this->assertSame(['parent'], $spyOwner->loadedFields);
+        $this->assertSame('Non-RDB Owner Fallback', $spyOwner->get('parentName'));
     }
 }

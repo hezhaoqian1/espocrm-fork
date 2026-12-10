@@ -154,8 +154,8 @@ class TargetLoader implements LoaderInterface, BatchLoader
                     $nameAttr = $entityDefs->getAttribute(Field::NAME);
                     $canSelectNameOnly =
                         !$nameAttr->isNotStorable() ||
-                        $nameAttr->getParam('select') !== null ||
-                        $nameAttr->getParam('relation') !== null;
+                        $nameAttr->getType() === Entity::FOREIGN ||
+                        (bool) $nameAttr->getParam('select');
                 }
             }
 
