@@ -138,7 +138,7 @@ class Checker
         /** @var ?string $contents */
         $contents = $attachment->get(Attachment::FIELD_CONTENTS);
 
-        if (!$contents && !$filePath) {
+        if ($contents === null && !$filePath) {
             return;
         }
 
@@ -150,7 +150,7 @@ class Checker
 
         $detectedMimeType = $filePath ?
             $fileInfo->file($filePath) :
-            $fileInfo->buffer($contents);
+            $fileInfo->buffer($contents ?? '');
 
         if (!in_array($detectedMimeType, $mimeTypeList)) {
             throw new ForbiddenSilent("Detected mime type does not correspond to extension.");

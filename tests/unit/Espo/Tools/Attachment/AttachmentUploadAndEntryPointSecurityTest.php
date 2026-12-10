@@ -52,6 +52,7 @@ use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\File\Exceptions\FileError;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\File\MimeType;
 use Espo\Core\Utils\Metadata;
@@ -305,6 +306,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
     public function testUploadChunkChecksExpectedSizeBeforeAppending(): void
     {
         $filePath = $this->createTempFilePath('chunk-overflow');
+        $this->tempPaths[] = $filePath . '.lock';
         file_put_contents($filePath, '1234');
 
         $attachment = $this->createAttachment([
@@ -329,9 +331,9 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $this->assertStringContainsString('File size mismatch', $e->getMessage());
         }
 
-        // Must NOT have bloated the file before throwing.
+        // Must NOT have bloated the file before throwing, and must keep the active sidecar lock intact.
         $this->assertSame('1234', file_get_contents($filePath));
-        $this->assertFileDoesNotExist($filePath . '.lock');
+        $this->assertFileExists($filePath . '.lock');
     }
 
     public function testUploadChunkChecksImageMagicBytesForInlineAttachment(): void
@@ -396,15 +398,18 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
     public function testUploadChunkSerializesConcurrentWriteWithFlock(): void
     {
         $filePath = $this->createTempFilePath('chunk-flock');
+        $lockPath = $filePath . '.lock';
         $readyPath = $filePath . '.ready';
+        $this->tempPaths[] = $lockPath;
         $this->tempPaths[] = $readyPath;
 
-        // Spawn a helper process that holds LOCK_EX directly on $filePath, signals ready,
+        // Spawn a helper process that holds LOCK_EX on the sidecar lock file, signals ready,
         // waits 200ms, writes 6 bytes to $filePath, and releases the lock.
         $helperCode = sprintf(
-            '$h = fopen(%s, "c+"); flock($h, LOCK_EX); file_put_contents(%s, "1"); usleep(200000); fseek($h, 0, SEEK_END); fwrite($h, "123456"); fflush($h); flock($h, LOCK_UN); fclose($h);',
-            var_export($filePath, true),
+            '$h = fopen(%s, "c+"); flock($h, LOCK_EX); file_put_contents(%s, "1"); usleep(200000); file_put_contents(%s, "123456", FILE_APPEND); flock($h, LOCK_UN); fclose($h);',
+            var_export($lockPath, true),
             var_export($readyPath, true),
+            var_export($filePath, true),
         );
 
         $descriptors = [
@@ -459,7 +464,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertSame('123456', file_get_contents($filePath));
-        $this->assertFileDoesNotExist($filePath . '.lock');
+        $this->assertFileExists($lockPath);
     }
 
     public function testUploadChunkRejectsEmptyChunkAndStalePostLockAttachment(): void
@@ -593,7 +598,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             ->willReturn(false);
 
         $repo = $this->createMock(AttachmentRepository::class);
-        $repo->expects($this->never())->method('getStream');
+        $repo->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willThrowException(new FileError('File missing.'));
 
         $service = $this->buildAttachmentService(
             attachment: $attachment,
@@ -1079,7 +1087,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ]);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
-        $fileStorageManager->method('exists')->with($attachment)->willReturn(true);
+        $fileStorageManager->expects($this->never())->method('exists');
         $fileStorageManager->method('getStream')
             ->with($attachment)
             ->willReturnCallback(fn () => Psr7Utils::streamFor('<svg></svg>'));
@@ -1144,8 +1152,11 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ]);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willThrowException(new FileError('Missing file.'));
         $fileStorageManager->expects($this->once())->method('exists')->with($attachment)->willReturn(false);
-        $fileStorageManager->expects($this->never())->method('getStream');
 
         $entryPoint = $this->buildDownloadEntryPoint($attachment, $fileStorageManager);
         $request = $this->createRequestMock(queryParams: ['id' => 'ep-dl-missing']);
@@ -1167,7 +1178,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ]);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
-        $fileStorageManager->method('exists')->willReturn(true);
+        $fileStorageManager->expects($this->never())->method('exists');
         $fileStorageManager->method('getStream')
             ->willReturnCallback(fn () => Psr7Utils::streamFor('hello'));
 
@@ -1234,8 +1245,11 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ]);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willThrowException(new FileError('Missing image.'));
         $fileStorageManager->expects($this->once())->method('exists')->with($attachment)->willReturn(false);
-        $fileStorageManager->expects($this->never())->method('getStream');
 
         $entryPoint = $this->buildImageEntryPoint($attachment, $fileStorageManager);
         $response = new ResponseWrapper(new Psr7Response());
@@ -1257,7 +1271,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ]);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
-        $fileStorageManager->method('exists')->with($attachment)->willReturn(true);
+        $fileStorageManager->expects($this->never())->method('exists');
         $fileStorageManager->method('getStream')
             ->with($attachment)
             ->willReturn(Psr7Utils::streamFor($pngBytes));
@@ -1871,7 +1885,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $repoMp4->expects($this->never())->method('save');
 
         $s3Mp4Storage = $this->createMock(FileStorageManager::class);
-        $s3Mp4Storage->method('exists')->with($unsaved)->willReturn(true);
+        $s3Mp4Storage->expects($this->never())->method('exists');
         $s3Mp4Storage->expects($this->never())->method('getStream');
 
         $serviceMp4 = $this->buildAttachmentService(
@@ -1890,7 +1904,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
         $this->assertTrue($mp4Rejected, 'Non-image S3 object must be rejected before calling getStream().');
 
-        // 2. Valid PNG in S3 with size=null must call exists() ONCE and read bounded 65536 prefix + close() (never __toString)
+        // 2. Valid PNG in S3 with size=null must call exists() ONCE, loop PSR-7 read() across short chunks, and close() (never __toString)
         $pngS3 = $this->createAttachment([
             'id' => 'att-s3-bounded',
             'sourceId' => 'src-s3-bounded',
@@ -1905,8 +1919,27 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $repoPng->method('getNew')->willReturn($saved);
         $repoPng->expects($this->once())->method('save')->with($saved);
 
+        $pngBytes = $this->createValidPngBytes();
+        $firstChunk = substr($pngBytes, 0, 12);
+        $secondChunk = substr($pngBytes, 12);
+        $readState = (object) ['index' => 0];
+
         $stream = $this->createMock(StreamInterface::class);
-        $stream->expects($this->once())->method('read')->with(65536)->willReturn($this->createValidPngBytes());
+        $stream->method('eof')->willReturnCallback(static fn (): bool => $readState->index >= 2);
+        $stream->expects($this->exactly(2))
+            ->method('read')
+            ->willReturnCallback(function (int $length) use ($readState, $firstChunk, $secondChunk): string {
+                $readState->index++;
+                if ($readState->index === 1) {
+                    $this->assertSame(65536, $length);
+
+                    return $firstChunk;
+                }
+
+                $this->assertSame(65536 - strlen($firstChunk), $length);
+
+                return $secondChunk;
+            });
         $stream->expects($this->once())->method('close');
         $stream->expects($this->never())->method('__toString');
 
@@ -1925,6 +1958,45 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $copied = $servicePng->copy('att-s3-bounded', new FieldData('avatar', null, 'User'));
         $this->assertNull($copied->get(Attachment::FIELD_CONTENTS));
+
+        // 3. 0-byte remote S3 .png must NOT bypass finfo check (empty string is detected as application/x-empty -> ForbiddenSilent)
+        $emptyPngS3 = $this->createAttachment([
+            'id' => 'att-s3-empty-png',
+            'sourceId' => 'src-s3-empty-png',
+            'storage' => 'CustomS3',
+            'name' => 'empty.png',
+            'type' => 'image/png',
+            'size' => 0,
+            'isBeingUploaded' => false,
+        ]);
+        $emptyUnsaved = $this->createAttachment([]);
+        $repoEmpty = $this->createMock(AttachmentRepository::class);
+        $repoEmpty->method('getNew')->willReturn($emptyUnsaved);
+        $repoEmpty->expects($this->never())->method('save');
+
+        $emptyStream = $this->createMock(StreamInterface::class);
+        $emptyStream->method('eof')->willReturn(true);
+        $emptyStream->expects($this->once())->method('close');
+
+        $s3EmptyStorage = $this->createMock(FileStorageManager::class);
+        $s3EmptyStorage->expects($this->once())->method('exists')->with($emptyUnsaved)->willReturn(true);
+        $s3EmptyStorage->expects($this->once())->method('getStream')->with($emptyUnsaved)->willReturn($emptyStream);
+
+        $serviceEmpty = $this->buildAttachmentService(
+            attachment: $emptyPngS3,
+            repository: $repoEmpty,
+            checker: $checker,
+            detailsObtainer: $detailsObtainer,
+            fileStorageManager: $s3EmptyStorage,
+        );
+
+        $emptyRejected = false;
+        try {
+            $serviceEmpty->copy('att-s3-empty-png', new FieldData('avatar', null, 'User'));
+        } catch (ForbiddenSilent) {
+            $emptyRejected = true;
+        }
+        $this->assertTrue($emptyRejected, '0-byte remote S3 .png must be rejected by magic-byte check.');
     }
 
     public function testUploadUrlServiceHandlesInvalidUtf8PercentEncodedFilenameSafely(): void
@@ -1944,6 +2016,30 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'Normalized attachment name from non-UTF-8 percent-encoded URL must be valid UTF-8.'
         );
         $this->assertStringEndsWith('.png', $name);
+
+        // Raw non-UTF-8 bytes in URL path: RequestCreator rejects malformed URI cleanly as Error (not uncaught MalformedUriException),
+        // AND normalizeFileName() itself guarantees valid UTF-8 fallback ("image.png") if raw non-UTF-8 bytes ever reach it.
+        $rawResponse = new Psr7Response(200, ['Content-Type' => 'image/png'], $pngBytes);
+        $rawService = $this->buildUploadUrlService($rawResponse);
+        $malformedCaught = false;
+        try {
+            $rawService->uploadImage(
+                "https://example.com/caf\xE9.png",
+                new FieldData('avatar', null, 'User')
+            );
+        } catch (Error $e) {
+            $malformedCaught = str_contains($e->getMessage(), 'Invalid URL');
+        }
+        $this->assertTrue($malformedCaught, 'Malformed raw non-UTF-8 URL must throw Error instead of uncaught MalformedUriException.');
+
+        $normalize = new \ReflectionMethod($rawService, 'normalizeFileName');
+        /** @var string $rawName */
+        $rawName = $normalize->invoke($rawService, "https://example.com/caf\xE9.png", 'image/png');
+        $this->assertTrue(
+            mb_check_encoding($rawName, 'UTF-8'),
+            'Normalized attachment name from raw non-UTF-8 URL bytes must be valid UTF-8.'
+        );
+        $this->assertSame('image.png', $rawName);
     }
 
     public function testEntryPointImageServesCachedThumbWithoutRemoteExistsAndHardensSvgHeaders(): void
@@ -2057,5 +2153,121 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $this->assertTrue($thrown, 'Completed/moved attachment must fail Forbidden inside lock.');
         $this->assertFileDoesNotExist($filePath, 'Must not leave permanent 0-byte local orphan when attachment was already completed/moved to S3.');
+        $this->assertFileDoesNotExist($filePath . '.lock');
+
+        // 2. Independently exercise storage !== EspoUploadDir branch (isBeingUploaded=true, storage=AwsS3).
+        $movedStoragePath = $this->createTempFilePath('chunk-storage-moved');
+        $postLockStorageMoved = $this->createAttachment([
+            'id' => 'att-storage-moved',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 5,
+            'storage' => 'AwsS3',
+            'isBeingUploaded' => true,
+        ]);
+
+        $repo2 = $this->createMock(AttachmentRepository::class);
+        $repo2->method('getFilePath')->with($preLockAttachment)->willReturn($movedStoragePath);
+        $repo2->method('getById')->with('att-storage-moved')->willReturn($postLockStorageMoved);
+
+        $entityManager2 = $this->createMock(EntityManager::class);
+        $entityManager2->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo2);
+
+        $service2 = $this->buildUploadService(
+            attachment: $preLockAttachment,
+            filePath: $movedStoragePath,
+            fileManager: new FileManager(),
+            entityManager: $entityManager2,
+        );
+
+        $storageThrown = false;
+        try {
+            $service2->uploadChunk('att-storage-moved', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (Forbidden $e) {
+            $storageThrown = str_contains($e->getMessage(), 'EspoUploadDir');
+        }
+
+        $this->assertTrue($storageThrown, 'Post-lock non-EspoUploadDir storage must fail Forbidden.');
+        $this->assertFileDoesNotExist($movedStoragePath);
+        $this->assertFileDoesNotExist($movedStoragePath . '.lock');
+
+        // 3. Chunk-1 size overflow must NEVER create a 0-byte orphan data file or leave a lock file.
+        $overflowPath = $this->createTempFilePath('chunk-first-overflow');
+        $smallAttachment = $this->createAttachment([
+            'id' => 'att-small',
+            'name' => 'small.txt',
+            'type' => 'text/plain',
+            'size' => 3,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+        ]);
+
+        $service3 = $this->buildUploadService(
+            attachment: $smallAttachment,
+            filePath: $overflowPath,
+            fileManager: new FileManager(),
+        );
+
+        $overflowThrown = false;
+        try {
+            $service3->uploadChunk('att-small', 'data:text/plain;base64,' . base64_encode('12345'));
+        } catch (Error $e) {
+            $overflowThrown = str_contains($e->getMessage(), 'File size mismatch');
+        }
+
+        $this->assertTrue($overflowThrown);
+        $this->assertFileDoesNotExist($overflowPath, 'Chunk-1 size mismatch must not create 0-byte orphan.');
+        $this->assertFileDoesNotExist($overflowPath . '.lock');
+    }
+
+    public function testServiceGetFileDataAndEntryPointsSkipRemoteExistsOnHappyPathAndRethrowTransientIoErrors(): void
+    {
+        $attachment = $this->createAttachment([
+            'id' => 'att-happy-io',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'isBeingUploaded' => false,
+        ]);
+
+        // 1. Happy path in Service::getFileData skips exists() and uses stream->getSize() without extra getSize() RPC.
+        $happyStorage = $this->createMock(FileStorageManager::class);
+        $happyStorage->expects($this->never())->method('exists');
+
+        $happyRepo = $this->createMock(AttachmentRepository::class);
+        $happyRepo->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willReturn(Psr7Utils::streamFor('hello'));
+        $happyRepo->expects($this->never())->method('getSize');
+
+        $happyService = $this->buildAttachmentService(
+            attachment: $attachment,
+            repository: $happyRepo,
+            fileStorageManager: $happyStorage,
+        );
+
+        $fileData = $happyService->getFileData('att-happy-io');
+        $this->assertSame(5, $fileData->getSize());
+
+        // 2. Transient storage error when file DOES exist must rethrow original error (not falsely return 404).
+        $transientStorage = $this->createMock(FileStorageManager::class);
+        $transientStorage->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willThrowException(new FileError('Transient S3 503.'));
+        $transientStorage->expects($this->once())
+            ->method('exists')
+            ->with($attachment)
+            ->willReturn(true);
+
+        $downloadEntryPoint = $this->buildDownloadEntryPoint($attachment, $transientStorage);
+
+        $this->expectException(FileError::class);
+        $this->expectExceptionMessage('Transient S3 503.');
+
+        $downloadEntryPoint->run(
+            $this->createRequestMock(queryParams: ['id' => 'att-happy-io']),
+            new ResponseWrapper(new Psr7Response()),
+        );
     }
 }

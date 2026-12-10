@@ -153,11 +153,16 @@ class Image implements EntryPoint
         }
 
         if (!$toResize) {
-            if (!$this->fileStorageManager->exists($attachment)) {
-                throw new NotFoundSilent("File not found.");
+            try {
+                $stream = $this->fileStorageManager->getStream($attachment);
+            } catch (Throwable $e) {
+                if (!$this->fileStorageManager->exists($attachment)) {
+                    throw new NotFoundSilent("File not found.");
+                }
+
+                throw $e;
             }
 
-            $stream = $this->fileStorageManager->getStream($attachment);
             $fileSize = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 
             $response->setBody($stream);

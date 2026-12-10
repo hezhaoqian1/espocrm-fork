@@ -45,6 +45,7 @@ use Espo\Entities\Attachment;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Jobs\MoveToStorage;
+use Throwable;
 use Espo\Core\ORM\Type\FieldType;
 
 class UploadService
@@ -142,43 +143,32 @@ class UploadService
             $this->fileManager->mkdir($fileDir);
         }
 
-        $fileHandle = @fopen($filePath, 'c+');
-
-        if ($fileHandle === false) {
-            throw new Error("Could not open upload file.");
-        }
-
-        if (!flock($fileHandle, LOCK_EX)) {
-            fclose($fileHandle);
-
-            throw new Error("Could not acquire upload lock.");
-        }
+        $lockPath = $filePath . '.lock';
+        $lockHandle = $this->acquireSidecarLock($lockPath);
 
         $isLastChunk = false;
-        $shouldUnlinkEmptyFile = false;
+        $shouldRemoveLockFile = false;
+        $fileExisted = false;
         $freshAttachment = null;
 
         try {
             $freshAttachment = $this->getAttachmentRepository()->getById($id);
 
-            $stat = fstat($fileHandle);
-            $actualFileSize = is_array($stat) ? max(0, (int) $stat['size']) : 0;
-
             if (!$freshAttachment || !$freshAttachment->isBeingUploaded()) {
-                if ($actualFileSize === 0) {
-                    $shouldUnlinkEmptyFile = true;
-                }
+                $shouldRemoveLockFile = true;
 
                 throw new Forbidden("Attachment is not being-uploaded.");
             }
 
             if ($freshAttachment->getStorage() !== EspoUploadDir::NAME) {
-                if ($actualFileSize === 0) {
-                    $shouldUnlinkEmptyFile = true;
-                }
+                $shouldRemoveLockFile = true;
 
                 throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
             }
+
+            clearstatcache(true, $filePath);
+            $fileExisted = is_file($filePath);
+            $actualFileSize = $fileExisted ? max(0, (int) filesize($filePath)) : 0;
 
             $freshExpectedSize = $freshAttachment->getSize();
 
@@ -196,53 +186,131 @@ class UploadService
                 throw new Error("File size mismatch.");
             }
 
-            if (fseek($fileHandle, 0, SEEK_END) !== 0) {
-                throw new Error("Could not seek upload file.");
-            }
+            $writtenOk = $this->fileManager->appendContents($filePath, $contents);
 
-            $written = fwrite($fileHandle, $contents);
+            clearstatcache(true, $filePath);
+            $newFileSize = is_file($filePath) ? (int) filesize($filePath) : -1;
 
-            if ($written === false || $written !== $chunkSize) {
-                ftruncate($fileHandle, $actualFileSize);
-                fflush($fileHandle);
+            if (!$writtenOk || $newFileSize !== $actualFileSize + $chunkSize) {
+                if (!$fileExisted) {
+                    @unlink($filePath);
+                } else {
+                    $fh = @fopen($filePath, 'r+');
+
+                    if ($fh !== false) {
+                        ftruncate($fh, $actualFileSize);
+                        fflush($fh);
+                        fclose($fh);
+                    }
+                }
 
                 throw new Error("Could not write file chunk.");
             }
 
-            fflush($fileHandle);
+            $isLastChunk = $newFileSize === $freshExpectedSize;
 
-            $isLastChunk = $actualFileSize + $chunkSize === $freshExpectedSize;
-        } finally {
-            flock($fileHandle, LOCK_UN);
-            fclose($fileHandle);
+            if ($isLastChunk) {
+                $shouldRemoveLockFile = true;
 
-            if ($shouldUnlinkEmptyFile) {
-                @unlink($filePath);
+                if (
+                    $this->detailsObtainer->getFieldType($freshAttachment) === FieldType::IMAGE ||
+                    $freshAttachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
+                ) {
+                    try {
+                        $this->checker->checkTypeImage($freshAttachment, $filePath);
+                    } catch (Forbidden $e) {
+                        $this->entityManager->removeEntity($freshAttachment);
+
+                        throw new ForbiddenSilent($e->getMessage());
+                    }
+                }
+
+                $freshAttachment->set('isBeingUploaded', false);
+
+                $this->entityManager->saveEntity($freshAttachment);
             }
+        } catch (Throwable $e) {
+            if (!$fileExisted) {
+                $shouldRemoveLockFile = true;
+            }
+
+            throw $e;
+        } finally {
+            $this->releaseSidecarLock($lockHandle, $lockPath, $shouldRemoveLockFile);
         }
 
         if (!$isLastChunk) {
             return;
         }
 
-        if (
-            $this->detailsObtainer->getFieldType($freshAttachment) === FieldType::IMAGE ||
-            $freshAttachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
-        ) {
-            try {
-                $this->checker->checkTypeImage($freshAttachment, $filePath);
-            } catch (Forbidden $e) {
-                $this->entityManager->removeEntity($freshAttachment);
+        $this->createJobMoveToStorage($freshAttachment);
+    }
 
-                throw new ForbiddenSilent($e->getMessage());
+    /**
+     * Acquire an exclusive lock on a sidecar lock file, verifying the locked handle
+     * still refers to the live directory entry (prevents POSIX split-inode lock races).
+     *
+     * @return resource
+     * @throws Error
+     */
+    private function acquireSidecarLock(string $lockPath)
+    {
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            $lockHandle = @fopen($lockPath, 'c+');
+
+            if ($lockHandle === false) {
+                if (DIRECTORY_SEPARATOR === '\\' && $attempt < 9) {
+                    usleep(10_000);
+
+                    continue;
+                }
+
+                throw new Error("Could not open upload lock file.");
             }
+
+            if (!flock($lockHandle, LOCK_EX)) {
+                fclose($lockHandle);
+
+                throw new Error("Could not acquire upload lock.");
+            }
+
+            clearstatcache(true, $lockPath);
+            $handleStat = fstat($lockHandle);
+            $pathStat = @stat($lockPath);
+
+            if (
+                $handleStat !== false &&
+                $pathStat !== false &&
+                (
+                    $handleStat['ino'] === 0 ||
+                    ($handleStat['ino'] === $pathStat['ino'] && $handleStat['dev'] === $pathStat['dev'])
+                )
+            ) {
+                return $lockHandle;
+            }
+
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
         }
 
-        $freshAttachment->set('isBeingUploaded', false);
+        throw new Error("Could not acquire upload lock.");
+    }
 
-        $this->entityManager->saveEntity($freshAttachment);
+    /**
+     * @param resource $lockHandle
+     */
+    private function releaseSidecarLock($lockHandle, string $lockPath, bool $shouldRemove): void
+    {
+        if ($shouldRemove && DIRECTORY_SEPARATOR !== '\\') {
+            @unlink($lockPath);
+        }
 
-        $this->createJobMoveToStorage($freshAttachment);
+        flock($lockHandle, LOCK_UN);
+        fclose($lockHandle);
+
+        if ($shouldRemove && DIRECTORY_SEPARATOR === '\\') {
+            @unlink($lockPath);
+        }
     }
 
     private function getAttachmentRepository(): AttachmentRepository

@@ -40,6 +40,7 @@ use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
+use Throwable;
 
 class Download implements EntryPoint
 {
@@ -73,11 +74,15 @@ class Download implements EntryPoint
             throw new Forbidden("Attachment is being uploaded.");
         }
 
-        if (!$this->fileStorageManager->exists($attachment)) {
-            throw new NotFoundSilent("File not found.");
-        }
+        try {
+            $stream = $this->fileStorageManager->getStream($attachment);
+        } catch (Throwable $e) {
+            if (!$this->fileStorageManager->exists($attachment)) {
+                throw new NotFoundSilent("File not found.");
+            }
 
-        $stream = $this->fileStorageManager->getStream($attachment);
+            throw $e;
+        }
 
         $outputFileName = self::sanitizeFileName($attachment->getName());
 

@@ -42,6 +42,7 @@ use Espo\Entities\Attachment as Attachment;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Core\HttpClient;
+use InvalidArgumentException;
 
 use const PATHINFO_EXTENSION;
 use const PATHINFO_FILENAME;
@@ -143,7 +144,11 @@ class UploadUrlService
             )
         );
 
-        $request = HttpClient\RequestCreator::create('GET', $url);
+        try {
+            $request = HttpClient\RequestCreator::create('GET', $url);
+        } catch (InvalidArgumentException $e) {
+            throw new Error("Invalid URL.", previous: $e);
+        }
 
         try {
             $response = $client->send($request);
@@ -205,6 +210,10 @@ class UploadUrlService
 
         if ($baseName !== '' && !mb_check_encoding($baseName, 'UTF-8')) {
             $baseName = is_string($path) ? basename($path) : '';
+        }
+
+        if ($baseName !== '' && !mb_check_encoding($baseName, 'UTF-8')) {
+            $baseName = '';
         }
 
         $baseName = preg_replace('/[\x00-\x1F\x7F\/\\\\]+/', '', $baseName) ?? '';

@@ -40,6 +40,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\EntityManager;
+use Throwable;
 
 class Attachment implements EntryPoint
 {
@@ -76,21 +77,25 @@ class Attachment implements EntryPoint
             throw new Forbidden("Attachment is being-uploaded.");
         }
 
-        if (!$this->fileStorageManager->exists($attachment)) {
-            throw new NotFound("File not found.");
-        }
-
         $fileType = $attachment->getType();
 
         if (!in_array($fileType, $this->getAllowedFileTypeList())) {
             throw new Forbidden("Not allowed file type '{$fileType}'.");
         }
 
+        try {
+            $stream = $this->fileStorageManager->getStream($attachment);
+        } catch (Throwable $e) {
+            if (!$this->fileStorageManager->exists($attachment)) {
+                throw new NotFound("File not found.");
+            }
+
+            throw $e;
+        }
+
         if ($fileType) {
             $response->setHeader('Content-Type', $fileType);
         }
-
-        $stream = $this->fileStorageManager->getStream($attachment);
 
         $size = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 

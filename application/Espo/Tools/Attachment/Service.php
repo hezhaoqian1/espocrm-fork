@@ -38,6 +38,7 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Entities\Attachment;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
+use Throwable;
 
 class Service
 {
@@ -73,15 +74,23 @@ class Service
             throw new Forbidden("Attachment is being uploaded.");
         }
 
-        if (!$this->fileStorageManager->exists($attachment)) {
-            throw new NotFound("File not found.");
+        $repository = $this->getAttachmentRepository();
+
+        try {
+            $stream = $repository->getStream($attachment);
+        } catch (Throwable $e) {
+            if (!$this->fileStorageManager->exists($attachment)) {
+                throw new NotFound("File not found.");
+            }
+
+            throw $e;
         }
 
         return new FileData(
             $attachment->getName(),
             $attachment->getType(),
-            $this->getAttachmentRepository()->getStream($attachment),
-            $this->getAttachmentRepository()->getSize($attachment)
+            $stream,
+            $stream->getSize() ?? $repository->getSize($attachment)
         );
     }
 
@@ -159,7 +168,20 @@ class Service
                     $stream = $this->fileStorageManager->getStream($copied);
 
                     try {
-                        $prefix = $stream->read(self::IMAGE_MAGIC_BYTES_READ_LIMIT);
+                        $prefix = '';
+
+                        while (
+                            strlen($prefix) < self::IMAGE_MAGIC_BYTES_READ_LIMIT &&
+                            !$stream->eof()
+                        ) {
+                            $chunk = $stream->read(self::IMAGE_MAGIC_BYTES_READ_LIMIT - strlen($prefix));
+
+                            if ($chunk === '') {
+                                break;
+                            }
+
+                            $prefix .= $chunk;
+                        }
                     } finally {
                         $stream->close();
                     }
