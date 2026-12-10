@@ -49,7 +49,6 @@ use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
-use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 
 class RecordService
@@ -63,7 +62,6 @@ class RecordService
         private NoteAccessControl $noteAccessControl,
         private Helper $helper,
         private QueryHelper $queryHelper,
-        private NoteHelper $noteHelper,
         private MassNotePreparator $massNotePreparator,
         private SelectBuilderFactory $selectBuilderFactory,
     ) {}
@@ -399,10 +397,6 @@ class RecordService
         }
 
         $this->noteAccessControl->apply($note, $this->user);
-
-        if ($note->getType() === Note::TYPE_UPDATE) {
-            $this->noteHelper->prepare($note);
-        }
     }
 
     /**

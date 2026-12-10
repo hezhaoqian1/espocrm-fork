@@ -55,7 +55,6 @@ use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
-use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 
 class UserRecordService
@@ -78,7 +77,6 @@ class UserRecordService
         private NoteAccessControl $noteAccessControl,
         private Helper $helper,
         private QueryHelper $queryHelper,
-        private NoteHelper $noteHelper,
         private MassNotePreparator $massNotePreparator,
     ) {}
 
@@ -875,7 +873,6 @@ class UserRecordService
         foreach ($collection as $e) {
             $this->loadNoteAdditionalFields($e);
             $this->noteAccessControl->apply($e, $this->user);
-            $this->noteHelper->prepare($e);
         }
 
         $this->massNotePreparator->prepare($collection);

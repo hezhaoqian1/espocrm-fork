@@ -33,12 +33,14 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Tools\Stream\RecordService\NoteHelper;
 
 class NoteAccessControl
 {
     public function __construct(
         private UserAclManagerProvider $userAclManagerProvider,
         private Metadata $metadata,
+        private NoteHelper $noteHelper,
     ) {}
 
     public function apply(Note $note, User $user): void
@@ -77,6 +79,8 @@ class NoteAccessControl
             }
 
             $note->setData($data);
+
+            $this->noteHelper->prepare($note, $user);
         }
 
         if ($note->getType() === Note::TYPE_CREATE && $note->getParentType()) {
