@@ -50,6 +50,7 @@ use Espo\Entities\Note;
 use Espo\ORM\Entity;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\PhoneNumber;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Type\RelationType;
 use stdClass;
@@ -73,6 +74,8 @@ class Merger
      */
     public function process(Params $params, array $sourceIdList, stdClass $data): void
     {
+        $sourceIdList = $this->validateAndNormalizeSourceIdList($params->getId(), $sourceIdList);
+
         $this->entityManager->getTransactionManager()->run(function () use ($params, $sourceIdList, $data) {
             $this->processInternal($params, $sourceIdList, $data);
         });
@@ -92,14 +95,19 @@ class Merger
         $entityType = $params->getEntityType();
         $id = $params->getId();
 
+        $this->lockRecords($entityType, $id, $sourceIdList);
+
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity) {
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->check($entity, Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access.");
+        if (
+            !$this->acl->check($entity, Table::ACTION_READ) ||
+            !$this->acl->check($entity, Table::ACTION_EDIT)
+        ) {
+            throw new Forbidden("No read or edit access.");
         }
 
         $service = $this->serviceContainer->get($entityType);
@@ -167,6 +175,74 @@ class Merger
         }
 
         $service->update($id, $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
+    }
+
+    /**
+     * @param array<mixed> $sourceIdList
+     * @return list<string>
+     * @throws BadRequest
+     */
+    private function validateAndNormalizeSourceIdList(string $id, array $sourceIdList): array
+    {
+        if ($sourceIdList === [] || !array_is_list($sourceIdList)) {
+            throw new BadRequest("Invalid 'sourceIdList'.");
+        }
+
+        $normalized = [];
+        $seen = [];
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!is_string($sourceId) || $sourceId === '') {
+                throw new BadRequest("Invalid 'sourceIdList'.");
+            }
+
+            if ($sourceId === $id) {
+                throw new BadRequest("Target record cannot be in 'sourceIdList'.");
+            }
+
+            if (isset($seen[$sourceId])) {
+                continue;
+            }
+
+            $seen[$sourceId] = true;
+            $normalized[] = $sourceId;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param string[] $sourceIdList
+     * @throws NotFound
+     */
+    private function lockRecords(string $entityType, string $id, array $sourceIdList): void
+    {
+        $allIdList = array_merge([$id], $sourceIdList);
+        sort($allIdList, SORT_STRING);
+
+        $lockedCollection = $this->entityManager
+            ->getRDBRepository($entityType)
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $allIdList])
+            ->order(Attribute::ID, Order::ASC)
+            ->forUpdate()
+            ->find();
+
+        $lockedIdSet = [];
+
+        foreach ($lockedCollection as $lockedEntity) {
+            $lockedIdSet[$lockedEntity->getId()] = true;
+        }
+
+        if (!isset($lockedIdSet[$id])) {
+            throw new NotFound("Record not found.");
+        }
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!isset($lockedIdSet[$sourceId])) {
+                throw new NotFound("Source record not found.");
+            }
+        }
     }
 
     /**
