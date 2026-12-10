@@ -192,6 +192,14 @@ class RecordTest extends BaseTestCase
             'post' => 'Secret opportunity stream post',
         ]);
 
+        $accountAttachment = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'visible-account.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $accountNote->getId(),
+        ]);
+
         $oppAttachment = $em->createEntity(Attachment::ENTITY_TYPE, [
             'name' => 'secret-opp.txt',
             'type' => 'text/plain',
@@ -269,6 +277,11 @@ class RecordTest extends BaseTestCase
         $attachments = $service->findAttachments($account, SearchParams::create())->getCollection();
         $attachmentIds = array_map(static fn (Attachment $a): string => $a->getId(), [...$attachments]);
 
+        $this->assertContains(
+            $accountAttachment->getId(),
+            $attachmentIds,
+            'Account findAttachments() must keep attachments from allowed Account notes.'
+        );
         $this->assertNotContains(
             $oppAttachment->getId(),
             $attachmentIds,
@@ -357,7 +370,24 @@ class RecordTest extends BaseTestCase
             'parentType' => Account::ENTITY_TYPE,
             'parentId' => $account->getId(),
             'post' => 'Post by other-team user B',
+            'usersIds' => [$userB->getId()],
         ], [SaveOption::CREATED_BY_ID => $userB->getId(), SaveOption::SILENT => true]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Note::ENTITY_TYPE)
+                ->set(['modifiedById' => $userB->getId()])
+                ->where(['id' => $noteByB->getId()])
+                ->build()
+        );
+
+        $noteSharedAB = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'Shared note co-linked to user A and other-team user B',
+            'usersIds' => [$userA->getId(), $userB->getId()],
+        ], [SaveOption::CREATED_BY_ID => $userA->getId(), SaveOption::SILENT => true]);
 
         $systemUserId = (string) ($this->getConfig()->get('systemUserId') ?: 'system');
         $noteBySystem = $em->createEntity(Note::ENTITY_TYPE, [
@@ -365,6 +395,7 @@ class RecordTest extends BaseTestCase
             'parentType' => Account::ENTITY_TYPE,
             'parentId' => $account->getId(),
             'post' => 'Automated system post',
+            'usersIds' => [$systemUserId],
         ], [SaveOption::CREATED_BY_ID => $systemUserId, SaveOption::SILENT => true]);
 
         $nullAuthorNote = $em->createEntity(Note::ENTITY_TYPE, [
@@ -412,7 +443,9 @@ class RecordTest extends BaseTestCase
         ]);
         $selfNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $selfFilter)->getCollection();
         $selfIds = array_map(static fn (Note $n): string => $n->getId(), [...$selfNotes]);
-        $this->assertSame([$noteByA->getId()], $selfIds);
+        $this->assertContains($noteByA->getId(), $selfIds);
+        $this->assertContains($noteSharedAB->getId(), $selfIds);
+        $this->assertNotContains($noteByB->getId(), $selfIds);
 
         // 2b. #155 R1 B1: createdById IS NULL, createdById = system, and createdById != userA must preserve NULL/system notes
         //     while still hiding unreadable other-team userB's note!
@@ -446,9 +479,69 @@ class RecordTest extends BaseTestCase
         $this->assertContains($noteBySystem->getId(), $notSelfIds, 'notEquals(createdById, self) must preserve system-authored notes.');
         $this->assertNotContains($noteByB->getId(), $notSelfIds, 'notEquals(createdById, self) must still exclude unreadable other-team userB notes.');
 
-        // 3. UserRecordService::find() joins createdBy (User) — verify createdById subquery executes with zero SQL ambiguity!
+        // 3. UserRecordService::find() joins createdBy (User) — verify createdById subquery executes cleanly and returns userA's post without userB's!
+        $em->createEntity(\Espo\Entities\StreamSubscription::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $account->getId(),
+            'userId' => $userA->getId(),
+        ]);
         $userStreamSelf = $userRecordService->find(null, $selfFilter)->getCollection();
-        $this->assertIsArray([...$userStreamSelf]);
+        $userStreamSelfIds = array_map(static fn (Note $n): string => $n->getId(), [...$userStreamSelf]);
+        $this->assertContains($noteByA->getId(), $userStreamSelfIds);
+        $this->assertNotContains($noteByB->getId(), $userStreamSelfIds);
+
+        // 3b. QA #155 HIGH-1 + #157 R1 B1/B2: modifiedById & users link filters enforce User ACL without dropping shared/system notes!
+        $modByBFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'equals', 'attribute' => 'modifiedById', 'value' => $userB->getId()],
+            ],
+        ]);
+        $this->assertCount(
+            0,
+            $recordService->find(Account::ENTITY_TYPE, $account->getId(), $modByBFilter)->getCollection(),
+            'QA #155 HIGH-1: modifiedById filter must not probe unreadable other-team users.'
+        );
+
+        $linkedUserBForbidden = false;
+        try {
+            $recordService->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::fromRaw([
+                'where' => [
+                    ['type' => 'linkedWith', 'attribute' => 'users', 'value' => [$userB->getId()]],
+                ],
+            ]));
+        } catch (Forbidden) {
+            $linkedUserBForbidden = true;
+        }
+        $this->assertTrue($linkedUserBForbidden, 'linkedWith users=[unreadableUserB] must throw Forbidden.');
+
+        $linkedUserANotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'linkedWith', 'attribute' => 'users', 'value' => [$userA->getId()]],
+            ],
+        ]))->getCollection();
+        $linkedUserAIds = array_map(static fn (Note $n): string => $n->getId(), [...$linkedUserANotes]);
+        $this->assertContains(
+            $noteSharedAB->getId(),
+            $linkedUserAIds,
+            '#157 R1 B2: linkedWith users=[readableUserA] must preserve shared notes co-linked with an unreadable user.'
+        );
+
+        $isLinkedAnyNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'isLinked', 'attribute' => 'users'],
+            ],
+        ]))->getCollection();
+        $isLinkedAnyIds = array_map(static fn (Note $n): string => $n->getId(), [...$isLinkedAnyNotes]);
+        $this->assertNotContains(
+            $noteByB->getId(),
+            $isLinkedAnyIds,
+            'QA #155 HIGH-1: isLinked(users) must exclude notes linked to unreadable other-team userB.'
+        );
+        $this->assertContains(
+            $noteBySystem->getId(),
+            $isLinkedAnyIds,
+            '#157 R1 B1: isLinked(users) must preserve system-user-linked notes.'
+        );
 
         // 4. Filtering createdByGender when User.gender is READ-forbidden MUST throw Forbidden.
         $genderFilter = SearchParams::fromRaw([

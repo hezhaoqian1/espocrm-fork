@@ -42,8 +42,11 @@ use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\Scanner;
+use Espo\Core\Utils\Config;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
+use Espo\Entities\Portal;
+use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -55,9 +58,13 @@ use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\QueryComposer\Util as QueryComposerUtil;
 use InvalidArgumentException;
 
-class QueryHelper implements Di\AclAware
+class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
 {
     use Di\AclSetter;
+
+    private ?Config $config = null;
+    private ?User $currentUser = null;
+
     public function __construct(
         private EntityManager $entityManager,
         private SelectBuilderFactory $selectBuilderFactory,
@@ -65,6 +72,16 @@ class QueryHelper implements Di\AclAware
         private Helper $helper,
         private Scanner $scanner,
     ) {}
+
+    public function setConfig(Config $config): void
+    {
+        $this->config = $config;
+    }
+
+    public function setUser(User $user): void
+    {
+        $this->currentUser = $user;
+    }
 
     /**
      * @throws BadRequest
@@ -125,7 +142,8 @@ class QueryHelper implements Di\AclAware
             );
 
             if ($createdByAttrs !== []) {
-                $this->checkCreatedByWhereFieldAccess($createdByAttrs);
+                $this->checkUserLinkWhereFieldAccess($createdByAttrs, 'createdBy');
+                $this->checkUserFromTeamsWhereAccess($where, 'createdBy');
 
                 if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
                     $builder->where([
@@ -133,42 +151,89 @@ class QueryHelper implements Di\AclAware
                     ]);
                 }
 
-                if (!$this->canReadUserScope()) {
-                    $systemUsersQuery = SelectBuilder::create()
-                        ->from(User::ENTITY_TYPE)
-                        ->select([Attribute::ID])
-                        ->where(['type' => User::TYPE_SYSTEM])
-                        ->build();
+                $this->applyUserColumnAclConstraint($builder, 'createdById');
+            }
 
-                    $builder->where(
-                        OrGroup::create(
-                            Expr::isNull(Expr::column('createdById')),
-                            Cond::in(Expr::column('createdById'), $systemUsersQuery),
-                        )
-                    );
-                } elseif ($this->acl && !$this->acl->checkAdmin()) {
-                    $readableUsersQuery = $this->selectBuilderFactory
-                        ->create()
-                        ->from(User::ENTITY_TYPE)
-                        ->withAccessControlFilter()
-                        ->buildQueryBuilder()
-                        ->select([Attribute::ID])
-                        ->build();
+            $modifiedByAttrs = $this->collectMatchingAttributes(
+                $where,
+                ['modifiedBy', 'modifiedById', 'modifiedByName'],
+                ['modifiedBy.'],
+            );
 
-                    $systemUsersQuery = SelectBuilder::create()
-                        ->from(User::ENTITY_TYPE)
-                        ->select([Attribute::ID])
-                        ->where(['type' => User::TYPE_SYSTEM])
-                        ->build();
+            if ($modifiedByAttrs !== []) {
+                $this->checkUserLinkWhereFieldAccess($modifiedByAttrs, 'modifiedBy');
+                $this->checkUserFromTeamsWhereAccess($where, 'modifiedBy');
+                $this->applyUserColumnAclConstraint($builder, 'modifiedById');
+            }
 
-                    $builder->where(
-                        OrGroup::create(
-                            Cond::in(Expr::column('createdById'), $readableUsersQuery),
-                            Expr::isNull(Expr::column('createdById')),
-                            Cond::in(Expr::column('createdById'), $systemUsersQuery),
-                        )
-                    );
-                }
+            $usersAttrs = $this->collectMatchingAttributes(
+                $where,
+                ['users', 'usersIds', 'usersNames'],
+                ['users.'],
+            );
+
+            if ($usersAttrs !== []) {
+                $this->checkUserLinkWhereFieldAccess($usersAttrs, 'users');
+                $this->checkUserFromTeamsWhereAccess($where, 'users');
+                $this->applyLinkTableAclGuard(
+                    $builder,
+                    'NoteUser',
+                    'nuAcl',
+                    'userId',
+                    User::ENTITY_TYPE,
+                    $this->requiresLinkTableAclGuard(
+                        $where,
+                        'users',
+                        ['users', 'usersIds', 'usersNames'],
+                        ['users.'],
+                    ),
+                );
+            }
+
+            $teamsAttrs = $this->collectMatchingAttributes(
+                $where,
+                ['teams', 'teamsIds', 'teamsNames'],
+                ['teams.'],
+            );
+
+            if ($teamsAttrs !== []) {
+                $this->checkGenericLinkWhereFieldAccess($teamsAttrs, 'teams', Team::ENTITY_TYPE);
+                $this->applyLinkTableAclGuard(
+                    $builder,
+                    'NoteTeam',
+                    'ntAcl',
+                    'teamId',
+                    Team::ENTITY_TYPE,
+                    $this->requiresLinkTableAclGuard(
+                        $where,
+                        'teams',
+                        ['teams', 'teamsIds', 'teamsNames'],
+                        ['teams.'],
+                    ),
+                );
+            }
+
+            $portalsAttrs = $this->collectMatchingAttributes(
+                $where,
+                ['portals', 'portalsIds', 'portalsNames'],
+                ['portals.'],
+            );
+
+            if ($portalsAttrs !== []) {
+                $this->checkGenericLinkWhereFieldAccess($portalsAttrs, 'portals', Portal::ENTITY_TYPE);
+                $this->applyLinkTableAclGuard(
+                    $builder,
+                    'NotePortal',
+                    'npAcl',
+                    'portalId',
+                    Portal::ENTITY_TYPE,
+                    $this->requiresLinkTableAclGuard(
+                        $where,
+                        'portals',
+                        ['portals', 'portalsIds', 'portalsNames'],
+                        ['portals.'],
+                    ),
+                );
             }
         }
 
@@ -594,17 +659,377 @@ class QueryHelper implements Di\AclAware
         return $this->acl->checkField(Email::ENTITY_TYPE, 'from', Table::ACTION_READ);
     }
 
-    private function canReadUserScope(): bool
+    private function canReadScope(string $scope): bool
     {
         if (!$this->acl) {
             return false;
         }
 
         try {
-            return $this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ);
+            return $this->acl->checkScope($scope, Table::ACTION_READ);
         } catch (AclNotImplemented) {
             return false;
         }
+    }
+
+    private function canReadUserScope(): bool
+    {
+        return $this->canReadScope(User::ENTITY_TYPE);
+    }
+
+    private function isCurrentUserSuperAdmin(): bool
+    {
+        return $this->currentUser !== null && $this->currentUser->isSuperAdmin();
+    }
+
+    private function applyUserColumnAclConstraint(SelectBuilder $builder, string $column): void
+    {
+        if ($this->isCurrentUserSuperAdmin()) {
+            return;
+        }
+
+        $systemUsersQuery = SelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
+            ->select([Attribute::ID])
+            ->where(['type' => User::TYPE_SYSTEM])
+            ->build();
+
+        $orItems = [
+            Expr::isNull(Expr::column($column)),
+            Cond::in(Expr::column($column), $systemUsersQuery),
+        ];
+
+        $systemUserId = $this->config?->get('systemUserId');
+
+        if (is_string($systemUserId) && $systemUserId !== '') {
+            $orItems[] = Cond::equal(Expr::column($column), Expr::value($systemUserId));
+        }
+
+        if ($this->canReadUserScope()) {
+            $readableUsersQuery = $this->selectBuilderFactory
+                ->create()
+                ->from(User::ENTITY_TYPE)
+                ->withAccessControlFilter()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->build();
+
+            array_unshift($orItems, Cond::in(Expr::column($column), $readableUsersQuery));
+        }
+
+        $builder->where(OrGroup::create(...$orItems));
+    }
+
+    private function applyLinkTableAclGuard(
+        SelectBuilder $builder,
+        string $joinEntityType,
+        string $joinAlias,
+        string $foreignIdColumn,
+        string $targetEntityType,
+        bool $requireUnreadableRowsGuard = true,
+    ): void {
+        if ($targetEntityType === User::ENTITY_TYPE && $this->isCurrentUserSuperAdmin()) {
+            return;
+        }
+
+        if (!$this->canReadScope($targetEntityType)) {
+            $builder->where(Cond::equal(Expr::value(1), Expr::value(0)));
+
+            return;
+        }
+
+        if (!$requireUnreadableRowsGuard) {
+            return;
+        }
+
+        if (
+            $targetEntityType !== User::ENTITY_TYPE &&
+            $this->acl &&
+            $this->acl->getLevel($targetEntityType, Table::ACTION_READ) === Table::LEVEL_ALL
+        ) {
+            return;
+        }
+
+        $readableTargetQuery = $this->selectBuilderFactory
+            ->create()
+            ->from($targetEntityType)
+            ->withAccessControlFilter()
+            ->buildQueryBuilder()
+            ->select([Attribute::ID])
+            ->build();
+
+        $unreadableLinkBuilder = SelectBuilder::create()
+            ->from($joinEntityType, $joinAlias)
+            ->select($joinAlias . '.' . Attribute::ID)
+            ->where(
+                Cond::equal(
+                    Expr::column($joinAlias . '.noteId'),
+                    Expr::column('note.' . Attribute::ID)
+                )
+            )
+            ->where(Expr::isNotNull(Expr::column($joinAlias . '.' . $foreignIdColumn)))
+            ->where(
+                Cond::notIn(
+                    Expr::column($joinAlias . '.' . $foreignIdColumn),
+                    $readableTargetQuery
+                )
+            );
+
+        if ($targetEntityType === User::ENTITY_TYPE) {
+            $systemUsersQuery = SelectBuilder::create()
+                ->from(User::ENTITY_TYPE)
+                ->select([Attribute::ID])
+                ->where(['type' => User::TYPE_SYSTEM])
+                ->build();
+
+            $unreadableLinkBuilder->where(
+                Cond::notIn(
+                    Expr::column($joinAlias . '.' . $foreignIdColumn),
+                    $systemUsersQuery
+                )
+            );
+
+            $systemUserId = $this->config?->get('systemUserId');
+
+            if (is_string($systemUserId) && $systemUserId !== '') {
+                $unreadableLinkBuilder->where(
+                    Cond::notEqual(
+                        Expr::column($joinAlias . '.' . $foreignIdColumn),
+                        Expr::value($systemUserId)
+                    )
+                );
+            }
+        }
+
+        $builder->where(Cond::not(Cond::exists($unreadableLinkBuilder->build())));
+    }
+
+    /**
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @throws BadRequest
+     */
+    private function requiresLinkTableAclGuard(
+        Item $item,
+        string $linkPrefix,
+        array $targets,
+        array $prefixes,
+        bool $insideNegatedOrSubquery = false,
+    ): bool {
+        $type = $item->getType();
+
+        if (in_array($type, [Type::AND, Type::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeSubWhereItem($subRaw);
+
+                if (
+                    $this->requiresLinkTableAclGuard(
+                        $subItem,
+                        $linkPrefix,
+                        $targets,
+                        $prefixes,
+                        $insideNegatedOrSubquery,
+                    )
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                if (
+                    $this->requiresLinkTableAclGuard(
+                        $subItem,
+                        $linkPrefix,
+                        $targets,
+                        $prefixes,
+                        true,
+                    )
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $matched = [];
+        $this->collectMatchingAttributesRecursive($item, $targets, $prefixes, $matched);
+
+        if ($matched === []) {
+            return false;
+        }
+
+        if ($insideNegatedOrSubquery) {
+            return true;
+        }
+
+        if (
+            !in_array(
+                $type,
+                [Type::IS_LINKED_WITH, Type::IS_NOT_LINKED_WITH, Type::IS_LINKED_WITH_ALL],
+                true
+            )
+        ) {
+            return true;
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($attribute === null) {
+            return true;
+        }
+
+        $normalized = preg_replace('/^note\./i', '', trim($attribute));
+
+        if ($normalized !== $linkPrefix) {
+            return true;
+        }
+
+        return !$this->hasExplicitNonEmptyStringIds($item->getValue());
+    }
+
+    private function hasExplicitNonEmptyStringIds(mixed $value): bool
+    {
+        if (is_string($value)) {
+            return $value !== '';
+        }
+
+        if (!is_array($value) || $value === []) {
+            return false;
+        }
+
+        foreach ($value as $id) {
+            if (!is_string($id) || $id === '') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function checkUserFromTeamsWhereAccess(Item $item, string $linkPrefix): void
+    {
+        if (!$this->acl) {
+            return;
+        }
+
+        $type = $item->getType();
+
+        if (in_array($type, [Type::AND, Type::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                $this->checkUserFromTeamsWhereAccess($this->normalizeSubWhereItem($subRaw), $linkPrefix);
+            }
+
+            return;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                $this->checkUserFromTeamsWhereAccess($subItem, $linkPrefix);
+            }
+
+            return;
+        }
+
+        if ($type !== 'isUserFromTeams') {
+            return;
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($attribute === null) {
+            return;
+        }
+
+        $normalized = preg_replace('/^note\./i', '', trim($attribute));
+
+        if ($normalized !== $linkPrefix) {
+            return;
+        }
+
+        $userForbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $userForbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $userForbiddenLinks = $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $teamForbiddenLinks = $this->acl->getScopeForbiddenLinkList(Team::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (
+            !$this->canReadUserScope() ||
+            !$this->canReadScope(Team::ENTITY_TYPE) ||
+            in_array('teams', $userForbiddenFields, true) ||
+            in_array('teams', $userForbiddenAttrs, true) ||
+            in_array('teams', $userForbiddenLinks, true) ||
+            in_array('users', $teamForbiddenLinks, true) ||
+            !$this->acl->checkField(User::ENTITY_TYPE, 'teams', Table::ACTION_READ)
+        ) {
+            throw new Forbidden("Forbidden link '$linkPrefix' in where.");
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function normalizeSubWhereItem(mixed $subRaw): Item
+    {
+        if ($subRaw instanceof Item) {
+            return $subRaw;
+        }
+
+        if (is_array($subRaw)) {
+            try {
+                return Item::fromRaw($subRaw);
+            } catch (InvalidArgumentException) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+        }
+
+        throw new BadRequest("Malformed 'where' clause.");
+    }
+
+    /**
+     * @return Item[]
+     * @throws BadRequest
+     */
+    private function extractNestedWhereItems(mixed $value): array
+    {
+        if ($value instanceof Item) {
+            return [$value];
+        }
+
+        if (!is_array($value)) {
+            throw new BadRequest("Malformed 'where' clause.");
+        }
+
+        if (isset($value['type']) && is_string($value['type'])) {
+            return [$this->normalizeSubWhereItem($value)];
+        }
+
+        $items = [];
+
+        foreach ($value as $subRaw) {
+            $items[] = $this->normalizeSubWhereItem($subRaw);
+        }
+
+        return $items;
     }
 
     private function canReadUserName(): bool
@@ -616,7 +1041,14 @@ class QueryHelper implements Di\AclAware
         $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
         $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
 
-        foreach (['name', 'firstName', 'middleName', 'lastName', 'userName'] as $field) {
+        $requiredFields = ['name', 'firstName', 'lastName'];
+        $personNameFormat = $this->config?->get('personNameFormat');
+
+        if (!in_array($personNameFormat, ['firstLast', 'lastFirst'], true)) {
+            $requiredFields[] = 'middleName';
+        }
+
+        foreach ($requiredFields as $field) {
             if (
                 in_array($field, $forbiddenFields, true) ||
                 in_array($field, $forbiddenAttrs, true) ||
@@ -652,7 +1084,7 @@ class QueryHelper implements Di\AclAware
      * @param string[] $attributes
      * @throws Forbidden
      */
-    private function checkCreatedByWhereFieldAccess(array $attributes): void
+    private function checkUserLinkWhereFieldAccess(array $attributes, string $linkPrefix): void
     {
         if (!$this->acl) {
             return;
@@ -662,12 +1094,16 @@ class QueryHelper implements Di\AclAware
         $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
         $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE, Table::ACTION_READ);
 
+        $dotPrefix = $linkPrefix . '.';
+        $idAttr = $linkPrefix === 'users' ? 'usersIds' : $linkPrefix . 'Id';
+        $nameAttr = $linkPrefix === 'users' ? 'usersNames' : $linkPrefix . 'Name';
+
         foreach ($attributes as $attr) {
-            if ($attr === 'createdById') {
+            if ($attr === $linkPrefix || $attr === $idAttr) {
                 continue;
             }
 
-            if ($attr === 'createdByGender' || $attr === 'createdBy.gender') {
+            if ($attr === 'createdByGender' || $attr === $dotPrefix . 'gender') {
                 if (!$this->canReadUserGender()) {
                     throw new Forbidden("Forbidden attribute '$attr' in where.");
                 }
@@ -675,7 +1111,7 @@ class QueryHelper implements Di\AclAware
                 continue;
             }
 
-            if ($attr === 'createdByName' || $attr === 'createdBy') {
+            if ($attr === $nameAttr) {
                 if (!$this->canReadUserName()) {
                     throw new Forbidden("Forbidden attribute '$attr' in where.");
                 }
@@ -683,11 +1119,11 @@ class QueryHelper implements Di\AclAware
                 continue;
             }
 
-            if (!str_starts_with($attr, 'createdBy.')) {
+            if (!str_starts_with($attr, $dotPrefix)) {
                 continue;
             }
 
-            $subAttr = substr($attr, strlen('createdBy.'));
+            $subAttr = substr($attr, strlen($dotPrefix));
 
             if ($subAttr === '' || $subAttr === Attribute::ID) {
                 continue;
@@ -754,6 +1190,72 @@ class QueryHelper implements Di\AclAware
                 in_array($firstSegment, $forbiddenAttrs, true) ||
                 in_array($firstSegment, $forbiddenLinks, true) ||
                 !$this->acl->checkField(User::ENTITY_TYPE, $firstSegment, Table::ACTION_READ)
+            ) {
+                throw new Forbidden("Forbidden attribute '$attr' in where.");
+            }
+        }
+    }
+
+    /**
+     * @param string[] $attributes
+     * @throws Forbidden
+     */
+    private function checkGenericLinkWhereFieldAccess(
+        array $attributes,
+        string $linkPrefix,
+        string $targetEntityType,
+    ): void {
+        if (!$this->acl) {
+            return;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($targetEntityType, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($targetEntityType, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($targetEntityType, Table::ACTION_READ);
+
+        $dotPrefix = $linkPrefix . '.';
+        $idsAttr = $linkPrefix . 'Ids';
+        $namesAttr = $linkPrefix . 'Names';
+
+        foreach ($attributes as $attr) {
+            if ($attr === $linkPrefix || $attr === $idsAttr) {
+                continue;
+            }
+
+            if ($attr === $namesAttr) {
+                if (
+                    !$this->canReadScope($targetEntityType) ||
+                    in_array(Field::NAME, $forbiddenFields, true) ||
+                    in_array(Field::NAME, $forbiddenAttrs, true) ||
+                    !$this->acl->checkField($targetEntityType, Field::NAME, Table::ACTION_READ)
+                ) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if (!str_starts_with($attr, $dotPrefix)) {
+                continue;
+            }
+
+            $subAttr = substr($attr, strlen($dotPrefix));
+
+            if ($subAttr === '' || $subAttr === Attribute::ID) {
+                continue;
+            }
+
+            if (!$this->canReadScope($targetEntityType)) {
+                throw new Forbidden("Forbidden attribute '$attr' in where.");
+            }
+
+            $firstSegment = str_contains($subAttr, '.') ? explode('.', $subAttr, 2)[0] : $subAttr;
+
+            if (
+                in_array($firstSegment, $forbiddenFields, true) ||
+                in_array($firstSegment, $forbiddenAttrs, true) ||
+                in_array($firstSegment, $forbiddenLinks, true) ||
+                !$this->acl->checkField($targetEntityType, $firstSegment, Table::ACTION_READ)
             ) {
                 throw new Forbidden("Forbidden attribute '$attr' in where.");
             }

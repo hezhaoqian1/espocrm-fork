@@ -882,7 +882,11 @@ class RecordService
                     $dataChanged = true;
                 }
             }
-        } elseif ($dataUserAccess !== 'system' && !$canReadUserName) {
+        } elseif (
+            $dataUserAccess !== 'system' &&
+            !($dataUserAccess === 'none' && $createdByAccess === 'system') &&
+            !$canReadUserName
+        ) {
             if ($clonedData && property_exists($clonedData, 'userName')) {
                 unset($clonedData->userName);
                 $dataChanged = true;

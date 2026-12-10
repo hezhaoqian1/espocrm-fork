@@ -25,6 +25,8 @@ use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
+use Espo\Entities\Portal;
+use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
@@ -895,15 +897,306 @@ class RetroF2F3F4AndQa0251HardeningTest extends TestCase
         $qh->setAcl($acl);
 
         foreach ([WhereItemType::NOT, WhereItemType::SUBQUERY_IN, WhereItemType::SUBQUERY_NOT_IN] as $type) {
-            $badItem = Item::fromRaw(['type' => $type, 'value' => 'not-an-array']);
-            $threwBadRequest = false;
-            try {
-                $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($badItem));
-            } catch (BadRequest) {
-                $threwBadRequest = true;
+            foreach (['not-an-array', ['bad'], [['value' => 'no-type']]] as $badValue) {
+                $badItem = Item::fromRaw(['type' => $type, 'value' => $badValue]);
+                $threwBadRequest = false;
+                try {
+                    $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($badItem));
+                } catch (BadRequest) {
+                    $threwBadRequest = true;
+                }
+                $this->assertTrue($threwBadRequest, "QA 13:24 MEDIUM-3 / #155 MEDIUM-2: Malformed $type where item must throw BadRequest (400).");
             }
-            $this->assertTrue($threwBadRequest, "QA 13:24 MEDIUM-3: Malformed $type where item must throw BadRequest (400).");
         }
+    }
+
+    public function testQueryHelperClosesModifiedByUsersTeamsPortalsAndRegularAdminSuperAdminOracles(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
+
+        $lastFrom = Note::ENTITY_TYPE;
+        $filteredEntityTypes = [];
+
+        $coreSb = $this->createMock(CoreSelectBuilder::class);
+        $coreSb->method('from')->willReturnCallback(static function (string $entityType) use ($coreSb, &$lastFrom): CoreSelectBuilder {
+            $lastFrom = $entityType;
+
+            return $coreSb;
+        });
+        $coreSb->method('withComplexExpressionsForbidden')->willReturn($coreSb);
+        $coreSb->method('withWherePermissionCheck')->willReturn($coreSb);
+        $coreSb->method('withSearchParams')->willReturn($coreSb);
+        $coreSb->method('withAccessControlFilter')->willReturnCallback(static function () use ($coreSb, &$lastFrom, &$filteredEntityTypes): CoreSelectBuilder {
+            $filteredEntityTypes[] = $lastFrom;
+
+            return $coreSb;
+        });
+        $coreSb->method('buildQueryBuilder')->willReturnCallback(static function () use (&$lastFrom): SelectBuilder {
+            return SelectBuilder::create()->from($lastFrom);
+        });
+        $sbf = $this->createMock(SelectBuilderFactory::class);
+        $sbf->method('create')->willReturn($coreSb);
+
+        // 1. QA #155 HIGH-1: modifiedById, users.userName, teams.name, portals.name must enforce record-level ACL!
+        $aclRestricted = $this->createMock(Acl::class);
+        $aclRestricted->method('checkScope')->willReturn(true);
+        $aclRestricted->method('checkAdmin')->willReturn(false);
+        $aclRestricted->method('getLevel')->willReturnCallback(static fn (string $s): string => match ($s) {
+            User::ENTITY_TYPE, Team::ENTITY_TYPE, Portal::ENTITY_TYPE => Table::LEVEL_TEAM,
+            default => Table::LEVEL_ALL,
+        });
+        $aclRestricted->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclRestricted->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclRestricted->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclRestricted->method('checkField')->willReturn(true);
+
+        $regularUser = $this->createMock(User::class);
+        $regularUser->method('isSuperAdmin')->willReturn(false);
+
+        $cfg = $this->createMock(Config::class);
+        $cfg->method('get')->willReturnCallback(static fn (string $k): mixed => match ($k) {
+            'systemUserId' => 'custom-sys-id',
+            'personNameFormat' => 'firstLast',
+            default => null,
+        });
+
+        $qh = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qh->setAcl($aclRestricted);
+        if (method_exists($qh, 'setConfig')) {
+            $qh->setConfig($cfg);
+        }
+        if (method_exists($qh, 'setUser')) {
+            $qh->setUser($regularUser);
+        }
+
+        // 1a. modifiedById must constrain modifiedById via User withAccessControlFilter() OR IS NULL OR system
+        $filteredEntityTypes = [];
+        $modWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('modifiedById')->setValue('u-other')->build();
+        $qMod = $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($modWhere))->build()->getRaw();
+        $qModJson = (string) json_encode($qMod);
+        $this->assertContains(User::ENTITY_TYPE, $filteredEntityTypes, 'QA #155 HIGH-1: modifiedById filter must run User withAccessControlFilter().');
+        $this->assertStringContainsString('modifiedById=s', $qModJson, 'QA #155 HIGH-1: modifiedById filter must constrain modifiedById via readable Users subquery.');
+        $this->assertStringContainsString('IS_NULL:(modifiedById):', $qModJson);
+        $this->assertStringContainsString('custom-sys-id', $qModJson, 'QA #155 LOW: Custom config systemUserId must be exempted alongside type=system.');
+
+        // 1b. users.userName must add NOT EXISTS NoteUser ACL guard against unreadable users (exempting system & custom systemUserId!)
+        $filteredEntityTypes = [];
+        $usersWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('users.userName')->setValue('secret')->build();
+        $qUsers = $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($usersWhere))->build()->getRaw();
+        $qUsersJson = (string) json_encode($qUsers);
+        $this->assertContains(User::ENTITY_TYPE, $filteredEntityTypes, 'QA #155 HIGH-1: users.* filter must run User withAccessControlFilter().');
+        $this->assertStringContainsString('NOT', $qUsersJson, 'QA #155 HIGH-1: users.* filter must apply NOT EXISTS NoteUser ACL constraint.');
+
+        // #157 R1 B1: NoteUser NOT EXISTS guard must exempt type=system & custom systemUserId so system-linked notes aren't dropped!
+        $notExistsSub = $qUsers['whereClause']['NOT']['EXISTS'] ?? null;
+        $this->assertInstanceOf(Select::class, $notExistsSub, '#157 R1 B1: Expected Select inside NOT EXISTS.');
+        $notExistsJson = (string) json_encode($notExistsSub->getRaw());
+        $this->assertStringContainsString('custom-sys-id', $notExistsJson, '#157 R1 B1: NoteUser guard must exempt configured systemUserId.');
+        $this->assertStringContainsString('nuAcl.userId!=s', $notExistsJson, '#157 R1 B1: NoteUser guard must exempt type=system users.');
+
+        // #157 R1 B2: Explicit-ID linkedWith on users=[readableId] must NOT attach blanket NOT EXISTS (which drops shared multi-user notes)!
+        $filteredEntityTypes = [];
+        $linkedUserWhere = Item::createBuilder()->setType(WhereItemType::IS_LINKED_WITH)->setAttribute('users')->setValue(['u-readable'])->build();
+        $qLinkedUser = $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($linkedUserWhere))->build()->getRaw();
+        $this->assertStringNotContainsString(
+            'EXISTS',
+            (string) json_encode($qLinkedUser),
+            '#157 R1 B2: Explicit-ID linkedWith on users must not add blanket NOT EXISTS that silently drops shared multi-user notes.'
+        );
+
+        // #157 R1 B3: isUserFromTeams on createdBy when User.teams is READ-forbidden must throw Forbidden!
+        $aclNoUserTeams = $this->createMock(Acl::class);
+        $aclNoUserTeams->method('checkScope')->willReturn(true);
+        $aclNoUserTeams->method('checkAdmin')->willReturn(false);
+        $aclNoUserTeams->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclNoUserTeams->method('getScopeForbiddenFieldList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['teams'] : []);
+        $aclNoUserTeams->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclNoUserTeams->method('getScopeForbiddenLinkList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['teams'] : []);
+        $aclNoUserTeams->method('checkField')->willReturnCallback(static fn (string $s, string $f): bool => !($s === User::ENTITY_TYPE && $f === 'teams'));
+
+        $qhNoUserTeams = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhNoUserTeams->setAcl($aclNoUserTeams);
+        if (method_exists($qhNoUserTeams, 'setUser')) {
+            $qhNoUserTeams->setUser($regularUser);
+        }
+        $isUserFromTeamsWhere = Item::createBuilder()->setType('isUserFromTeams')->setAttribute('createdBy')->setValue(['team-1'])->build();
+        $teamsForbidden = false;
+        try {
+            $qhNoUserTeams->buildBaseQueryBuilder(SearchParams::create()->withWhere($isUserFromTeamsWhere));
+        } catch (Forbidden) {
+            $teamsForbidden = true;
+        }
+        $this->assertTrue($teamsForbidden, '#157 R1 B3: isUserFromTeams on createdBy must throw Forbidden when User.teams is READ-forbidden.');
+
+        // 1c. teams.name with Team READ=team (< LEVEL_ALL) must add NOT EXISTS NoteTeam ACL guard
+        $filteredEntityTypes = [];
+        $teamsWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('teams.name')->setValue('Exec')->build();
+        $qTeams = $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($teamsWhere))->build()->getRaw();
+        $this->assertContains(Team::ENTITY_TYPE, $filteredEntityTypes, 'QA #155 HIGH-1: teams.* filter with Team READ < ALL must run Team withAccessControlFilter().');
+        $this->assertStringContainsString('NOT', (string) json_encode($qTeams));
+
+        // 2. QA #155 MEDIUM-1: Regular admin (checkAdmin=true, isSuperAdmin=false) MUST STILL get User withAccessControlFilter()
+        //    so super-admin cannot be probed via createdById!
+        $aclAdmin = $this->createMock(Acl::class);
+        $aclAdmin->method('checkScope')->willReturn(true);
+        $aclAdmin->method('checkAdmin')->willReturn(true);
+        $aclAdmin->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclAdmin->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclAdmin->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclAdmin->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclAdmin->method('checkField')->willReturn(true);
+
+        $regularAdmin = $this->createMock(User::class);
+        $regularAdmin->method('isSuperAdmin')->willReturn(false);
+
+        $qhAdmin = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhAdmin->setAcl($aclAdmin);
+        if (method_exists($qhAdmin, 'setUser')) {
+            $qhAdmin->setUser($regularAdmin);
+        }
+
+        $filteredEntityTypes = [];
+        $cbWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('createdById')->setValue('super-admin-id')->build();
+        $qAdmin = $qhAdmin->buildBaseQueryBuilder(SearchParams::create()->withWhere($cbWhere))->build()->getRaw();
+        $this->assertContains(User::ENTITY_TYPE, $filteredEntityTypes, 'QA #155 MEDIUM-1: Regular admin (not super-admin) must still get User withAccessControlFilter() on createdById.');
+        $this->assertStringContainsString('createdById=s', (string) json_encode($qAdmin));
+
+        // 3. QA #155 LOW-1 + Retro-Audit #2:
+        //    - Bare 'createdBy' link filter (e.g. isUserFromTeams) must NOT 403 when User.userName is forbidden!
+        //    - createdByName with personNameFormat='firstLast' must NOT 403 when only User.middleName or User.userName is forbidden!
+        $aclNoMiddleOrLogin = $this->createMock(Acl::class);
+        $aclNoMiddleOrLogin->method('checkScope')->willReturn(true);
+        $aclNoMiddleOrLogin->method('checkAdmin')->willReturn(false);
+        $aclNoMiddleOrLogin->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclNoMiddleOrLogin->method('getScopeForbiddenFieldList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['middleName', 'userName'] : []);
+        $aclNoMiddleOrLogin->method('getScopeForbiddenAttributeList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['middleName', 'userName'] : []);
+        $aclNoMiddleOrLogin->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclNoMiddleOrLogin->method('checkField')->willReturnCallback(static fn (string $s, string $f): bool => !($s === User::ENTITY_TYPE && in_array($f, ['middleName', 'userName'], true)));
+
+        $qhName = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhName->setAcl($aclNoMiddleOrLogin);
+        if (method_exists($qhName, 'setConfig')) {
+            $qhName->setConfig($cfg);
+        }
+        if (method_exists($qhName, 'setUser')) {
+            $qhName->setUser($regularUser);
+        }
+
+        $linkWhere = Item::createBuilder()->setType('isUserFromTeams')->setAttribute('createdBy')->setValue(['team-1'])->build();
+        $this->assertNotNull($qhName->buildBaseQueryBuilder(SearchParams::create()->withWhere($linkWhere))->build());
+
+        $nameWhere = Item::createBuilder()->setType(WhereItemType::CONTAINS)->setAttribute('createdByName')->setValue('Alice')->build();
+        $this->assertNotNull($qhName->buildBaseQueryBuilder(SearchParams::create()->withWhere($nameWhere))->build());
+    }
+
+    public function testNotificationSystemActorViaIsSystemEntityFailClosedNoRepoAndOrphanSystemDataUserName(): void
+    {
+        $ormHelper = $this->createMock(OrmHelper::class);
+        $userEm = $this->createMock(EntityManager::class);
+
+        $viewer = new User(User::ENTITY_TYPE, ['attributes' => ['id' => ['type' => AttributeType::ID]]], $userEm, $ormHelper);
+        $viewer->set('id', 'u-viewer');
+        $viewer->setAsFetched();
+
+        // Second type='system' user whose ID does NOT match config('systemUserId') -> tests isSystem() branch!
+        $secondSystemUser = new User(User::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'type' => ['type' => AttributeType::VARCHAR],
+            ],
+        ], $userEm, $ormHelper);
+        $secondSystemUser->set(['id' => 'bot-sys-2', 'name' => 'Automation Bot', 'type' => User::TYPE_SYSTEM]);
+        $secondSystemUser->setAsFetched();
+
+        $account = new \Espo\Core\ORM\Entity('Account', ['attributes' => ['id' => ['type' => AttributeType::ID], 'name' => ['type' => AttributeType::VARCHAR]]]);
+        $account->set(['id' => 'acc-1', 'name' => 'Corp']);
+        $account->setAsFetched();
+
+        $dummyRdb = $this->createMock(RDBRepository::class);
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($dummyRdb);
+        $em->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): ?Entity => match ("$t:$id") {
+            'User:bot-sys-2' => $secondSystemUser,
+            'Account:acc-1' => $account,
+            default => null,
+        });
+
+        // User READ=no (so $canReadUserName === false) and tryCheck($secondSystemUser) === false
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturnCallback(static fn (string $s): bool => $s !== User::ENTITY_TYPE);
+        $acl->method('tryCheck')->willReturnCallback(static fn (Entity $e): bool => $e->getEntityType() === 'Account');
+        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('checkField')->willReturn(true);
+
+        $cfg = $this->createMock(Config::class);
+        $cfg->method('get')->willReturnCallback(static fn (string $k): mixed => $k === 'systemUserId' ? 'system' : false);
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturnCallback(static fn (mixed $k): mixed => $k === 'scopes' ? [] : null);
+
+        $svc = new NotificationRecordService(
+            $em,
+            $acl,
+            $meta,
+            $this->createMock(NoteAccessControl::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $cfg,
+            $this->createMock(PreferencesProvider::class),
+        );
+
+        // Notification created by secondSystemUser with data->userName='Automation Bot' and NO data->userId!
+        $notif = $this->makeNotification('n-bot', Notification::TYPE_ASSIGN, [
+            'relatedType' => 'Account',
+            'relatedId' => 'acc-1',
+            'createdById' => 'bot-sys-2',
+            'createdByName' => 'Automation Bot',
+            'data' => (object) [
+                'entityType' => 'Account',
+                'entityId' => 'acc-1',
+                'userName' => 'Automation Bot',
+            ],
+        ], LinkParent::create('Account', 'acc-1'));
+
+        $svc->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $viewer);
+        $this->assertSame('bot-sys-2', $notif->get('createdById'), 'QA #155 MEDIUM-2: Non-default type=system user must preserve createdById.');
+        $this->assertSame('Automation Bot', $notif->get('createdByName'), 'QA #155 MEDIUM-2: Non-default type=system user must preserve createdByName.');
+        $this->assertSame(
+            'Automation Bot',
+            $notif->getData()?->userName ?? null,
+            'Retro-Audit #3: System-authored notification without data->userId must preserve data->userName even when User READ=no.'
+        );
+
+        // Also verify !hasRepository(User) fails closed (returns 'denied') for non-system user IDs!
+        $emNoRepo = $this->createMock(EntityManager::class);
+        $emNoRepo->method('hasRepository')->willReturnCallback(static fn (string $t): bool => $t !== User::ENTITY_TYPE);
+        $emNoRepo->method('getRepository')->willReturn($dummyRdb);
+        $emNoRepo->method('getEntityById')->willReturn($account);
+
+        $svcNoRepo = new NotificationRecordService(
+            $emNoRepo,
+            $acl,
+            $meta,
+            $this->createMock(NoteAccessControl::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $cfg,
+            $this->createMock(PreferencesProvider::class),
+        );
+        $humanNotif = $this->makeNotification('n-human', Notification::TYPE_ASSIGN, [
+            'relatedType' => 'Account',
+            'relatedId' => 'acc-1',
+            'createdById' => 'u-human',
+            'createdByName' => 'Secret Human',
+            'data' => (object) ['entityType' => 'Account', 'entityId' => 'acc-1', 'userId' => 'u-human', 'userName' => 'Secret Human'],
+        ], LinkParent::create('Account', 'acc-1'));
+
+        $svcNoRepo->prepareCollection(new EntityCollection([$humanNotif], Notification::ENTITY_TYPE), $viewer);
+        $this->assertFalse($humanNotif->has('createdById'), 'QA #155 MEDIUM-2: Missing User repository must fail closed and scrub human createdById.');
+        $this->assertObjectNotHasProperty('userId', $humanNotif->getData());
     }
 
     /**

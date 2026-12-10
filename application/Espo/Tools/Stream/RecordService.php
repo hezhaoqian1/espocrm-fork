@@ -374,16 +374,13 @@ class RecordService
     /**
      * @param array<string|int, mixed> $where
      */
-    private function applyIgnore(array &$where, ?string $auditTargetScope = null): void
-    {
+    private function applyIgnore(
+        array &$where,
+        ?string $auditTargetScope = null,
+        ?string $auditTargetId = null,
+    ): void {
         $ignoreScopeList = $this->helper->getIgnoreScopeList($this->user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($this->user);
-
-        if ($auditTargetScope !== null) {
-            $ignoreScopeList = array_values(
-                array_diff($ignoreScopeList, [$auditTargetScope])
-            );
-        }
 
         if ($ignoreRelatedScopeList !== []) {
             $where[] = [
@@ -395,11 +392,24 @@ class RecordService
         }
 
         if ($ignoreScopeList !== []) {
+            $parentIgnoreOr = [
+                'parentType' => null,
+                'parentType!=' => $ignoreScopeList,
+            ];
+
+            if (
+                $auditTargetScope !== null &&
+                $auditTargetId !== null &&
+                in_array($auditTargetScope, $ignoreScopeList, true)
+            ) {
+                $parentIgnoreOr[] = [
+                    'parentType' => $auditTargetScope,
+                    'parentId' => $auditTargetId,
+                ];
+            }
+
             $where[] = [
-                'OR' => [
-                    'parentType' => null,
-                    'parentType!=' => $ignoreScopeList,
-                ]
+                'OR' => $parentIgnoreOr,
             ];
         }
 
@@ -599,7 +609,7 @@ class RecordService
 
         $this->applyPortalAccess($builder, $where);
         $this->applyAccess($builder, $id, $scope, $where);
-        $this->applyIgnore($where, $isAuditUpdates ? $scope : null);
+        $this->applyIgnore($where, $isAuditUpdates ? $scope : null, $isAuditUpdates ? $id : null);
 
         $builder->where($where);
 

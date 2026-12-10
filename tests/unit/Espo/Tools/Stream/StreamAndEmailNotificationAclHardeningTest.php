@@ -671,24 +671,9 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
             }
         );
 
-        $attachmentSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $attachmentSelectBuilder->method('find')->willReturn(new EntityCollection([], 'Attachment'));
-        $attachmentSelectBuilder->method('count')->willReturn(0);
-
-        $attachmentRepo = $this->createMock(RDBRepository::class);
-        $attachmentRepo->method('clone')->willReturnCallback(
-            static function (\Espo\ORM\Query\Select $query) use (&$capturedQueries, $attachmentSelectBuilder): RDBSelectBuilder {
-                $capturedQueries[] = $query;
-
-                return $attachmentSelectBuilder;
-            }
-        );
-
         $em = $this->createMock(EntityManager::class);
         $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($account);
-        $em->method('getRDBRepositoryByClass')->willReturnCallback(
-            static fn (string $cls): RDBRepository => $cls === Note::class ? $noteRepo : $attachmentRepo
-        );
+        $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkEntity')->willReturn(true);
@@ -765,8 +750,8 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
             'Stream RecordService::getPinned() must enforce parentType exclusion when all scopes are readable.'
         );
 
-        // 3. findUpdates(): when Account itself has read=all, stream=no, audit=yes, Account updates remain allowed
-        // while child Opportunity (stream=no) updates stay excluded.
+        // 3. findUpdates(): when Account itself has read=all, stream=no, audit=yes, ONLY target (Account, acc-1) is exempted
+        // while other Account records and child Opportunity (stream=no) updates stay excluded!
         $ignoreParentScopes = ['Account', 'Opportunity'];
         $capturedQueries = [];
         $service->findUpdates('Account', 'acc-1', SearchParams::create());
@@ -774,14 +759,14 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
         $updatesWhere = json_encode($capturedQueries[0]->getRaw()['whereClause'] ?? []);
         $this->assertIsString($updatesWhere);
         $this->assertStringContainsString(
-            '"parentType!=":["Opportunity"]',
+            '"parentType!=":["Account","Opportunity"]',
             $updatesWhere,
-            'Stream RecordService::findUpdates() must exclude child stream=no scopes while keeping audited target scope.'
+            'Stream RecordService::findUpdates() must keep full stream=no ignoreScopeList in parentType!=.'
         );
-        $this->assertStringNotContainsString(
-            '"parentType!=":["Account"',
+        $this->assertStringContainsString(
+            '{"parentType":"Account","parentId":"acc-1"}',
             $updatesWhere,
-            'Stream RecordService::findUpdates() must not hide target scope own audit updates when stream=no.'
+            'Stream RecordService::findUpdates() must scope audit exemption strictly to target (scope, id).'
         );
     }
 
