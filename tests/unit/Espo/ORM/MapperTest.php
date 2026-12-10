@@ -3276,4 +3276,513 @@ class MapperTest extends TestCase
         $this->assertEquals(1, $mapper->count($select4));
         $this->assertStringContainsString('LEFT JOIN `post` AS `p`', $capturedSqls[3]);
     }
+
+    public function testCountKeepsLeftJoinReferencedBySubqueryJoinInCustomDefs(): void
+    {
+        $correlatedSelect = SelectBuilder::create()
+            ->from('Tag')
+            ->select(['id'])
+            ->where(['tag.name:' => 'ext.name'])
+            ->build();
+
+        $opaqueSubSelect = Select::fromRaw([
+            'from' => 'Tag',
+            'select' => ['id'],
+            'customWhere' => " AND ext.name = 'x'",
+        ]);
+
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Post' => [
+                'attributes' => [
+                    'foreignSubAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'leftJoins' => [
+                                [$correlatedSelect, 'sub', ['sub.id:' => '{alias}.id']],
+                            ],
+                            'select' => 'sub.id',
+                        ],
+                    ],
+                ],
+            ],
+            'Comment' => [
+                'attributes' => [
+                    'extId' => ['type' => Entity::FOREIGN_ID],
+                    'unusedId' => ['type' => Entity::FOREIGN_ID],
+                    'customSelectSubAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'leftJoins' => [
+                                [$correlatedSelect, 'sub', ['sub.id:' => 'id']],
+                            ],
+                            'select' => 'sub.id',
+                        ],
+                    ],
+                    'customWhereSubAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'where' => [
+                            '=' => [
+                                'leftJoins' => [
+                                    [$correlatedSelect, 'sub', ['sub.id:' => 'id']],
+                                ],
+                                'whereClause' => [
+                                    'sub.id' => '{value}',
+                                ],
+                            ],
+                        ],
+                    ],
+                    'opaqueSelectSubAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'leftJoins' => [
+                                [$opaqueSubSelect, 'sub', ['sub.id:' => 'id']],
+                            ],
+                            'select' => 'sub.id',
+                        ],
+                    ],
+                ],
+                'relations' => [
+                    'extRel' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'extId',
+                        'foreignKey' => 'id',
+                    ],
+                    'unusedRel' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'unusedId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(4))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        // Case 1: custom `select` with subquery leftJoin referencing `ext.name` -> keeps `ext`, prunes `unused`.
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('extRel', 'ext')
+            ->leftJoin('unusedRel', 'unused')
+            ->where(['LOWER:(customSelectSubAttr)' => 't1'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select1));
+        $this->assertStringContainsString('LEFT JOIN `team` AS `ext`', $capturedSqls[0]);
+        $this->assertStringContainsString('WHERE tag.name = ext.name', $capturedSqls[0]);
+        $this->assertStringNotContainsString('LEFT JOIN `team` AS `unused`', $capturedSqls[0]);
+
+        // Case 2: custom `where` with subquery leftJoin referencing `ext.name` -> keeps `ext`, prunes `unused`.
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('extRel', 'ext')
+            ->leftJoin('unusedRel', 'unused')
+            ->where(['customWhereSubAttr' => 't1'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertStringContainsString('LEFT JOIN `team` AS `ext`', $capturedSqls[1]);
+        $this->assertStringContainsString('WHERE tag.name = ext.name', $capturedSqls[1]);
+        $this->assertStringNotContainsString('LEFT JOIN `team` AS `unused`', $capturedSqls[1]);
+
+        // Case 3: custom `selectForeign` with subquery leftJoin referencing `ext.name` -> keeps `ext`, prunes `unused`.
+        $select3 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->leftJoin('extRel', 'ext')
+            ->leftJoin('unusedRel', 'unused')
+            ->where(['post.foreignSubAttr' => 't1'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select3));
+        $this->assertStringContainsString('LEFT JOIN `team` AS `ext`', $capturedSqls[2]);
+        $this->assertStringContainsString('WHERE tag.name = ext.name', $capturedSqls[2]);
+        $this->assertStringNotContainsString('LEFT JOIN `team` AS `unused`', $capturedSqls[2]);
+
+        // Case 4: opaque subquery join (`customWhere`) inside custom `select` -> fails closed, keeps both.
+        $select4 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('extRel', 'ext')
+            ->leftJoin('unusedRel', 'unused')
+            ->where(['LOWER:(opaqueSelectSubAttr)' => 't1'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select4));
+        $this->assertStringContainsString('LEFT JOIN `team` AS `ext`', $capturedSqls[3]);
+        $this->assertStringContainsString('LEFT JOIN `team` AS `unused`', $capturedSqls[3]);
+    }
+
+    public function testCountKeepsLeftJoinThroughSelectForeignCustomJoinChainedSelectForeign(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'EntityA' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'relBId' => ['type' => Entity::FOREIGN_ID],
+                    'outerAuxId' => ['type' => Entity::FOREIGN_ID],
+                    'unusedAuxId' => ['type' => Entity::FOREIGN_ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+                ],
+                'relations' => [
+                    'relB' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityB',
+                        'key' => 'relBId',
+                        'foreignKey' => 'id',
+                    ],
+                    'outerAux' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityAux',
+                        'key' => 'outerAuxId',
+                        'foreignKey' => 'id',
+                    ],
+                    'unusedAux' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityAux',
+                        'key' => 'unusedAuxId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+            'EntityB' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'cId' => ['type' => Entity::FOREIGN_ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+                    'attrX' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'leftJoins' => [
+                                ['EntityC', '{alias}C', ['{alias}C.id:' => '{alias}.cId']],
+                            ],
+                            'select' => '{alias}C.attrY',
+                        ],
+                    ],
+                    'attrXRaw' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'leftJoins' => [
+                                ['EntityC', '{alias}CRaw', ['{alias}CRaw.id:' => '{alias}.cId']],
+                            ],
+                            'select' => '{alias}CRaw.attrYRaw',
+                        ],
+                    ],
+                    'attrXDash' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'leftJoins' => [
+                                ['EntityC', '{alias}-C', ['{alias}-C.id:' => '{alias}.cId']],
+                            ],
+                            'select' => '{alias}-C.attrY',
+                        ],
+                    ],
+                ],
+                'relations' => [
+                    'relBC' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityC',
+                        'key' => 'cId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+            'EntityC' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+                    'attrY' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'outerAux.name',
+                        ],
+                    ],
+                    'attrYRaw' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'sql' => 'outerAux.name',
+                        ],
+                    ],
+                ],
+                'relations' => [],
+            ],
+            'EntityAux' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+                ],
+                'relations' => [],
+            ],
+        ]);
+
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(3))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        // Case 1: EntityB.attrX -> custom leftJoin EntityC as `{alias}C` -> `{alias}C.attrY` -> `outerAux.name`.
+        $select1 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('relB')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['relB.attrX' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select1));
+        $this->assertStringContainsString("WHERE outerAux.name = 'vip'", $capturedSqls[0]);
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `outerAux`', $capturedSqls[0]);
+        $this->assertStringNotContainsString('LEFT JOIN `entity_aux` AS `unusedAux`', $capturedSqls[0]);
+
+        // Case 2: EntityC.attrYRaw uses raw `sql` in selectForeign -> fails closed, keeps `outerAux`.
+        $select2 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('relB')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['relB.attrXRaw' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `outerAux`', $capturedSqls[1]);
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `unusedAux`', $capturedSqls[1]);
+
+        // Case 3: custom join alias `{alias}-C` with non-alphanumeric char -> sanitized mapping resolves EntityC.attrY.
+        $select3 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('relB', 'bAlias')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['bAlias.attrXDash' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select3));
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `outerAux`', $capturedSqls[2]);
+        $this->assertStringNotContainsString('LEFT JOIN `entity_aux` AS `unusedAux`', $capturedSqls[2]);
+    }
+
+    public function testCountCustomDefsTwoPassJoinsSparseTuplesAndAliasPlaceholderTarget(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'EntityAux' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL],
+                ],
+            ],
+            'EntityC' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL],
+                    'attrY' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'outerAux.name',
+                        ],
+                    ],
+                ],
+            ],
+            'EntityD' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL],
+                ],
+            ],
+            'EntityB' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL],
+                    'attrY' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'outerAux.name',
+                        ],
+                    ],
+                    'attrAliasSelf' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'leftJoins' => ['{alias}'],
+                            'select' => '{alias}.attrY',
+                        ],
+                    ],
+                    'attrAliasTuple' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'leftJoins' => [['{alias}', 'relBAlias']],
+                            'select' => 'relBAlias.attrY',
+                        ],
+                    ],
+                ],
+            ],
+            'EntityA' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'relBId' => ['type' => Entity::FOREIGN_ID],
+                    'outerAuxId' => ['type' => Entity::FOREIGN_ID],
+                    'unusedAuxId' => ['type' => Entity::FOREIGN_ID],
+                    'deleted' => ['type' => Entity::BOOL],
+                    'crossJoinAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'leftJoins' => [
+                                ['EntityD', 'd', ['d.name:' => 'c.attrY']],
+                                ['EntityC', 'c', ['c.id:' => 'id']],
+                            ],
+                            'select' => 'd.name',
+                        ],
+                    ],
+                    'sparseCondAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'leftJoins' => [
+                                [0 => 'EntityD', 2 => ['EntityD.name:' => 'c.attrY']],
+                                [0 => 'EntityC', 1 => 'c', 3 => ['onlyMiddle' => true]],
+                            ],
+                            'select' => 'EntityD.name',
+                        ],
+                    ],
+                    'emptyTargetAttr' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'leftJoins' => [
+                                ['', 'c'],
+                            ],
+                            'select' => 'c.name',
+                        ],
+                    ],
+                    'foreignRelBAttr' => [
+                        'type' => Entity::FOREIGN,
+                        'relation' => 'relB',
+                        'foreign' => 'attrAliasSelf',
+                    ],
+                    'foreignRelBTupleAttr' => [
+                        'type' => Entity::FOREIGN,
+                        'relation' => 'relB',
+                        'foreign' => 'attrAliasTuple',
+                    ],
+                ],
+                'relations' => [
+                    'relB' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityB',
+                        'key' => 'relBId',
+                        'foreignKey' => 'id',
+                    ],
+                    'outerAux' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityAux',
+                        'key' => 'outerAuxId',
+                        'foreignKey' => 'id',
+                    ],
+                    'unusedAux' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EntityAux',
+                        'key' => 'unusedAuxId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(3))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        // Case 1: forward-referencing leftJoin `d` appears BEFORE target leftJoin `c` -> true two-pass required to resolve c.attrY -> outerAux.name.
+        $select1 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['LOWER:(crossJoinAttr)' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select1));
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `outerAux`', $capturedSqls[0]);
+        $this->assertStringNotContainsString('LEFT JOIN `entity_aux` AS `unusedAux`', $capturedSqls[0]);
+
+        // Case 2: foreign attribute without outer leftJoin('relB') where selectForeign has string `'leftJoins' => ['{alias}']` and `select => '{alias}.attrY'`.
+        $select2 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['foreignRelBAttr' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `outerAux`', $capturedSqls[1]);
+        $this->assertStringNotContainsString('LEFT JOIN `entity_aux` AS `unusedAux`', $capturedSqls[1]);
+
+        // Case 3: array-tuple `{alias}` target `[['{alias}', 'relBAlias']]` resolves relBAlias.attrY -> outerAux.name.
+        $select3 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['foreignRelBTupleAttr' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select3));
+        $this->assertStringContainsString('LEFT JOIN `entity_aux` AS `outerAux`', $capturedSqls[2]);
+        $this->assertStringNotContainsString('LEFT JOIN `entity_aux` AS `unusedAux`', $capturedSqls[2]);
+
+        // Cases 4 & 5: verify stripUnusedLeftJoinsForCount directly for sparse tuples (omitted keys 1/2) and empty target `['', 'c']`
+        // without triggering BaseQueryComposer's own dense-tuple/non-empty-table assumptions.
+        $stripMethod = new \ReflectionMethod($mapper, 'stripUnusedLeftJoinsForCount');
+        $entityFactoryProp = new \ReflectionProperty($mapper, 'entityFactory');
+        $entityA = $entityFactoryProp->getValue($mapper)->create('EntityA');
+
+        // Case 4: sparse join tuples (omitted key 1 with key 2, and omitted key 2 with key 3) cause no PHP 8.4 warning and still resolve c.attrY -> outerAux.name.
+        $raw4 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['LOWER:(sparseCondAttr)' => 'vip'])
+            ->build()
+            ->getRaw();
+        $stripped4 = $stripMethod->invoke($mapper, $entityA, $raw4, false, []);
+        $this->assertIsArray($stripped4['joins'] ?? null);
+        $this->assertCount(1, $stripped4['joins']);
+        $this->assertSame('outerAux', $stripped4['joins'][0][0] ?? null);
+
+        // Case 5: empty join target `['', 'c']` fails closed (returns $raw unchanged, keeping both outerAux and unusedAux).
+        $raw5 = SelectBuilder::create()
+            ->from('EntityA')
+            ->leftJoin('outerAux')
+            ->leftJoin('unusedAux')
+            ->where(['LOWER:(emptyTargetAttr)' => 'vip'])
+            ->build()
+            ->getRaw();
+        $stripped5 = $stripMethod->invoke($mapper, $entityA, $raw5, false, []);
+        $this->assertSame($raw5, $stripped5);
+    }
 }

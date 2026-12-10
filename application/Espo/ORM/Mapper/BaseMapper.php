@@ -1097,13 +1097,14 @@ class BaseMapper implements RDBMapper
 
                     $nextVisited = $visitedAttributes;
                     $nextVisited[$whereVisitKey] = true;
+                    $localAliasTargetMap = $aliasTargetMap;
 
                     if (
                         !$this->collectReferencedAliasesFromCustomDefs(
                             $entity,
                             $whereDefs,
                             $referencedAliases,
-                            aliasTargetMap: $aliasTargetMap,
+                            $localAliasTargetMap,
                             visitedAttributes: $nextVisited,
                         )
                     ) {
@@ -1117,7 +1118,7 @@ class BaseMapper implements RDBMapper
                                 $whereDefs['whereClause'],
                                 $referencedAliases,
                                 noCustomWhere: true,
-                                aliasTargetMap: $aliasTargetMap,
+                                aliasTargetMap: $localAliasTargetMap,
                                 visitedAttributes: $nextVisited,
                             )
                         ) {
@@ -1168,13 +1169,14 @@ class BaseMapper implements RDBMapper
 
         $nextVisited = $visitedAttributes;
         $nextVisited[$attribute] = true;
+        $localAliasTargetMap = $aliasTargetMap;
 
         if (
             !$this->collectReferencedAliasesFromCustomDefs(
                 $entity,
                 $selectParam,
                 $referencedAliases,
-                aliasTargetMap: $aliasTargetMap,
+                $localAliasTargetMap,
                 visitedAttributes: $nextVisited,
             )
         ) {
@@ -1192,7 +1194,7 @@ class BaseMapper implements RDBMapper
                     $selectParam['select'],
                     $referencedAliases,
                     $nextVisited,
-                    $aliasTargetMap,
+                    $localAliasTargetMap,
                 )
             ) {
                 return false;
@@ -1469,10 +1471,13 @@ class BaseMapper implements RDBMapper
         Entity $entity,
         array $defs,
         array &$referencedAliases,
+        array &$aliasTargetMap,
         ?string $aliasReplacement = null,
-        array $aliasTargetMap = [],
         array $visitedAttributes = [],
     ): bool {
+
+        /** @var list<mixed> $pendingJoinConditions */
+        $pendingJoinConditions = [];
 
         foreach (['joins', 'leftJoins'] as $key) {
             if (empty($defs[$key])) {
@@ -1485,11 +1490,20 @@ class BaseMapper implements RDBMapper
 
             foreach ($defs[$key] as $joinItem) {
                 if (is_string($joinItem)) {
+                    if ($joinItem === '') {
+                        return false;
+                    }
+
                     $joinAlias = $aliasReplacement !== null ?
                         str_replace('{alias}', $aliasReplacement, $joinItem) :
                         $joinItem;
 
+                    if ($joinAlias === '' || $this->sanitizeJoinAlias($joinAlias) === '') {
+                        return false;
+                    }
+
                     $this->addReferencedAlias($joinAlias, $referencedAliases);
+                    $this->registerCustomJoinAliasTarget($entity, $joinAlias, $joinAlias, [], $aliasTargetMap);
 
                     continue;
                 }
@@ -1499,11 +1513,32 @@ class BaseMapper implements RDBMapper
                 }
 
                 $joinTarget = $joinItem[0];
+
+                if ($joinTarget instanceof Select) {
+                    if (!$this->collectReferencedAliasesFromNestedSelect($joinTarget->getRaw(), $referencedAliases)) {
+                        return false;
+                    }
+                } elseif (is_string($joinTarget)) {
+                    if ($aliasReplacement !== null) {
+                        $joinTarget = str_replace('{alias}', $aliasReplacement, $joinTarget);
+                    }
+
+                    if ($joinTarget === '') {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+
+                if (array_key_exists(1, $joinItem) && $joinItem[1] !== null && !is_string($joinItem[1])) {
+                    return false;
+                }
+
                 $joinAlias = (isset($joinItem[1]) && is_string($joinItem[1]) && $joinItem[1] !== '') ?
                     $joinItem[1] :
                     (is_string($joinTarget) ? $joinTarget : null);
 
-                if (!is_string($joinAlias) || $joinAlias === '') {
+                if (!is_string($joinAlias)) {
                     return false;
                 }
 
@@ -1511,26 +1546,43 @@ class BaseMapper implements RDBMapper
                     $joinAlias = str_replace('{alias}', $aliasReplacement, $joinAlias);
                 }
 
-                $this->addReferencedAlias($joinAlias, $referencedAliases);
+                if ($this->sanitizeJoinAlias($joinAlias) === '') {
+                    return false;
+                }
 
-                if (count($joinItem) > 2 && $joinItem[2] !== null && $joinItem[2] !== []) {
-                    $joinCondition = $aliasReplacement !== null ?
-                        $this->replaceAliasPlaceholderInWhere($joinItem[2], $aliasReplacement) :
-                        $joinItem[2];
+                $joinParams = [];
 
-                    if (
-                        !$this->collectReferencedAliasesFromWhere(
-                            $entity,
-                            $joinCondition,
-                            $referencedAliases,
-                            isJoinCondition: false,
-                            aliasTargetMap: $aliasTargetMap,
-                            visitedAttributes: $visitedAttributes,
-                        )
-                    ) {
+                if (array_key_exists(3, $joinItem) && $joinItem[3] !== null) {
+                    if (!is_array($joinItem[3])) {
                         return false;
                     }
+
+                    $joinParams = $joinItem[3];
                 }
+
+                $this->addReferencedAlias($joinAlias, $referencedAliases);
+                $this->registerCustomJoinAliasTarget($entity, $joinTarget, $joinAlias, $joinParams, $aliasTargetMap);
+
+                if (array_key_exists(2, $joinItem) && $joinItem[2] !== null && $joinItem[2] !== []) {
+                    $pendingJoinConditions[] = $aliasReplacement !== null ?
+                        $this->replaceAliasPlaceholderInWhere($joinItem[2], $aliasReplacement) :
+                        $joinItem[2];
+                }
+            }
+        }
+
+        foreach ($pendingJoinConditions as $joinCondition) {
+            if (
+                !$this->collectReferencedAliasesFromWhere(
+                    $entity,
+                    $joinCondition,
+                    $referencedAliases,
+                    isJoinCondition: false,
+                    aliasTargetMap: $aliasTargetMap,
+                    visitedAttributes: $visitedAttributes,
+                )
+            ) {
+                return false;
             }
         }
 
@@ -1564,6 +1616,100 @@ class BaseMapper implements RDBMapper
         }
 
         return true;
+    }
+
+    /**
+     * @param array<mixed> $joinParams
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     */
+    private function registerCustomJoinAliasTarget(
+        Entity $entity,
+        string|Select $target,
+        string $alias,
+        array $joinParams,
+        array &$aliasTargetMap,
+    ): void {
+        $entryAliases = [$alias];
+        $sanitizedAlias = $this->sanitizeJoinAlias($alias);
+
+        if ($sanitizedAlias !== '' && $sanitizedAlias !== $alias) {
+            $entryAliases[] = $sanitizedAlias;
+        }
+
+        if ($target instanceof Select) {
+            $mapEntry = ['target' => null, 'isTable' => false];
+
+            foreach ($entryAliases as $entryAlias) {
+                if (!isset($aliasTargetMap[$entryAlias])) {
+                    $aliasTargetMap[$entryAlias] = $mapEntry;
+                }
+            }
+
+            return;
+        }
+
+        if ($target === '') {
+            return;
+        }
+
+        if ($entity->hasRelation($target)) {
+            if ($entity->getRelationType($target) === Entity::MANY_MANY) {
+                $isOnlyMiddle = !empty($joinParams['onlyMiddle']);
+                $midEntity = $this->getRelationParam($entity, $target, RelationParam::RELATION_NAME);
+                $midMapEntry = [
+                    'target' => is_string($midEntity) && $midEntity !== '' ? $midEntity : null,
+                    'isTable' => true,
+                ];
+
+                if ($isOnlyMiddle) {
+                    foreach ($entryAliases as $entryAlias) {
+                        if (!isset($aliasTargetMap[$entryAlias])) {
+                            $aliasTargetMap[$entryAlias] = $midMapEntry;
+                        }
+                    }
+
+                    return;
+                }
+
+                foreach ($entryAliases as $entryAlias) {
+                    if (!isset($aliasTargetMap[$entryAlias])) {
+                        $aliasTargetMap[$entryAlias] = ['target' => $target, 'isTable' => false];
+                    }
+                }
+
+                $midAlias = $alias . 'Middle';
+
+                if (!isset($aliasTargetMap[$midAlias])) {
+                    $aliasTargetMap[$midAlias] = $midMapEntry;
+                }
+
+                $sanitizedMidAlias = $this->sanitizeJoinAlias($midAlias);
+
+                if (
+                    $sanitizedMidAlias !== '' &&
+                    $sanitizedMidAlias !== $midAlias &&
+                    !isset($aliasTargetMap[$sanitizedMidAlias])
+                ) {
+                    $aliasTargetMap[$sanitizedMidAlias] = $midMapEntry;
+                }
+
+                return;
+            }
+
+            foreach ($entryAliases as $entryAlias) {
+                if (!isset($aliasTargetMap[$entryAlias])) {
+                    $aliasTargetMap[$entryAlias] = ['target' => $target, 'isTable' => false];
+                }
+            }
+
+            return;
+        }
+
+        foreach ($entryAliases as $entryAlias) {
+            if (!isset($aliasTargetMap[$entryAlias])) {
+                $aliasTargetMap[$entryAlias] = ['target' => $target, 'isTable' => true];
+            }
+        }
     }
 
     private function replaceAliasPlaceholderInWhere(mixed $node, string $aliasReplacement): mixed
@@ -1661,14 +1807,15 @@ class BaseMapper implements RDBMapper
 
         $nextVisited = $visitedAttributes;
         $nextVisited[$visitKey] = true;
+        $localAliasTargetMap = $aliasTargetMap;
 
         if (
             !$this->collectReferencedAliasesFromCustomDefs(
                 $entity,
                 $selectForeign,
                 $referencedAliases,
+                $localAliasTargetMap,
                 $sanitizedAlias,
-                $aliasTargetMap,
                 $nextVisited,
             )
         ) {
@@ -1688,7 +1835,7 @@ class BaseMapper implements RDBMapper
                     $expr,
                     $referencedAliases,
                     $nextVisited,
-                    $aliasTargetMap,
+                    $localAliasTargetMap,
                     resolveRootAttributes: false,
                 )
             ) {
