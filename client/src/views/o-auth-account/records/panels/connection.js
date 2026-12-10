@@ -248,7 +248,16 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
             'code_challenge_method',
         ]);
 
-        // Apply custom provider params first, ignoring reserved OAuth/PKCE/CSRF keys.
+        if (data.prompt) {
+            parsedUrl.searchParams.set('prompt', String(data.prompt));
+        }
+
+        if (data.scope) {
+            parsedUrl.searchParams.set('scope', String(data.scope));
+        }
+
+        // Apply custom provider params after prompt/scope so custom authorizationParams can override them,
+        // while keeping reserved security-critical OAuth/PKCE/CSRF params immutable.
         if (data.params && typeof data.params === 'object' && !Array.isArray(data.params)) {
             for (const [name, value] of Object.entries(data.params)) {
                 if (reservedKeys.has(name) || value === null || value === undefined) {
@@ -263,14 +272,6 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
         parsedUrl.searchParams.set('redirect_uri', String(data.redirectUri));
         parsedUrl.searchParams.set('response_type', 'code');
         parsedUrl.searchParams.set('state', state);
-
-        if (data.prompt) {
-            parsedUrl.searchParams.set('prompt', String(data.prompt));
-        }
-
-        if (data.scope) {
-            parsedUrl.searchParams.set('scope', String(data.scope));
-        }
 
         if (data.codeChallenge && data.codeChallengeMethod) {
             parsedUrl.searchParams.set('code_challenge', String(data.codeChallenge));
@@ -332,7 +333,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
                     return;
                 }
 
-                if ((parsedData.error || parsedData.code) && parsedData.state !== state) {
+                if ((parsedData.code || (parsedData.error && parsedData.state)) && parsedData.state !== state) {
                     fail();
                     Ui.error('State mismatch', true);
 

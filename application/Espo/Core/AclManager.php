@@ -63,6 +63,7 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Acl\Table\TableFactory;
 
 use stdClass;
+use WeakMap;
 use InvalidArgumentException;
 
 /**
@@ -85,6 +86,8 @@ class AclManager
     protected $tableHashMap = [];
     /** @var array<string, Map> */
     protected $mapHashMap = [];
+    /** @var ?WeakMap<User, array{string, ?string[], string}> */
+    private ?WeakMap $userCacheKeyMap = null;
     /** @var class-string */
     protected $userAclClassName = Acl::class;
 
@@ -188,9 +191,27 @@ class AclManager
             return $base;
         }
 
-        sort($scopes);
+        if ($this->userCacheKeyMap === null) {
+            /** @var WeakMap<User, array{string, ?string[], string}> $map */
+            $map = new WeakMap();
+            $this->userCacheKeyMap = $map;
+        }
 
-        return $base . "\0" . implode("\0", $scopes);
+        if ($this->userCacheKeyMap->offsetExists($user)) {
+            [$cachedBase, $cachedScopes, $cachedKey] = $this->userCacheKeyMap[$user];
+
+            if ($cachedBase === $base && $cachedScopes === $scopes) {
+                return $cachedKey;
+            }
+        }
+
+        $normalized = array_values(array_unique($scopes));
+        sort($normalized);
+
+        $key = $base . "\0" . implode("\0", $normalized);
+        $this->userCacheKeyMap[$user] = [$base, $scopes, $key];
+
+        return $key;
     }
 
     /**

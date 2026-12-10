@@ -179,6 +179,8 @@ class Import
     private array $foreignEntityReadCache = [];
     /** @var array<string, ?CoreEntity> */
     private array $targetListEntityCache = [];
+    /** @var array<string, bool> */
+    private array $canShortCircuitForeignReadAllCache = [];
 
     public function __construct(
         private AclManager $aclManager,
@@ -217,6 +219,7 @@ class Import
         $this->readForbiddenAttributeCache = [];
         $this->foreignEntityReadCache = [];
         $this->targetListEntityCache = [];
+        $this->canShortCircuitForeignReadAllCache = [];
 
         return $this;
     }
@@ -2712,9 +2715,17 @@ class Import
 
         $userTeamIdList = $this->user->getLinkMultipleIdList(Field::TEAMS);
         $defaultTeamId = $this->user->getDefaultTeam()?->getId();
+        $hasAssignee =
+            ($hasAssignedUsers && $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) !== []) ||
+            (
+                !$hasAssignedUsers &&
+                $entity->hasAttribute(Field::ASSIGNED_USER . 'Id') &&
+                (bool) $entity->get(Field::ASSIGNED_USER . 'Id')
+            );
 
         if (
             $defaultTeamId &&
+            (!$this->user->isApi() || !$hasAssignee) &&
             $entity->hasLinkMultipleField(Field::TEAMS) &&
             $entity->getLinkMultipleIdList(Field::TEAMS) === [] &&
             (
@@ -2734,14 +2745,6 @@ class Import
             $userTeamIdList !== []
         ) {
             if ($this->user->isApi()) {
-                $hasAssignee =
-                    ($hasAssignedUsers && $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) !== []) ||
-                    (
-                        !$hasAssignedUsers &&
-                        $entity->hasAttribute(Field::ASSIGNED_USER . 'Id') &&
-                        (bool) $entity->get(Field::ASSIGNED_USER . 'Id')
-                    );
-
                 if (!$hasAssignee && $entityDefs->hasRelation(Field::TEAMS)) {
                     $entity->addLinkMultipleId(Field::TEAMS, $userTeamIdList[0]);
                 }
@@ -2977,6 +2980,18 @@ class Import
     }
 
     private function canShortCircuitForeignReadAll(string $foreignEntityType): bool
+    {
+        if (array_key_exists($foreignEntityType, $this->canShortCircuitForeignReadAllCache)) {
+            return $this->canShortCircuitForeignReadAllCache[$foreignEntityType];
+        }
+
+        $result = $this->computeCanShortCircuitForeignReadAll($foreignEntityType);
+        $this->canShortCircuitForeignReadAllCache[$foreignEntityType] = $result;
+
+        return $result;
+    }
+
+    private function computeCanShortCircuitForeignReadAll(string $foreignEntityType): bool
     {
         if ($this->user->isPortal()) {
             return false;

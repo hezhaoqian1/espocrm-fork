@@ -185,8 +185,27 @@ class ImportLookupCacheTest extends TestCase
         $em->method('getDefs')->willReturn($defs);
         $em->expects($this->never())->method('getEntityById');
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $accountScopeAclChecks = 0;
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(
+            static function (array $path) use (&$accountScopeAclChecks): mixed {
+                if ($path === ['scopes', 'Account', 'acl']) {
+                    $accountScopeAclChecks++;
+
+                    return true;
+                }
+
+                if ($path === ['scopes', 'User', 'acl']) {
+                    return true;
+                }
+
+                if ($path === ['aclDefs', 'User', 'accessCheckerClassName']) {
+                    return 'Espo\\Classes\\Acl\\User\\AccessChecker';
+                }
+
+                return null;
+            }
+        );
 
         $regularUser = $this->createMock(User::class);
         $regularUser->method('isAdmin')->willReturn(false);
@@ -196,22 +215,70 @@ class ImportLookupCacheTest extends TestCase
         $adminUser->method('isAdmin')->willReturn(true);
         $adminUser->method('isSystem')->willReturn(false);
 
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclManager->method('checkAdmin')->willReturnCallback(
+            static fn (User $u): bool => $u === $adminUser
+        );
+
         $entity = $this->createContactEntity(['accountId' => 'acc-1']);
 
-        $import = $this->createImport($aclManager, $em, $regularUser, $this->createStandardAclMetadataMock());
+        $import = $this->createImport($aclManager, $em, $regularUser, $metadata);
         $method = new ReflectionMethod($import, 'checkUpdateByForeignEntityAccess');
 
         // Standard role-ACL scope (Account) at LEVEL_ALL must not execute per-row getEntityById
-        $this->assertTrue($method->invoke($import, $entity, ['accountName']));
-        $this->assertTrue($method->invoke($import, $entity, ['accountName']));
+        // and must memoize canShortCircuitForeignReadAll() across repeated rows (no per-row class_exists/metadata)
+        for ($i = 0; $i < 5; $i++) {
+            $this->assertTrue($method->invoke($import, $entity, ['accountName']));
+        }
+        $this->assertSame(
+            1,
+            $accountScopeAclChecks,
+            'canShortCircuitForeignReadAll() must be memoized across rows instead of running per-row metadata/class_exists.'
+        );
 
-        // Admin must also short-circuit without getEntityById when foreignId is present
+        // Full Admin (checkAdmin() === true) must short-circuit even on custom-checker User (cannot use LEVEL_ALL)
         $import->setUser($adminUser);
-        $this->assertTrue($method->invoke($import, $entity, ['accountName']));
+        $userEntity = $this->createContactEntity(['assignedUserId' => 'super-admin-1']);
+        $this->assertTrue($method->invoke($import, $userEntity, ['assignedUserName']));
 
         // Missing foreignId must consistently return false even for Admin / LEVEL_ALL
         $nullForeignEntity = $this->createContactEntity(['accountId' => null]);
         $this->assertFalse($method->invoke($import, $nullForeignEntity, ['accountName']));
+    }
+
+    public function testCheckUpdateByForeignEntityAccessDoesNotBypassCheckEntityReadForScopedAdmin(): void
+    {
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
+
+        $secretUser = new CoreEntity('User', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->expects($this->once())
+            ->method('getEntityById')
+            ->with('User', 'super-admin-1')
+            ->willReturn($secretUser);
+
+        // Scoped admin has isAdmin() === true, but checkAdmin() === false (missing 'admin' scope)
+        $scopedAdmin = $this->createMock(User::class);
+        $scopedAdmin->method('isAdmin')->willReturn(true);
+        $scopedAdmin->method('isSystem')->willReturn(false);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkAdmin')->with($scopedAdmin)->willReturn(false);
+        $aclManager->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclManager->expects($this->once())->method('checkEntityRead')->willReturn(false);
+
+        $import = $this->createImport($aclManager, $em, $scopedAdmin, $this->createStandardAclMetadataMock());
+        $method = new ReflectionMethod($import, 'checkUpdateByForeignEntityAccess');
+
+        $entity = $this->createContactEntity(['assignedUserId' => 'super-admin-1']);
+        $this->assertFalse(
+            $method->invoke($import, $entity, ['assignedUserName']),
+            'Scoped admin lacking admin scope must NOT bypass checkEntityRead() on User.'
+        );
     }
 
     public function testCheckUpdateByForeignEntityAccessDoesNotShortCircuitCustomAccessCheckerScopes(): void
@@ -248,10 +315,12 @@ class ImportLookupCacheTest extends TestCase
         $this->assertFalse($method->invoke($import, $entity, ['assignedUserName']));
         $this->assertFalse($method->invoke($import, $entity, ['assignedUserName']));
 
-        // Portal users must also never short-circuit standard scopes (portal uses aclPortalDefs/AclPortal)
+        // Portal users must also never short-circuit standard scopes (portal uses aclPortalDefs/AclPortal),
+        // even when reusing the SAME Import instance after a regular user cached Account => true via setUser().
         $portalAccount = new CoreEntity('Account', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
         $emPortal = $this->createMock(EntityManager::class);
         $emPortal->method('getDefs')->willReturn($defs);
+        // Regular user short-circuits Account (0 calls); switching to portal user on SAME Import instance must call getEntityById once
         $emPortal->expects($this->once())
             ->method('getEntityById')
             ->with('Account', 'acc-portal')
@@ -266,10 +335,15 @@ class ImportLookupCacheTest extends TestCase
         $portalUser->method('isSystem')->willReturn(false);
         $portalUser->method('isPortal')->willReturn(true);
 
-        $portalImport = $this->createImport($aclPortal, $emPortal, $portalUser, $this->createStandardAclMetadataMock());
+        $sharedImport = $this->createImport($aclPortal, $emPortal, $regularUser, $this->createStandardAclMetadataMock());
         $portalEntity = $this->createContactEntity(['accountId' => 'acc-portal']);
 
-        $this->assertFalse($method->invoke($portalImport, $portalEntity, ['accountName']));
+        // Prime $canShortCircuitForeignReadAllCache['Account'] = true with regularUser
+        $this->assertTrue($method->invoke($sharedImport, $portalEntity, ['accountName']));
+
+        // Switching to portalUser must clear $canShortCircuitForeignReadAllCache and enforce checkEntityRead()
+        $sharedImport->setUser($portalUser);
+        $this->assertFalse($method->invoke($sharedImport, $portalEntity, ['accountName']));
     }
 
     public function testCheckUpdateByForeignEntityAccessCachesPerRunAndResetsOnSetUser(): void

@@ -2382,6 +2382,49 @@ class ImportSecurityTest extends BaseTestCase
         $this->assertNotNull($nonAdminAccount);
         $this->assertNotEquals('2018-03-04 05:06:07', $nonAdminAccount->get('createdAt'));
         $this->assertEquals($regularUser->getId(), $nonAdminAccount->get('createdById'));
+
+        // 4. Scoped admin (lacking 'admin' scope) must NOT be able to spoof createdAt/createdById
+        $this->authenticate('migration_admin');
+        /** @var User $scopedAdmin */
+        $scopedAdmin = $this->getApplication()->getContainer()->getByClass(User::class);
+        $scopedAdmin->setScopes(['Import', Account::ENTITY_TYPE]);
+
+        $attScopedAdmin = $this->createCsvAttachment(
+            "name,createdAt,createdById\n" .
+            "ScopedAdmin Spoof Account,2017-01-02 03:04:05,{$historicalAuthor->getId()}\n"
+        );
+
+        $scopedAdminResult = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attScopedAdmin->getId())
+            ->setAttributeList(['name', 'createdAt', 'createdById'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withDateFormat('YYYY-MM-DD')
+                    ->withTimeFormat('HH:mm:ss')
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $this->assertEquals(1, $scopedAdminResult->getCountCreated());
+
+        $this->authenticate(null);
+        /** @var ?Account $scopedAdminAccount */
+        $scopedAdminAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'ScopedAdmin Spoof Account'])
+            ->findOne();
+        $this->assertNotNull($scopedAdminAccount);
+        $this->assertNotEquals(
+            '2017-01-02 03:04:05',
+            $scopedAdminAccount->get('createdAt'),
+            'Scoped admin without admin scope must not spoof createdAt.'
+        );
+        $this->assertEquals(
+            $migrationAdmin->getId(),
+            $scopedAdminAccount->get('createdById'),
+            'Scoped admin without admin scope must not spoof createdById.'
+        );
     }
 
     public function testNoOpUpdateImportDoesNotDirtyModifiedAtOrModifiedBy(): void
@@ -2613,6 +2656,70 @@ class ImportSecurityTest extends BaseTestCase
             [],
             $explicitRepAcc->getLinkMultipleIdList('teams'),
             'API user fallback must NOT attach any team onto a record already assigned to a TeamB user.'
+        );
+
+        // 3. API user WITH defaultTeamId=TeamA belonging to [TeamA, TeamB] importing a record explicitly
+        //    assigned to repTeamB must NOT leak defaultTeamId (TeamA) onto TeamB's record!
+        $apiWithDefault = $this->createUser(
+            [
+                'userName' => 'api_with_default_team_multi',
+                'lastName' => 'ApiWithDef',
+                'type' => User::TYPE_API,
+                'defaultTeamId' => $teamA->getId(),
+                'teamsIds' => [$teamA->getId(), $teamB->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    User::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                    ],
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    ],
+                ],
+                'assignmentPermission' => Table::LEVEL_TEAM,
+                'userPermission' => Table::LEVEL_TEAM,
+            ]
+        );
+
+        /** @var User $reloadedApiWithDefault */
+        $reloadedApiWithDefault = $em->getEntityById(User::ENTITY_TYPE, $apiWithDefault->getId());
+        $this->assertNotNull($reloadedApiWithDefault);
+
+        $attWithDef = $this->createCsvAttachment(
+            "name,assignedUserId\n" .
+            "API DefaultTeam Explicit TeamB Rep,{$repTeamB->getId()}\n",
+            $reloadedApiWithDefault->getId()
+        );
+
+        $resWithDef = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($reloadedApiWithDefault)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attWithDef->getId())
+            ->setAttributeList(['name', 'assignedUserId'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $this->assertEquals(1, $resWithDef->getCountCreated());
+
+        /** @var ?Account $withDefExplicitAcc */
+        $withDefExplicitAcc = $em->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'API DefaultTeam Explicit TeamB Rep'])
+            ->findOne();
+        $this->assertNotNull($withDefExplicitAcc);
+        $withDefExplicitAcc->loadLinkMultipleField('teams');
+        $this->assertEquals($repTeamB->getId(), $withDefExplicitAcc->get('assignedUserId'));
+        $this->assertSame(
+            [],
+            $withDefExplicitAcc->getLinkMultipleIdList('teams'),
+            'API user defaultTeamId must NOT leak TeamA onto a record explicitly assigned to a TeamB user.'
         );
     }
 

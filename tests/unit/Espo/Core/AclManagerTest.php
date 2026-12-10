@@ -219,4 +219,60 @@ class AclManagerTest extends TestCase
         $aclManager->getPermissionLevel($scopedNum, Permission::ASSIGNMENT);
         $aclManager->getPermissionLevel($otherUser, Permission::ASSIGNMENT);
     }
+
+    public function testGetTableDeduplicatesDuplicateScopesAndTracksScopeMutations(): void
+    {
+        $scopes = ['Account', 'Import'];
+
+        $userSingle = $this->createMock(User::class);
+        $userSingle->method('hasId')->willReturn(true);
+        $userSingle->method('getId')->willReturn('user-dedup');
+        $userSingle->method('getScopes')->willReturnCallback(
+            static function () use (&$scopes): ?array {
+                return $scopes;
+            }
+        );
+
+        $userDuplicate = $this->createMock(User::class);
+        $userDuplicate->method('hasId')->willReturn(true);
+        $userDuplicate->method('getId')->willReturn('user-dedup');
+        $userDuplicate->method('getScopes')->willReturn(['Import', 'Account', 'Account']);
+
+        $initialTable = $this->createMock(Table::class);
+        $initialTable->method('getPermissionLevel')->willReturn(Table::LEVEL_TEAM);
+
+        $mutatedTable = $this->createMock(Table::class);
+        $mutatedTable->method('getPermissionLevel')->willReturn(Table::LEVEL_OWN);
+
+        // 1 creation shared across $userSingle + $userDuplicate + repeated call;
+        // 2nd creation after mutating $scopes on the SAME $userSingle instance (proves WeakMap invalidation).
+        $this->tableFactory
+            ->expects($this->exactly(2))
+            ->method('create')
+            ->willReturnCallback(
+                static fn (User $u): Table => $u->getScopes() === ['Account'] ? $mutatedTable : $initialTable
+            );
+
+        $this->assertEquals(
+            Table::LEVEL_TEAM,
+            $this->aclManager->getPermissionLevel($userSingle, Permission::ASSIGNMENT)
+        );
+        $this->assertEquals(
+            Table::LEVEL_TEAM,
+            $this->aclManager->getPermissionLevel($userDuplicate, Permission::ASSIGNMENT)
+        );
+        // Repeated call on same User object hits WeakMap O(1) cache
+        $this->assertEquals(
+            Table::LEVEL_TEAM,
+            $this->aclManager->getPermissionLevel($userSingle, Permission::ASSIGNMENT)
+        );
+
+        // Mutating scopes on the SAME User object must invalidate WeakMap entry and build a new Table
+        $scopes = ['Account'];
+
+        $this->assertEquals(
+            Table::LEVEL_OWN,
+            $this->aclManager->getPermissionLevel($userSingle, Permission::ASSIGNMENT)
+        );
+    }
 }
