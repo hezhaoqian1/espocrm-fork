@@ -425,6 +425,7 @@ class Import
         $isFailed = false;
         $this->pendingClearAllInternalAclCache = false;
         $this->pendingClearAllPortalAclCache = false;
+        $this->resetRunLookupCaches();
 
         $result = (object) [
             'importedIds' => [],
@@ -510,6 +511,7 @@ class Import
             $isFailed = true;
         } finally {
             $this->flushPendingAclCacheClears();
+            $this->resetRunLookupCaches();
         }
 
         if (!$isFailed) {
@@ -815,6 +817,7 @@ class Import
 
             $this->entityManager->saveEntity($entity, $saveOptions);
 
+            $this->evictLookupCachesForEntity($entity);
             $this->clearAclCacheAfterSave($entity, $shouldClearAclCache, $wasPortalUser);
 
             $result['id'] = $entity->getId();
@@ -2354,12 +2357,16 @@ class Import
 
         if ($this->isAdminOrSystem()) {
             // Allow admins/system to import historical createdAt/createdBy on create (matching step2.js),
-            // even though entityDefs marks them readOnly, unless explicitly disabled/importDisabled.
+            // even though entityDefs marks them readOnly, unless explicitly disabled/importDisabled
+            // or globally forbidden (TYPE_FORBIDDEN / TYPE_INTERNAL).
+            $readForbiddenList = $this->getScopeReadForbiddenAttributeList($entityType);
+
             $list = array_filter(
                 $list,
                 static fn (string $attr): bool =>
                     !in_array($attr, self::ADMIN_CREATE_ONLY_SYSTEM_ATTRIBUTE_LIST, true) ||
-                    in_array($attr, $importDisabledList, true)
+                    in_array($attr, $importDisabledList, true) ||
+                    in_array($attr, $readForbiddenList, true)
             );
         }
 
@@ -2381,11 +2388,32 @@ class Import
             return $this->forbiddenLinkCache[$entityType];
         }
 
-        $this->forbiddenLinkCache[$entityType] = $this->aclManager->getScopeForbiddenLinkList(
+        $list = $this->aclManager->getScopeForbiddenLinkList(
             $this->user,
             $entityType,
             Table::ACTION_EDIT
         );
+
+        if ($this->isAdminOrSystem()) {
+            $importDisabledList = $this->getImportDisabledAttributeList($entityType);
+            $readForbiddenLinkList = $this->aclManager->getScopeForbiddenLinkList(
+                $this->user,
+                $entityType,
+                Table::ACTION_READ
+            );
+
+            if (
+                !in_array('createdById', $importDisabledList, true) &&
+                !in_array(Field::CREATED_BY, $readForbiddenLinkList, true)
+            ) {
+                $list = array_values(array_filter(
+                    $list,
+                    static fn (string $link): bool => $link !== Field::CREATED_BY
+                ));
+            }
+        }
+
+        $this->forbiddenLinkCache[$entityType] = $list;
 
         return $this->forbiddenLinkCache[$entityType];
     }
@@ -3051,7 +3079,7 @@ class Import
     {
         if ($entity instanceof User) {
             if ($isNew) {
-                return false;
+                return $entity->hasId();
             }
 
             return
@@ -3126,6 +3154,26 @@ class Import
             $this->pendingClearAllPortalAclCache = false;
             $this->aclCacheClearer->clearForAllPortalUsers();
         }
+    }
+
+    private function evictLookupCachesForEntity(Entity $entity): void
+    {
+        if (!$entity->hasId()) {
+            return;
+        }
+
+        $cacheKey = $entity->getEntityType() . "\0" . $entity->getId();
+
+        unset(
+            $this->foreignEntityReadCache[$cacheKey],
+            $this->targetListEntityCache[$cacheKey],
+        );
+    }
+
+    private function resetRunLookupCaches(): void
+    {
+        $this->foreignEntityReadCache = [];
+        $this->targetListEntityCache = [];
     }
 
     private function purgeSoftDeletedEntityIfAllowed(CoreEntity $entity): bool

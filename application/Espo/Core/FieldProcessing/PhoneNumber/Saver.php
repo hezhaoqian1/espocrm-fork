@@ -272,11 +272,20 @@ class Saver implements SaverInterface
             $this->entityManager->getQueryExecutor()->execute($delete);
         }
 
+        $actorUser = null;
+        $isActorUserResolved = false;
+
         foreach ($toUpdateList as $number) {
             $phoneNumber = $this->getByNumber($number);
 
             if ($phoneNumber) {
-                $skipSave = $this->checkChangeIsForbidden($phoneNumber, $entity, $params);
+                $skipSave = $this->checkChangeIsForbiddenWithCache(
+                    $phoneNumber,
+                    $entity,
+                    $params,
+                    $actorUser,
+                    $isActorUserResolved
+                );
 
                 if (!$skipSave) {
                     $phoneNumber->set([
@@ -311,7 +320,13 @@ class Saver implements SaverInterface
 
                 $this->entityManager->saveEntity($phoneNumber);
             } else {
-                $skipSave = $this->checkChangeIsForbidden($phoneNumber, $entity, $params);
+                $skipSave = $this->checkChangeIsForbiddenWithCache(
+                    $phoneNumber,
+                    $entity,
+                    $params,
+                    $actorUser,
+                    $isActorUserResolved
+                );
 
                 if (!$skipSave) {
                     if (
@@ -468,6 +483,25 @@ class Saver implements SaverInterface
         }
 
         return !$this->accessChecker->checkEdit($user, $phoneNumber, $entity);
+    }
+
+    private function checkChangeIsForbiddenWithCache(
+        PhoneNumber $phoneNumber,
+        Entity $entity,
+        Params $params,
+        ?User &$cachedUser,
+        bool &$isUserResolved,
+    ): bool {
+        if (!$isUserResolved) {
+            $cachedUser = $this->resolveUser($params);
+            $isUserResolved = true;
+        }
+
+        if (!$cachedUser) {
+            return true;
+        }
+
+        return !$this->accessChecker->checkEdit($cachedUser, $phoneNumber, $entity);
     }
 
     private function resolveUser(Params $params): ?User

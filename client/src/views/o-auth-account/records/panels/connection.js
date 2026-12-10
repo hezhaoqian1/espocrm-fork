@@ -333,7 +333,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
                     return;
                 }
 
-                if ((parsedData.code || (parsedData.error && parsedData.state)) && parsedData.state !== state) {
+                if ((parsedData.code || (parsedData.error && parsedData.state !== null)) && parsedData.state !== state) {
                     fail();
                     Ui.error('State mismatch', true);
 

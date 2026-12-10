@@ -2834,6 +2834,79 @@ class ImportSecurityTest extends BaseTestCase
         $this->assertNull($reloadedDenied->get('description'));
     }
 
+    public function testAdminCanImportCreatedByNameOnCreateAndKeepImmutableOnUpdate(): void
+    {
+        $this->authenticate(null);
+
+        $historicalOwner = $this->createUser([
+            'userName' => 'hist_owner_name_import',
+            'firstName' => 'Historical',
+            'lastName' => 'Owner',
+        ], []);
+
+        $otherOwner = $this->createUser([
+            'userName' => 'other_owner_name_import',
+            'firstName' => 'Other',
+            'lastName' => 'Owner',
+        ], []);
+
+        $attCreate = $this->createCsvAttachment(
+            "name,createdByName\nCreatedByNameCorp,Historical Owner\n"
+        );
+        $resCreate = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attCreate->getId())
+            ->setAttributeList(['name', 'createdByName'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withSkipDuplicateChecking()
+                    ->withPersonNameFormat('f l')
+            )
+            ->run();
+
+        $this->assertEquals(1, $resCreate->getCountCreated());
+
+        $em = $this->getEntityManager();
+        $created = $em->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'CreatedByNameCorp'])
+            ->findOne();
+        $this->assertNotNull($created);
+        $this->assertSame(
+            $historicalOwner->getId(),
+            $created->get('createdById'),
+            'Admin importing createdByName on ACTION_CREATE must resolve to Historical Owner.'
+        );
+
+        $attUpdate = $this->createCsvAttachment(
+            "name,createdByName,description\nCreatedByNameCorp,Other Owner,Updated Desc\n"
+        );
+        $resUpdate = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attUpdate->getId())
+            ->setAttributeList(['name', 'createdByName', 'description'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withAction(Params::ACTION_UPDATE)
+                    ->withUpdateBy([0])
+                    ->withPersonNameFormat('f l')
+            )
+            ->run();
+
+        $this->assertEquals(1, $resUpdate->getCountUpdated());
+
+        $reloaded = $em->getEntityById(Account::ENTITY_TYPE, $created->getId());
+        $this->assertNotNull($reloaded);
+        $this->assertSame('Updated Desc', $reloaded->get('description'));
+        $this->assertSame(
+            $historicalOwner->getId(),
+            $reloaded->get('createdById'),
+            'createdById must remain immutable on ACTION_UPDATE even when admin passes createdByName.'
+        );
+        $this->assertNotSame($otherOwner->getId(), $reloaded->get('createdById'));
+    }
+
     private function createCsvAttachment(string $contents, ?string $createdById = null): Attachment
     {
         $em = $this->getEntityManager();

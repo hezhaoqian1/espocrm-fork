@@ -273,11 +273,20 @@ class Saver implements SaverInterface
             $this->entityManager->getQueryExecutor()->execute($delete);
         }
 
+        $actorUser = null;
+        $isActorUserResolved = false;
+
         foreach ($toUpdateList as $address) {
             $emailAddress = $this->getByAddress($address);
 
             if ($emailAddress) {
-                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity, $params);
+                $skipSave = $this->checkChangeIsForbiddenWithCache(
+                    $emailAddress,
+                    $entity,
+                    $params,
+                    $actorUser,
+                    $isActorUserResolved
+                );
 
                 if (!$skipSave) {
                     $emailAddress->set([
@@ -310,7 +319,13 @@ class Saver implements SaverInterface
 
                 $this->entityManager->saveEntity($emailAddress);
             } else {
-                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity, $params);
+                $skipSave = $this->checkChangeIsForbiddenWithCache(
+                    $emailAddress,
+                    $entity,
+                    $params,
+                    $actorUser,
+                    $isActorUserResolved
+                );
 
                 if (!$skipSave) {
                     if (
@@ -583,6 +598,25 @@ class Saver implements SaverInterface
         }
 
         return !$this->accessChecker->checkEdit($user, $emailAddress, $entity);
+    }
+
+    private function checkChangeIsForbiddenWithCache(
+        EmailAddress $emailAddress,
+        Entity $entity,
+        Params $params,
+        ?User &$cachedUser,
+        bool &$isUserResolved,
+    ): bool {
+        if (!$isUserResolved) {
+            $cachedUser = $this->resolveUser($params);
+            $isUserResolved = true;
+        }
+
+        if (!$cachedUser) {
+            return true;
+        }
+
+        return !$this->accessChecker->checkEdit($cachedUser, $emailAddress, $entity);
     }
 
     private function resolveUser(Params $params): ?User

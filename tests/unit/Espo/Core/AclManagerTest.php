@@ -275,4 +275,63 @@ class AclManagerTest extends TestCase
             $this->aclManager->getPermissionLevel($userSingle, Permission::ASSIGNMENT)
         );
     }
+
+    public function testGetTableUsesStringSortAndSeparatesEmptyScopesFromSingleEmptyStringScope(): void
+    {
+        $numericOrderA = $this->createMock(User::class);
+        $numericOrderA->method('hasId')->willReturn(true);
+        $numericOrderA->method('getId')->willReturn('user-sort');
+        $numericOrderA->method('getScopes')->willReturn(['1', '01']);
+
+        $numericOrderB = $this->createMock(User::class);
+        $numericOrderB->method('hasId')->willReturn(true);
+        $numericOrderB->method('getId')->willReturn('user-sort');
+        $numericOrderB->method('getScopes')->willReturn(['01', '1']);
+
+        $emptyScopes = $this->createMock(User::class);
+        $emptyScopes->method('hasId')->willReturn(true);
+        $emptyScopes->method('getId')->willReturn('user-empty');
+        $emptyScopes->method('getScopes')->willReturn([]);
+
+        $singleEmptyStringScope = $this->createMock(User::class);
+        $singleEmptyStringScope->method('hasId')->willReturn(true);
+        $singleEmptyStringScope->method('getId')->willReturn('user-empty');
+        $singleEmptyStringScope->method('getScopes')->willReturn(['']);
+
+        $tableNumeric = $this->createMock(Table::class);
+        $tableNumeric->method('getPermissionLevel')->willReturn(Table::LEVEL_ALL);
+
+        $tableEmpty = $this->createMock(Table::class);
+        $tableEmpty->method('getPermissionLevel')->willReturn(Table::LEVEL_NO);
+
+        $tableSingleEmpty = $this->createMock(Table::class);
+        $tableSingleEmpty->method('getPermissionLevel')->willReturn(Table::LEVEL_OWN);
+
+        // Expect 3 table creations total:
+        // 1 shared across ['1', '01'] and ['01', '1'] (SORT_STRING determinism)
+        // + 1 for [] and 1 distinct for [''] (injective count-prefixed encoding)
+        $this->tableFactory
+            ->expects($this->exactly(3))
+            ->method('create')
+            ->willReturnCallback(
+                static function (User $u) use ($tableNumeric, $tableEmpty, $tableSingleEmpty): Table {
+                    $scopes = $u->getScopes();
+
+                    if ($scopes === []) {
+                        return $tableEmpty;
+                    }
+
+                    if ($scopes === ['']) {
+                        return $tableSingleEmpty;
+                    }
+
+                    return $tableNumeric;
+                }
+            );
+
+        $this->assertEquals(Table::LEVEL_ALL, $this->aclManager->getPermissionLevel($numericOrderA, Permission::ASSIGNMENT));
+        $this->assertEquals(Table::LEVEL_ALL, $this->aclManager->getPermissionLevel($numericOrderB, Permission::ASSIGNMENT));
+        $this->assertEquals(Table::LEVEL_NO, $this->aclManager->getPermissionLevel($emptyScopes, Permission::ASSIGNMENT));
+        $this->assertEquals(Table::LEVEL_OWN, $this->aclManager->getPermissionLevel($singleEmptyStringScope, Permission::ASSIGNMENT));
+    }
 }

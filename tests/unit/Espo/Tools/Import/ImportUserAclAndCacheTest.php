@@ -32,6 +32,7 @@ namespace tests\unit\Espo\Tools\Import;
 use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerManager;
 use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
 use Espo\Core\Acl\SystemRestriction;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
 use Espo\Core\FieldValidation\FieldValidationManager;
@@ -55,6 +56,7 @@ use Espo\Tools\Import\Import;
 use Espo\Tools\User\UserUtil;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
+use ReflectionProperty;
 
 class ImportUserAclAndCacheTest extends TestCase
 {
@@ -263,5 +265,121 @@ class ImportUserAclAndCacheTest extends TestCase
 
         $flush = new ReflectionMethod($import, 'flushPendingAclCacheClears');
         $flush->invoke($import);
+    }
+
+    public function testAdminCreatedByLinkAllowedUnlessReadForbiddenAndExplicitIdNewUserClearsAclCache(): void
+    {
+        $admin = $this->createMock(User::class);
+        $admin->method('isSystem')->willReturn(false);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkAdmin')->with($admin)->willReturn(true);
+        $aclManager->method('getScopeForbiddenLinkList')->willReturnCallback(
+            static fn (User $u, string $scope, string $action): array => match ([$scope, $action]) {
+                ['Account', Table::ACTION_EDIT] => ['createdBy', 'modifiedBy'],
+                ['Account', Table::ACTION_READ] => [],
+                ['RestrictedEntity', Table::ACTION_EDIT] => ['createdBy'],
+                ['RestrictedEntity', Table::ACTION_READ] => ['createdBy'],
+                default => [],
+            }
+        );
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (User $u, string $scope, string $action): array => match ([$scope, $action]) {
+                ['Account', Table::ACTION_EDIT] => ['createdAt', 'createdById', 'createdByName'],
+                ['Account', Table::ACTION_READ] => [],
+                ['RestrictedEntity', Table::ACTION_EDIT] => ['createdAt', 'createdById'],
+                ['RestrictedEntity', Table::ACTION_READ] => ['createdAt'],
+                default => [],
+            }
+        );
+
+        $import = $this->createImport(
+            $aclManager,
+            $admin,
+            $this->createMock(AclCacheClearer::class),
+            $this->createMock(Config::class),
+            $this->createMock(UserUtil::class),
+        );
+
+        $getForbiddenLinks = new ReflectionMethod($import, 'getScopeForbiddenLinkList');
+        $getForbiddenAttrs = new ReflectionMethod($import, 'getEffectiveForbiddenAttributeList');
+
+        // Normal entity where createdBy is only readOnly (not read-forbidden): admin must be allowed to resolve createdByName on create
+        $this->assertNotContains(
+            'createdBy',
+            $getForbiddenLinks->invoke($import, 'Account'),
+            'Admin must not have createdBy link blocked when it is only readOnly.'
+        );
+        $this->assertContains('modifiedBy', $getForbiddenLinks->invoke($import, 'Account'));
+
+        // Entity where createdBy/createdAt is TYPE_FORBIDDEN (appears in ACTION_READ forbidden list): admin must STILL be blocked
+        $this->assertContains(
+            'createdBy',
+            $getForbiddenLinks->invoke($import, 'RestrictedEntity'),
+            'Explicitly forbidden createdBy link must remain blocked even for admin.'
+        );
+        $this->assertContains(
+            'createdAt',
+            $getForbiddenAttrs->invoke($import, 'RestrictedEntity'),
+            'Explicitly forbidden createdAt attribute must remain blocked even for admin.'
+        );
+
+        // Recycled soft-deleted User imported with explicit id ($isNew = true, $entity->hasId() = true) MUST clear ACL cache
+        $shouldClear = new ReflectionMethod($import, 'shouldClearAclCacheAfterSave');
+
+        $newUserWithExplicitId = $this->createRealUser(['id' => 'recycled-user-1', 'type' => User::TYPE_REGULAR, 'isActive' => true]);
+        $this->assertTrue(
+            $shouldClear->invoke($import, $newUserWithExplicitId, true),
+            'Importing a new User with an explicit (potentially recycled soft-deleted) ID must clear stale ACL cache.'
+        );
+
+        $newUserWithoutId = $this->createRealUser(['type' => User::TYPE_REGULAR, 'isActive' => true]);
+        $this->assertFalse(
+            $shouldClear->invoke($import, $newUserWithoutId, true),
+            'Importing a new User with auto-generated ID does not need pre-existing ACL cache eviction.'
+        );
+    }
+
+    public function testLookupCachesEvictSavedEntityAndResetAcrossRuns(): void
+    {
+        $import = $this->createImport(
+            $this->createMock(AclManager::class),
+            $this->createMock(User::class),
+            $this->createMock(AclCacheClearer::class),
+            $this->createMock(Config::class),
+            $this->createMock(UserUtil::class),
+        );
+
+        $foreignProp = new ReflectionProperty($import, 'foreignEntityReadCache');
+        $targetListProp = new ReflectionProperty($import, 'targetListEntityCache');
+
+        $targetEntity = new CoreEntity(
+            'Account',
+            ['attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']]],
+            null,
+            $this->createMock(ValueAccessorFactory::class),
+        );
+        $targetEntity->setMultiple(['id' => 'acc-1', 'name' => 'Updated']);
+
+        $foreignProp->setValue($import, [
+            "Account\0acc-1" => true,
+            "Account\0acc-2" => true,
+        ]);
+        $targetListProp->setValue($import, [
+            "Account\0acc-1" => $targetEntity,
+            "TargetList\0tl-1" => $targetEntity,
+        ]);
+
+        $evict = new ReflectionMethod($import, 'evictLookupCachesForEntity');
+        $evict->invoke($import, $targetEntity);
+
+        $this->assertSame(["Account\0acc-2" => true], $foreignProp->getValue($import));
+        $this->assertSame(["TargetList\0tl-1" => $targetEntity], $targetListProp->getValue($import));
+
+        $reset = new ReflectionMethod($import, 'resetRunLookupCaches');
+        $reset->invoke($import);
+
+        $this->assertSame([], $foreignProp->getValue($import));
+        $this->assertSame([], $targetListProp->getValue($import));
     }
 }

@@ -40,8 +40,15 @@ use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Metadata;
-use Espo\ORM\Repository\RDBRepository;
+use Espo\Entities\EmailAddress;
+use Espo\Entities\PhoneNumber;
 use Espo\Entities\User;
+use Espo\ORM\QueryBuilder;
+use Espo\ORM\Entity;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\Repositories\EmailAddress as EmailAddressRepository;
+use Espo\Repositories\PhoneNumber as PhoneNumberRepository;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -145,5 +152,153 @@ class EmailAndPhoneSaverActorResolutionTest extends TestCase
             $resolve->invoke($saver, $params),
             'PhoneNumber\Saver must reject deactivated non-system users so checkChangeIsForbidden fails closed.'
         );
+    }
+
+    public function testEmailSaverStoreDataResolvesActorUserOnceAcrossMultipleAddresses(): void
+    {
+        $actor = $this->createMock(User::class);
+        $actor->method('isSystem')->willReturn(false);
+        $actor->method('isActive')->willReturn(true);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->once())
+            ->method('getById')
+            ->with('u-batch-email')
+            ->willReturn($actor);
+
+        $email1 = $this->createMock(EmailAddress::class);
+        $email1->method('getId')->willReturn('ea-1');
+        $email1->method('isOptedOut')->willReturn(false);
+        $email1->method('isInvalid')->willReturn(false);
+
+        $email2 = $this->createMock(EmailAddress::class);
+        $email2->method('getId')->willReturn('ea-2');
+        $email2->method('isOptedOut')->willReturn(false);
+        $email2->method('isInvalid')->willReturn(false);
+
+        $emailRepo = $this->createMock(EmailAddressRepository::class);
+        $emailRepo->method('getEmailAddressData')->willReturn([
+            (object) ['emailAddress' => 'a@example.com', 'lower' => 'a@example.com', 'primary' => true, 'optOut' => false, 'invalid' => false],
+            (object) ['emailAddress' => 'b@example.com', 'lower' => 'b@example.com', 'primary' => false, 'optOut' => false, 'invalid' => false],
+        ]);
+        $emailRepo->method('getByAddress')->willReturnCallback(
+            static fn (string $addr): ?EmailAddress => match (strtolower($addr)) {
+                'a@example.com' => $email1,
+                'b@example.com' => $email2,
+                default => null,
+            }
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $em->method('getRepository')->with(EmailAddress::ENTITY_TYPE)->willReturn($emailRepo);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+
+        $appState = $this->createMock(ApplicationState::class);
+        $appState->method('hasUser')->willReturn(true);
+        $appState->method('getUserId')->willReturn('system');
+
+        $accessChecker = $this->createMock(EmailAccessChecker::class);
+        $accessChecker->expects($this->exactly(2))->method('checkEdit')->with($actor)->willReturn(false);
+
+        $saver = new EmailSaver($em, $appState, $accessChecker, $this->createMock(EmailLoader::class));
+
+        $entity = $this->createMock(Entity::class);
+        $entity->method('isNew')->willReturn(false);
+        $entity->method('getId')->willReturn('c-1');
+        $entity->method('getEntityType')->willReturn('Contact');
+        $entity->method('has')->willReturnCallback(
+            static fn (string $attr): bool => $attr === 'emailAddressData'
+        );
+        $entity->method('get')->willReturnCallback(
+            static fn (string $attr): mixed => match ($attr) {
+                'emailAddress' => 'a@example.com',
+                'emailAddressData' => [
+                    (object) ['emailAddress' => 'a@example.com', 'primary' => true, 'optOut' => true, 'invalid' => false],
+                    (object) ['emailAddress' => 'b@example.com', 'primary' => false, 'optOut' => true, 'invalid' => false],
+                ],
+                default => null,
+            }
+        );
+
+        $storeData = new ReflectionMethod($saver, 'storeData');
+        $storeData->invoke($saver, $entity, Params::create()->withRawOptions([SaveOption::MODIFIED_BY_ID => 'u-batch-email']));
+    }
+
+    public function testPhoneSaverStoreDataResolvesActorUserOnceAcrossMultipleNumbers(): void
+    {
+        $actor = $this->createMock(User::class);
+        $actor->method('isSystem')->willReturn(false);
+        $actor->method('isActive')->willReturn(true);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->once())
+            ->method('getById')
+            ->with('u-batch-phone')
+            ->willReturn($actor);
+
+        $phone1 = $this->createMock(PhoneNumber::class);
+        $phone1->method('getId')->willReturn('pn-1');
+        $phone1->method('get')->willReturnCallback(static fn (string $k): mixed => $k === 'type' ? 'Mobile' : false);
+
+        $phone2 = $this->createMock(PhoneNumber::class);
+        $phone2->method('getId')->willReturn('pn-2');
+        $phone2->method('get')->willReturnCallback(static fn (string $k): mixed => $k === 'type' ? 'Office' : false);
+
+        $phoneRepo = $this->createMock(PhoneNumberRepository::class);
+        $phoneRepo->method('getPhoneNumberData')->willReturn([
+            (object) ['phoneNumber' => '+1111111111', 'type' => 'Mobile', 'primary' => true, 'optOut' => false, 'invalid' => false],
+            (object) ['phoneNumber' => '+2222222222', 'type' => 'Office', 'primary' => false, 'optOut' => false, 'invalid' => false],
+        ]);
+        $phoneRepo->method('getByNumber')->willReturnCallback(
+            static fn (string $num): ?PhoneNumber => match ($num) {
+                '+1111111111' => $phone1,
+                '+2222222222' => $phone2,
+                default => null,
+            }
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $em->method('getRepository')->with(PhoneNumber::ENTITY_TYPE)->willReturn($phoneRepo);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+
+        $appState = $this->createMock(ApplicationState::class);
+        $appState->method('hasUser')->willReturn(true);
+        $appState->method('getUserId')->willReturn('system');
+
+        $accessChecker = $this->createMock(PhoneAccessChecker::class);
+        $accessChecker->expects($this->exactly(2))->method('checkEdit')->with($actor)->willReturn(false);
+
+        $saver = new PhoneSaver(
+            $em,
+            $appState,
+            $accessChecker,
+            $this->createMock(Metadata::class),
+            $this->createMock(PhoneLoader::class),
+        );
+
+        $entity = $this->createMock(Entity::class);
+        $entity->method('isNew')->willReturn(false);
+        $entity->method('getId')->willReturn('c-2');
+        $entity->method('getEntityType')->willReturn('Contact');
+        $entity->method('has')->willReturnCallback(
+            static fn (string $attr): bool => $attr === 'phoneNumberData'
+        );
+        $entity->method('get')->willReturnCallback(
+            static fn (string $attr): mixed => match ($attr) {
+                'phoneNumber' => '+1111111111',
+                'phoneNumberData' => [
+                    (object) ['phoneNumber' => '+1111111111', 'type' => 'Mobile', 'primary' => true, 'optOut' => true, 'invalid' => false],
+                    (object) ['phoneNumber' => '+2222222222', 'type' => 'Office', 'primary' => false, 'optOut' => true, 'invalid' => false],
+                ],
+                default => null,
+            }
+        );
+
+        $storeData = new ReflectionMethod($saver, 'storeData');
+        $storeData->invoke($saver, $entity, Params::create()->withRawOptions([SaveOption::MODIFIED_BY_ID => 'u-batch-phone']));
     }
 }

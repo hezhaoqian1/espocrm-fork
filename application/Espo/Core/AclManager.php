@@ -205,10 +205,10 @@ class AclManager
             }
         }
 
-        $normalized = array_values(array_unique($scopes));
-        sort($normalized);
+        $normalized = array_values(array_unique($scopes, SORT_STRING));
+        sort($normalized, SORT_STRING);
 
-        $key = $base . "\0" . implode("\0", $normalized);
+        $key = $base . "\0" . count($normalized) . "\0" . implode("\0", $normalized);
         $this->userCacheKeyMap[$user] = [$base, $scopes, $key];
 
         return $key;
