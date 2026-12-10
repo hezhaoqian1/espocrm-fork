@@ -97,8 +97,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1', 'c2'],
             'contactsNames' => (object) ['c1' => 'Stale 1', 'c2' => 'Stale 2'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')
             ->with('Opportunity', 'contacts')
@@ -141,9 +141,10 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
+        $this->assertInstanceOf(stdClass::class, $savedData);
         $this->assertEquals(
             (object) ['c1' => 'Alice Smith', 'c2' => 'Bob Jones'],
-            $data->attributes->was->contactsNames
+            $savedData->attributes->was->contactsNames
         );
     }
 
@@ -153,8 +154,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Secret Contact'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -173,7 +174,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
     }
 
     public function testRowLevelReadOwnReturnsPartialNamesAndClearsStale(): void
@@ -185,8 +187,8 @@ class NoteHelperTest extends TestCase
                 'c-other' => 'Secret Other Name',
             ],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -210,8 +212,9 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) ['c-own' => 'Own Contact'], $data->attributes->was->contactsNames);
-        $this->assertFalse(property_exists($data->attributes->was->contactsNames, 'c-other'));
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) ['c-own' => 'Own Contact'], $savedData->attributes->was->contactsNames);
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c-other'));
     }
 
     public function testForbiddenForeignNameAttributeClearsStaleNames(): void
@@ -220,8 +223,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Hidden Name'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -241,7 +244,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
     }
 
     public function testForbiddenParentFieldClearsStaleNames(): void
@@ -250,8 +254,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Stale Name'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -269,7 +273,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
     }
 
     public function testPortalUserUsesUserAclManagerProviderAndExplicitUser(): void
@@ -280,8 +285,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c-portal', 'c-other'],
             'contactsNames' => (object) ['c-other' => 'Leaked Secret'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Case', 'case1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Case', 'case1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Case', 'contacts', 'Contact');
@@ -320,7 +325,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note, $portalUser);
 
-        $this->assertEquals((object) ['c-portal' => 'Portal Contact'], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) ['c-portal' => 'Portal Contact'], $savedData->attributes->was->contactsNames);
     }
 
     public function testNotAvailableFailsClosedAndClearsStaleNames(): void
@@ -331,8 +337,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Stale Secret'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Case', 'case1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Case', 'case1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Case', 'contacts', 'Contact');
@@ -347,7 +353,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note, $portalUser);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
     }
 
     public function testSelectBuilderForbiddenAndBadRequestFailClosed(): void
@@ -359,8 +366,17 @@ class NoteHelperTest extends TestCase
                 'contactsIds' => ['c1'],
                 'contactsNames' => (object) ['c1' => 'Stale Secret'],
             ];
-            $data = $this->createUpdateNoteData(['contacts'], $was);
-            $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+            $became = (object) [
+                'contactsIds' => ['c1'],
+                'contactsNames' => (object) ['c1' => 'Stale Became'],
+            ];
+            $savedData = null;
+            $note = $this->createUpdateNote(
+                'Opportunity',
+                'opp1',
+                $this->createUpdateNoteData(['contacts'], $was, $became),
+                $savedData,
+            );
 
             $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
             $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -369,6 +385,7 @@ class NoteHelperTest extends TestCase
             $aclManager->method('checkField')->willReturn(true);
             $aclManager->method('checkLink')->willReturn(true);
             $aclManager->method('tryCheck')->willReturn(true);
+            $aclManager->method('checkAdmin')->willReturn(true);
             $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
             $this->userAclManagerProvider->method('get')->willReturn($aclManager);
 
@@ -387,7 +404,9 @@ class NoteHelperTest extends TestCase
 
             $this->noteHelper->prepare($note);
 
-            $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+            $this->assertInstanceOf(stdClass::class, $savedData);
+            $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
+            $this->assertEquals((object) [], $savedData->attributes->became->contactsNames);
         }
     }
 
@@ -407,8 +426,8 @@ class NoteHelperTest extends TestCase
                 'contactsIds' => $ids,
                 'contactsNames' => (object) ['c1' => 'Stale Secret'],
             ];
-            $data = $this->createUpdateNoteData(['contacts'], $was);
-            $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+            $savedData = null;
+            $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
             $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
 
@@ -428,17 +447,24 @@ class NoteHelperTest extends TestCase
 
             $this->noteHelper->prepare($note);
 
-            $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+            $this->assertInstanceOf(stdClass::class, $savedData);
+            $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
         }
     }
 
-    public function testNonArrayIdsWithoutExistingNamesPropertyReturnsCleanly(): void
+    public function testNonArrayIdsWithoutExistingNamesPropertyDoesNotCallSetData(): void
     {
         $was = (object) [
             'contactsIds' => null,
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['contacts'], $was),
+            $savedData,
+            expectSetDataCount: 0,
+        );
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->selectBuilderFactory->expects($this->never())->method('create');
@@ -446,7 +472,30 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertFalse(property_exists($data->attributes->was, 'contactsNames'));
+        $this->assertNull($savedData);
+        $this->assertFalse(property_exists($note->getData()->attributes->was, 'contactsNames'));
+    }
+
+    public function testNoLinkMultipleFieldsDoesNotCallSetData(): void
+    {
+        $was = (object) ['stage' => 'Prospecting'];
+        $became = (object) ['stage' => 'Qualification'];
+        $savedData = null;
+        $note = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['stage'], $was, $became),
+            $savedData,
+            expectSetDataCount: 0,
+        );
+
+        $this->fieldUtil->method('getFieldType')->with('Opportunity', 'stage')->willReturn(FieldType::ENUM);
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertNull($savedData);
     }
 
     public function testMissingMetadataClearsStaleNames(): void
@@ -456,8 +505,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Stale'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('UnknownEntity', 'id1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('UnknownEntity', 'id1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
 
@@ -468,7 +517,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
 
         // 2. Missing repository for foreign entity.
         $this->setUp();
@@ -477,8 +527,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Stale'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact', hasRepository: false);
@@ -492,7 +542,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
 
         // 3. Foreign entity missing `name` attribute.
         $this->setUp();
@@ -501,8 +552,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Stale'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact', hasNameAttribute: false);
@@ -516,7 +567,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
 
         // 4. Non-RDB repository fails closed without throwing RuntimeException.
         $this->setUp();
@@ -525,8 +577,8 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c1'],
             'contactsNames' => (object) ['c1' => 'Stale'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', 'opp1', $this->createUpdateNoteData(['contacts'], $was), $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact', isRdbRepository: false);
@@ -540,7 +592,8 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
     }
 
     public function testForbiddenParentLinkClearsStaleWasAndBecameNames(): void
@@ -553,8 +606,13 @@ class NoteHelperTest extends TestCase
             'contactsIds' => ['c2'],
             'contactsNames' => (object) ['c2' => 'Stale Became'],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was, $became);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['contacts'], $was, $became),
+            $savedData,
+        );
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -572,8 +630,9 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) [], $data->attributes->was->contactsNames);
-        $this->assertEquals((object) [], $data->attributes->became->contactsNames);
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) [], $savedData->attributes->was->contactsNames);
+        $this->assertEquals((object) [], $savedData->attributes->became->contactsNames);
     }
 
     public function testBecameNamesFilteredWhenWasIsNullAndMissingParentIdStillScrubs(): void
@@ -592,7 +651,8 @@ class NoteHelperTest extends TestCase
                 'became' => $became,
             ],
         ];
-        $note = $this->createUpdateNote('Opportunity', null, $data);
+        $savedData = null;
+        $note = $this->createUpdateNote('Opportunity', null, $data, $savedData);
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -615,8 +675,9 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) ['c-own' => 'Own Contact'], $data->attributes->became->contactsNames);
-        $this->assertFalse(property_exists($data->attributes->became->contactsNames, 'c-secret'));
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) ['c-own' => 'Own Contact'], $savedData->attributes->became->contactsNames);
+        $this->assertFalse(property_exists($savedData->attributes->became->contactsNames, 'c-secret'));
     }
 
     public function testDistinctWasAndBecameIdsBatchedInSingleQueryWithoutCrossContamination(): void
@@ -636,8 +697,13 @@ class NoteHelperTest extends TestCase
                 'c3' => 'Stale 3',
             ],
         ];
-        $data = $this->createUpdateNoteData(['contacts'], $was, $became);
-        $note = $this->createUpdateNote('Opportunity', 'opp1', $data);
+        $savedData = null;
+        $note = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['contacts'], $was, $became),
+            $savedData,
+        );
 
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact');
@@ -662,14 +728,193 @@ class NoteHelperTest extends TestCase
 
         $this->noteHelper->prepare($note);
 
-        $this->assertEquals((object) ['c1' => 'Fresh Name 1'], $data->attributes->was->contactsNames);
-        $this->assertFalse(property_exists($data->attributes->was->contactsNames, 'c2'));
-        $this->assertFalse(property_exists($data->attributes->was->contactsNames, 'c3'));
-        $this->assertFalse(property_exists($data->attributes->was->contactsNames, 'c-extra'));
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals((object) ['c1' => 'Fresh Name 1'], $savedData->attributes->was->contactsNames);
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c2'));
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c3'));
+        $this->assertFalse(property_exists($savedData->attributes->was->contactsNames, 'c-extra'));
 
-        $this->assertEquals((object) ['c3' => 'Fresh Name 3'], $data->attributes->became->contactsNames);
-        $this->assertFalse(property_exists($data->attributes->became->contactsNames, 'c1'));
-        $this->assertFalse(property_exists($data->attributes->became->contactsNames, 'c2'));
+        $this->assertEquals((object) ['c3' => 'Fresh Name 3'], $savedData->attributes->became->contactsNames);
+        $this->assertFalse(property_exists($savedData->attributes->became->contactsNames, 'c1'));
+        $this->assertFalse(property_exists($savedData->attributes->became->contactsNames, 'c2'));
+    }
+
+    public function testSoftDeletedForeignRecordUsesSelectBuilderAccessControlFilter(): void
+    {
+        $became = (object) [
+            'contactsIds' => ['c-live', 'c-del-allowed', 'c-del-denied'],
+            'contactsNames' => (object) [
+                'c-live' => 'Stale Live',
+                'c-del-allowed' => 'Old Deleted Allowed',
+                'c-del-denied' => 'Secret Deleted Denied',
+            ],
+        ];
+        $savedData = null;
+        $note = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(['contacts'], (object) [], $became),
+            $savedData,
+        );
+
+        $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact', hasDeletedAttribute: true);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('checkLink')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('checkAdmin')->willReturn(false);
+        $this->userAclManagerProvider->method('get')->willReturn($aclManager);
+
+        // Second SelectBuilder query runs with withAccessControlFilter() + deleted = 1 + withDeleted();
+        // only c-del-allowed passes SelectBuilder ACL filter (c-del-denied is filtered out in SQL).
+        $this->mockAclQueryWithDeletedFallback(
+            'Contact',
+            $this->defaultUser,
+            ['c-live', 'c-del-allowed', 'c-del-denied'],
+            [$this->createRecordEntity('c-live', 'Live Contact')],
+            ['c-del-allowed', 'c-del-denied'],
+            [$this->createRecordEntity('c-del-allowed', 'Deleted Allowed')],
+        );
+
+        $this->noteHelper->prepare($note);
+
+        $this->assertInstanceOf(stdClass::class, $savedData);
+        $this->assertEquals(
+            (object) [
+                'c-live' => 'Live Contact',
+                'c-del-allowed' => 'Deleted Allowed',
+            ],
+            $savedData->attributes->became->contactsNames
+        );
+        $this->assertFalse(property_exists($savedData->attributes->became->contactsNames, 'c-del-denied'));
+    }
+
+    public function testHardDeletedBecameNamePreservedForAdminOnlyAndLiveDeniedNeverMistakenForPurged(): void
+    {
+        foreach ([true, false] as $isAdmin) {
+            $this->setUp();
+
+            // Duplicate field name 'contacts' in fields list must also not wipe snapshot.
+            $became = (object) [
+                'contactsIds' => ['c-purged', 'c-live-denied'],
+                'contactsNames' => (object) [
+                    'c-purged' => 'Historical Purged Name',
+                    'c-live-denied' => 'Live Mandatory-Denied Name',
+                ],
+            ];
+            $savedData = null;
+            $note = $this->createUpdateNote(
+                'Opportunity',
+                'opp1',
+                $this->createUpdateNoteData(['contacts', 'contacts'], (object) [], $became),
+                $savedData,
+            );
+
+            $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
+            $this->mockMetadata('Opportunity', 'contacts', 'Contact', hasDeletedAttribute: true);
+
+            $aclManager = $this->createMock(AclManager::class);
+            $aclManager->method('checkField')->willReturn(true);
+            $aclManager->method('checkLink')->willReturn(true);
+            $aclManager->method('tryCheck')->willReturn(true);
+            $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $aclManager->method('checkAdmin')->willReturn($isAdmin);
+            $this->userAclManagerProvider->method('get')->willReturn($aclManager);
+
+            // Live query returns [], soft-deleted ACL query returns [];
+            // For admin only, existence query checks DB withDeleted() and finds 'c-live-denied' exists (not purged!).
+            $this->mockAclQueryWithDeletedFallback(
+                'Contact',
+                $this->defaultUser,
+                ['c-purged', 'c-live-denied'],
+                [],
+                ['c-purged', 'c-live-denied'],
+                [],
+                expectAdminExistsQuery: $isAdmin,
+                existingEntities: [$this->createRecordEntity('c-live-denied', 'Live Mandatory-Denied Name')],
+            );
+
+            $this->noteHelper->prepare($note);
+
+            $this->assertInstanceOf(stdClass::class, $savedData);
+
+            if ($isAdmin) {
+                $this->assertEquals(
+                    (object) ['c-purged' => 'Historical Purged Name'],
+                    $savedData->attributes->became->contactsNames
+                );
+                $this->assertFalse(property_exists($savedData->attributes->became->contactsNames, 'c-live-denied'));
+            } else {
+                $this->assertEquals((object) [], $savedData->attributes->became->contactsNames);
+            }
+        }
+    }
+
+    public function testPrepareCollectionBatchesMultipleNotesIntoSingleQueryPerEntityType(): void
+    {
+        $saved1 = null;
+        $note1 = $this->createUpdateNote(
+            'Opportunity',
+            'opp1',
+            $this->createUpdateNoteData(
+                ['contacts'],
+                (object) ['contactsIds' => ['c1']],
+                (object) ['contactsIds' => ['c1', 'c2']],
+            ),
+            $saved1,
+            expectSetDataCount: 1,
+        );
+
+        $saved2 = null;
+        $note2 = $this->createUpdateNote(
+            'Opportunity',
+            'opp2',
+            $this->createUpdateNoteData(
+                ['contacts'],
+                (object) ['contactsIds' => ['c2', 'c3']],
+                (object) ['contactsIds' => ['c3']],
+            ),
+            $saved2,
+            expectSetDataCount: 1,
+        );
+
+        $this->fieldUtil->expects($this->once())
+            ->method('getFieldType')
+            ->with('Opportunity', 'contacts')
+            ->willReturn(FieldType::LINK_MULTIPLE);
+
+        $this->mockMetadata('Opportunity', 'contacts', 'Contact');
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->expects($this->once())->method('checkField')->willReturn(true);
+        $aclManager->expects($this->once())->method('checkLink')->willReturn(true);
+        $aclManager->expects($this->once())->method('tryCheck')->willReturn(true);
+        $aclManager->expects($this->once())->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $this->userAclManagerProvider->expects($this->once())->method('get')->willReturn($aclManager);
+
+        // Both notes share ONE SelectBuilder and ONE SQL query for ['c1', 'c2', 'c3'].
+        $this->mockAclQuery(
+            'Contact',
+            $this->defaultUser,
+            ['c1', 'c2', 'c3'],
+            [
+                $this->createRecordEntity('c1', 'Contact One'),
+                $this->createRecordEntity('c3', 'Contact Three'),
+            ]
+        );
+
+        $this->noteHelper->prepareCollection([$note1, $note2]);
+
+        $this->assertInstanceOf(stdClass::class, $saved1);
+        $this->assertEquals((object) ['c1' => 'Contact One'], $saved1->attributes->was->contactsNames);
+        $this->assertEquals((object) ['c1' => 'Contact One'], $saved1->attributes->became->contactsNames);
+
+        $this->assertInstanceOf(stdClass::class, $saved2);
+        $this->assertEquals((object) ['c3' => 'Contact Three'], $saved2->attributes->was->contactsNames);
+        $this->assertEquals((object) ['c3' => 'Contact Three'], $saved2->attributes->became->contactsNames);
     }
 
     /**
@@ -686,14 +931,37 @@ class NoteHelperTest extends TestCase
         ];
     }
 
-    private function createUpdateNote(string $parentType, ?string $parentId, stdClass $data): Note
-    {
+    private function createUpdateNote(
+        string $parentType,
+        ?string $parentId,
+        stdClass $initialData,
+        ?stdClass &$savedData,
+        int $expectSetDataCount = 1,
+    ): Note {
+        $currentData = $initialData;
+
         $note = $this->createMock(Note::class);
         $note->method('getType')->willReturn(Note::TYPE_UPDATE);
         $note->method('getParentType')->willReturn($parentType);
         $note->method('getParentId')->willReturn($parentId);
-        $note->method('getData')->willReturn($data);
-        $note->expects($this->atLeastOnce())->method('setData')->with($data);
+        // Deep-clone like BaseEntity::getFromContainer() so tests fail if setData() is omitted.
+        $note->method('getData')->willReturnCallback(
+            static function () use (&$currentData): stdClass {
+                /** @var stdClass */
+                return unserialize(serialize($currentData));
+            }
+        );
+        $note->expects($this->exactly($expectSetDataCount))
+            ->method('setData')
+            ->willReturnCallback(
+                static function (mixed $data) use (&$currentData, &$savedData, $note): Note {
+                    $cloned = unserialize(serialize($data));
+                    $currentData = $cloned;
+                    $savedData = $cloned;
+
+                    return $note;
+                }
+            );
 
         return $note;
     }
@@ -706,6 +974,7 @@ class NoteHelperTest extends TestCase
         bool $hasRepository = true,
         bool $hasNameAttribute = true,
         bool $isRdbRepository = true,
+        bool $hasDeletedAttribute = false,
     ): void {
         $relationDefs = $this->createMock(RelationDefs::class);
         $relationDefs->method('tryGetForeignEntityType')->willReturn($foreignEntityType);
@@ -714,7 +983,19 @@ class NoteHelperTest extends TestCase
         $parentEntityDefs->method('tryGetRelation')->with($field)->willReturn($relationDefs);
 
         $foreignEntityDefs = $this->createMock(EntityDefs::class);
-        $foreignEntityDefs->method('hasAttribute')->with(Field::NAME)->willReturn($hasNameAttribute);
+        $foreignEntityDefs->method('hasAttribute')->willReturnCallback(
+            static function (string $attribute) use ($hasNameAttribute, $hasDeletedAttribute): bool {
+                if ($attribute === Field::NAME) {
+                    return $hasNameAttribute;
+                }
+
+                if ($attribute === Attribute::DELETED) {
+                    return $hasDeletedAttribute;
+                }
+
+                return false;
+            }
+        );
 
         $defs = $this->createMock(Defs::class);
         $defs->method('hasEntity')->willReturnCallback(
@@ -804,6 +1085,111 @@ class NoteHelperTest extends TestCase
             ->willReturn($rdbSelectBuilder);
 
         $this->entityManager->expects($this->once())
+            ->method('getRDBRepository')
+            ->with($foreignEntityType)
+            ->willReturn($repository);
+    }
+
+    /**
+     * @param string[] $expectedLiveIds
+     * @param Entity[] $liveEntities
+     * @param string[] $expectedDeletedIds
+     * @param Entity[] $deletedEntities
+     * @param Entity[] $existingEntities
+     */
+    private function mockAclQueryWithDeletedFallback(
+        string $foreignEntityType,
+        User $user,
+        array $expectedLiveIds,
+        array $liveEntities,
+        array $expectedDeletedIds,
+        array $deletedEntities,
+        bool $expectAdminExistsQuery = false,
+        array $existingEntities = [],
+    ): void {
+        $liveBuilder = $this->createMock(SelectBuilder::class);
+        $liveBuilder->expects($this->once())->method('from')->with($foreignEntityType)->willReturnSelf();
+        $liveBuilder->expects($this->once())->method('forUser')->with($user)->willReturnSelf();
+        $liveBuilder->expects($this->once())->method('withAccessControlFilter')->willReturnSelf();
+        $liveBuilder->expects($this->once())->method('buildQueryBuilder')
+            ->willReturn(OrmSelectBuilder::create()->from($foreignEntityType));
+
+        $deletedBuilder = $this->createMock(SelectBuilder::class);
+        $deletedBuilder->expects($this->once())->method('from')->with($foreignEntityType)->willReturnSelf();
+        $deletedBuilder->expects($this->once())->method('forUser')->with($user)->willReturnSelf();
+        $deletedBuilder->expects($this->once())->method('withAccessControlFilter')->willReturnSelf();
+        $deletedBuilder->expects($this->once())->method('buildQueryBuilder')
+            ->willReturn(OrmSelectBuilder::create()->from($foreignEntityType));
+
+        $this->selectBuilderFactory->expects($this->exactly(2))
+            ->method('create')
+            ->willReturnOnConsecutiveCalls($liveBuilder, $deletedBuilder);
+
+        $liveRdb = $this->createMock(RDBSelectBuilder::class);
+        $liveRdb->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($liveEntities, $foreignEntityType));
+
+        $deletedRdb = $this->createMock(RDBSelectBuilder::class);
+        $deletedRdb->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($deletedEntities, $foreignEntityType));
+
+        $existsRdb = $this->createMock(RDBSelectBuilder::class);
+        if ($expectAdminExistsQuery) {
+            $existsRdb->expects($this->once())
+                ->method('find')
+                ->willReturn(new EntityCollection($existingEntities, $foreignEntityType));
+        }
+
+        $expectedRepoCalls = $expectAdminExistsQuery ? 3 : 2;
+        $callIndex = 0;
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->expects($this->exactly($expectedRepoCalls))
+            ->method('clone')
+            ->willReturnCallback(
+                function (Select $query) use (
+                    &$callIndex,
+                    $foreignEntityType,
+                    $expectedLiveIds,
+                    $expectedDeletedIds,
+                    $liveRdb,
+                    $deletedRdb,
+                    $existsRdb,
+                ): RDBSelectBuilder {
+                    $raw = $query->getRaw();
+                    $callIndex++;
+
+                    if ($callIndex === 1) {
+                        $this->assertSame($foreignEntityType, $raw['from'] ?? null);
+                        $this->assertSame([Attribute::ID, Field::NAME], $raw['select'] ?? null);
+                        $this->assertSame($expectedLiveIds, $raw['whereClause'][Attribute::ID] ?? null);
+                        $this->assertFalse((bool) ($raw['withDeleted'] ?? false));
+
+                        return $liveRdb;
+                    }
+
+                    if ($callIndex === 2) {
+                        $this->assertSame($foreignEntityType, $raw['from'] ?? null);
+                        $this->assertSame([Attribute::ID, Field::NAME], $raw['select'] ?? null);
+                        $this->assertSame($expectedDeletedIds, $raw['whereClause'][Attribute::ID] ?? null);
+                        $this->assertTrue($raw['whereClause'][Attribute::DELETED] ?? false);
+                        $this->assertTrue((bool) ($raw['withDeleted'] ?? false));
+
+                        return $deletedRdb;
+                    }
+
+                    $this->assertSame($foreignEntityType, $raw['from'] ?? null);
+                    $this->assertSame([Attribute::ID], $raw['select'] ?? null);
+                    $this->assertSame($expectedDeletedIds, $raw['whereClause'][Attribute::ID] ?? null);
+                    $this->assertArrayNotHasKey(Attribute::DELETED, $raw['whereClause'] ?? []);
+                    $this->assertTrue((bool) ($raw['withDeleted'] ?? false));
+
+                    return $existsRdb;
+                }
+            );
+
+        $this->entityManager->expects($this->exactly($expectedRepoCalls))
             ->method('getRDBRepository')
             ->with($foreignEntityType)
             ->willReturn($repository);

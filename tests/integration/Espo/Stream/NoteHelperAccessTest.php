@@ -46,11 +46,16 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Tools\Notification\GroupAllService as NotificationGroupAllService;
 use Espo\Tools\Notification\RecordService as NotificationRecordService;
+use Espo\Tools\Stream\GlobalRecordService;
+use Espo\Tools\Stream\NoteAccessControl;
 use Espo\Tools\Stream\RecordService;
 use Espo\Tools\Stream\RecordService\NoteHelper;
+use Espo\Tools\Stream\Service as StreamService;
+use Espo\Tools\Stream\UserRecordService;
 use stdClass;
 use tests\integration\Core\BaseTestCase;
 
@@ -604,6 +609,495 @@ class NoteHelperAccessTest extends BaseTestCase
         $this->assertNotNull($foundNoteData);
         $this->assertEquals($expected, $foundNoteData->data->attributes->was->contactsNames ?? null);
         $this->assertEquals($expected, $foundNoteData->data->attributes->became->contactsNames ?? null);
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSoftDeletedContactBecameNamePreservedForAuthorizedAndHiddenForUnauthorized(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser([
+            'userName' => 'softdel-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $ownReader = $this->createUser('softdel-own-reader', [
+            Role::FIELD_DATA => [
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $this->createUser('softdel-all-reader', [
+            Role::FIELD_DATA => [
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $otherOwner = $this->createUser('softdel-other-owner');
+
+        $ownContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'SoftDeletedOwn',
+            'assignedUserId' => $ownReader->getId(),
+        ]);
+
+        $secretContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bob',
+            'lastName' => 'SoftDeletedSecret',
+            'assignedUserId' => $otherOwner->getId(),
+        ]);
+
+        $purgedContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Charlie',
+            'lastName' => 'HardDeleted',
+            'assignedUserId' => $otherOwner->getId(),
+        ]);
+
+        $opportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'SoftDel Deal',
+        ]);
+
+        $note = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $note->setParent($opportunity);
+        $note->setType(Note::TYPE_UPDATE);
+        $note->setData((object) [
+            'fields' => ['contacts'],
+            'attributes' => (object) [
+                'was' => (object) [
+                    'contactsIds' => [],
+                ],
+                'became' => (object) [
+                    'contactsIds' => [$ownContact->getId(), $secretContact->getId(), $purgedContact->getId()],
+                    'contactsNames' => (object) [
+                        $ownContact->getId() => 'Alice SoftDeletedOwn',
+                        $secretContact->getId() => 'Bob SoftDeletedSecret',
+                        $purgedContact->getId() => 'Charlie HardDeleted',
+                    ],
+                ],
+            ],
+        ]);
+        $em->saveEntity($note);
+
+        // Soft-delete ownContact & secretContact; hard-delete purgedContact.
+        $em->removeEntity($ownContact);
+        $em->removeEntity($secretContact);
+        $em->getRDBRepositoryByClass(Contact::class)->deleteFromDb($purgedContact->getId());
+
+        // 1. Admin preserves both soft-deleted names AND hard-deleted persisted snapshot.
+        $this->auth(userName: 'softdel-admin');
+        $this->reCreateApplication(reuse: true);
+        $adminService = $this->getInjectableFactory()->create(RecordService::class);
+        $adminNote = $this->findNoteById(
+            $adminService->find(Opportunity::ENTITY_TYPE, $opportunity->getId(), SearchParams::create())->getCollection(),
+            $note->getId()
+        );
+        $this->assertNotNull($adminNote);
+        $this->assertEquals(
+            (object) [
+                $ownContact->getId() => 'Alice SoftDeletedOwn',
+                $secretContact->getId() => 'Bob SoftDeletedSecret',
+                $purgedContact->getId() => 'Charlie HardDeleted',
+            ],
+            $adminNote->getData()->attributes->became->contactsNames ?? null
+        );
+
+        // 2. Non-admin read=ALL preserves both soft-deleted contacts, fails closed on hard-deleted.
+        $this->auth(userName: 'softdel-all-reader');
+        $this->reCreateApplication(reuse: true);
+        $allService = $this->getInjectableFactory()->create(RecordService::class);
+        $allNote = $this->findNoteById(
+            $allService->find(Opportunity::ENTITY_TYPE, $opportunity->getId(), SearchParams::create())->getCollection(),
+            $note->getId()
+        );
+        $this->assertNotNull($allNote);
+        $allBecameNames = $allNote->getData()->attributes->became->contactsNames ?? null;
+        $this->assertEquals(
+            (object) [
+                $ownContact->getId() => 'Alice SoftDeletedOwn',
+                $secretContact->getId() => 'Bob SoftDeletedSecret',
+            ],
+            $allBecameNames
+        );
+        $this->assertFalse(property_exists($allBecameNames, $purgedContact->getId()));
+
+        // 3. Non-admin read=OWN sees ONLY soft-deleted ownContact; secretContact & purgedContact stay hidden.
+        $this->auth(userName: 'softdel-own-reader');
+        $this->reCreateApplication(reuse: true);
+        $ownService = $this->getInjectableFactory()->create(RecordService::class);
+        $ownNote = $this->findNoteById(
+            $ownService->find(Opportunity::ENTITY_TYPE, $opportunity->getId(), SearchParams::create())->getCollection(),
+            $note->getId()
+        );
+        $this->assertNotNull($ownNote);
+        $ownBecameNames = $ownNote->getData()->attributes->became->contactsNames ?? null;
+        $this->assertEquals(
+            (object) [
+                $ownContact->getId() => 'Alice SoftDeletedOwn',
+            ],
+            $ownBecameNames
+        );
+        $this->assertFalse(property_exists($ownBecameNames, $secretContact->getId()));
+        $this->assertFalse(property_exists($ownBecameNames, $purgedContact->getId()));
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNoteAccessControlHandlesInactivePortalAndMalformedDataWithoutCrash(): void
+    {
+        $em = $this->getEntityManager();
+
+        $inactivePortal = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'Inactive Portal NoteAcl',
+            'isActive' => false,
+        ]);
+
+        $portalUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'inactive-portal-note-acl',
+            'lastName' => 'Inactive Portal',
+            'type' => User::TYPE_PORTAL,
+            'portalsIds' => [$inactivePortal->getId()],
+        ]);
+        $fetchedPortalUser = $em->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+        $this->assertNotNull($fetchedPortalUser);
+
+        $opportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Portal NoteAcl Deal',
+        ]);
+
+        $updateNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $updateNote->setParent($opportunity);
+        $updateNote->setType(Note::TYPE_UPDATE);
+        $updateNote->setData((object) [
+            'fields' => ['stage', 'contacts'],
+            'attributes' => (object) [
+                'was' => (object) ['stage' => 'Prospecting', 'contactsNames' => (object) ['c1' => 'Secret']],
+                'became' => (object) ['stage' => 'Closed Won', 'contactsNames' => (object) ['c1' => 'Secret']],
+            ],
+            'value' => 'Closed Won',
+        ]);
+
+        $createNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $createNote->setParent($opportunity);
+        $createNote->setType(Note::TYPE_CREATE);
+        $createNote->setData((object) [
+            'statusField' => 'stage',
+            'statusValue' => 'Prospecting',
+            'statusStyle' => 'primary',
+        ]);
+
+        $noteAccessControl = $this->getInjectableFactory()->create(NoteAccessControl::class);
+        $noteAccessControl->applyCollection([$updateNote, $createNote], $fetchedPortalUser);
+
+        $this->assertSame([], $updateNote->getData()->fields);
+        $this->assertEquals((object) [], $updateNote->getData()->attributes->was);
+        $this->assertEquals((object) [], $updateNote->getData()->attributes->became);
+        $this->assertFalse(property_exists($updateNote->getData(), 'value'));
+        $this->assertNull($createNote->getData()->statusValue);
+        $this->assertNull($createNote->getData()->statusStyle);
+
+        // Malformed note.data for a normal user must not throw TypeError / Error.
+        $normalUser = $this->createUser('malformed-note-reader', [
+            Role::FIELD_DATA => [
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        $fetchedNormalUser = $em->getRDBRepositoryByClass(User::class)->getById($normalUser->getId());
+        $this->assertNotNull($fetchedNormalUser);
+        $malformedNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $malformedNote->setParent($opportunity);
+        $malformedNote->setType(Note::TYPE_UPDATE);
+        $malformedNote->setData((object) [
+            'fields' => 'not-an-array',
+            'attributes' => 'not-an-object',
+        ]);
+
+        $noteAccessControl->apply($malformedNote, $fetchedNormalUser);
+
+        $this->assertSame([], $malformedNote->getData()->fields);
+        $this->assertEquals((object) [], $malformedNote->getData()->attributes->was);
+        $this->assertEquals((object) [], $malformedNote->getData()->attributes->became);
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testGlobalAndUserStreamsHandleRealAuditedMeetingUpdateWithDistinctWasBecameAndUserLinkMultiple(): void
+    {
+        $em = $this->getEntityManager();
+
+        $viewerTeam = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Meeting Viewer Team']);
+        $otherTeam = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Meeting Secret Team']);
+
+        $viewer = $this->createUser([
+            'userName' => 'meeting-stream-viewer',
+            'firstName' => 'Victor',
+            'lastName' => 'Viewer',
+            'teamsIds' => [$viewerTeam->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+                'GlobalStream' => true,
+            ],
+            'userPermission' => Table::LEVEL_TEAM,
+        ]);
+
+        $colleague = $this->createUser([
+            'userName' => 'meeting-colleague',
+            'firstName' => 'Clara',
+            'lastName' => 'Colleague',
+            'teamsIds' => [$viewerTeam->getId()],
+        ]);
+
+        $secretUser = $this->createUser([
+            'userName' => 'meeting-secret-user',
+            'firstName' => 'Sam',
+            'lastName' => 'SecretUser',
+            'teamsIds' => [$otherTeam->getId()],
+        ]);
+
+        $contact1 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Own',
+            'lastName' => 'WasContact',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $contact2 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Secret',
+            'lastName' => 'MiddleContact',
+            'assignedUserId' => $secretUser->getId(),
+        ]);
+        $contact3 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Own',
+            'lastName' => 'BecameContact',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+
+        // Create real Meeting with initial contacts [contact1, contact2] and users [viewer, secretUser].
+        $meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Real Audited Meeting',
+            'dateStart' => '2026-12-10 10:00:00',
+            'dateEnd' => '2026-12-10 11:00:00',
+            'contactsIds' => [$contact1->getId(), $contact2->getId()],
+            'usersIds' => [$viewer->getId(), $secretUser->getId()],
+        ]);
+
+        // Fetch fresh, load linkMultiple fields, then update to distinct became sets so Stream\Service::handleAudited() creates a real Update note.
+        $fetchedMeeting = $em->getEntityById(Meeting::ENTITY_TYPE, $meeting->getId());
+        $this->assertNotNull($fetchedMeeting);
+        $fetchedMeeting->loadLinkMultipleField('contacts');
+        $fetchedMeeting->loadLinkMultipleField('users');
+
+        $fetchedMeeting->set([
+            'contactsIds' => [$contact2->getId(), $contact3->getId()],
+            'contactsNames' => (object) [
+                $contact2->getId() => 'Secret MiddleContact',
+                $contact3->getId() => 'Own BecameContact',
+            ],
+            'usersIds' => [$viewer->getId(), $colleague->getId()],
+            'usersNames' => (object) [
+                $viewer->getId() => 'Victor Viewer',
+                $colleague->getId() => 'Clara Colleague',
+            ],
+        ]);
+        $em->saveEntity($fetchedMeeting, [SaveOption::MODIFIED_BY_ID => $viewer->getId()]);
+
+        // Subscribe viewer to Meeting so UserRecordService::find() includes it.
+        $streamService = $this->getInjectableFactory()->create(StreamService::class);
+        $streamService->followEntity($fetchedMeeting, $viewer->getId());
+
+        // Verify a real audited TYPE_UPDATE note was persisted by handleAudited().
+        $realNote = $em->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'parentType' => Meeting::ENTITY_TYPE,
+                'parentId' => $meeting->getId(),
+                'type' => Note::TYPE_UPDATE,
+            ])
+            ->order('number', 'DESC')
+            ->findOne();
+        $this->assertNotNull($realNote);
+        $this->assertContains('contacts', $realNote->getData()->fields ?? []);
+        $this->assertContains('users', $realNote->getData()->fields ?? []);
+
+        $this->auth(userName: 'meeting-stream-viewer');
+        $this->reCreateApplication(reuse: true);
+
+        $assertFilteredMeetingNote = function (?Note $found, string $source) use ($contact1, $contact2, $contact3, $viewer, $colleague, $secretUser): void {
+            $this->assertNotNull($found, "Expected audited Meeting update note in {$source}");
+
+            $was = $found->getData()->attributes->was ?? null;
+            $became = $found->getData()->attributes->became ?? null;
+            $this->assertInstanceOf(stdClass::class, $was);
+            $this->assertInstanceOf(stdClass::class, $became);
+
+            // Distinct was/became contacts: contact1 (was only), contact3 (became only), contact2 (denied in both).
+            $this->assertEquals((object) [$contact1->getId() => 'Own WasContact'], $was->contactsNames ?? null, $source);
+            $this->assertFalse(property_exists($was->contactsNames, $contact2->getId()), $source);
+            $this->assertFalse(property_exists($was->contactsNames, $contact3->getId()), $source);
+
+            $this->assertEquals((object) [$contact3->getId() => 'Own BecameContact'], $became->contactsNames ?? null, $source);
+            $this->assertFalse(property_exists($became->contactsNames, $contact1->getId()), $source);
+            $this->assertFalse(property_exists($became->contactsNames, $contact2->getId()), $source);
+
+            // Distinct was/became users: viewer + colleague allowed, secretUser denied in was.
+            $this->assertEquals((object) [$viewer->getId() => 'Victor Viewer'], $was->usersNames ?? null, $source);
+            $this->assertFalse(property_exists($was->usersNames, $secretUser->getId()), $source);
+
+            $this->assertEquals(
+                (object) [
+                    $viewer->getId() => 'Victor Viewer',
+                    $colleague->getId() => 'Clara Colleague',
+                ],
+                $became->usersNames ?? null,
+                $source
+            );
+            $this->assertFalse(property_exists($became->usersNames, $secretUser->getId()), $source);
+        };
+
+        // 1. GlobalRecordService::find()
+        $globalService = $this->getInjectableFactory()->create(GlobalRecordService::class);
+        $globalNote = $this->findNoteById(
+            $globalService->find(SearchParams::create()->withMaxSize(20))->getCollection(),
+            $realNote->getId()
+        );
+        $assertFilteredMeetingNote($globalNote, 'GlobalRecordService::find');
+
+        // 2. UserRecordService::find()
+        $userStreamService = $this->getInjectableFactory()->create(UserRecordService::class);
+        $userStreamNote = $this->findNoteById(
+            $userStreamService->find(null, SearchParams::create()->withMaxSize(20))->getCollection(),
+            $realNote->getId()
+        );
+        $assertFilteredMeetingNote($userStreamNote, 'UserRecordService::find');
+
+        // 3. UserRecordService::findOwn()
+        $ownStreamNote = $this->findNoteById(
+            $userStreamService->findOwn($viewer->getId(), SearchParams::create()->withMaxSize(20))->getCollection(),
+            $realNote->getId()
+        );
+        $assertFilteredMeetingNote($ownStreamNote, 'UserRecordService::findOwn');
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMandatoryUserFiltersEnforcedForAdminLiveSuperAdminAndNonAdminSoftDeletedApiUser(): void
+    {
+        $em = $this->getEntityManager();
+
+        $regularAdmin = $this->createUser([
+            'userName' => 'mandatory-regular-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'mandatory-super-admin',
+            'firstName' => 'Hidden',
+            'lastName' => 'SuperAdmin',
+            'type' => User::TYPE_SUPER_ADMIN,
+            'isActive' => true,
+        ]);
+
+        $apiUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'mandatory-api-user',
+            'firstName' => 'Hidden',
+            'lastName' => 'ApiUser',
+            'type' => User::TYPE_API,
+            'isActive' => true,
+        ]);
+
+        $regularReader = $this->createUser('mandatory-regular-reader', [
+            Role::FIELD_DATA => [
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Mandatory Filter Meeting',
+            'dateStart' => '2026-12-10 12:00:00',
+            'dateEnd' => '2026-12-10 13:00:00',
+        ]);
+
+        $note = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $note->setParent($meeting);
+        $note->setType(Note::TYPE_UPDATE);
+        $note->setData((object) [
+            'fields' => ['users'],
+            'attributes' => (object) [
+                'was' => (object) ['usersIds' => []],
+                'became' => (object) [
+                    'usersIds' => [$superAdmin->getId(), $apiUser->getId()],
+                    'usersNames' => (object) [
+                        $superAdmin->getId() => 'Hidden SuperAdmin',
+                        $apiUser->getId() => 'Hidden ApiUser',
+                    ],
+                ],
+            ],
+        ]);
+        $em->saveEntity($note);
+
+        // Soft-delete apiUser while keeping isActive = 1 (and keep superAdmin LIVE deleted = 0).
+        $em->removeEntity($apiUser);
+
+        // 1. Regular admin must NOT see live super-admin name (must not be mistaken for hard-deleted!).
+        $this->auth(userName: 'mandatory-regular-admin');
+        $this->reCreateApplication(reuse: true);
+        $adminService = $this->getInjectableFactory()->create(RecordService::class);
+        $adminNote = $this->findNoteById(
+            $adminService->find(Meeting::ENTITY_TYPE, $meeting->getId(), SearchParams::create())->getCollection(),
+            $note->getId()
+        );
+        $this->assertNotNull($adminNote);
+        $adminBecameNames = $adminNote->getData()->attributes->became->usersNames ?? null;
+        $this->assertInstanceOf(stdClass::class, $adminBecameNames);
+        $this->assertFalse(property_exists($adminBecameNames, $superAdmin->getId()));
+        $this->assertEquals($apiUser->get(Field::NAME), $adminBecameNames->{$apiUser->getId()} ?? null);
+
+        // 2. Non-admin with User.read=ALL must NOT see soft-deleted active API user OR live super-admin!
+        $this->auth(userName: 'mandatory-regular-reader');
+        $this->reCreateApplication(reuse: true);
+        $readerService = $this->getInjectableFactory()->create(RecordService::class);
+        $readerNote = $this->findNoteById(
+            $readerService->find(Meeting::ENTITY_TYPE, $meeting->getId(), SearchParams::create())->getCollection(),
+            $note->getId()
+        );
+        $this->assertNotNull($readerNote);
+        $readerBecameNames = $readerNote->getData()->attributes->became->usersNames ?? null;
+        $this->assertInstanceOf(stdClass::class, $readerBecameNames);
+        $this->assertFalse(property_exists($readerBecameNames, $superAdmin->getId()));
+        $this->assertFalse(property_exists($readerBecameNames, $apiUser->getId()));
     }
 
     /**

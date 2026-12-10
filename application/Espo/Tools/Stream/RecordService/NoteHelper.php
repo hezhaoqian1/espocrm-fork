@@ -31,6 +31,7 @@ namespace Espo\Tools\Stream\RecordService;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
@@ -40,8 +41,10 @@ use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Entities\Note;
 use Espo\Entities\User;
+use Espo\ORM\Defs\Defs;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use stdClass;
 
@@ -57,152 +60,50 @@ class NoteHelper
 
     public function prepare(Note $note, ?User $user = null): void
     {
-        if ($note->getType() === Note::TYPE_UPDATE) {
-            $this->prepareNoteUpdate($note, $user ?? $this->user);
-        }
+        $this->prepareCollection([$note], $user);
     }
 
-    private function prepareNoteUpdate(Note $note, User $user): void
+    /**
+     * @param iterable<Note> $notes
+     */
+    public function prepareCollection(iterable $notes, ?User $user = null): void
     {
-        $data = $note->getData();
+        $user ??= $this->user;
 
-        /** @var mixed $fieldList */
-        $fieldList = $data->fields ?? null;
-        $attributes = $data->attributes ?? null;
+        $defs = null;
+        $aclManagerResolved = false;
+        $aclManager = null;
 
-        if (!$attributes instanceof stdClass) {
-            return;
-        }
+        /** @var array<string, ?string> $fieldTypeCache */
+        $fieldTypeCache = [];
+        /** @var array<string, ?string> $allowedForeignTypeCache */
+        $allowedForeignTypeCache = [];
+        /** @var array<string, bool> $foreignScopeAllowedCache */
+        $foreignScopeAllowedCache = [];
 
-        $was = $attributes->was ?? null;
-        $became = $attributes->became ?? null;
+        /** @var array<string, array<string, true>> $idsByForeignType */
+        $idsByForeignType = [];
+        /** @var array<string, array<string, true>> $becameIdsByForeignType */
+        $becameIdsByForeignType = [];
 
-        if (!$was instanceof stdClass && !$became instanceof stdClass) {
-            return;
-        }
-
-        if (!is_array($fieldList)) {
-            return;
-        }
-
-        foreach ($fieldList as $field) {
-            if (!is_string($field) || $field === '') {
-                continue;
-            }
-
-            if ($this->loadNoteUpdateForField(
-                $note,
-                $field,
-                $was instanceof stdClass ? $was : null,
-                $became instanceof stdClass ? $became : null,
-                $user,
-            )) {
-                $note->setData($data);
-            }
-        }
-    }
-
-    private function loadNoteUpdateForField(
-        Note $note,
-        string $field,
-        ?stdClass $was,
-        ?stdClass $became,
-        User $user,
-    ): bool {
-        if (!$note->getParentType()) {
-            return false;
-        }
-
-        $type = $this->fieldUtil->getFieldType($note->getParentType(), $field);
-
-        if ($type === FieldType::LINK_MULTIPLE) {
-            $this->loadNoteUpdateForFieldLinkMultiple($note, $field, $was, $became, $user);
-
-            return true;
-        }
-
-        return false;
-    }
-
-    private function loadNoteUpdateForFieldLinkMultiple(
-        Note $note,
-        string $field,
-        ?stdClass $was,
-        ?stdClass $became,
-        User $user,
-    ): void {
-        $idsAttribute = $field . 'Ids';
-        $namesAttribute = $field . 'Names';
-
-        $wasIds = $was !== null ? ($was->{$idsAttribute} ?? null) : null;
-        $becameIds = $became !== null ? ($became->{$idsAttribute} ?? null) : null;
-
-        $hasWasIds = is_array($wasIds);
-        $hasBecameIds = is_array($becameIds);
-
-        if ($was !== null) {
-            if ($hasWasIds || property_exists($was, $namesAttribute)) {
-                $was->{$namesAttribute} = (object) [];
-            }
-        }
-
-        if ($became !== null) {
-            if ($hasBecameIds || property_exists($became, $namesAttribute)) {
-                $became->{$namesAttribute} = (object) [];
-            }
-        }
-
-        if (!$hasWasIds && !$hasBecameIds) {
-            return;
-        }
-
-        $entityType = $note->getParentType();
-
-        if (!$entityType) {
-            return;
-        }
-
-        $defs = $this->entityManager->getDefs();
-
-        if (!$defs->hasEntity($entityType)) {
-            return;
-        }
-
-        try {
-            $aclManager = $this->userAclManagerProvider->get($user);
-        } catch (NotAvailable) {
-            return;
-        }
-
-        if (
-            !$aclManager->checkField($user, $entityType, $field) ||
-            !$aclManager->checkLink($user, $entityType, $field)
-        ) {
-            return;
-        }
-
-        $foreignEntityType = $defs
-            ->getEntity($entityType)
-            ->tryGetRelation($field)
-            ?->tryGetForeignEntityType();
-
-        if (
-            !$foreignEntityType ||
-            !$defs->hasEntity($foreignEntityType) ||
-            !$this->entityManager->hasRepository($foreignEntityType) ||
-            !$this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository ||
-            !$defs->getEntity($foreignEntityType)->hasAttribute(Field::NAME)
-        ) {
-            return;
-        }
-
-        if (!$aclManager->tryCheck($user, $foreignEntityType, Table::ACTION_READ)) {
-            return;
-        }
-
-        if (in_array(Field::NAME, $aclManager->getScopeForbiddenAttributeList($user, $foreignEntityType), true)) {
-            return;
-        }
+        /**
+         * @var list<array{
+         *   note: Note,
+         *   data: stdClass,
+         *   was: ?stdClass,
+         *   became: ?stdClass,
+         *   tasks: list<array{
+         *     foreignEntityType: string,
+         *     namesAttribute: string,
+         *     hasWasIds: bool,
+         *     wasIds: string[],
+         *     hasBecameIds: bool,
+         *     becameIds: string[],
+         *     originalBecameNames: ?stdClass,
+         *   }>,
+         * }> $preparedNotes
+         */
+        $preparedNotes = [];
 
         $filterIds = static fn (array $rawIds): array => array_values(
             array_unique(
@@ -213,65 +114,379 @@ class NoteHelper
             )
         );
 
-        /** @var string[] $filteredWasIds */
-        $filteredWasIds = $hasWasIds ? $filterIds($wasIds) : [];
-        /** @var string[] $filteredBecameIds */
-        $filteredBecameIds = $hasBecameIds ? $filterIds($becameIds) : [];
+        foreach ($notes as $note) {
+            if ($note->getType() !== Note::TYPE_UPDATE) {
+                continue;
+            }
 
-        $allIds = array_values(array_unique(array_merge($filteredWasIds, $filteredBecameIds)));
+            $parentType = $note->getParentType();
 
-        if ($allIds === []) {
+            if (!$parentType) {
+                continue;
+            }
+
+            $data = $note->getData();
+
+            /** @var mixed $fieldList */
+            $fieldList = $data->fields ?? null;
+            $attributes = $data->attributes ?? null;
+
+            if (!$attributes instanceof stdClass || !is_array($fieldList)) {
+                continue;
+            }
+
+            $rawWas = $attributes->was ?? null;
+            $rawBecame = $attributes->became ?? null;
+
+            $was = $rawWas instanceof stdClass ? $rawWas : null;
+            $became = $rawBecame instanceof stdClass ? $rawBecame : null;
+
+            if ($was === null && $became === null) {
+                continue;
+            }
+
+            $modified = false;
+            $tasks = [];
+            /** @var array<string, true> $seenFields */
+            $seenFields = [];
+
+            foreach ($fieldList as $field) {
+                if (!is_string($field) || $field === '' || isset($seenFields[$field])) {
+                    continue;
+                }
+
+                $seenFields[$field] = true;
+
+                $fieldKey = $parentType . ':' . $field;
+
+                if (!array_key_exists($fieldKey, $fieldTypeCache)) {
+                    $fieldTypeCache[$fieldKey] = $this->fieldUtil->getFieldType($parentType, $field);
+                }
+
+                if ($fieldTypeCache[$fieldKey] !== FieldType::LINK_MULTIPLE) {
+                    continue;
+                }
+
+                $idsAttribute = $field . 'Ids';
+                $namesAttribute = $field . 'Names';
+
+                /** @var mixed $wasIds */
+                $wasIds = $was !== null ? ($was->{$idsAttribute} ?? null) : null;
+                /** @var mixed $becameIds */
+                $becameIds = $became !== null ? ($became->{$idsAttribute} ?? null) : null;
+
+                $hasWasIds = is_array($wasIds);
+                $hasBecameIds = is_array($becameIds);
+
+                $originalBecameNames = (
+                    $became !== null &&
+                    ($became->{$namesAttribute} ?? null) instanceof stdClass
+                ) ? clone $became->{$namesAttribute} : null;
+
+                if ($was !== null && ($hasWasIds || property_exists($was, $namesAttribute))) {
+                    $was->{$namesAttribute} = (object) [];
+                    $modified = true;
+                }
+
+                if ($became !== null && ($hasBecameIds || property_exists($became, $namesAttribute))) {
+                    $became->{$namesAttribute} = (object) [];
+                    $modified = true;
+                }
+
+                if (!$hasWasIds && !$hasBecameIds) {
+                    continue;
+                }
+
+                if (!array_key_exists($fieldKey, $allowedForeignTypeCache)) {
+                    $defs ??= $this->entityManager->getDefs();
+
+                    $allowedForeignTypeCache[$fieldKey] = $this->resolveAllowedForeignEntityType(
+                        $defs,
+                        $parentType,
+                        $field,
+                        $user,
+                        $aclManagerResolved,
+                        $aclManager,
+                        $foreignScopeAllowedCache,
+                    );
+                }
+
+                $foreignEntityType = $allowedForeignTypeCache[$fieldKey];
+
+                if ($foreignEntityType === null) {
+                    continue;
+                }
+
+                /** @var string[] $filteredWasIds */
+                $filteredWasIds = $hasWasIds ? $filterIds($wasIds) : [];
+                /** @var string[] $filteredBecameIds */
+                $filteredBecameIds = $hasBecameIds ? $filterIds($becameIds) : [];
+
+                if ($filteredWasIds === [] && $filteredBecameIds === []) {
+                    continue;
+                }
+
+                foreach ($filteredWasIds as $id) {
+                    $idsByForeignType[$foreignEntityType][$id] = true;
+                }
+
+                foreach ($filteredBecameIds as $id) {
+                    $idsByForeignType[$foreignEntityType][$id] = true;
+                    $becameIdsByForeignType[$foreignEntityType][$id] = true;
+                }
+
+                $tasks[] = [
+                    'foreignEntityType' => $foreignEntityType,
+                    'namesAttribute' => $namesAttribute,
+                    'hasWasIds' => $hasWasIds,
+                    'wasIds' => $filteredWasIds,
+                    'hasBecameIds' => $hasBecameIds,
+                    'becameIds' => $filteredBecameIds,
+                    'originalBecameNames' => $originalBecameNames,
+                ];
+            }
+
+            if ($modified) {
+                $preparedNotes[] = [
+                    'note' => $note,
+                    'data' => $data,
+                    'was' => $was,
+                    'became' => $became,
+                    'tasks' => $tasks,
+                ];
+            }
+        }
+
+        if ($preparedNotes === []) {
             return;
         }
 
-        try {
-            $query = $this->selectBuilderFactory
-                ->create()
-                ->from($foreignEntityType)
-                ->forUser($user)
-                ->withAccessControlFilter()
-                ->buildQueryBuilder()
-                ->select([Attribute::ID, Field::NAME])
-                ->where([Attribute::ID => $allIds])
-                ->build();
-        } catch (Forbidden|BadRequest|NotAvailable) {
-            return;
-        }
+        /** @var array<string, array<string, mixed>> $allowedNamesByType */
+        $allowedNamesByType = [];
+        /** @var array<string, array<string, mixed>> $allowedDeletedBecameNamesByType */
+        $allowedDeletedBecameNamesByType = [];
+        /** @var array<string, array<string, true>> $existingIdsByType */
+        $existingIdsByType = [];
+        /** @var array<string, true> $queryFailedByType */
+        $queryFailedByType = [];
 
-        $collection = $this->entityManager
-            ->getRDBRepository($foreignEntityType)
-            ->clone($query)
-            ->find();
+        $isAdmin = $aclManager !== null && $aclManager->checkAdmin($user);
 
-        /** @var array<string, mixed> $allowedNameMap */
-        $allowedNameMap = [];
+        foreach ($idsByForeignType as $foreignEntityType => $idMap) {
+            /** @var string[] $allIds */
+            $allIds = array_map(strval(...), array_keys($idMap));
 
-        foreach ($collection as $entity) {
-            $allowedNameMap[$entity->getId()] = $entity->get(Field::NAME);
-        }
+            try {
+                $query = $this->selectBuilderFactory
+                    ->create()
+                    ->from($foreignEntityType)
+                    ->forUser($user)
+                    ->withAccessControlFilter()
+                    ->buildQueryBuilder()
+                    ->select([Attribute::ID, Field::NAME])
+                    ->where([Attribute::ID => $allIds])
+                    ->build();
+            } catch (Forbidden|BadRequest|NotAvailable) {
+                $queryFailedByType[$foreignEntityType] = true;
 
-        if ($was !== null && $hasWasIds) {
-            $wasNames = (object) [];
+                continue;
+            }
 
-            foreach ($filteredWasIds as $id) {
-                if (array_key_exists($id, $allowedNameMap)) {
-                    $wasNames->{$id} = $allowedNameMap[$id];
+            $collection = $this->entityManager
+                ->getRDBRepository($foreignEntityType)
+                ->clone($query)
+                ->find();
+
+            $allowedNamesByType[$foreignEntityType] = [];
+
+            foreach ($collection as $entity) {
+                $allowedNamesByType[$foreignEntityType][$entity->getId()] = $entity->get(Field::NAME);
+            }
+
+            /** @var string[] $becameIdList */
+            $becameIdList = array_map(
+                strval(...),
+                array_keys($becameIdsByForeignType[$foreignEntityType] ?? [])
+            );
+
+            $missingBecameIds = array_values(
+                array_diff($becameIdList, array_keys($allowedNamesByType[$foreignEntityType]))
+            );
+
+            $hasDeletedAttribute = $defs !== null &&
+                $defs->getEntity($foreignEntityType)->hasAttribute(Attribute::DELETED);
+
+            if ($missingBecameIds !== [] && $hasDeletedAttribute) {
+                try {
+                    $deletedQuery = $this->selectBuilderFactory
+                        ->create()
+                        ->from($foreignEntityType)
+                        ->forUser($user)
+                        ->withAccessControlFilter()
+                        ->buildQueryBuilder()
+                        ->select([Attribute::ID, Field::NAME])
+                        ->where([
+                            Attribute::ID => $missingBecameIds,
+                            Attribute::DELETED => true,
+                        ])
+                        ->withDeleted()
+                        ->build();
+
+                    $deletedCollection = $this->entityManager
+                        ->getRDBRepository($foreignEntityType)
+                        ->clone($deletedQuery)
+                        ->find();
+
+                    foreach ($deletedCollection as $deletedEntity) {
+                        $allowedDeletedBecameNamesByType[$foreignEntityType][$deletedEntity->getId()] =
+                            $deletedEntity->get(Field::NAME);
+                    }
+                } catch (Forbidden|BadRequest|NotAvailable) {
+                    $queryFailedByType[$foreignEntityType] = true;
+
+                    continue;
                 }
             }
 
-            $was->{$namesAttribute} = $wasNames;
+            if ($isAdmin && $missingBecameIds !== []) {
+                $stillMissingBecameIds = array_values(
+                    array_diff(
+                        $missingBecameIds,
+                        array_keys($allowedDeletedBecameNamesByType[$foreignEntityType] ?? [])
+                    )
+                );
+
+                if ($stillMissingBecameIds !== []) {
+                    $existsQueryBuilder = OrmSelectBuilder::create()
+                        ->from($foreignEntityType)
+                        ->select([Attribute::ID])
+                        ->where([Attribute::ID => $stillMissingBecameIds]);
+
+                    if ($hasDeletedAttribute) {
+                        $existsQueryBuilder->withDeleted();
+                    }
+
+                    $existingCollection = $this->entityManager
+                        ->getRDBRepository($foreignEntityType)
+                        ->clone($existsQueryBuilder->build())
+                        ->find();
+
+                    foreach ($existingCollection as $existingEntity) {
+                        $existingIdsByType[$foreignEntityType][$existingEntity->getId()] = true;
+                    }
+                }
+            }
         }
 
-        if ($became !== null && $hasBecameIds) {
-            $becameNames = (object) [];
+        foreach ($preparedNotes as $item) {
+            $was = $item['was'];
+            $became = $item['became'];
 
-            foreach ($filteredBecameIds as $id) {
-                if (array_key_exists($id, $allowedNameMap)) {
-                    $becameNames->{$id} = $allowedNameMap[$id];
+            foreach ($item['tasks'] as $task) {
+                $foreignEntityType = $task['foreignEntityType'];
+                $namesAttribute = $task['namesAttribute'];
+                $allowedNameMap = $allowedNamesByType[$foreignEntityType] ?? [];
+                $allowedDeletedMap = $allowedDeletedBecameNamesByType[$foreignEntityType] ?? [];
+                $existingMap = $existingIdsByType[$foreignEntityType] ?? [];
+                $queryFailed = isset($queryFailedByType[$foreignEntityType]);
+
+                if ($was !== null && $task['hasWasIds']) {
+                    $wasNames = (object) [];
+
+                    foreach ($task['wasIds'] as $id) {
+                        if (array_key_exists($id, $allowedNameMap)) {
+                            $wasNames->{$id} = $allowedNameMap[$id];
+                        }
+                    }
+
+                    $was->{$namesAttribute} = $wasNames;
+                }
+
+                if ($became !== null && $task['hasBecameIds']) {
+                    $becameNames = (object) [];
+                    $originalBecameNames = $task['originalBecameNames'];
+
+                    foreach ($task['becameIds'] as $id) {
+                        if (array_key_exists($id, $allowedNameMap)) {
+                            $becameNames->{$id} = $allowedNameMap[$id];
+                        } elseif (array_key_exists($id, $allowedDeletedMap)) {
+                            $becameNames->{$id} = $allowedDeletedMap[$id];
+                        } elseif (
+                            $isAdmin &&
+                            !$queryFailed &&
+                            !isset($existingMap[$id]) &&
+                            $originalBecameNames !== null &&
+                            property_exists($originalBecameNames, $id) &&
+                            is_string($originalBecameNames->{$id})
+                        ) {
+                            $becameNames->{$id} = $originalBecameNames->{$id};
+                        }
+                    }
+
+                    $became->{$namesAttribute} = $becameNames;
                 }
             }
 
-            $became->{$namesAttribute} = $becameNames;
+            $item['note']->setData($item['data']);
         }
+    }
+
+    /**
+     * @param array<string, bool> $foreignScopeAllowedCache
+     */
+    private function resolveAllowedForeignEntityType(
+        Defs $defs,
+        string $parentType,
+        string $field,
+        User $user,
+        bool &$aclManagerResolved,
+        ?AclManager &$aclManager,
+        array &$foreignScopeAllowedCache,
+    ): ?string {
+        if (!$defs->hasEntity($parentType)) {
+            return null;
+        }
+
+        if (!$aclManagerResolved) {
+            $aclManagerResolved = true;
+
+            try {
+                $aclManager = $this->userAclManagerProvider->get($user);
+            } catch (NotAvailable) {
+                $aclManager = null;
+            }
+        }
+
+        if ($aclManager === null) {
+            return null;
+        }
+
+        if (
+            !$aclManager->checkField($user, $parentType, $field) ||
+            !$aclManager->checkLink($user, $parentType, $field)
+        ) {
+            return null;
+        }
+
+        $foreignEntityType = $defs
+            ->getEntity($parentType)
+            ->tryGetRelation($field)
+            ?->tryGetForeignEntityType();
+
+        if (!$foreignEntityType) {
+            return null;
+        }
+
+        if (!array_key_exists($foreignEntityType, $foreignScopeAllowedCache)) {
+            $foreignScopeAllowedCache[$foreignEntityType] =
+                $defs->hasEntity($foreignEntityType) &&
+                $this->entityManager->hasRepository($foreignEntityType) &&
+                $this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository &&
+                $defs->getEntity($foreignEntityType)->hasAttribute(Field::NAME) &&
+                $aclManager->tryCheck($user, $foreignEntityType, Table::ACTION_READ) &&
+                !in_array(Field::NAME, $aclManager->getScopeForbiddenAttributeList($user, $foreignEntityType), true);
+        }
+
+        return $foreignScopeAllowedCache[$foreignEntityType] ? $foreignEntityType : null;
     }
 }

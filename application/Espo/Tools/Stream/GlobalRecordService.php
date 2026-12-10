@@ -134,8 +134,9 @@ class GlobalRecordService
 
         foreach ($collection as $note) {
             $note->loadAdditionalFields();
-            $this->noteAccessControl->apply($note, $this->user);
         }
+
+        $this->noteAccessControl->applyCollection($collection, $this->user);
 
         $this->massNotePreparator->prepare($collection);
 

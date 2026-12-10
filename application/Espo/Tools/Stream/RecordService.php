@@ -161,6 +161,8 @@ class RecordService
             $this->prepareNote($item, $scope, $id);
         }
 
+        $this->noteAccessControl->applyCollection($collection, $this->user);
+
         $this->massNotePreparator->prepare($collection);
 
         return $collection;
@@ -194,6 +196,8 @@ class RecordService
         foreach ($collection as $e) {
             $this->prepareNote($e, $scope, $id);
         }
+
+        $this->noteAccessControl->applyCollection($collection, $this->user);
 
         $this->massNotePreparator->prepare($collection);
 
@@ -395,8 +399,6 @@ class RecordService
         if ($note->getRelatedId() && $note->getRelatedType()) {
             $note->loadParentNameField('related');
         }
-
-        $this->noteAccessControl->apply($note, $this->user);
     }
 
     /**
