@@ -31,7 +31,9 @@
 
 namespace tests\unit\Espo\ORM;
 
+use Espo\ORM\BaseEntity;
 use Espo\ORM\CollectionFactory;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityFactory;
 use Espo\ORM\EntityManager;
@@ -39,8 +41,13 @@ use Espo\ORM\Executor\DefaultQueryExecutor;
 use Espo\ORM\Mapper\BaseMapper;
 use Espo\ORM\Metadata;
 use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Join;
+use Espo\ORM\Query\Part\Join\JoinType;
+use Espo\ORM\Query\Part\Where\Exists;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\UnionBuilder;
 use Espo\ORM\QueryComposer\MysqlQueryComposer as QueryComposer;
 use Espo\ORM\QueryComposer\QueryComposerWrapper;
 use Espo\ORM\Executor\SqlExecutor;
@@ -1461,5 +1468,1533 @@ class MapperTest extends TestCase
         $this->mockQuery($query);
 
         $this->db->restoreDeleted('Comment', '1');
+    }
+
+    public function testCountStripsUnusedBelongsToLeftJoin(): void
+    {
+        $sql = "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` WHERE comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->select(['id', 'post.name'])
+            ->leftJoin('post')
+            ->order('post.name', 'ASC')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 5]]);
+
+        $this->assertEquals(5, $this->db->count($select));
+    }
+
+    public function testCountStripsUnusedBelongsToLeftJoinWithCustomAlias(): void
+    {
+        $sql = "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` WHERE comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->select(['id', 'p.name'])
+            ->leftJoin('post', 'p')
+            ->order('p.name', 'DESC')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 3]]);
+
+        $this->assertEquals(3, $this->db->count($select));
+    }
+
+    public function testCountKeepsReferencedBelongsToLeftJoinInWhere(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE p.name = 'hello' AND comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['p.name' => 'hello'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsReferencedBelongsToLeftJoinIsNull(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE p.id IS NULL AND comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['p.id' => null])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 1]]);
+
+        $this->assertEquals(1, $this->db->count($select));
+    }
+
+    public function testCountKeepsReferencedBelongsToLeftJoinViaForeignAttribute(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE post.name = 'hello' AND comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->where(['postName' => 'hello'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 4]]);
+
+        $this->assertEquals(4, $this->db->count($select));
+    }
+
+    public function testCountKeepsReferencedBelongsToLeftJoinChainedByKeptJoin(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "JOIN `tag` AS `t` ON t.name = p.name " .
+            "WHERE comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->join('Tag', 't', ['t.name:' => 'p.name'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsReferencedBelongsToLeftJoinInExistsSubquery(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE EXISTS (SELECT tag.id AS `id` FROM `tag` AS `tag` WHERE tag.name = p.name AND tag.deleted = 0) " .
+            "AND comment.deleted = 0";
+
+        $subQuery = SelectBuilder::create()
+            ->from('Tag', 'tag')
+            ->select('id')
+            ->where(['tag.name:' => 'p.name'])
+            ->build();
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(Exists::create($subQuery))
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 1]]);
+
+        $this->assertEquals(1, $this->db->count($select));
+    }
+
+    public function testCountNeverStripsUnusedInnerJoin(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->join('post')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 6]]);
+
+        $this->assertEquals(6, $this->db->count($select));
+    }
+
+    public function testCountKeepsUnusedNonBelongsToLeftJoinsWithoutDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(post.id) AS `value` FROM `post` AS `post` " .
+            "LEFT JOIN `comment` AS `comments` ON post.id = comments.post_id AND comments.deleted = 0 " .
+            "LEFT JOIN `post_tag` AS `tagsMiddle` ON post.id = tagsMiddle.post_id AND tagsMiddle.deleted = 0 " .
+            "LEFT JOIN `tag` AS `tags` ON tags.id = tagsMiddle.tag_id AND tags.deleted = 0 " .
+            "LEFT JOIN `post_data` AS `postData` ON post.id = postData.post_id AND postData.deleted = 0 " .
+            "WHERE post.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->leftJoin('comments')
+            ->leftJoin('tags')
+            ->leftJoin('postData')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 7]]);
+
+        $this->assertEquals(7, $this->db->count($select));
+    }
+
+    public function testCountStripsUnusedBelongsToWhileKeepingHasManyWithoutDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(post.id) AS `value` FROM `post` AS `post` " .
+            "LEFT JOIN `comment` AS `comments` ON post.id = comments.post_id AND comments.deleted = 0 " .
+            "WHERE post.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->leftJoin('createdBy')
+            ->leftJoin('comments')
+            ->order('createdBy.firstName', 'ASC')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 7]]);
+
+        $this->assertEquals(7, $this->db->count($select));
+    }
+
+    public function testCountStripsUnusedLeftJoinsWithDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT post.id AS `id` FROM `post` AS `post` WHERE post.deleted = 0" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->distinct()
+            ->leftJoin('comments')
+            ->leftJoin('tags')
+            ->leftJoin('postData')
+            ->leftJoin('Tag', 't', ['t.name:' => 'name'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 8]]);
+
+        $this->assertEquals(8, $this->db->count($select));
+    }
+
+    public function testCountKeepsManyManyLeftJoinWithDistinctWhenMiddleAliasReferenced(): void
+    {
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT post.id AS `id` FROM `post` AS `post` " .
+            "LEFT JOIN `post_tag` AS `tagsMiddle` ON post.id = tagsMiddle.post_id AND tagsMiddle.deleted = 0 " .
+            "LEFT JOIN `tag` AS `tags` ON tags.id = tagsMiddle.tag_id AND tags.deleted = 0 " .
+            "WHERE tagsMiddle.role = 'admin' AND post.deleted = 0" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->distinct()
+            ->leftJoin('tags')
+            ->where(['tagsMiddle.role' => 'admin'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsUnusedHasManyLeftJoinWithDistinctAndGroupBy(): void
+    {
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT post.id AS `id` FROM `post` AS `post` " .
+            "LEFT JOIN `comment` AS `comments` ON post.id = comments.post_id AND comments.deleted = 0 " .
+            "WHERE post.deleted = 0 GROUP BY post.name" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->distinct()
+            ->group('name')
+            ->leftJoin('comments')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsUnusedOnlyMiddleLeftJoinEvenWithDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT post.id AS `id` FROM `post` AS `post` " .
+            "LEFT JOIN `post_tag` AS `t` ON post.id = t.post_id AND t.deleted = 0 " .
+            "WHERE post.deleted = 0" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->distinct()
+            ->leftJoin(
+                Join::createWithRelationTarget('tags', 't')->withOnlyMiddle()
+            )
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsUnusedSubqueryAndLateralLeftJoinsEvenWithDistinct(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->select('postId')
+            ->build();
+
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT post.id AS `id` FROM `post` AS `post` " .
+            "LEFT JOIN (SELECT c.post_id AS `postId` FROM `comment` AS `c` WHERE c.deleted = 0) AS `sub` " .
+            "ON sub.post_id = post.id " .
+            "LEFT JOIN LATERAL (SELECT c.post_id AS `postId` FROM `comment` AS `c` WHERE c.deleted = 0) AS `lat` " .
+            "WHERE post.deleted = 0" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->distinct()
+            ->leftJoin(
+                Join::createWithSubQuery($subQuery, 'sub')
+                    ->withConditions(Cond::equal(Cond::column('sub.postId'), Cond::column('post.id')))
+            )
+            ->leftJoin(
+                Join::createWithSubQuery($subQuery, 'lat')->withLateral()
+            )
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountBailsOutOnCustomWhereCustomJoinFromQueryWithRecursive(): void
+    {
+        // customWhere
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0 AND post.name = 'x'";
+
+        $select1 = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+            'customWhere' => "AND post.name = 'x'",
+        ]);
+
+        // customJoin
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "LEFT JOIN `tag` AS `t` ON t.name = post.name " .
+            "WHERE comment.deleted = 0";
+
+        $select2 = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+            'customJoin' => 'LEFT JOIN `tag` AS `t` ON t.name = post.name',
+        ]);
+
+        // fromQuery
+        $fromQuery = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->select(['id', 'postId', 'deleted'])
+            ->build();
+
+        $sql3 =
+            "SELECT COUNT(comment.id) AS `value` " .
+            "FROM (SELECT c.id AS `id`, c.post_id AS `postId`, c.deleted AS `deleted` " .
+            "FROM `comment` AS `c` WHERE c.deleted = 0) AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select3 = Select::fromRaw([
+            'from' => 'Comment',
+            'fromAlias' => 'comment',
+            'fromQuery' => $fromQuery,
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+        ]);
+
+        // withRecursive
+        $union = UnionBuilder::create()
+            ->query(SelectBuilder::create()->from('Comment', 'c1')->select('id')->build())
+            ->query(SelectBuilder::create()->from('Comment', 'c2')->select('id')->build())
+            ->build();
+
+        $sql4 =
+            "WITH RECURSIVE `cte` AS (" .
+            "(SELECT c1.id AS `id` FROM `comment` AS `c1` WHERE c1.deleted = 0) " .
+            "UNION " .
+            "(SELECT c2.id AS `id` FROM `comment` AS `c2` WHERE c2.deleted = 0)" .
+            ") " .
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select4 = SelectBuilder::create()
+            ->from('Comment')
+            ->withRecursive($union, 'cte')
+            ->leftJoin('post')
+            ->build();
+
+        $invokedCount = $this->exactly(4);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2, $sql3, $sql4) {
+                $expected = match ($invokedCount->numberOfInvocations()) {
+                    1 => $sql1,
+                    2 => $sql2,
+                    3 => $sql3,
+                    4 => $sql4,
+                    default => throw new RuntimeException(),
+                };
+
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $this->db->count($select2));
+        $this->assertEquals(1, $this->db->count($select3));
+        $this->assertEquals(1, $this->db->count($select4));
+    }
+
+    public function testCountStripsLegacyLeftJoinsWhenUnusedAndEligible(): void
+    {
+        $sql = "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` WHERE comment.deleted = 0";
+
+        $select = Select::fromRaw([
+            'from' => 'Comment',
+            'leftJoins' => ['post'],
+            'joinConditions' => [
+                'post' => ['name' => 'ignored'],
+            ],
+            'orderBy' => 'post.name',
+        ]);
+
+        $this->mockQuery($sql, [['value' => 9]]);
+
+        $this->assertEquals(9, $this->db->count($select));
+    }
+
+    public function testCountKeepsLegacyLeftJoinsWhenReferenced(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE p.name = 'used' AND comment.deleted = 0";
+
+        $select = Select::fromRaw([
+            'from' => 'Comment',
+            'leftJoins' => [['post', 'p']],
+            'whereClause' => ['p.name' => 'used'],
+        ]);
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsLeftJoinReferencedInGroupByOrHaving(): void
+    {
+        $sql1 =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT comment.id AS `id` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.deleted = 0 GROUP BY p.id" .
+            ") AS `asq`";
+
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->group('p.id')
+            ->build();
+
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.deleted = 0 HAVING COUNT(p.id) > 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->having(['COUNT:(p.id)>' => 0])
+            ->build();
+
+        $invokedCount = $this->exactly(2);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2) {
+                $expected = $invokedCount->numberOfInvocations() === 1 ? $sql1 : $sql2;
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $this->db->count($select2));
+    }
+
+    public function testCountBailsOutOnUnrecognizedObjectInWhereClause(): void
+    {
+        $unknownObj = new class {
+            public function __toString(): string
+            {
+                return 'val';
+            }
+        };
+
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.name = 'val' AND comment.deleted = 0";
+
+        $select = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+            'whereClause' => ['name' => $unknownObj],
+        ]);
+
+        $this->mockQuery($sql, [['value' => 1]]);
+
+        $this->assertEquals(1, $this->db->count($select));
+    }
+
+    public function testCountKeepsChainedLeftJoinReferencedViaTableLeftJoinWithoutDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "LEFT JOIN `tag` AS `t` ON t.name = p.name " .
+            "WHERE comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->leftJoin('Tag', 't', ['t.name:' => 'p.name'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 3]]);
+
+        $this->assertEquals(3, $this->db->count($select));
+    }
+
+    public function testCountKeepsChainedLeftJoinWhenSecondReferencedWithDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT comment.id AS `id` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "LEFT JOIN `tag` AS `t` ON t.name = p.name " .
+            "WHERE t.id IS NOT NULL AND comment.deleted = 0" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->distinct()
+            ->leftJoin('post', 'p')
+            ->leftJoin('Tag', 't', ['t.name:' => 'p.name'])
+            ->where(['t.id!=' => null])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsLeftJoinReferencedInComplexExpressionAndLogicalGroups(): void
+    {
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE (LOWER(p.name) = 'hello' OR comment.name = 'x') AND comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where([
+                'OR' => [
+                    'LOWER:(p.name)' => 'hello',
+                    'name' => 'x',
+                ],
+            ])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $this->db->count($select));
+    }
+
+    public function testCountKeepsLeftJoinReferencedByLateralSubqueryWithDistinct(): void
+    {
+        $latQuery = SelectBuilder::create()
+            ->from('Tag', 'tag')
+            ->select('id')
+            ->where(['tag.name:' => 'p.name'])
+            ->build();
+
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT comment.id AS `id` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "LEFT JOIN LATERAL (SELECT tag.id AS `id` FROM `tag` AS `tag` WHERE tag.name = p.name AND tag.deleted = 0) AS `lat` " .
+            "WHERE comment.deleted = 0" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->distinct()
+            ->leftJoin('post', 'p')
+            ->leftJoin(Join::createWithSubQuery($latQuery, 'lat')->withLateral())
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 1]]);
+
+        $this->assertEquals(1, $this->db->count($select));
+    }
+
+    public function testCountBailsOutOnCustomHavingAndDoesNotAffectMax(): void
+    {
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0 HAVING COUNT(post.id) > 0";
+
+        $select1 = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+            'customHaving' => 'COUNT(post.id) > 0',
+        ]);
+
+        $sql2 =
+            "SELECT MAX(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->build();
+
+        $invokedCount = $this->exactly(2);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2) {
+                $expected = $invokedCount->numberOfInvocations() === 1 ? $sql1 : $sql2;
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $this->db->max($select2, 'id'));
+    }
+
+    public function testCountKeepsLeftJoinUsedByCustomWhereAttributeWithDistinct(): void
+    {
+        $sql =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT testWhere.id AS `id` FROM `test_where` AS `testWhere` " .
+            "LEFT JOIN `test` AS `t` ON t.id = testWhere.id " .
+            "WHERE (testWhere.test = 'abc')" .
+            ") AS `asq`";
+
+        $select = SelectBuilder::create()
+            ->from('TestWhere')
+            ->distinct()
+            ->leftJoin('Test', 't', ['t.id:' => 'id'])
+            ->where(['test3' => 'abc'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 1]]);
+
+        $this->assertEquals(1, $this->db->count($select));
+    }
+
+    /**
+     * @param array<string, mixed> $overrides
+     */
+    private function createMapperWithMetadataOverrides(
+        array $overrides,
+        ?int &$entityCreateCount = null,
+    ): BaseMapper {
+        $ormMetadata = include('tests/unit/testData/DB/ormMetadata.php');
+
+        foreach ($overrides as $entityType => $entityDefs) {
+            if (!isset($ormMetadata[$entityType])) {
+                $ormMetadata[$entityType] = $entityDefs;
+
+                continue;
+            }
+
+            foreach (['attributes', 'relations'] as $section) {
+                if (isset($entityDefs[$section])) {
+                    $ormMetadata[$entityType][$section] = array_merge(
+                        $ormMetadata[$entityType][$section] ?? [],
+                        $entityDefs[$section]
+                    );
+                }
+            }
+        }
+
+        $metadataDataProvider = $this->createMock(MetadataDataProvider::class);
+        $metadataDataProvider->method('get')->willReturn($ormMetadata);
+
+        $metadata = new Metadata($metadataDataProvider);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getMetadata')->willReturn($metadata);
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')->willReturnCallback(
+            function (string $entityType) use ($entityManager, $metadata, &$entityCreateCount) {
+                if ($entityCreateCount !== null) {
+                    $entityCreateCount++;
+                }
+
+                $className = "tests\\unit\\testData\\DB\\" . $entityType;
+                $defs = $metadata->get($entityType) ?? [];
+
+                if (class_exists($className)) {
+                    return new $className($entityType, $defs, $entityManager);
+                }
+
+                return new BaseEntity($entityType, $defs, $entityManager);
+            }
+        );
+
+        $entityManager->method('getEntityFactory')->willReturn($entityFactory);
+
+        $queryComposer = new QueryComposer($this->pdo, $entityFactory, $metadata);
+        $queryExecutor = new DefaultQueryExecutor($this->sqlExecutor, new QueryComposerWrapper($queryComposer));
+
+        return new BaseMapper(
+            $this->pdo,
+            $entityFactory,
+            $this->collectionFactory,
+            $metadata,
+            $queryExecutor,
+        );
+    }
+
+    public function testCountKeepsLeftJoinReferencedOnExplicitJoinConditionLhs(): void
+    {
+        // Catch #1a: explicit $item[2] join condition with root foreign attribute on LHS.
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "JOIN `tag` AS `t` ON t.post_name = 'hello' " .
+            "WHERE comment.deleted = 0";
+
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->join('Tag', 't', ['postName' => 'hello'])
+            ->build();
+
+        // Catch #1b: $raw['joinConditions'][$alias] with root foreign attribute on LHS.
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "JOIN `tag` AS `t` ON t.post_name = 'hello' " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select2 = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['Tag', 't']],
+            'leftJoins' => ['post'],
+            'joinConditions' => [
+                't' => ['postName' => 'hello'],
+            ],
+        ]);
+
+        // Catch #1c: explicit $item[2] join condition with custom-where attribute on LHS.
+        $sql3 =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT testWhere.id AS `id` FROM `test_where` AS `testWhere` " .
+            "LEFT JOIN `test` AS `t` ON t.id = testWhere.id " .
+            "JOIN `tag` AS `tg` ON tg.test3 = 'abc'" .
+            ") AS `asq`";
+
+        $select3 = SelectBuilder::create()
+            ->from('TestWhere')
+            ->distinct()
+            ->leftJoin('Test', 't', ['t.id:' => 'id'])
+            ->join('Tag', 'tg', ['test3' => 'abc'])
+            ->build();
+
+        $invokedCount = $this->exactly(3);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2, $sql3) {
+                $expected = match ($invokedCount->numberOfInvocations()) {
+                    1 => $sql1,
+                    2 => $sql2,
+                    3 => $sql3,
+                    default => throw new RuntimeException(),
+                };
+
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $this->db->count($select2));
+        $this->assertEquals(1, $this->db->count($select3));
+    }
+
+    public function testCountStripsUnusedBelongsToWhenRelationParamConditionsMatchesRootForeignName(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Account' => [
+                'attributes' => [
+                    'ownerId' => ['type' => Entity::FOREIGN_ID],
+                    'entityType' => [
+                        'type' => Entity::FOREIGN,
+                        'relation' => 'owner',
+                        'foreign' => 'name',
+                    ],
+                ],
+                'relations' => [
+                    'owner' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'ownerId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        // RelationParam::CONDITIONS on Account.teams has ['entityType' => 'Account'] on middle table,
+        // NOT root Account.entityType, so unused owner LEFT JOIN can still be stripped.
+        $sql =
+            "SELECT COUNT(account.id) AS `value` FROM `account` AS `account` " .
+            "JOIN `entity_team` AS `teamsMiddle` ON account.id = teamsMiddle.entity_id " .
+            "AND teamsMiddle.deleted = 0 AND teamsMiddle.entity_type = 'Account' " .
+            "JOIN `team` AS `teams` ON teams.id = teamsMiddle.team_id AND teams.deleted = 0 " .
+            "WHERE account.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Account')
+            ->leftJoin('owner')
+            ->join('teams')
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 3]]);
+
+        $this->assertEquals(3, $mapper->count($select));
+    }
+
+    public function testCountKeepsLeftJoinUsedByAttributeSelectDefInWhereAndHaving(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Comment' => [
+                'attributes' => [
+                    'postLabel' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'select' => 'p.name',
+                        ],
+                    ],
+                    'postRawSql' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'sql' => 'p.name',
+                        ],
+                    ],
+                    'viaCustomWhere' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'where' => [
+                            '=' => [
+                                'whereClause' => [
+                                    'postLabel' => '{value}',
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        // Catch #2a: TestWhere.test1 with unmatched operator '!=' falls back to select def referencing `t`.
+        $sql1 =
+            "SELECT COUNT(asq.id) AS `value` FROM (" .
+            "SELECT DISTINCT testWhere.id AS `id` FROM `test_where` AS `testWhere` " .
+            "LEFT JOIN `test` AS `t` ON t.id = testWhere.id " .
+            "WHERE testWhere.test1 <> 'abc'" .
+            ") AS `asq`";
+
+        $select1 = SelectBuilder::create()
+            ->from('TestWhere')
+            ->distinct()
+            ->leftJoin('Test', 't', ['t.id:' => 'id'])
+            ->where(['test1!=' => 'abc'])
+            ->build();
+
+        // Catch #2b: virtual attribute with `select => ['select' => 'p.name']` in WHERE.
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.post_label = 'foo' AND comment.deleted = 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['postLabel' => 'foo'])
+            ->build();
+
+        // Catch #2c: virtual attribute with `select => ['select' => 'p.name']` in HAVING.
+        $sql3 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.deleted = 0 HAVING comment.post_label = 'foo'";
+
+        $select3 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->having(['postLabel' => 'foo'])
+            ->build();
+
+        // Catch #2d: virtual attribute with `select => ['sql' => ...]` fails closed.
+        $sql4 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.post_raw_sql = 'foo' AND comment.deleted = 0";
+
+        $select4 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['postRawSql' => 'foo'])
+            ->build();
+
+        // Catch #2e: inside custom `where['whereClause']` (`$noCustomWhere = true`), still inspects `select`.
+        $sql5 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE (comment.post_label = 'foo') AND comment.deleted = 0";
+
+        $select5 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['viaCustomWhere' => 'foo'])
+            ->build();
+
+        $invokedCount = $this->exactly(5);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2, $sql3, $sql4, $sql5) {
+                $expected = match ($invokedCount->numberOfInvocations()) {
+                    1 => $sql1,
+                    2 => $sql2,
+                    3 => $sql3,
+                    4 => $sql4,
+                    5 => $sql5,
+                    default => throw new RuntimeException(),
+                };
+
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertEquals(1, $mapper->count($select3));
+        $this->assertEquals(1, $mapper->count($select4));
+        $this->assertEquals(1, $mapper->count($select5));
+    }
+
+    public function testCountKeepsLeftJoinWhenIsNotValueArrayReferencesAlias(): void
+    {
+        // Catch #3a: `id:` with array of column expressions referencing alias `p`.
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.id IN ('p.id','p.name') AND comment.deleted = 0";
+
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['id:' => ['p.id', 'p.name']])
+            ->build();
+
+        // Catch #3b: `id:` with non-string element fails closed.
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.id IN (123) AND comment.deleted = 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['id:' => [123]])
+            ->build();
+
+        // Normal scalar value array (no trailing `:`) still strips unused left join.
+        $sql3 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "WHERE comment.id IN ('1','2') AND comment.deleted = 0";
+
+        $select3 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['id' => ['1', '2']])
+            ->build();
+
+        $invokedCount = $this->exactly(3);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2, $sql3) {
+                $expected = match ($invokedCount->numberOfInvocations()) {
+                    1 => $sql1,
+                    2 => $sql2,
+                    3 => $sql3,
+                    default => throw new RuntimeException(),
+                };
+
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 2]]);
+            });
+
+        $this->assertEquals(2, $this->db->count($select1));
+        $this->assertEquals(2, $this->db->count($select2));
+        $this->assertEquals(2, $this->db->count($select3));
+    }
+
+    public function testCountBailsOutOnDuplicateJoinAliases(): void
+    {
+        // Catch #4a: LEFT JOIN then INNER JOIN with same alias must fail closed (never unmask INNER JOIN).
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->join('post', 'p')
+            ->build();
+
+        // Catch #4b: sanitized alias collision (`p-1` sanitizes to `p1`).
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p1` ON comment.post_id = p1.id AND p1.deleted = 0 " .
+            "JOIN `post` AS `p1` ON comment.post_id = p1.id AND p1.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p-1')
+            ->join('post', 'p1')
+            ->build();
+
+        // Catch #4c: eligible BELONGS_TO LEFT JOIN and 1:N HAS_MANY LEFT JOIN sharing alias.
+        $sql3 =
+            "SELECT COUNT(post.id) AS `value` FROM `post` AS `post` " .
+            "LEFT JOIN `user` AS `x` ON post.created_by_id = x.id " .
+            "LEFT JOIN `comment` AS `x` ON post.id = x.post_id AND x.deleted = 0 " .
+            "WHERE post.deleted = 0";
+
+        $select3 = SelectBuilder::create()
+            ->from('Post')
+            ->leftJoin('createdBy', 'x')
+            ->leftJoin('comments', 'x')
+            ->build();
+
+        $invokedCount = $this->exactly(3);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2, $sql3) {
+                $expected = match ($invokedCount->numberOfInvocations()) {
+                    1 => $sql1,
+                    2 => $sql2,
+                    3 => $sql3,
+                    default => throw new RuntimeException(),
+                };
+
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $this->db->count($select2));
+        $this->assertEquals(1, $this->db->count($select3));
+    }
+
+    public function testCountKeepsLeftJoinUsedBySelectForeignOnCustomAliasAndTableJoin(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Post' => [
+                'attributes' => [
+                    'virtualTag' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'u.name',
+                        ],
+                    ],
+                    'virtualRaw' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'sql' => 'u.name',
+                        ],
+                    ],
+                ],
+            ],
+            'Comment' => [
+                'attributes' => [
+                    'authorId' => ['type' => Entity::FOREIGN_ID],
+                ],
+                'relations' => [
+                    'author' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'authorId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        // Catch #5a: custom alias `p` for relation `post` -> resolves `Post.virtualTag['selectForeign']` -> keeps `u`.
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "LEFT JOIN `team` AS `u` ON comment.author_id = u.id AND u.deleted = 0 " .
+            "WHERE p.virtual_tag = 'vip' AND comment.deleted = 0";
+
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->leftJoin('author', 'u')
+            ->where(['p.virtualTag' => 'vip'])
+            ->build();
+
+        // Catch #5b: entity/table join `Post` as `pTbl` -> resolves `Post.virtualTag['selectForeign']` -> keeps `u`.
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `team` AS `u` ON comment.author_id = u.id AND u.deleted = 0 " .
+            "JOIN `post` AS `pTbl` ON pTbl.id = comment.post_id " .
+            "WHERE pTbl.virtual_tag = 'vip' AND comment.deleted = 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('author', 'u')
+            ->join('Post', 'pTbl', ['pTbl.id:' => 'postId'])
+            ->where(['pTbl.virtualTag' => 'vip'])
+            ->build();
+
+        // Catch #5c: entity/table join `Post` with `selectForeign['sql']` fails closed -> keeps `u`.
+        $sql3 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `team` AS `u` ON comment.author_id = u.id AND u.deleted = 0 " .
+            "JOIN `post` AS `pTbl` ON pTbl.id = comment.post_id " .
+            "WHERE pTbl.virtual_raw = 'vip' AND comment.deleted = 0";
+
+        $select3 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('author', 'u')
+            ->join('Post', 'pTbl', ['pTbl.id:' => 'postId'])
+            ->where(['pTbl.virtualRaw' => 'vip'])
+            ->build();
+
+        $invokedCount = $this->exactly(3);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2, $sql3) {
+                $expected = match ($invokedCount->numberOfInvocations()) {
+                    1 => $sql1,
+                    2 => $sql2,
+                    3 => $sql3,
+                    default => throw new RuntimeException(),
+                };
+
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $mapper->count($select1));
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertEquals(1, $mapper->count($select3));
+    }
+
+    public function testCountBailsOutOnAdditionalSelectColumns(): void
+    {
+        // Catch #6a: `$raw['additionalSelectColumns']` must bail out.
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select1 = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+            'additionalSelectColumns' => ['post.name' => 'postName'],
+        ]);
+
+        // Catch #6b: `$raw['extraAdditionalSelect']` must also bail out.
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value`, post.name AS `post.name` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $select2 = Select::fromRaw([
+            'from' => 'Comment',
+            'joins' => [['post', null, null, ['type' => JoinType::left]]],
+            'extraAdditionalSelect' => ['post.name'],
+        ]);
+
+        $invokedCount = $this->exactly(2);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2) {
+                $expected = $invokedCount->numberOfInvocations() === 1 ? $sql1 : $sql2;
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertEquals(1, $this->db->count($select2));
+    }
+
+    public function testCountKeepsLeftJoinUsedByArrayForeignAttributeSelectForeign(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'User' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'salutationName' => ['type' => Entity::VARCHAR],
+                    'firstName' => [
+                        'type' => Entity::VARCHAR,
+                        'selectForeign' => [
+                            'select' => 'rev.name',
+                        ],
+                    ],
+                    'lastName' => ['type' => Entity::VARCHAR],
+                ],
+                'relations' => [],
+            ],
+            'Post' => [
+                'attributes' => [
+                    'reviewerId' => ['type' => Entity::FOREIGN_ID],
+                ],
+                'relations' => [
+                    'reviewer' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'reviewerId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        // Post.createdByName has array `foreign`: ['salutationName', 'firstName', ' ', 'lastName'].
+        // User.firstName has selectForeign referencing `rev.name`, so `rev` LEFT JOIN must be kept.
+        $sql =
+            "SELECT COUNT(post.id) AS `value` FROM `post` AS `post` " .
+            "LEFT JOIN `user` AS `createdBy` ON post.created_by_id = createdBy.id " .
+            "LEFT JOIN `team` AS `rev` ON post.reviewer_id = rev.id AND rev.deleted = 0 " .
+            "WHERE NULLIF(TRIM(CONCAT(COALESCE(createdBy.salutation_name, ''), " .
+            "COALESCE(createdBy.first_name, ''), ' ', COALESCE(createdBy.last_name, ''))), '') = 'Alice' " .
+            "AND post.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Post')
+            ->leftJoin('createdBy')
+            ->leftJoin('reviewer', 'rev')
+            ->where(['createdByName' => 'Alice'])
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 2]]);
+
+        $this->assertEquals(2, $mapper->count($select));
+    }
+
+    public function testCountKeepsLeftJoinReferencedInNestedSubqueryListOrderByWithColons(): void
+    {
+        $subQuery = Select::fromRaw([
+            'from' => 'Tag',
+            'fromAlias' => 'tag',
+            'select' => ['id'],
+            'orderBy' => 'LIST:p.name:a:b,c',
+        ]);
+
+        $sql =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE EXISTS (SELECT tag.id AS `id` FROM `tag` AS `tag` WHERE tag.deleted = 0 " .
+            "ORDER BY FIELD(p.name, 'a') DESC) AND comment.deleted = 0";
+
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(Exists::create($subQuery))
+            ->build();
+
+        $this->mockQuery($sql, [['value' => 1]]);
+
+        $this->assertEquals(1, $this->db->count($select));
+    }
+
+    public function testCountRelatedStripsUnusedBelongsToLeftJoinAndReusesRelEntity(): void
+    {
+        $entityCreateCount = 0;
+        $mapper = $this->createMapperWithMetadataOverrides([], $entityCreateCount);
+
+        $this->post->id = '1';
+
+        $sql1 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "WHERE comment.post_id = '1' AND comment.deleted = 0";
+
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->order('p.name', 'ASC')
+            ->build();
+
+        $sql2 =
+            "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
+            "WHERE comment.post_id = '1' AND p.name = 'keep' AND comment.deleted = 0";
+
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['p.name' => 'keep'])
+            ->build();
+
+        $invokedCount = $this->exactly(2);
+
+        $this->sqlExecutor
+            ->expects($invokedCount)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invokedCount, $sql1, $sql2) {
+                $expected = $invokedCount->numberOfInvocations() === 1 ? $sql1 : $sql2;
+                $this->assertEquals($expected, $sql);
+
+                return $this->createSthMock([['value' => 4]]);
+            });
+
+        $this->assertEquals(4, $mapper->countRelated($this->post, 'comments', $select1));
+        $this->assertEquals(4, $mapper->countRelated($this->post, 'comments', $select2));
+        // Only 2 entityFactory->create() calls total (1 per countRelated), plus 1 seed in QueryComposer = 3 max;
+        // without passing $relEntity, BaseMapper creates 2 extra entities (total 5).
+        $this->assertSame(3, $entityCreateCount);
+    }
+
+    public function testCountKeepsLeftJoinWhenComplexExpressionUsesForeignAttributeWithSelectForeign(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Post' => [
+                'attributes' => [
+                    'virtualTag' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'u.name',
+                        ],
+                    ],
+                ],
+            ],
+            'Comment' => [
+                'attributes' => [
+                    'authorId' => ['type' => Entity::FOREIGN_ID],
+                    'postVirtualTag' => [
+                        'type' => Entity::FOREIGN,
+                        'relation' => 'post',
+                        'foreign' => 'virtualTag',
+                    ],
+                ],
+                'relations' => [
+                    'author' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'authorId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        // R2 Catch #1: complex expression referencing unqualified FOREIGN attribute with selectForeign -> keeps `u`!
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->leftJoin('author', 'u')
+            ->where(['LOWER:(postVirtualTag)' => 'vip'])
+            ->build();
+
+        $capturedSql = null;
+        $this->sqlExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSql) {
+                $capturedSql = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $mapper->count($select));
+        $this->assertIsString($capturedSql);
+        $this->assertStringContainsString('LEFT JOIN `team` AS `u`', $capturedSql);
+    }
+
+    public function testCountKeepsLeftJoinThroughChainedSelectForeignExpressions(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Post' => [
+                'attributes' => [
+                    'virtualOuter' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'u.virtualInner',
+                        ],
+                    ],
+                ],
+            ],
+            'Team' => [
+                'attributes' => [
+                    'virtualInner' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'r.name',
+                        ],
+                    ],
+                ],
+            ],
+            'Comment' => [
+                'attributes' => [
+                    'authorId' => ['type' => Entity::FOREIGN_ID],
+                    'reviewerId' => ['type' => Entity::FOREIGN_ID],
+                ],
+                'relations' => [
+                    'author' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'authorId',
+                        'foreignKey' => 'id',
+                    ],
+                    'reviewer' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'reviewerId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        // R2 Catch #2: p.virtualOuter -> u.virtualInner -> r.name must keep BOTH `u` AND `r`!
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->leftJoin('author', 'u')
+            ->leftJoin('reviewer', 'r')
+            ->where(['p.virtualOuter' => 'vip'])
+            ->build();
+
+        $capturedSql = null;
+        $this->sqlExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSql) {
+                $capturedSql = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $mapper->count($select));
+        $this->assertIsString($capturedSql);
+        $this->assertStringContainsString('LEFT JOIN `team` AS `u`', $capturedSql);
+        $this->assertStringContainsString('LEFT JOIN `team` AS `r`', $capturedSql);
+    }
+
+    public function testCountKeepsLeftJoinReferencedByDottedHashAliasExpression(): void
+    {
+        // Expression::alias('post.name') compiles to `post.#name` -> SQL `post.name`.
+        $select = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->where(Cond::equal(
+                \Espo\ORM\Query\Part\Expression::column('comment.name'),
+                \Espo\ORM\Query\Part\Expression::alias('post.name'),
+            ))
+            ->build();
+
+        $capturedSql1 = null;
+        $capturedSql2 = null;
+        $invoked = $this->exactly(2);
+        $this->sqlExecutor
+            ->expects($invoked)
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use ($invoked, &$capturedSql1, &$capturedSql2) {
+                if ($invoked->numberOfInvocations() === 1) {
+                    $capturedSql1 = $sql;
+                } else {
+                    $capturedSql2 = $sql;
+                }
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $this->assertEquals(1, $this->db->count($select));
+        $this->assertIsString($capturedSql1);
+        $this->assertStringContainsString('LEFT JOIN `post` AS `post`', $capturedSql1);
+        $this->assertStringContainsString('WHERE comment.name = post.name', $capturedSql1);
+
+        // Also test complex function wrapping Expression::alias('post.name') -> `LOWER:(post.#name)`!
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->where(['LOWER:(post.#name)' => 'hello'])
+            ->build();
+
+        $this->assertEquals(1, $this->db->count($select2));
+        $this->assertIsString($capturedSql2);
+        $this->assertStringContainsString('LEFT JOIN `post` AS `post`', $capturedSql2);
+        $this->assertStringContainsString("WHERE LOWER(post.name) = 'hello'", $capturedSql2);
     }
 }

@@ -37,10 +37,17 @@ use Espo\ORM\Collection;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\DeleteBuilder;
 use Espo\ORM\Query\InsertBuilder;
+use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Join\JoinType;
+use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Query\Part\Where\Exists;
+use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Query\Union;
 use Espo\ORM\Query\UpdateBuilder;
+use Espo\ORM\QueryComposer\Util as QueryComposerUtil;
 use Espo\ORM\SthCollection;
 use Espo\ORM\EntityFactory;
 use Espo\ORM\CollectionFactory;
@@ -196,7 +203,7 @@ class BaseMapper implements RDBMapper
         }
 
         $select = $this->addFromAliasToSelectQuery($select);
-        $selectAggregation = $this->convertSelectQueryToAggregation($select, $aggregation, $aggregationBy);
+        $selectAggregation = $this->convertSelectQueryToAggregation($select, $aggregation, $aggregationBy, $entity);
 
         $sth = $this->queryExecutor->execute($selectAggregation);
         $row = $sth->fetch();
@@ -211,7 +218,8 @@ class BaseMapper implements RDBMapper
     private function convertSelectQueryToAggregation(
         Select $select,
         string $aggregation,
-        string $aggregationBy = Attribute::ID
+        string $aggregationBy = Attribute::ID,
+        ?Entity $entity = null,
     ): Select {
 
         $expression = "$aggregation:($aggregationBy)";
@@ -226,6 +234,27 @@ class BaseMapper implements RDBMapper
         unset($raw['distinct']);
         unset($raw['forShare']);
         unset($raw['forUpdate']);
+
+        if ($aggregation === self::FUNC_COUNT) {
+            $entityType = $select->getFrom();
+
+            if ($entity === null && $entityType !== null) {
+                $entity = $this->entityFactory->create($entityType);
+            }
+
+            if ($entity !== null) {
+                $groupBy = $raw['groupBy'] ?? [];
+
+                if (is_array($groupBy)) {
+                    $raw = $this->stripUnusedLeftJoinsForCount(
+                        $entity,
+                        $raw,
+                        $select->isDistinct(),
+                        $groupBy,
+                    );
+                }
+            }
+        }
 
         $selectAggregation = SelectBuilder::create()
             ->clone(Select::fromRaw($raw))
@@ -255,6 +284,1719 @@ class BaseMapper implements RDBMapper
             ->select($expression, 'value')
             ->fromQuery($subQueryBuilder->build(), 'asq')
             ->build();
+    }
+
+    /**
+     * Strip explicit LEFT JOINs that cannot affect COUNT(*) results.
+     * Fails closed (returns $raw unchanged) on any ambiguity.
+     *
+     * @param array<string, mixed> $raw
+     * @param array<int, mixed> $groupBy
+     * @return array<string, mixed>
+     */
+    private function stripUnusedLeftJoinsForCount(
+        Entity $entity,
+        array $raw,
+        bool $isDistinct,
+        array $groupBy,
+    ): array {
+
+        if (
+            !empty($raw['fromQuery']) ||
+            !empty($raw['customWhere']) ||
+            !empty($raw['customHaving']) ||
+            !empty($raw['customJoin']) ||
+            !empty($raw['with']) ||
+            !empty($raw['withRecursive']) ||
+            !empty($raw['additionalSelectColumns']) ||
+            !empty($raw['extraAdditionalSelect'])
+        ) {
+            return $raw;
+        }
+
+        $joins = $raw['joins'] ?? [];
+        $leftJoins = $raw['leftJoins'] ?? [];
+
+        if (!is_array($joins) || !is_array($leftJoins)) {
+            return $raw;
+        }
+
+        if ($joins === [] && $leftJoins === []) {
+            return $raw;
+        }
+
+        $joinConditions = $raw['joinConditions'] ?? [];
+
+        if (!is_array($joinConditions)) {
+            return $raw;
+        }
+
+        $havingClause = $raw['havingClause'] ?? [];
+        $allowAnyLeftJoin = $isDistinct && $groupBy === [] && empty($havingClause);
+
+        /**
+         * @var list<array{
+         *   source: 'joins'|'leftJoins',
+         *   item: mixed,
+         *   target: string|Select,
+         *   alias: string,
+         *   providedAliases: list<string>,
+         *   conditions: list<array{condition: mixed, isRelationCondition: bool}>,
+         *   kept: bool,
+         * }> $entries
+         */
+        $entries = [];
+        /** @var array<string, true> $seenAliases */
+        $seenAliases = [];
+        /** @var array<string, array{target: ?string, isTable: bool}> $aliasTargetMap */
+        $aliasTargetMap = [];
+        $hasEligible = false;
+
+        foreach (['joins' => false, 'leftJoins' => true] as $source => $isLegacyLeft) {
+            $sourceList = $source === 'joins' ? $joins : $leftJoins;
+
+            foreach ($sourceList as $item) {
+                $itemConditions = null;
+                $itemParams = [];
+                $isLeft = $isLegacyLeft;
+
+                if (is_string($item)) {
+                    $target = $item;
+                    $alias = $item;
+                } elseif (is_array($item) && array_key_exists(0, $item)) {
+                    $target = $item[0];
+
+                    if (!is_string($target) && !$target instanceof Select) {
+                        return $raw;
+                    }
+
+                    $alias = (count($item) > 1 && $item[1] !== null) ?
+                        $item[1] :
+                        (is_string($target) ? $target : null);
+
+                    if (count($item) > 2) {
+                        $itemConditions = $item[2];
+                    }
+
+                    if (count($item) > 3 && $item[3] !== null) {
+                        if (!is_array($item[3])) {
+                            return $raw;
+                        }
+
+                        $itemParams = $item[3];
+                    }
+
+                    if (($itemParams['type'] ?? null) === JoinType::left) {
+                        $isLeft = true;
+                    }
+                } else {
+                    return $raw;
+                }
+
+                if ($alias === '' && is_string($target) && $entity->hasRelation($target)) {
+                    $alias = $target;
+                }
+
+                if (!is_string($alias) || $alias === '') {
+                    return $raw;
+                }
+
+                if (
+                    $itemConditions !== null &&
+                    !is_array($itemConditions) &&
+                    !$itemConditions instanceof WhereItem
+                ) {
+                    return $raw;
+                }
+
+                $isLateral = !empty($itemParams['isLateral']);
+                $isOnlyMiddle = !empty($itemParams['onlyMiddle']);
+
+                $providedAliases = [$alias];
+                $sanitizedAlias = $this->sanitizeJoinAlias($alias);
+
+                if ($sanitizedAlias === '') {
+                    return $raw;
+                }
+
+                if ($sanitizedAlias !== $alias) {
+                    $providedAliases[] = $sanitizedAlias;
+                }
+
+                $entryAliases = $providedAliases;
+                $midAlias = null;
+                $sanitizedMidAlias = '';
+
+                if (
+                    is_string($target) &&
+                    $entity->hasRelation($target) &&
+                    $entity->getRelationType($target) === Entity::MANY_MANY &&
+                    !$isOnlyMiddle
+                ) {
+                    $midAlias = $alias . 'Middle';
+                    $providedAliases[] = $midAlias;
+                    $sanitizedMidAlias = $this->sanitizeJoinAlias($midAlias);
+
+                    if ($sanitizedMidAlias !== '' && $sanitizedMidAlias !== $midAlias) {
+                        $providedAliases[] = $sanitizedMidAlias;
+                    }
+                }
+
+                $providedAliases = array_values(array_unique($providedAliases));
+
+                foreach ($providedAliases as $providedAlias) {
+                    if (isset($seenAliases[$providedAlias])) {
+                        return $raw;
+                    }
+
+                    $seenAliases[$providedAlias] = true;
+                }
+
+                if ($target instanceof Select) {
+                    foreach ($entryAliases as $entryAlias) {
+                        $aliasTargetMap[$entryAlias] = ['target' => null, 'isTable' => false];
+                    }
+                } elseif ($entity->hasRelation($target)) {
+                    if ($entity->getRelationType($target) === Entity::MANY_MANY) {
+                        $midEntity = $this->getRelationParam($entity, $target, RelationParam::RELATION_NAME);
+                        $midMapEntry = [
+                            'target' => is_string($midEntity) && $midEntity !== '' ? $midEntity : null,
+                            'isTable' => true,
+                        ];
+
+                        if ($isOnlyMiddle) {
+                            foreach ($entryAliases as $entryAlias) {
+                                $aliasTargetMap[$entryAlias] = $midMapEntry;
+                            }
+                        } else {
+                            foreach ($entryAliases as $entryAlias) {
+                                $aliasTargetMap[$entryAlias] = ['target' => $target, 'isTable' => false];
+                            }
+
+                            if ($midAlias !== null) {
+                                $aliasTargetMap[$midAlias] = $midMapEntry;
+
+                                if ($sanitizedMidAlias !== '' && $sanitizedMidAlias !== $midAlias) {
+                                    $aliasTargetMap[$sanitizedMidAlias] = $midMapEntry;
+                                }
+                            }
+                        }
+                    } else {
+                        foreach ($entryAliases as $entryAlias) {
+                            $aliasTargetMap[$entryAlias] = ['target' => $target, 'isTable' => false];
+                        }
+                    }
+                } else {
+                    foreach ($entryAliases as $entryAlias) {
+                        $aliasTargetMap[$entryAlias] = ['target' => $target, 'isTable' => true];
+                    }
+                }
+
+                $eligible = $isLeft &&
+                    is_string($target) &&
+                    !$isLateral &&
+                    !$isOnlyMiddle &&
+                    (
+                        $allowAnyLeftJoin ||
+                        $this->isCardinalitySafeBelongsToRelation($entity, $target)
+                    );
+
+                if ($eligible) {
+                    $hasEligible = true;
+                }
+
+                /** @var list<array{condition: mixed, isRelationCondition: bool}> $condBlocks */
+                $condBlocks = [];
+
+                if ($itemConditions !== null && $itemConditions !== []) {
+                    $condBlocks[] = ['condition' => $itemConditions, 'isRelationCondition' => false];
+                }
+
+                if (!empty($joinConditions[$alias])) {
+                    $condBlocks[] = ['condition' => $joinConditions[$alias], 'isRelationCondition' => false];
+                }
+
+                if (is_string($target) && $entity->hasRelation($target)) {
+                    $relConditions = $this->getRelationParam($entity, $target, RelationParam::CONDITIONS);
+
+                    if (!empty($relConditions)) {
+                        $condBlocks[] = ['condition' => $relConditions, 'isRelationCondition' => true];
+                    }
+                }
+
+                $entries[] = [
+                    'source' => $source,
+                    'item' => $item,
+                    'target' => $target,
+                    'alias' => $alias,
+                    'providedAliases' => $providedAliases,
+                    'conditions' => $condBlocks,
+                    'kept' => !$eligible,
+                ];
+            }
+        }
+
+        if (!$hasEligible) {
+            return $raw;
+        }
+
+        /** @var array<string, true> $referencedAliases */
+        $referencedAliases = [];
+
+        if (
+            !$this->collectReferencedAliasesFromWhere(
+                $entity,
+                $raw['whereClause'] ?? [],
+                $referencedAliases,
+                aliasTargetMap: $aliasTargetMap,
+            ) ||
+            !$this->collectReferencedAliasesFromWhere(
+                $entity,
+                $havingClause,
+                $referencedAliases,
+                aliasTargetMap: $aliasTargetMap,
+            ) ||
+            !$this->collectReferencedAliasesFromGroupBy(
+                $entity,
+                $groupBy,
+                $referencedAliases,
+                $aliasTargetMap,
+            )
+        ) {
+            return $raw;
+        }
+
+        /** @var array<int, true> $scannedEntries */
+        $scannedEntries = [];
+
+        $changed = true;
+
+        while ($changed) {
+            $changed = false;
+
+            foreach ($entries as &$entry) {
+                if ($entry['kept']) {
+                    continue;
+                }
+
+                foreach ($entry['providedAliases'] as $providedAlias) {
+                    if (isset($referencedAliases[$providedAlias])) {
+                        $entry['kept'] = true;
+                        $changed = true;
+
+                        break;
+                    }
+                }
+            }
+            unset($entry);
+
+            foreach ($entries as $idx => $entry) {
+                if (!$entry['kept'] || isset($scannedEntries[$idx])) {
+                    continue;
+                }
+
+                $scannedEntries[$idx] = true;
+                $beforeCount = count($referencedAliases);
+
+                if ($entry['target'] instanceof Select) {
+                    if (
+                        !$this->collectReferencedAliasesFromNestedSelect(
+                            $entry['target']->getRaw(),
+                            $referencedAliases,
+                        )
+                    ) {
+                        return $raw;
+                    }
+                }
+
+                foreach ($entry['conditions'] as $condBlock) {
+                    if (
+                        !$this->collectReferencedAliasesFromWhere(
+                            $entity,
+                            $condBlock['condition'],
+                            $referencedAliases,
+                            isJoinCondition: $condBlock['isRelationCondition'],
+                            aliasTargetMap: $aliasTargetMap,
+                        )
+                    ) {
+                        return $raw;
+                    }
+                }
+
+                if (count($referencedAliases) > $beforeCount) {
+                    $changed = true;
+                }
+            }
+        }
+
+        $anyDropped = false;
+
+        foreach ($entries as $entry) {
+            if (!$entry['kept']) {
+                $anyDropped = true;
+
+                break;
+            }
+        }
+
+        if (!$anyDropped) {
+            return $raw;
+        }
+
+        $keptJoins = [];
+        $keptLeftJoins = [];
+        /** @var array<string, true> $keptAliases */
+        $keptAliases = [];
+        /** @var list<string> $droppedAliases */
+        $droppedAliases = [];
+
+        foreach ($entries as $entry) {
+            if ($entry['kept']) {
+                $keptAliases[$entry['alias']] = true;
+
+                if ($entry['source'] === 'joins') {
+                    $keptJoins[] = $entry['item'];
+                } else {
+                    $keptLeftJoins[] = $entry['item'];
+                }
+
+                continue;
+            }
+
+            $droppedAliases[] = $entry['alias'];
+        }
+
+        if (array_key_exists('joins', $raw)) {
+            if ($keptJoins === []) {
+                unset($raw['joins']);
+            } else {
+                $raw['joins'] = $keptJoins;
+            }
+        }
+
+        if (array_key_exists('leftJoins', $raw)) {
+            if ($keptLeftJoins === []) {
+                unset($raw['leftJoins']);
+            } else {
+                $raw['leftJoins'] = $keptLeftJoins;
+            }
+        }
+
+        if ($joinConditions !== []) {
+            foreach ($droppedAliases as $droppedAlias) {
+                if (!isset($keptAliases[$droppedAlias])) {
+                    unset($joinConditions[$droppedAlias]);
+                }
+            }
+
+            if ($joinConditions === []) {
+                unset($raw['joinConditions']);
+            } else {
+                $raw['joinConditions'] = $joinConditions;
+            }
+        }
+
+        return $raw;
+    }
+
+    private function isCardinalitySafeBelongsToRelation(Entity $entity, string $target): bool
+    {
+        if (
+            !$entity->hasRelation($target) ||
+            $entity->getRelationType($target) !== Entity::BELONGS_TO
+        ) {
+            return false;
+        }
+
+        $entityDefs = $this->metadata->getDefs()->tryGetEntity($entity->getEntityType());
+
+        if ($entityDefs === null || !$entityDefs->hasRelation($target)) {
+            return false;
+        }
+
+        $keySet = $this->helper->getRelationKeys($entity, $target);
+
+        return $keySet['foreignKey'] === Attribute::ID;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     * @param array<string, true> $visitedAttributes
+     */
+    private function collectReferencedAliasesFromWhere(
+        ?Entity $entity,
+        mixed $node,
+        array &$referencedAliases,
+        bool $isJoinCondition = false,
+        bool $noCustomWhere = false,
+        array $aliasTargetMap = [],
+        array $visitedAttributes = [],
+    ): bool {
+
+        if ($node === null || $node === []) {
+            return true;
+        }
+
+        if ($node instanceof Expression) {
+            return $this->collectReferencedAliasesFromExpression(
+                $entity,
+                $node->getValue(),
+                $referencedAliases,
+                $visitedAttributes,
+                $aliasTargetMap,
+            );
+        }
+
+        if ($node instanceof Exists) {
+            return $this->collectReferencedAliasesFromNestedSelect(
+                $node->getRawValue()->getRaw(),
+                $referencedAliases,
+            );
+        }
+
+        if ($node instanceof WhereItem) {
+            return $this->collectReferencedAliasesFromWhere(
+                $entity,
+                $node->getRaw(),
+                $referencedAliases,
+                $isJoinCondition,
+                $noCustomWhere,
+                $aliasTargetMap,
+                $visitedAttributes,
+            );
+        }
+
+        if (!is_array($node)) {
+            return false;
+        }
+
+        foreach ($node as $leftKey => $right) {
+            if (is_int($leftKey) && is_string($right)) {
+                if (
+                    !$this->collectReferencedAliasesFromExpression(
+                        $entity,
+                        $right,
+                        $referencedAliases,
+                        $visitedAttributes,
+                        $aliasTargetMap,
+                    )
+                ) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (is_int($leftKey) || $leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+                if ($right === null || $right === []) {
+                    continue;
+                }
+
+                if (!is_array($right) && !$right instanceof WhereItem) {
+                    return false;
+                }
+
+                if (
+                    !$this->collectReferencedAliasesFromWhere(
+                        $entity,
+                        $right,
+                        $referencedAliases,
+                        $isJoinCondition,
+                        $noCustomWhere,
+                        $aliasTargetMap,
+                        $visitedAttributes,
+                    )
+                ) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($leftKey === 'EXISTS') {
+                if ($right instanceof Select) {
+                    if (!$this->collectReferencedAliasesFromNestedSelect($right->getRaw(), $referencedAliases)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (is_array($right)) {
+                    if (!$this->collectReferencedAliasesFromNestedSelect($right, $referencedAliases)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                return false;
+            }
+
+            $left = $leftKey;
+            $isNotValue = false;
+
+            if (str_ends_with($left, ':')) {
+                $left = substr($left, 0, -1);
+                $isNotValue = true;
+            }
+
+            [$leftExpr, $operatorOrm] = QueryComposerUtil::splitWhereKey($left);
+
+            if (QueryComposerUtil::isComplexExpression($leftExpr)) {
+                if (
+                    !$this->collectReferencedAliasesFromExpression(
+                        $entity,
+                        $leftExpr,
+                        $referencedAliases,
+                        $visitedAttributes,
+                        $aliasTargetMap,
+                    )
+                ) {
+                    return false;
+                }
+            } elseif (!$isJoinCondition && $entity !== null) {
+                if (
+                    !$this->collectReferencedAliasesFromEntityAttribute(
+                        $entity,
+                        $leftExpr,
+                        $operatorOrm,
+                        $right,
+                        $referencedAliases,
+                        $noCustomWhere,
+                        $aliasTargetMap,
+                        $visitedAttributes,
+                    )
+                ) {
+                    return false;
+                }
+            }
+
+            if ($operatorOrm === '=s' || $operatorOrm === '!=s') {
+                if ($right instanceof Select) {
+                    if (!$this->collectReferencedAliasesFromNestedSelect($right->getRaw(), $referencedAliases)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (is_array($right)) {
+                    $subParams = !empty($right['selectParams']) ? $right['selectParams'] : $right;
+
+                    if (
+                        !is_array($subParams) ||
+                        !$this->collectReferencedAliasesFromNestedSelect($subParams, $referencedAliases)
+                    ) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                return false;
+            }
+
+            if ($right instanceof Select) {
+                if (!$this->collectReferencedAliasesFromNestedSelect($right->getRaw(), $referencedAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($right instanceof Expression) {
+                if (
+                    !$this->collectReferencedAliasesFromExpression(
+                        $entity,
+                        $right->getValue(),
+                        $referencedAliases,
+                        $visitedAttributes,
+                        $aliasTargetMap,
+                    )
+                ) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (is_array($right)) {
+                foreach ($right as $item) {
+                    if ($isNotValue) {
+                        if ($item instanceof Expression) {
+                            $item = $item->getValue();
+                        }
+
+                        if (
+                            !is_string($item) ||
+                            !$this->collectReferencedAliasesFromExpression(
+                                $entity,
+                                $item,
+                                $referencedAliases,
+                                $visitedAttributes,
+                                $aliasTargetMap,
+                            )
+                        ) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    if ($item !== null && !is_scalar($item)) {
+                        return false;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($isNotValue) {
+                if ($right === null) {
+                    continue;
+                }
+
+                if (is_string($right)) {
+                    if (
+                        !$this->collectReferencedAliasesFromExpression(
+                            $entity,
+                            $right,
+                            $referencedAliases,
+                            $visitedAttributes,
+                            $aliasTargetMap,
+                        )
+                    ) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                return false;
+            }
+
+            if ($right !== null && !is_scalar($right)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     * @param array<string, true> $visitedAttributes
+     */
+    private function collectReferencedAliasesFromEntityAttribute(
+        Entity $entity,
+        string $attribute,
+        string $operatorOrm,
+        mixed $value,
+        array &$referencedAliases,
+        bool $noCustomWhere,
+        array $aliasTargetMap = [],
+        array $visitedAttributes = [],
+    ): bool {
+
+        if (!$entity->hasAttribute($attribute)) {
+            return true;
+        }
+
+        if (
+            !$this->collectReferencedAliasesFromAttributeRelation(
+                $entity,
+                $attribute,
+                $referencedAliases,
+                $aliasTargetMap,
+                $visitedAttributes,
+            )
+        ) {
+            return false;
+        }
+
+        if (!$noCustomWhere) {
+            $whereParam = $this->getAttributeParam($entity, $attribute, 'where');
+
+            if ($whereParam !== null) {
+                if (!is_array($whereParam)) {
+                    return false;
+                }
+
+                $operatorKey = $this->resolveWhereOperatorKey(
+                    $operatorOrm,
+                    $value,
+                    $entity->getAttributeType($attribute),
+                );
+
+                if (isset($whereParam[$operatorKey])) {
+                    $whereVisitKey = '@where:' . $attribute;
+
+                    if (isset($visitedAttributes[$whereVisitKey])) {
+                        return true;
+                    }
+
+                    $whereDefs = $whereParam[$operatorKey];
+
+                    if (!is_array($whereDefs)) {
+                        return false;
+                    }
+
+                    if (!empty($whereDefs['sql']) || !empty($whereDefs['customJoin'])) {
+                        return false;
+                    }
+
+                    $nextVisited = $visitedAttributes;
+                    $nextVisited[$whereVisitKey] = true;
+
+                    if (
+                        !$this->collectReferencedAliasesFromCustomDefs(
+                            $entity,
+                            $whereDefs,
+                            $referencedAliases,
+                            aliasTargetMap: $aliasTargetMap,
+                            visitedAttributes: $nextVisited,
+                        )
+                    ) {
+                        return false;
+                    }
+
+                    if (!empty($whereDefs['whereClause'])) {
+                        if (
+                            !$this->collectReferencedAliasesFromWhere(
+                                $entity,
+                                $whereDefs['whereClause'],
+                                $referencedAliases,
+                                noCustomWhere: true,
+                                aliasTargetMap: $aliasTargetMap,
+                                visitedAttributes: $nextVisited,
+                            )
+                        ) {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }
+            }
+        }
+
+        return $this->collectReferencedAliasesFromAttributeSelect(
+            $entity,
+            $attribute,
+            $referencedAliases,
+            $visitedAttributes,
+            $aliasTargetMap,
+        );
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     * @param array<string, true> $visitedAttributes
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     */
+    private function collectReferencedAliasesFromAttributeSelect(
+        Entity $entity,
+        string $attribute,
+        array &$referencedAliases,
+        array $visitedAttributes = [],
+        array $aliasTargetMap = [],
+    ): bool {
+
+        if (isset($visitedAttributes[$attribute])) {
+            return true;
+        }
+
+        $selectParam = $this->getAttributeParam($entity, $attribute, 'select');
+
+        if ($selectParam === null) {
+            return true;
+        }
+
+        if (!is_array($selectParam) || !empty($selectParam['sql']) || !empty($selectParam['customJoin'])) {
+            return false;
+        }
+
+        $nextVisited = $visitedAttributes;
+        $nextVisited[$attribute] = true;
+
+        if (
+            !$this->collectReferencedAliasesFromCustomDefs(
+                $entity,
+                $selectParam,
+                $referencedAliases,
+                aliasTargetMap: $aliasTargetMap,
+                visitedAttributes: $nextVisited,
+            )
+        ) {
+            return false;
+        }
+
+        if (!empty($selectParam['select'])) {
+            if (!is_string($selectParam['select'])) {
+                return false;
+            }
+
+            if (
+                !$this->collectReferencedAliasesFromExpression(
+                    $entity,
+                    $selectParam['select'],
+                    $referencedAliases,
+                    $nextVisited,
+                    $aliasTargetMap,
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function resolveWhereOperatorKey(string $operatorOrm, mixed $value, ?string $attributeType): string
+    {
+        $operator = match ($operatorOrm) {
+            '!=' => '<>',
+            '=s' => 'IN',
+            '!=s' => 'NOT IN',
+            '*' => 'LIKE',
+            '!*' => 'NOT LIKE',
+            default => $operatorOrm,
+        };
+
+        $operatorKey = $operator;
+
+        if (
+            is_bool($value) &&
+            ($operator === '=' || $operator === '<>') &&
+            $attributeType === Entity::BOOL
+        ) {
+            if ($value) {
+                return $operator === '=' ? '= TRUE' : '= FALSE';
+            }
+
+            return $operator === '=' ? '= FALSE' : '= TRUE';
+        }
+
+        if (is_array($value)) {
+            if ($operator === '=') {
+                return 'IN';
+            }
+
+            if ($operator === '<>') {
+                return 'NOT IN';
+            }
+        } elseif ($value === null) {
+            if ($operator === '=') {
+                return 'IS NULL';
+            }
+
+            if ($operator === '<>') {
+                return 'IS NOT NULL';
+            }
+        }
+
+        return $operatorKey;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     * @param array<string, true> $visitedAttributes
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     */
+    private function collectReferencedAliasesFromExpression(
+        ?Entity $entity,
+        string $expression,
+        array &$referencedAliases,
+        array $visitedAttributes = [],
+        array $aliasTargetMap = [],
+        bool $resolveRootAttributes = true,
+    ): bool {
+
+        $expression = trim($expression);
+
+        if ($expression === '') {
+            return true;
+        }
+
+        $attributes = $this->extractExpressionTokens($expression);
+
+        foreach ($attributes as $attr) {
+            $attr = trim($attr);
+
+            if ($attr === '') {
+                continue;
+            }
+
+            $isRawAlias = str_contains($attr, '#');
+            $normalizedAttr = str_replace('#', '', $attr);
+
+            if (str_contains($normalizedAttr, '.')) {
+                [$alias, $col] = explode('.', $normalizedAttr, 2);
+
+                $this->addReferencedAlias($alias, $referencedAliases);
+
+                if (
+                    !$isRawAlias &&
+                    $entity !== null &&
+                    $col !== '' &&
+                    !$this->collectReferencedAliasesFromSelectForeign(
+                        $entity,
+                        $alias,
+                        $col,
+                        $referencedAliases,
+                        $aliasTargetMap,
+                        $visitedAttributes,
+                    )
+                ) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($isRawAlias) {
+                continue;
+            }
+
+            if (!$resolveRootAttributes || $entity === null || !$entity->hasAttribute($attr)) {
+                continue;
+            }
+
+            if (
+                !$this->collectReferencedAliasesFromAttributeRelation(
+                    $entity,
+                    $attr,
+                    $referencedAliases,
+                    $aliasTargetMap,
+                    $visitedAttributes,
+                )
+            ) {
+                return false;
+            }
+
+            if (
+                !$this->collectReferencedAliasesFromAttributeSelect(
+                    $entity,
+                    $attr,
+                    $referencedAliases,
+                    $visitedAttributes,
+                    $aliasTargetMap,
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $list
+     * @return string[]
+     */
+    private function extractExpressionTokens(string $expression, array &$list = []): array
+    {
+        $expression = trim($expression);
+
+        if ($expression === '') {
+            return $list;
+        }
+
+        if (str_starts_with($expression, 'LIST:') && substr_count($expression, ':') >= 2) {
+            $expression = trim(explode(':', $expression, 3)[1]);
+        }
+
+        $delimiterPosition = strpos($expression, ':');
+
+        if ($delimiterPosition === false || $delimiterPosition === 0) {
+            if (
+                !QueryComposerUtil::isArgumentString($expression) &&
+                !QueryComposerUtil::isArgumentNumeric($expression) &&
+                !QueryComposerUtil::isArgumentBoolOrNull($expression)
+            ) {
+                $list[] = $expression;
+            }
+
+            return $list;
+        }
+
+        $arguments = trim(substr($expression, $delimiterPosition + 1));
+
+        if (str_starts_with($arguments, '(') && str_ends_with($arguments, ')')) {
+            $arguments = substr($arguments, 1, -1);
+        }
+
+        foreach (QueryComposerUtil::parseArgumentListFromFunctionContent($arguments) as $argument) {
+            $this->extractExpressionTokens($argument, $list);
+        }
+
+        return $list;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     * @param array<string, true> $visitedAttributes
+     */
+    private function collectReferencedAliasesFromAttributeRelation(
+        Entity $entity,
+        string $attribute,
+        array &$referencedAliases,
+        array $aliasTargetMap = [],
+        array $visitedAttributes = [],
+    ): bool {
+        $relation = $this->getAttributeParam($entity, $attribute, AttributeParam::RELATION);
+
+        if (!is_string($relation) || $relation === '') {
+            return true;
+        }
+
+        $this->addReferencedAlias($relation, $referencedAliases);
+
+        $foreign = $this->getAttributeParam($entity, $attribute, AttributeParam::FOREIGN);
+
+        if (is_string($foreign)) {
+            return $this->collectReferencedAliasesFromSelectForeign(
+                $entity,
+                $relation,
+                $foreign,
+                $referencedAliases,
+                $aliasTargetMap,
+                $visitedAttributes,
+            );
+        }
+
+        if (is_array($foreign)) {
+            foreach ($foreign as $foreignItem) {
+                if (!is_string($foreignItem)) {
+                    return false;
+                }
+
+                if (
+                    trim($foreignItem) !== '' &&
+                    !$this->collectReferencedAliasesFromSelectForeign(
+                        $entity,
+                        $relation,
+                        $foreignItem,
+                        $referencedAliases,
+                        $aliasTargetMap,
+                        $visitedAttributes,
+                    )
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $defs
+     * @param array<string, true> $referencedAliases
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     * @param array<string, true> $visitedAttributes
+     */
+    private function collectReferencedAliasesFromCustomDefs(
+        Entity $entity,
+        array $defs,
+        array &$referencedAliases,
+        ?string $aliasReplacement = null,
+        array $aliasTargetMap = [],
+        array $visitedAttributes = [],
+    ): bool {
+
+        foreach (['joins', 'leftJoins'] as $key) {
+            if (empty($defs[$key])) {
+                continue;
+            }
+
+            if (!is_array($defs[$key])) {
+                return false;
+            }
+
+            foreach ($defs[$key] as $joinItem) {
+                if (is_string($joinItem)) {
+                    $joinAlias = $aliasReplacement !== null ?
+                        str_replace('{alias}', $aliasReplacement, $joinItem) :
+                        $joinItem;
+
+                    $this->addReferencedAlias($joinAlias, $referencedAliases);
+
+                    continue;
+                }
+
+                if (!is_array($joinItem) || !array_key_exists(0, $joinItem)) {
+                    return false;
+                }
+
+                $joinTarget = $joinItem[0];
+                $joinAlias = (isset($joinItem[1]) && is_string($joinItem[1]) && $joinItem[1] !== '') ?
+                    $joinItem[1] :
+                    (is_string($joinTarget) ? $joinTarget : null);
+
+                if (!is_string($joinAlias) || $joinAlias === '') {
+                    return false;
+                }
+
+                if ($aliasReplacement !== null) {
+                    $joinAlias = str_replace('{alias}', $aliasReplacement, $joinAlias);
+                }
+
+                $this->addReferencedAlias($joinAlias, $referencedAliases);
+
+                if (count($joinItem) > 2 && $joinItem[2] !== null && $joinItem[2] !== []) {
+                    $joinCondition = $aliasReplacement !== null ?
+                        $this->replaceAliasPlaceholderInWhere($joinItem[2], $aliasReplacement) :
+                        $joinItem[2];
+
+                    if (
+                        !$this->collectReferencedAliasesFromWhere(
+                            $entity,
+                            $joinCondition,
+                            $referencedAliases,
+                            isJoinCondition: false,
+                            aliasTargetMap: $aliasTargetMap,
+                            visitedAttributes: $visitedAttributes,
+                        )
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if (!empty($defs['additionalSelect'])) {
+            if (!is_array($defs['additionalSelect'])) {
+                return false;
+            }
+
+            foreach ($defs['additionalSelect'] as $selectItem) {
+                if (!is_string($selectItem)) {
+                    return false;
+                }
+
+                if ($aliasReplacement !== null) {
+                    $selectItem = str_replace('{alias}', $aliasReplacement, $selectItem);
+                }
+
+                if (
+                    !$this->collectReferencedAliasesFromExpression(
+                        $entity,
+                        $selectItem,
+                        $referencedAliases,
+                        $visitedAttributes,
+                        $aliasTargetMap,
+                        resolveRootAttributes: $aliasReplacement === null,
+                    )
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function replaceAliasPlaceholderInWhere(mixed $node, string $aliasReplacement): mixed
+    {
+        if (is_string($node)) {
+            return str_replace('{alias}', $aliasReplacement, $node);
+        }
+
+        if (!is_array($node)) {
+            return $node;
+        }
+
+        $result = [];
+
+        foreach ($node as $key => $value) {
+            $newKey = is_string($key) ? str_replace('{alias}', $aliasReplacement, $key) : $key;
+            $result[$newKey] = $this->replaceAliasPlaceholderInWhere($value, $aliasReplacement);
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     * @param array<string, true> $visitedAttributes
+     */
+    private function collectReferencedAliasesFromSelectForeign(
+        Entity $entity,
+        string $relation,
+        string $attribute,
+        array &$referencedAliases,
+        array $aliasTargetMap = [],
+        array $visitedAttributes = [],
+    ): bool {
+
+        $sanitizedAlias = $this->sanitizeJoinAlias($relation);
+
+        if ($sanitizedAlias === '') {
+            return true;
+        }
+
+        $visitKey = '@foreign:' . $sanitizedAlias . '.' . $attribute;
+
+        if (isset($visitedAttributes[$visitKey])) {
+            return true;
+        }
+
+        $foreignEntityType = null;
+        $isTable = false;
+        $mapped = $aliasTargetMap[$relation] ?? $aliasTargetMap[$sanitizedAlias] ?? null;
+
+        if ($mapped !== null) {
+            if ($mapped['target'] === null) {
+                return true;
+            }
+
+            if ($mapped['isTable']) {
+                $foreignEntityType = $mapped['target'];
+                $isTable = true;
+            } elseif ($entity->hasRelation($mapped['target'])) {
+                $foreignEntityType = $this->getRelationParam($entity, $mapped['target'], RelationParam::ENTITY);
+            }
+        } elseif ($entity->hasRelation($sanitizedAlias)) {
+            $foreignEntityType = $this->getRelationParam($entity, $sanitizedAlias, RelationParam::ENTITY);
+        }
+
+        if (!is_string($foreignEntityType) || $foreignEntityType === '') {
+            return true;
+        }
+
+        $foreignDefs = $this->metadata->getDefs()->tryGetEntity($foreignEntityType);
+
+        if ($foreignDefs === null && $isTable) {
+            $foreignDefs = $this->metadata->getDefs()->tryGetEntity(ucfirst($foreignEntityType));
+        }
+
+        if ($foreignDefs === null || !$foreignDefs->hasAttribute($attribute)) {
+            return true;
+        }
+
+        $selectForeign = $foreignDefs->getAttribute($attribute)->getParam('selectForeign');
+
+        if ($selectForeign === null) {
+            return true;
+        }
+
+        if (!is_array($selectForeign)) {
+            return false;
+        }
+
+        if (!empty($selectForeign['sql']) || !empty($selectForeign['customJoin'])) {
+            return false;
+        }
+
+        $nextVisited = $visitedAttributes;
+        $nextVisited[$visitKey] = true;
+
+        if (
+            !$this->collectReferencedAliasesFromCustomDefs(
+                $entity,
+                $selectForeign,
+                $referencedAliases,
+                $sanitizedAlias,
+                $aliasTargetMap,
+                $nextVisited,
+            )
+        ) {
+            return false;
+        }
+
+        if (!empty($selectForeign['select'])) {
+            if (!is_string($selectForeign['select'])) {
+                return false;
+            }
+
+            $expr = str_replace('{alias}', $sanitizedAlias, $selectForeign['select']);
+
+            if (
+                !$this->collectReferencedAliasesFromExpression(
+                    $entity,
+                    $expr,
+                    $referencedAliases,
+                    $nextVisited,
+                    $aliasTargetMap,
+                    resolveRootAttributes: false,
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<int, mixed> $groupBy
+     * @param array<string, true> $referencedAliases
+     * @param array<string, array{target: ?string, isTable: bool}> $aliasTargetMap
+     */
+    private function collectReferencedAliasesFromGroupBy(
+        Entity $entity,
+        array $groupBy,
+        array &$referencedAliases,
+        array $aliasTargetMap = [],
+    ): bool {
+
+        foreach ($groupBy as $item) {
+            if ($item instanceof Expression) {
+                $item = $item->getValue();
+            }
+
+            if (!is_string($item)) {
+                return false;
+            }
+
+            if (
+                !$this->collectReferencedAliasesFromExpression(
+                    $entity,
+                    $item,
+                    $referencedAliases,
+                    aliasTargetMap: $aliasTargetMap,
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string|int, mixed> $subRaw
+     * @param array<string, true> $referencedAliases
+     */
+    private function collectReferencedAliasesFromNestedSelect(array $subRaw, array &$referencedAliases): bool
+    {
+        if (
+            !empty($subRaw['customWhere']) ||
+            !empty($subRaw['customHaving']) ||
+            !empty($subRaw['customJoin']) ||
+            !empty($subRaw['with']) ||
+            !empty($subRaw['withRecursive']) ||
+            !empty($subRaw['additionalSelectColumns']) ||
+            !empty($subRaw['extraAdditionalSelect'])
+        ) {
+            return false;
+        }
+
+        if (!empty($subRaw['fromQuery'])) {
+            $fromQuery = $subRaw['fromQuery'];
+
+            if ($fromQuery instanceof Select) {
+                if (!$this->collectReferencedAliasesFromNestedSelect($fromQuery->getRaw(), $referencedAliases)) {
+                    return false;
+                }
+            } elseif ($fromQuery instanceof Union) {
+                $queries = $fromQuery->getRaw()['queries'] ?? [];
+
+                if (!is_array($queries)) {
+                    return false;
+                }
+
+                foreach ($queries as $q) {
+                    if (
+                        !$q instanceof Select ||
+                        !$this->collectReferencedAliasesFromNestedSelect($q->getRaw(), $referencedAliases)
+                    ) {
+                        return false;
+                    }
+                }
+            } else {
+                return false;
+            }
+        }
+
+        if (!empty($subRaw['select'])) {
+            if (!is_array($subRaw['select'])) {
+                return false;
+            }
+
+            foreach ($subRaw['select'] as $sel) {
+                if (is_string($sel)) {
+                    if (!$this->collectReferencedAliasesFromExpression(null, $sel, $referencedAliases)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if ($sel instanceof Expression) {
+                    if (!$this->collectReferencedAliasesFromExpression(null, $sel->getValue(), $referencedAliases)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if ($sel instanceof Exists) {
+                    if (
+                        !$this->collectReferencedAliasesFromNestedSelect(
+                            $sel->getRawValue()->getRaw(),
+                            $referencedAliases,
+                        )
+                    ) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if ($sel instanceof Selection) {
+                    $exists = $sel->getExists();
+
+                    if ($exists !== null) {
+                        if (
+                            !$this->collectReferencedAliasesFromNestedSelect(
+                                $exists->getRawValue()->getRaw(),
+                                $referencedAliases,
+                            )
+                        ) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    if (
+                        !$this->collectReferencedAliasesFromExpression(
+                            null,
+                            $sel->getExpression()->getValue(),
+                            $referencedAliases,
+                        )
+                    ) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (is_array($sel) && array_key_exists(0, $sel)) {
+                    $first = $sel[0];
+
+                    if (is_string($first)) {
+                        if (!$this->collectReferencedAliasesFromExpression(null, $first, $referencedAliases)) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    if ($first instanceof Expression) {
+                        if (
+                            !$this->collectReferencedAliasesFromExpression(
+                                null,
+                                $first->getValue(),
+                                $referencedAliases,
+                            )
+                        ) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    if ($first instanceof Exists) {
+                        if (
+                            !$this->collectReferencedAliasesFromNestedSelect(
+                                $first->getRawValue()->getRaw(),
+                                $referencedAliases,
+                            )
+                        ) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        if (
+            !$this->collectReferencedAliasesFromWhere(null, $subRaw['whereClause'] ?? [], $referencedAliases) ||
+            !$this->collectReferencedAliasesFromWhere(null, $subRaw['havingClause'] ?? [], $referencedAliases)
+        ) {
+            return false;
+        }
+
+        if (!empty($subRaw['groupBy'])) {
+            if (!is_array($subRaw['groupBy'])) {
+                return false;
+            }
+
+            foreach ($subRaw['groupBy'] as $groupItem) {
+                if ($groupItem instanceof Expression) {
+                    $groupItem = $groupItem->getValue();
+                }
+
+                if (
+                    !is_string($groupItem) ||
+                    !$this->collectReferencedAliasesFromExpression(null, $groupItem, $referencedAliases)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if (
+            !empty($subRaw['orderBy']) &&
+            !$this->collectReferencedAliasesFromOrderBy($subRaw['orderBy'], $referencedAliases)
+        ) {
+            return false;
+        }
+
+        foreach (['joins', 'leftJoins'] as $key) {
+            if (empty($subRaw[$key])) {
+                continue;
+            }
+
+            if (!is_array($subRaw[$key])) {
+                return false;
+            }
+
+            foreach ($subRaw[$key] as $joinItem) {
+                if (is_string($joinItem)) {
+                    continue;
+                }
+
+                if (!is_array($joinItem) || !array_key_exists(0, $joinItem)) {
+                    return false;
+                }
+
+                if ($joinItem[0] instanceof Select) {
+                    if (
+                        !$this->collectReferencedAliasesFromNestedSelect(
+                            $joinItem[0]->getRaw(),
+                            $referencedAliases,
+                        )
+                    ) {
+                        return false;
+                    }
+                } elseif (!is_string($joinItem[0])) {
+                    return false;
+                }
+
+                if (count($joinItem) > 2 && $joinItem[2] !== null && $joinItem[2] !== []) {
+                    if (
+                        !$this->collectReferencedAliasesFromWhere(
+                            null,
+                            $joinItem[2],
+                            $referencedAliases,
+                            isJoinCondition: true,
+                        )
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        if (!empty($subRaw['joinConditions'])) {
+            if (!is_array($subRaw['joinConditions'])) {
+                return false;
+            }
+
+            foreach ($subRaw['joinConditions'] as $cond) {
+                if (
+                    !$this->collectReferencedAliasesFromWhere(
+                        null,
+                        $cond,
+                        $referencedAliases,
+                        isJoinCondition: true,
+                    )
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     */
+    private function collectReferencedAliasesFromOrderBy(mixed $orderBy, array &$referencedAliases): bool
+    {
+        if (is_int($orderBy)) {
+            return true;
+        }
+
+        if ($orderBy instanceof Expression) {
+            return $this->collectReferencedAliasesFromExpression(null, $orderBy->getValue(), $referencedAliases);
+        }
+
+        if ($orderBy instanceof Order) {
+            return $this->collectReferencedAliasesFromExpression(
+                null,
+                $orderBy->getExpression()->getValue(),
+                $referencedAliases,
+            );
+        }
+
+        if (is_string($orderBy)) {
+            if (str_starts_with($orderBy, 'LIST:') && substr_count($orderBy, ':') >= 2) {
+                $orderBy = explode(':', $orderBy, 3)[1];
+            }
+
+            return $this->collectReferencedAliasesFromExpression(null, $orderBy, $referencedAliases);
+        }
+
+        if (is_array($orderBy)) {
+            foreach ($orderBy as $item) {
+                if (is_array($item)) {
+                    if (
+                        !array_key_exists(0, $item) ||
+                        !$this->collectReferencedAliasesFromOrderBy($item[0], $referencedAliases)
+                    ) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (!$this->collectReferencedAliasesFromOrderBy($item, $referencedAliases)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, true> $referencedAliases
+     */
+    private function addReferencedAlias(string $alias, array &$referencedAliases): void
+    {
+        if ($alias === '') {
+            return;
+        }
+
+        $referencedAliases[$alias] = true;
+
+        $sanitized = $this->sanitizeJoinAlias($alias);
+
+        if ($sanitized !== '') {
+            $referencedAliases[$sanitized] = true;
+        }
+    }
+
+    private function sanitizeJoinAlias(string $alias): string
+    {
+        return preg_replace('/[^A-Za-z0-9_]+/', '', $alias) ?? '';
     }
 
     /**
@@ -335,7 +2077,7 @@ class BaseMapper implements RDBMapper
                 $select = $builder->build();
 
                 if ($returnTotalCount) {
-                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT);
+                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT, Attribute::ID, $relEntity);
 
                     $sth = $this->queryExecutor->execute($select);
                     $row = $sth->fetch();
@@ -393,7 +2135,7 @@ class BaseMapper implements RDBMapper
                 $select = $builder->build();
 
                 if ($returnTotalCount) {
-                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT);
+                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT, Attribute::ID, $relEntity);
 
                     $sth = $this->queryExecutor->execute($select);
                     $row = $sth->fetch();
@@ -442,7 +2184,7 @@ class BaseMapper implements RDBMapper
                 $select = $builder->build();
 
                 if ($returnTotalCount) {
-                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT);
+                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT, Attribute::ID, $relEntity);
 
                     $sth = $this->queryExecutor->execute($select);
                     $row = $sth->fetch();
@@ -482,7 +2224,7 @@ class BaseMapper implements RDBMapper
                 $select = $builder->build();
 
                 if ($returnTotalCount) {
-                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT);
+                    $select = $this->convertSelectQueryToAggregation($select, self::FUNC_COUNT, Attribute::ID, $relEntity);
 
                     $sth = $this->queryExecutor->execute($select);
                     $row = $sth->fetch();
