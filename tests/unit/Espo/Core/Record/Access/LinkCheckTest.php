@@ -1,0 +1,276 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\Core\Record\Access;
+
+use Espo\Core\Acl;
+use Espo\Core\Acl\LinkChecker;
+use Espo\Core\Acl\LinkChecker\LinkCheckerFactory;
+use Espo\Core\Acl\Table as AclTable;
+use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\Access\LinkCheck;
+use Espo\Core\Record\Access\LinkCheck\WysiwygCheck;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
+use Espo\ORM\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Entity;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+
+class LinkCheckTest extends TestCase
+{
+    private Defs&MockObject $ormDefs;
+    private EntityManager&MockObject $entityManager;
+    private Acl&MockObject $acl;
+    private Metadata&MockObject $metadata;
+    private User&MockObject $user;
+    private WysiwygCheck&MockObject $wysiwygCheck;
+    private LinkCheckerFactory&MockObject $linkCheckerFactory;
+    private LinkCheck $linkCheck;
+
+    protected function setUp(): void
+    {
+        $this->ormDefs = $this->createMock(Defs::class);
+        $this->entityManager = $this->createMock(EntityManager::class);
+        $this->acl = $this->createMock(Acl::class);
+        $this->metadata = $this->createMock(Metadata::class);
+        $this->user = $this->createMock(User::class);
+        $this->wysiwygCheck = $this->createMock(WysiwygCheck::class);
+        $this->linkCheckerFactory = $this->createMock(LinkCheckerFactory::class);
+
+        $this->entityManager->method('getDefs')->willReturn($this->ormDefs);
+        $this->user->method('isPortal')->willReturn(false);
+
+        $this->linkCheck = new LinkCheck(
+            $this->ormDefs,
+            $this->entityManager,
+            $this->acl,
+            $this->metadata,
+            $this->user,
+            $this->wysiwygCheck,
+            $this->linkCheckerFactory,
+        );
+    }
+
+    public function testProcessLinkFieldsEnforcesAclOnSubsequentRelationsWhenEarlierRelationLacksNameAttribute(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'firstLink' => ['type' => FieldType::LINK],
+                'secretAccount' => ['type' => FieldType::LINK],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                // Deliberately has NO 'firstLinkName' attribute!
+                'firstLinkId' => ['type' => Entity::FOREIGN_ID],
+                'secretAccountId' => ['type' => Entity::FOREIGN_ID],
+                'secretAccountName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'firstLink' => ['type' => Entity::BELONGS_TO, 'entity' => 'PublicRef'],
+                'secretAccount' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'CustomRecord');
+        $this->ormDefs->method('getEntity')->with('CustomRecord')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('CustomRecord', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'rec-1']);
+        $entity->setAsFetched();
+        $entity->setMultiple([
+            'firstLinkId' => 'pub-1',
+            'secretAccountId' => 'acc-secret-1',
+        ]);
+
+        $publicRef = new CoreEntity('PublicRef', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $publicRef->setMultiple(['id' => 'pub-1', 'name' => 'Public Item']);
+
+        $secretAccount = new CoreEntity('Account', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $secretAccount->setMultiple(['id' => 'acc-secret-1', 'name' => 'Top Secret Account']);
+
+        $this->entityManager->method('getEntityById')->willReturnCallback(
+            function (string $type, string $id) use ($publicRef, $secretAccount): ?Entity {
+                if ($type === 'PublicRef' && $id === 'pub-1') {
+                    return $publicRef;
+                }
+
+                if ($type === 'Account' && $id === 'acc-secret-1') {
+                    return $secretAccount;
+                }
+
+                return null;
+            }
+        );
+
+        // User CAN read PublicRef, CANNOT read Account.
+        $this->acl->method('check')->willReturnCallback(
+            fn (Entity $target, ?string $action): bool =>
+                $target->getEntityType() === 'PublicRef' && $action === AclTable::ACTION_READ
+        );
+
+        $this->expectException(ForbiddenSilent::class);
+        $this->expectExceptionMessage('CustomRecord:secretAccount');
+
+        $this->linkCheck->processFields($entity);
+    }
+
+    public function testProcessLinkFieldsPopulatesSubsequentNameAttributeWhenEarlierRelationLacksNameAttribute(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'firstLink' => ['type' => FieldType::LINK],
+                'account' => ['type' => FieldType::LINK],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'firstLinkId' => ['type' => Entity::FOREIGN_ID],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'accountName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'firstLink' => ['type' => Entity::BELONGS_TO, 'entity' => 'PublicRef'],
+                'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'CustomRecord');
+        $this->ormDefs->method('getEntity')->with('CustomRecord')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('CustomRecord', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'rec-2']);
+        $entity->setAsFetched();
+        $entity->setMultiple([
+            'firstLinkId' => 'pub-1',
+            'accountId' => 'acc-1',
+        ]);
+
+        $publicRef = new CoreEntity('PublicRef', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $publicRef->setMultiple(['id' => 'pub-1', 'name' => 'Public Item']);
+
+        $account = new CoreEntity('Account', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $account->setMultiple(['id' => 'acc-1', 'name' => 'Acme Corp']);
+
+        $this->entityManager->method('getEntityById')->willReturnCallback(
+            fn (string $type, string $id): ?Entity =>
+                $type === 'PublicRef' ? $publicRef : ($type === 'Account' ? $account : null)
+        );
+        $this->acl->method('check')->willReturn(true);
+
+        $this->linkCheck->processFields($entity);
+
+        $this->assertSame('Acme Corp', $entity->get('accountName'));
+    }
+
+    public function testProcessLinkMultipleFieldsComputesRemovedIdsAgainstSetIdsNotAddedIds(): void
+    {
+        $rawDefs = [
+            'fields' => [],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'itemsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+            ],
+            'relations' => [
+                'items' => ['type' => Entity::MANY_MANY, 'entity' => 'Item'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'CustomRecord');
+        $this->ormDefs->method('getEntity')->with('CustomRecord')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('CustomRecord', $rawDefs, $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'rec-3',
+            'itemsIds' => ['item-1', 'item-2'],
+        ]);
+        $entity->setAsFetched();
+
+        // Same set of IDs in different order: 0 added, 0 removed -> must skip processCheckLinkWithoutField!
+        $entity->set('itemsIds', ['item-2', 'item-1']);
+
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $this->linkCheck->processFields($entity);
+
+        $this->addToAssertionCount(1);
+    }
+
+    public function testGetLinkCheckerCachesInstancesPerEntityTypeAndLinkKey(): void
+    {
+        $caseEntity = new CoreEntity('Case', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
+        $caseEntity->set('id', 'case-1');
+
+        $taskEntity = new CoreEntity('Task', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
+        $taskEntity->set('id', 'task-1');
+
+        $account = new CoreEntity('Account', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
+        $account->set('id', 'acc-1');
+
+        $caseDefs = EntityDefs::fromRaw(['relations' => ['account' => ['type' => Entity::MANY_MANY, 'entity' => 'Account']]], 'Case');
+        $taskDefs = EntityDefs::fromRaw(['relations' => ['account' => ['type' => Entity::MANY_MANY, 'entity' => 'Account']]], 'Task');
+
+        $this->ormDefs->method('getEntity')->willReturnCallback(
+            fn (string $type): EntityDefs => $type === 'Case' ? $caseDefs : $taskDefs
+        );
+        $this->acl->method('check')->willReturn(true);
+
+        $caseChecker = $this->createMock(LinkChecker::class);
+        $caseChecker->expects($this->exactly(2))->method('check')->willReturn(true);
+
+        $taskChecker = $this->createMock(LinkChecker::class);
+        $taskChecker->expects($this->once())->method('check')->willReturn(true);
+
+        $this->linkCheckerFactory->method('isCreatable')->willReturn(true);
+        $this->linkCheckerFactory->expects($this->exactly(2))
+            ->method('create')
+            ->willReturnCallback(
+                fn (string $entityType, string $link): LinkChecker =>
+                    $entityType === 'Case' ? $caseChecker : $taskChecker
+            );
+
+        // Calling twice on Case:account must instantiate Case checker once (cache hit on 2nd call).
+        $this->linkCheck->processLinkForeign($caseEntity, 'account', $account);
+        $this->linkCheck->processLinkForeign($caseEntity, 'account', $account);
+
+        // Calling on Task:account must NOT collide with Case:account cache entry.
+        $this->linkCheck->processLinkForeign($taskEntity, 'account', $account);
+    }
+}

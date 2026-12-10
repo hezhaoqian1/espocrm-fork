@@ -61,7 +61,7 @@ use stdClass;
  */
 class LinkCheck
 {
-    /** @var array<string, LinkChecker<Entity, Entity>> */
+    /** @var array<string, ?LinkChecker<Entity, Entity>> */
     private $linkCheckerCache = [];
 
     /** @var string[] */
@@ -142,7 +142,7 @@ class LinkCheck
 
             $setIds = $ids;
             $ids = array_values(array_diff($ids, $oldIds));
-            $removedIds = array_values(array_diff($oldIds, $ids));
+            $removedIds = array_values(array_diff($oldIds, $setIds));
 
             if ($ids === [] && $removedIds === []) {
                 continue;
@@ -504,12 +504,14 @@ class LinkCheck
         }
 
         if (!$this->linkCheckerFactory->isCreatable($entityType, $link)) {
+            $this->linkCheckerCache[$key] = null;
+
             return null;
         }
 
         $checker = $this->linkCheckerFactory->create($entityType, $link);
 
-        $this->linkCheckerCache[$link] = $checker;
+        $this->linkCheckerCache[$key] = $checker;
 
         return $checker;
     }
@@ -618,7 +620,7 @@ class LinkCheck
             $nameAttributeDefs = $entityDefs->tryGetAttribute($nameAttribute);
 
             if (!$nameAttributeDefs) {
-                return;
+                continue;
             }
 
             if (
