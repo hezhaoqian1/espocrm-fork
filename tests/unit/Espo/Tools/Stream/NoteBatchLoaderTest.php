@@ -41,6 +41,7 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\Type\AttributeType;
 use Espo\Tools\Stream\NoteBatchLoader;
+use PDO;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -100,7 +101,7 @@ class NoteBatchLoaderTest extends TestCase
         return $note;
     }
 
-    private function createAttachment(string $id, string $name, string $type, string $createdAt): Attachment
+    private function createAttachment(string $id, string $name, string $type, ?string $createdAt): Attachment
     {
         $defs = [
             'attributes' => [
@@ -538,5 +539,129 @@ class NoteBatchLoaderTest extends TestCase
             ->method('getRDBRepository');
 
         $this->loader->loadAdditionalFields([$note]);
+    }
+
+    public function testLoadAdditionalFieldsDataAttachmentsOver1000OrdersNullCreatedAtLastOnPostgresql(): void
+    {
+        $ids = ['att-null-b', 'att-later'];
+
+        for ($i = 3; $i <= 1003; $i++) {
+            $ids[] = 'att-' . $i;
+        }
+
+        $ids[] = 'att-null-a';
+        $ids[] = 'att-earlier';
+
+        $note = $this->createNote('n1', [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentId' => 'acc1',
+            'parentType' => 'Account',
+            'data' => (object) ['attachmentsIds' => $ids],
+        ]);
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('getAttribute')
+            ->with(PDO::ATTR_DRIVER_NAME)
+            ->willReturn('pgsql');
+
+        $this->entityManager
+            ->method('getPDO')
+            ->willReturn($pdo);
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('order')->with('createdAt')->willReturnSelf();
+        $selectBuilder->expects($this->exactly(2))->method('where')->willReturnSelf();
+        $selectBuilder->method('sth')->willReturnSelf();
+        $selectBuilder
+            ->expects($this->exactly(2))
+            ->method('find')
+            ->willReturnOnConsecutiveCalls(
+                new EntityCollection([
+                    $this->createAttachment('att-later', 'later.txt', 'text/plain', '2026-02-01 00:00:00'),
+                    $this->createAttachment('att-null-b', 'null-b.txt', 'text/plain', null),
+                ]),
+                new EntityCollection([
+                    $this->createAttachment('att-earlier', 'earlier.txt', 'text/plain', '2026-01-01 00:00:00'),
+                    $this->createAttachment('att-null-a', 'null-a.txt', 'text/plain', null),
+                ]),
+            );
+
+        $attachmentRepo = $this->createMock(RDBRepository::class);
+        $attachmentRepo->method('select')->willReturn($selectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->with(Attachment::ENTITY_TYPE)
+            ->willReturn($attachmentRepo);
+
+        $this->loader->loadAdditionalFields([$note]);
+
+        // PostgreSQL ORDER BY created_at ASC places NULLS LAST (tie-broken by id).
+        $this->assertSame(
+            ['att-earlier', 'att-later', 'att-null-a', 'att-null-b'],
+            $note->get('attachmentsIds'),
+        );
+    }
+
+    public function testLoadAdditionalFieldsDataAttachmentsOver1000OrdersNullCreatedAtFirstOnMysql(): void
+    {
+        $ids = ['att-null-b', 'att-later'];
+
+        for ($i = 3; $i <= 1003; $i++) {
+            $ids[] = 'att-' . $i;
+        }
+
+        $ids[] = 'att-null-a';
+        $ids[] = 'att-earlier';
+
+        $note = $this->createNote('n1', [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentId' => 'acc1',
+            'parentType' => 'Account',
+            'data' => (object) ['attachmentsIds' => $ids],
+        ]);
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('getAttribute')
+            ->with(PDO::ATTR_DRIVER_NAME)
+            ->willReturn('mysql');
+
+        $this->entityManager
+            ->method('getPDO')
+            ->willReturn($pdo);
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('order')->with('createdAt')->willReturnSelf();
+        $selectBuilder->expects($this->exactly(2))->method('where')->willReturnSelf();
+        $selectBuilder->method('sth')->willReturnSelf();
+        $selectBuilder
+            ->expects($this->exactly(2))
+            ->method('find')
+            ->willReturnOnConsecutiveCalls(
+                new EntityCollection([
+                    $this->createAttachment('att-null-b', 'null-b.txt', 'text/plain', null),
+                    $this->createAttachment('att-later', 'later.txt', 'text/plain', '2026-02-01 00:00:00'),
+                ]),
+                new EntityCollection([
+                    $this->createAttachment('att-null-a', 'null-a.txt', 'text/plain', null),
+                    $this->createAttachment('att-earlier', 'earlier.txt', 'text/plain', '2026-01-01 00:00:00'),
+                ]),
+            );
+
+        $attachmentRepo = $this->createMock(RDBRepository::class);
+        $attachmentRepo->method('select')->willReturn($selectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->with(Attachment::ENTITY_TYPE)
+            ->willReturn($attachmentRepo);
+
+        $this->loader->loadAdditionalFields([$note]);
+
+        // MariaDB/MySQL ORDER BY created_at ASC places NULLS FIRST (tie-broken by id).
+        $this->assertSame(
+            ['att-null-a', 'att-null-b', 'att-earlier', 'att-later'],
+            $note->get('attachmentsIds'),
+        );
     }
 }

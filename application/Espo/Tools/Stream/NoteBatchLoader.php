@@ -37,6 +37,7 @@ use Espo\Entities\Attachment;
 use Espo\Entities\Note;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use PDO;
 
 /**
  * Batch-loads Note additional fields (attachments, parentName, relatedName, standalone post targets)
@@ -312,7 +313,7 @@ class NoteBatchLoader
          *     id: string,
          *     name: mixed,
          *     type: mixed,
-         *     createdAt: string,
+         *     createdAt: ?string,
          * }> $attachmentMap
          */
         $attachmentMap = [];
@@ -340,17 +341,31 @@ class NoteBatchLoader
                     'id' => $id,
                     'name' => $attachment->get(Field::NAME),
                     'type' => $attachment->get('type'),
-                    'createdAt' => is_string($rawCreatedAt) ? $rawCreatedAt : '',
+                    'createdAt' => is_string($rawCreatedAt) ? $rawCreatedAt : null,
                 ];
             }
         }
 
         if (count($chunks) > 1) {
+            $isNullsLast = $this->isNullsLastPlatform();
+
             uasort(
                 $attachmentMap,
-                static fn (array $a, array $b): int =>
-                    strcmp($a['createdAt'], $b['createdAt']) ?:
-                    strcmp($a['id'], $b['id']),
+                static function (array $a, array $b) use ($isNullsLast): int {
+                    if ($a['createdAt'] === null && $b['createdAt'] === null) {
+                        return strcmp($a['id'], $b['id']);
+                    }
+
+                    if ($a['createdAt'] === null) {
+                        return $isNullsLast ? 1 : -1;
+                    }
+
+                    if ($b['createdAt'] === null) {
+                        return $isNullsLast ? -1 : 1;
+                    }
+
+                    return strcmp($a['createdAt'], $b['createdAt']) ?: strcmp($a['id'], $b['id']);
+                },
             );
         }
 
@@ -391,5 +406,11 @@ class NoteBatchLoader
             $note->set('attachmentsNames', $names);
             $note->set('attachmentsTypes', $types);
         }
+    }
+
+    private function isNullsLastPlatform(): bool
+    {
+        /** @noinspection PhpDeprecationInspection */
+        return $this->entityManager->getPDO()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql';
     }
 }

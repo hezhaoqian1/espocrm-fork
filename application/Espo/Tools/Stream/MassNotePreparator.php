@@ -37,12 +37,15 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\SelectBuilder;
+use PDO;
 
 /**
  * @internal
  */
 class MassNotePreparator
 {
+    private const int BATCH_SIZE = 1000;
+
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
@@ -58,10 +61,14 @@ class MassNotePreparator
             return;
         }
 
-        $ids = $this->getPostIds($notes);
+        $noteList = is_array($notes)
+            ? $notes
+            : iterator_to_array($notes, false);
+
+        $ids = $this->getPostIds($noteList);
 
         if ($ids === []) {
-            foreach ($notes as $note) {
+            foreach ($noteList as $note) {
                 $note->set('myReactions', []);
                 $note->set('reactionCounts', []);
             }
@@ -69,101 +76,102 @@ class MassNotePreparator
             return;
         }
 
-        $this->prepareMyReactions($ids, $notes);
-        $this->prepareReactionCounts($ids, $notes);
+        $this->prepareMyReactions($ids, $noteList);
+        $this->prepareReactionCounts($ids, $noteList);
     }
 
     /**
-     * @param iterable<Note> $notes
+     * @param Note[] $notes
      * @return string[]
      */
-    private function getPostIds(iterable $notes): array
+    private function getPostIds(array $notes): array
     {
-        $ids = [];
+        /** @var array<string, string> $idMap */
+        $idMap = [];
 
         foreach ($notes as $note) {
             if ($note->getType() !== Note::TYPE_POST) {
                 continue;
             }
 
-            $ids[] = $note->getId();
+            $id = $note->getId();
+            $idMap[$id] = $id;
         }
 
-        return $ids;
+        return array_values($idMap);
     }
 
     /**
      * @param string[] $ids
-     * @param iterable<Note> $notes
+     * @param Note[] $notes
      */
-    private function prepareMyReactions(array $ids, iterable $notes): void
+    private function prepareMyReactions(array $ids, array $notes): void
     {
-        $myUserReactionCollection = $this->entityManager
-            ->getRDBRepositoryByClass(UserReaction::class)
-            ->where([
-                'userId' => $this->user->getId(),
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId' => $ids,
-            ])
-            ->find();
+        /** @var array<string, string[]> $myReactionsByNoteId */
+        $myReactionsByNoteId = [];
 
-        /** @var UserReaction[] $myUserReactions */
-        $myUserReactions = iterator_to_array($myUserReactionCollection);
+        $repository = $this->entityManager->getRDBRepositoryByClass(UserReaction::class);
+        $userId = $this->user->getId();
 
-        foreach ($notes as $note) {
-            $noteMyReactions = [];
+        foreach (array_chunk($ids, self::BATCH_SIZE) as $chunk) {
+            $myUserReactionCollection = $repository
+                ->where([
+                    'userId' => $userId,
+                    'parentType' => Note::ENTITY_TYPE,
+                    'parentId' => $chunk,
+                ])
+                ->find();
 
-            foreach ($myUserReactions as $reaction) {
-                if ($reaction->getParent()->getId() !== $note->getId()) {
-                    continue;
-                }
-
-                $noteMyReactions[] = $reaction->getType();
+            foreach ($myUserReactionCollection as $reaction) {
+                $myReactionsByNoteId[$reaction->getParent()->getId()][] = $reaction->getType();
             }
+        }
 
-            $note->set('myReactions', $noteMyReactions);
+        foreach ($notes as $note) {
+            $note->set('myReactions', $myReactionsByNoteId[$note->getId()] ?? []);
         }
     }
 
     /**
      * @param string[] $ids
-     * @param iterable<Note> $notes
+     * @param Note[] $notes
      */
-    private function prepareReactionCounts(array $ids, iterable $notes): void
+    private function prepareReactionCounts(array $ids, array $notes): void
     {
-        $query = SelectBuilder::create()
-            ->from(UserReaction::ENTITY_TYPE)
-            ->select([
-                Selection::create(Expression::count(Expression::column('id')), 'count'),
-                'parentId',
-                'type',
-            ])
-            ->where([
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId' => $ids,
-            ])
-            ->group('parentId')
-            ->group('type')
-            ->build();
+        /** @var array<string, array<string, int>> $countsByNoteId */
+        $countsByNoteId = [];
 
-        /** @var array<int, array{count: int, type: string, parentId: string}> $rows */
-        $rows = $this->entityManager
-            ->getQueryExecutor()
-            ->execute($query)
-            ->fetchAll();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
 
-        foreach ($notes as $note) {
-            $counts = [];
+        foreach (array_chunk($ids, self::BATCH_SIZE) as $chunk) {
+            $query = SelectBuilder::create()
+                ->from(UserReaction::ENTITY_TYPE)
+                ->select([
+                    Selection::create(Expression::count(Expression::column('id')), 'count'),
+                    'parentId',
+                    'type',
+                ])
+                ->where([
+                    'parentType' => Note::ENTITY_TYPE,
+                    'parentId' => $chunk,
+                ])
+                ->group('parentId')
+                ->group('type')
+                ->build();
+
+            /** @var array<int, array{count: int|string, type: string, parentId: string|int}> $rows */
+            $rows = $queryExecutor
+                ->execute($query)
+                ->fetchAll(PDO::FETCH_ASSOC);
 
             foreach ($rows as $row) {
-                if ($row['parentId'] !== $note->getId()) {
-                    continue;
-                }
-
-                $counts[$row['type']] = $row['count'];
+                $parentId = (string) $row['parentId'];
+                $countsByNoteId[$parentId][$row['type']] = (int) $row['count'];
             }
+        }
 
-            $note->set('reactionCounts', $counts);
+        foreach ($notes as $note) {
+            $note->set('reactionCounts', $countsByNoteId[$note->getId()] ?? []);
         }
     }
 
