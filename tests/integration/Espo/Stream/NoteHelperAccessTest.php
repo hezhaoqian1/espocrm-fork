@@ -36,6 +36,7 @@ use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
 use Espo\Core\Select\SearchParams;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
 use Espo\Entities\Portal;
@@ -48,6 +49,7 @@ use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\Task;
 use Espo\Tools\Notification\GroupAllService as NotificationGroupAllService;
 use Espo\Tools\Notification\RecordService as NotificationRecordService;
 use Espo\Tools\Stream\GlobalRecordService;
@@ -1098,6 +1100,193 @@ class NoteHelperAccessTest extends BaseTestCase
         $this->assertInstanceOf(stdClass::class, $readerBecameNames);
         $this->assertFalse(property_exists($readerBecameNames, $superAdmin->getId()));
         $this->assertFalse(property_exists($readerBecameNames, $apiUser->getId()));
+    }
+
+    /**
+     * Regression test for OnlyTeam and OnlyOwn (collaborators) SQL self-subquery `deleted = 0` contradiction:
+     * soft-deleted became names MUST be preserved for Contact.read=team and Task.read=own/team collaborators,
+     * while unauthorized soft-deleted records remain hidden.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSoftDeletedBecameNamesPreservedUnderTeamAndCollaboratorAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'SoftDel Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'SoftDel Team B']);
+
+        $teamReader = $this->createUser([
+            'userName' => 'softdel-team-reader',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+            ],
+        ]);
+
+        $collabOwnReader = $this->createUser([
+            'userName' => 'softdel-collab-own-reader',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $outsider = $this->createUser([
+            'userName' => 'softdel-outsider',
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        // 1. Contact.read = team: own contact + teammate contact in Team A, plus outsider contact in Team B.
+        $ownContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Own',
+            'lastName' => 'TeamAContact',
+            'assignedUserId' => $teamReader->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        $teamContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Mate',
+            'lastName' => 'TeamAContact',
+            'assignedUserId' => $collabOwnReader->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        $outsiderContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Outsider',
+            'lastName' => 'TeamBContact',
+            'assignedUserId' => $outsider->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        $opportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [Field::NAME => 'Team SoftDel Deal']);
+        $contactNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $contactNote->setParent($opportunity);
+        $contactNote->setType(Note::TYPE_UPDATE);
+        $contactNote->setData((object) [
+            'fields' => ['contacts'],
+            'attributes' => (object) [
+                'was' => (object) ['contactsIds' => []],
+                'became' => (object) [
+                    'contactsIds' => [$ownContact->getId(), $teamContact->getId(), $outsiderContact->getId()],
+                    'contactsNames' => (object) [
+                        $ownContact->getId() => 'Own TeamAContact',
+                        $teamContact->getId() => 'Mate TeamAContact',
+                        $outsiderContact->getId() => 'Outsider TeamBContact',
+                    ],
+                ],
+            ],
+        ]);
+        $em->saveEntity($contactNote);
+
+        // 2. Task (has `collaborators` link, referenced via Email.tasks linkMultiple) under Task.read = own and Task.read = team.
+        $emailParent = $em->createEntity(Email::ENTITY_TYPE, [
+            Field::NAME => 'Collab SoftDel Email',
+            'status' => Email::STATUS_ARCHIVED,
+        ]);
+        $collabTask = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Collab SoftDel Task',
+            'assignedUserId' => $outsider->getId(),
+            'collaboratorsIds' => [$collabOwnReader->getId()],
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        $otherTask = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Secret TeamB Task',
+            'assignedUserId' => $outsider->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        $taskNoteData = (object) [
+            'fields' => ['tasks'],
+            'attributes' => (object) [
+                'was' => (object) ['tasksIds' => []],
+                'became' => (object) [
+                    'tasksIds' => [$collabTask->getId(), $otherTask->getId()],
+                    'tasksNames' => (object) [
+                        $collabTask->getId() => 'Collab SoftDel Task',
+                        $otherTask->getId() => 'Secret TeamB Task',
+                    ],
+                ],
+            ],
+        ];
+        $taskNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $taskNote->setParent($emailParent);
+        $taskNote->setType(Note::TYPE_UPDATE);
+        $taskNote->setData($taskNoteData);
+        $em->saveEntity($taskNote);
+
+        // Soft-delete all referenced records.
+        $em->removeEntity($ownContact);
+        $em->removeEntity($teamContact);
+        $em->removeEntity($outsiderContact);
+        $em->removeEntity($collabTask);
+        $em->removeEntity($otherTask);
+
+        // Verify Contact.read = team AND Task.read = team preserve Team A records and hide Team B records.
+        $this->auth(userName: 'softdel-team-reader');
+        $this->reCreateApplication(reuse: true);
+        $teamService = $this->getInjectableFactory()->create(RecordService::class);
+
+        $foundContactNote = $this->findNoteById(
+            $teamService->find(Opportunity::ENTITY_TYPE, $opportunity->getId(), SearchParams::create())->getCollection(),
+            $contactNote->getId()
+        );
+        $this->assertNotNull($foundContactNote);
+        $contactNames = $foundContactNote->getData()->attributes->became->contactsNames ?? null;
+        $this->assertEquals(
+            (object) [
+                $ownContact->getId() => 'Own TeamAContact',
+                $teamContact->getId() => 'Mate TeamAContact',
+            ],
+            $contactNames
+        );
+        $this->assertFalse(property_exists($contactNames, $outsiderContact->getId()));
+
+        $teamNoteHelper = $this->getInjectableFactory()->create(NoteHelper::class);
+        $fetchedTeamTaskNote = $this->getEntityManager()->getRDBRepositoryByClass(Note::class)->getById($taskNote->getId());
+        $this->assertNotNull($fetchedTeamTaskNote);
+        $teamNoteHelper->prepare($fetchedTeamTaskNote);
+        $teamTaskNames = $fetchedTeamTaskNote->getData()->attributes->became->tasksNames ?? null;
+        $this->assertEquals(
+            (object) [
+                $collabTask->getId() => 'Collab SoftDel Task',
+            ],
+            $teamTaskNames
+        );
+        $this->assertFalse(property_exists($teamTaskNames, $otherTask->getId()));
+
+        // Verify Task.read = own preserves collaborator's soft-deleted Task and hides Team B Task.
+        $this->auth(userName: 'softdel-collab-own-reader');
+        $this->reCreateApplication(reuse: true);
+        $ownNoteHelper = $this->getInjectableFactory()->create(NoteHelper::class);
+        $fetchedOwnTaskNote = $this->getEntityManager()->getRDBRepositoryByClass(Note::class)->getById($taskNote->getId());
+        $this->assertNotNull($fetchedOwnTaskNote);
+        $ownNoteHelper->prepare($fetchedOwnTaskNote);
+        $ownTaskNames = $fetchedOwnTaskNote->getData()->attributes->became->tasksNames ?? null;
+        $this->assertEquals(
+            (object) [
+                $collabTask->getId() => 'Collab SoftDel Task',
+            ],
+            $ownTaskNames
+        );
+        $this->assertFalse(property_exists($ownTaskNames, $otherTask->getId()));
     }
 
     /**

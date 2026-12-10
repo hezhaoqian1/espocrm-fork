@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stream\RecordService;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\BadRequest;
@@ -42,6 +43,7 @@ use Espo\Core\Utils\FieldUtil;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Defs\Defs;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
@@ -316,35 +318,28 @@ class NoteHelper
             $hasDeletedAttribute = $defs !== null &&
                 $defs->getEntity($foreignEntityType)->hasAttribute(Attribute::DELETED);
 
-            if ($missingBecameIds !== [] && $hasDeletedAttribute) {
-                try {
-                    $deletedQuery = $this->selectBuilderFactory
-                        ->create()
-                        ->from($foreignEntityType)
-                        ->forUser($user)
-                        ->withAccessControlFilter()
-                        ->buildQueryBuilder()
-                        ->select([Attribute::ID, Field::NAME])
-                        ->where([
-                            Attribute::ID => $missingBecameIds,
-                            Attribute::DELETED => true,
-                        ])
-                        ->withDeleted()
-                        ->build();
+            if ($aclManager !== null && $missingBecameIds !== [] && $hasDeletedAttribute) {
+                $deletedQuery = OrmSelectBuilder::create()
+                    ->from($foreignEntityType)
+                    ->where([
+                        Attribute::ID => $missingBecameIds,
+                        Attribute::DELETED => true,
+                    ])
+                    ->withDeleted()
+                    ->build();
 
-                    $deletedCollection = $this->entityManager
-                        ->getRDBRepository($foreignEntityType)
-                        ->clone($deletedQuery)
-                        ->find();
+                $deletedCollection = $this->entityManager
+                    ->getRDBRepository($foreignEntityType)
+                    ->clone($deletedQuery)
+                    ->find();
 
-                    foreach ($deletedCollection as $deletedEntity) {
-                        $allowedDeletedBecameNamesByType[$foreignEntityType][$deletedEntity->getId()] =
-                            $deletedEntity->get(Field::NAME);
+                foreach ($deletedCollection as $deletedEntity) {
+                    if (!$this->isSoftDeletedEntityReadable($aclManager, $user, $deletedEntity)) {
+                        continue;
                     }
-                } catch (Forbidden|BadRequest|NotAvailable) {
-                    $queryFailedByType[$foreignEntityType] = true;
 
-                    continue;
+                    $allowedDeletedBecameNamesByType[$foreignEntityType][$deletedEntity->getId()] =
+                        $deletedEntity->get(Field::NAME);
                 }
             }
 
@@ -488,5 +483,32 @@ class NoteHelper
         }
 
         return $foreignScopeAllowedCache[$foreignEntityType] ? $foreignEntityType : null;
+    }
+
+    private function isSoftDeletedEntityReadable(AclManager $aclManager, User $user, Entity $entity): bool
+    {
+        if ($entity instanceof User) {
+            if ($entity->isSystem()) {
+                return false;
+            }
+
+            if (!$user->isSuperAdmin() && $entity->isSuperAdmin()) {
+                return false;
+            }
+
+            if (!$user->isEffectiveAdmin() && (!$entity->isActive() || $entity->isApi())) {
+                return false;
+            }
+
+            if (
+                $entity->isPortal() &&
+                (!$user->hasId() || $entity->getId() !== $user->getId()) &&
+                $aclManager->getPermissionLevel($user, Permission::PORTAL) !== Table::LEVEL_YES
+            ) {
+                return false;
+            }
+        }
+
+        return $aclManager->tryCheck($user, $entity, Table::ACTION_READ);
     }
 }

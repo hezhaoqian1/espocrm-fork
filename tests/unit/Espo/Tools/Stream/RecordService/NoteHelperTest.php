@@ -739,7 +739,7 @@ class NoteHelperTest extends TestCase
         $this->assertFalse(property_exists($savedData->attributes->became->contactsNames, 'c2'));
     }
 
-    public function testSoftDeletedForeignRecordUsesSelectBuilderAccessControlFilter(): void
+    public function testSoftDeletedForeignRecordUsesWithDeletedQueryAndPhpAclCheck(): void
     {
         $became = (object) [
             'contactsIds' => ['c-live', 'c-del-allowed', 'c-del-denied'],
@@ -760,23 +760,29 @@ class NoteHelperTest extends TestCase
         $this->fieldUtil->method('getFieldType')->willReturn(FieldType::LINK_MULTIPLE);
         $this->mockMetadata('Opportunity', 'contacts', 'Contact', hasDeletedAttribute: true);
 
+        $deletedAllowed = $this->createRecordEntity('c-del-allowed', 'Deleted Allowed');
+        $deletedDenied = $this->createRecordEntity('c-del-denied', 'Deleted Denied');
+
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkField')->willReturn(true);
         $aclManager->method('checkLink')->willReturn(true);
-        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static fn (User $u, mixed $subject, ?string $action = null): bool =>
+                $subject !== $deletedDenied
+        );
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('checkAdmin')->willReturn(false);
         $this->userAclManagerProvider->method('get')->willReturn($aclManager);
 
-        // Second SelectBuilder query runs with withAccessControlFilter() + deleted = 1 + withDeleted();
-        // only c-del-allowed passes SelectBuilder ACL filter (c-del-denied is filtered out in SQL).
+        // Second query fetches soft-deleted entities directly via OrmSelectBuilder::withDeleted() (avoiding
+        // OnlyTeam/OnlyOwn SQL self-subquery `deleted = 0` contradictions) and filters via tryCheck() in PHP.
         $this->mockAclQueryWithDeletedFallback(
             'Contact',
             $this->defaultUser,
             ['c-live', 'c-del-allowed', 'c-del-denied'],
             [$this->createRecordEntity('c-live', 'Live Contact')],
             ['c-del-allowed', 'c-del-denied'],
-            [$this->createRecordEntity('c-del-allowed', 'Deleted Allowed')],
+            [$deletedAllowed, $deletedDenied],
         );
 
         $this->noteHelper->prepare($note);
@@ -1114,16 +1120,9 @@ class NoteHelperTest extends TestCase
         $liveBuilder->expects($this->once())->method('buildQueryBuilder')
             ->willReturn(OrmSelectBuilder::create()->from($foreignEntityType));
 
-        $deletedBuilder = $this->createMock(SelectBuilder::class);
-        $deletedBuilder->expects($this->once())->method('from')->with($foreignEntityType)->willReturnSelf();
-        $deletedBuilder->expects($this->once())->method('forUser')->with($user)->willReturnSelf();
-        $deletedBuilder->expects($this->once())->method('withAccessControlFilter')->willReturnSelf();
-        $deletedBuilder->expects($this->once())->method('buildQueryBuilder')
-            ->willReturn(OrmSelectBuilder::create()->from($foreignEntityType));
-
-        $this->selectBuilderFactory->expects($this->exactly(2))
+        $this->selectBuilderFactory->expects($this->once())
             ->method('create')
-            ->willReturnOnConsecutiveCalls($liveBuilder, $deletedBuilder);
+            ->willReturn($liveBuilder);
 
         $liveRdb = $this->createMock(RDBSelectBuilder::class);
         $liveRdb->expects($this->once())
@@ -1171,7 +1170,6 @@ class NoteHelperTest extends TestCase
 
                     if ($callIndex === 2) {
                         $this->assertSame($foreignEntityType, $raw['from'] ?? null);
-                        $this->assertSame([Attribute::ID, Field::NAME], $raw['select'] ?? null);
                         $this->assertSame($expectedDeletedIds, $raw['whereClause'][Attribute::ID] ?? null);
                         $this->assertTrue($raw['whereClause'][Attribute::DELETED] ?? false);
                         $this->assertTrue((bool) ($raw['withDeleted'] ?? false));
