@@ -75,8 +75,18 @@ use RuntimeException;
 class Service
 {
     private const BUSY_RANGES_MAX_RANGE_DAYS = 20;
+    private const BATCH_SIZE = 1000;
+    private const USER_ID_CHUNK_SIZE = 200;
+    private const CALENDAR_USER_ID_ALIAS = '_calendarUserId';
+
     /** @var array<string, string[]> */
     private array $entityTypeCanceledStatusListCacheMap = [];
+    /** @var array<string, string> */
+    private array $userTimezoneStringCache = [];
+    /** @var array<string, bool> */
+    private array $scopeHasCustomCalendarQueryCache = [];
+    /** @var array<string, object> */
+    private array $customCalendarQueryServiceCache = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -120,40 +130,77 @@ class Service
     {
         $from = $fetchParams->getFrom()->toString();
         $to = $fetchParams->getTo()->toString();
-        $scopeList = $fetchParams->getScopeList();
         $skipAcl = $fetchParams->skipAcl();
 
         if (!$skipAccessCheck) {
             $this->accessCheck($user);
         }
 
+        $workingRangeItemList = $this->fetchWorkingRangeListForUser($user, $fetchParams);
+        $allowedScopeList = $this->resolveAllowedScopeList($fetchParams->getScopeList());
+
+        $queryList = [];
+
+        foreach ($allowedScopeList as $scope) {
+            $queryList[] = $this->getCalendarQuery($scope, $user->getId(), $from, $to, $skipAcl);
+        }
+
+        if ($queryList === []) {
+            return $workingRangeItemList;
+        }
+
+        $rowList = $this->executeUnionQueries($queryList);
+
+        $eventList = [];
+
+        foreach ($rowList as $row) {
+            $eventList[] = $this->createEventFromRow($row);
+        }
+
+        return array_merge($eventList, $workingRangeItemList);
+    }
+
+    /**
+     * @return (NonWorkingRange|WorkingRange)[]
+     */
+    private function fetchWorkingRangeListForUser(User $user, FetchParams $fetchParams): array
+    {
+        if (!$fetchParams->workingTimeRanges() && !$fetchParams->workingTimeRangesInverted()) {
+            return [];
+        }
+
+        $workingCalendar = $this->workingCalendarFactory->createForUser($user);
+
+        $workingRangeItemList = $workingCalendar->isAvailable() ?
+            $this->getWorkingRangeList($workingCalendar, $fetchParams) : [];
+
+        if (
+            $workingCalendar->isAvailable() &&
+            !$fetchParams->workingTimeRangesInverted() &&
+            $workingRangeItemList === []
+        ) {
+            // Empty range for fullcalendar. The whole range is non-working.
+            $workingRangeItemList = [
+                new WorkingRange($fetchParams->getFrom(), $fetchParams->getFrom())
+            ];
+        }
+
+        return $workingRangeItemList;
+    }
+
+    /**
+     * @param ?string[] $scopeList
+     * @return string[]
+     */
+    private function resolveAllowedScopeList(?array $scopeList): array
+    {
         $calendarEntityList = $this->config->get('calendarEntityList', []);
 
         if (is_null($scopeList)) {
             $scopeList = $calendarEntityList;
         }
 
-        $workingRangeItemList = [];
-
-        if ($fetchParams->workingTimeRanges() || $fetchParams->workingTimeRangesInverted()) {
-            $workingCalendar = $this->workingCalendarFactory->createForUser($user);
-
-            $workingRangeItemList = $workingCalendar->isAvailable() ?
-                $this->getWorkingRangeList($workingCalendar, $fetchParams) : [];
-
-            if (
-                $workingCalendar->isAvailable() &&
-                !$fetchParams->workingTimeRangesInverted() &&
-                $workingRangeItemList === []
-            ) {
-                // Empty range for fullcalendar. The whole range is non-working.
-                $workingRangeItemList = [
-                    new WorkingRange($fetchParams->getFrom(), $fetchParams->getFrom())
-                ];
-            }
-        }
-
-        $queryList = [];
+        $allowedScopeList = [];
 
         foreach ($scopeList as $scope) {
             if (!in_array($scope, $calendarEntityList)) {
@@ -168,17 +215,18 @@ class Service
                 continue;
             }
 
-            $subItem = [
-                $this->getCalendarQuery($scope, $user->getId(), $from, $to, $skipAcl)
-            ];
-
-            $queryList = array_merge($queryList, $subItem);
+            $allowedScopeList[] = $scope;
         }
 
-        if ($queryList === []) {
-            return $workingRangeItemList;
-        }
+        return array_values(array_unique($allowedScopeList));
+    }
 
+    /**
+     * @param Select[] $queryList
+     * @return array<int, array<string, mixed>>
+     */
+    private function executeUnionQueries(array $queryList): array
+    {
         $builder = $this->entityManager
             ->getQueryBuilder()
             ->union();
@@ -191,20 +239,226 @@ class Service
 
         $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
 
-        $rowList = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        /** @var array<int, array<string, mixed>> */
+        return $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+    }
 
-        $eventList = [];
+    /**
+     * @param array<string, mixed> $row
+     */
+    private function createEventFromRow(array $row): Event
+    {
+        $dateStart = is_string($row['dateStart'] ?? null) && $row['dateStart'] !== '' ?
+            DateTimeField::fromString($row['dateStart']) : null;
+        $dateEnd = is_string($row['dateEnd'] ?? null) && $row['dateEnd'] !== '' ?
+            DateTimeField::fromString($row['dateEnd']) : null;
+        $scope = is_string($row['scope'] ?? null) ? $row['scope'] : '';
 
-        foreach ($rowList as $row) {
-            $eventList[] = new Event(
-                $row['dateStart'] ? DateTimeField::fromString($row['dateStart']) : null,
-                $row['dateEnd'] ? DateTimeField::fromString($row['dateEnd']) : null,
-                $row['scope'],
-                $row
-            );
+        return new Event($dateStart, $dateEnd, $scope, $row);
+    }
+
+    /**
+     * @param string[] $userIdList
+     * @return array<string, User>
+     */
+    private function fetchUsersByIdList(array $userIdList): array
+    {
+        $uniqueIdList = array_values(array_unique(
+            array_map(static fn ($id): string => (string) $id, $userIdList)
+        ));
+
+        if ($uniqueIdList === []) {
+            return [];
         }
 
-        return array_merge($eventList, $workingRangeItemList);
+        $userMap = [];
+        $repository = $this->entityManager->getRDBRepositoryByClass(User::class);
+
+        foreach (array_chunk($uniqueIdList, self::BATCH_SIZE) as $chunk) {
+            $users = $repository
+                ->where([Attribute::ID => $chunk])
+                ->find();
+
+            foreach ($users as $user) {
+                $userMap[(string) $user->getId()] = $user;
+            }
+        }
+
+        return $userMap;
+    }
+
+    private function hasCustomCalendarQuery(string $scope): bool
+    {
+        if (array_key_exists($scope, $this->scopeHasCustomCalendarQueryCache)) {
+            return $this->scopeHasCustomCalendarQueryCache[$scope];
+        }
+
+        if (!$this->serviceFactory->checkExists($scope)) {
+            $this->scopeHasCustomCalendarQueryCache[$scope] = false;
+
+            return false;
+        }
+
+        $service = $this->serviceFactory->create($scope);
+        $has = method_exists($service, 'getCalenderQuery');
+
+        $this->scopeHasCustomCalendarQueryCache[$scope] = $has;
+
+        if ($has) {
+            $this->customCalendarQueryServiceCache[$scope] = $service;
+        }
+
+        return $has;
+    }
+
+    private function isTaskAssignedUsersEnabled(): bool
+    {
+        return
+            $this->metadata->get(['entityDefs', Task::ENTITY_TYPE, 'fields', Field::ASSIGNED_USERS, 'type']) ===
+                FieldType::LINK_MULTIPLE &&
+            !$this->metadata->get(['entityDefs', Task::ENTITY_TYPE, 'fields', Field::ASSIGNED_USERS, 'disabled']);
+    }
+
+    private function canBatchScope(string $scope): bool
+    {
+        if ($this->hasCustomCalendarQuery($scope)) {
+            return false;
+        }
+
+        if ($scope === Meeting::ENTITY_TYPE || $scope === Call::ENTITY_TYPE) {
+            return true;
+        }
+
+        if ($scope === Task::ENTITY_TYPE) {
+            return !$this->isTaskAssignedUsersEnabled();
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string[] $userIdList
+     */
+    private function getBatchCalendarQuery(
+        string $scope,
+        array $userIdList,
+        string $from,
+        string $to,
+        bool $skipAcl
+    ): ?Select {
+        if ($this->hasCustomCalendarQuery($scope)) {
+            return null;
+        }
+
+        if ($scope === Meeting::ENTITY_TYPE) {
+            return $this->buildCalendarMeetingQuery($userIdList, $from, $to, $skipAcl, true);
+        }
+
+        if ($scope === Call::ENTITY_TYPE) {
+            return $this->buildCalendarCallQuery($userIdList, $from, $to, $skipAcl, true);
+        }
+
+        if ($scope === Task::ENTITY_TYPE && !$this->isTaskAssignedUsersEnabled()) {
+            return $this->buildCalendarTaskQuery($userIdList, $from, $to, $skipAcl, true);
+        }
+
+        return null;
+    }
+
+    /**
+     * @param string[] $userIdList
+     * @return array<string, Event[]>
+     */
+    private function fetchEventsForUserIdList(array $userIdList, FetchParams $fetchParams): array
+    {
+        $uniqueUserIdList = array_values(array_unique(
+            array_map(static fn ($id): string => (string) $id, $userIdList)
+        ));
+
+        if ($uniqueUserIdList === []) {
+            return [];
+        }
+
+        /** @var array<string, Event[]> $eventsByUserId */
+        $eventsByUserId = [];
+
+        foreach ($uniqueUserIdList as $userId) {
+            $eventsByUserId[$userId] = [];
+        }
+
+        $allowedScopeList = $this->resolveAllowedScopeList($fetchParams->getScopeList());
+
+        if ($allowedScopeList === []) {
+            return $eventsByUserId;
+        }
+
+        $batchScopeList = [];
+        $fallbackScopeList = [];
+
+        foreach ($allowedScopeList as $scope) {
+            if ($this->canBatchScope($scope)) {
+                $batchScopeList[] = $scope;
+
+                continue;
+            }
+
+            $fallbackScopeList[] = $scope;
+        }
+
+        $from = $fetchParams->getFrom()->toString();
+        $to = $fetchParams->getTo()->toString();
+        $skipAcl = $fetchParams->skipAcl();
+
+        if ($batchScopeList !== []) {
+            foreach (array_chunk($uniqueUserIdList, self::USER_ID_CHUNK_SIZE) as $chunk) {
+                $queryList = [];
+
+                foreach ($batchScopeList as $scope) {
+                    $query = $this->getBatchCalendarQuery($scope, $chunk, $from, $to, $skipAcl);
+
+                    if ($query !== null) {
+                        $queryList[] = $query;
+                    }
+                }
+
+                if ($queryList === []) {
+                    continue;
+                }
+
+                $rowList = $this->executeUnionQueries($queryList);
+
+                foreach ($rowList as $row) {
+                    $calendarUserId = isset($row[self::CALENDAR_USER_ID_ALIAS]) ?
+                        (string) $row[self::CALENDAR_USER_ID_ALIAS] : null;
+
+                    unset($row[self::CALENDAR_USER_ID_ALIAS]);
+
+                    if ($calendarUserId === null || !array_key_exists($calendarUserId, $eventsByUserId)) {
+                        continue;
+                    }
+
+                    $eventsByUserId[$calendarUserId][] = $this->createEventFromRow($row);
+                }
+            }
+        }
+
+        if ($fallbackScopeList !== []) {
+            foreach ($uniqueUserIdList as $userId) {
+                $queryList = [];
+
+                foreach ($fallbackScopeList as $scope) {
+                    $queryList[] = $this->getCalendarQuery($scope, $userId, $from, $to, $skipAcl);
+                }
+
+                $rowList = $this->executeUnionQueries($queryList);
+
+                foreach ($rowList as $row) {
+                    $eventsByUserId[$userId][] = $this->createEventFromRow($row);
+                }
+            }
+        }
+
+        return $eventsByUserId;
     }
 
     /**
@@ -233,9 +487,9 @@ class Service
         bool $skipAcl = false
     ): Select {
 
-        if ($this->serviceFactory->checkExists($scope)) {
+        if ($this->hasCustomCalendarQuery($scope)) {
             // For backward compatibility.
-            $service = $this->serviceFactory->create($scope);
+            $service = $this->customCalendarQueryServiceCache[$scope];
 
             if (method_exists($service, 'getCalenderQuery')) {
                 return $service->getCalenderQuery($userId, $from, $to, $skipAcl);
@@ -387,6 +641,19 @@ class Service
 
     protected function getCalendarMeetingQuery(string $userId, string $from, string $to, bool $skipAcl): Select
     {
+        return $this->buildCalendarMeetingQuery($userId, $from, $to, $skipAcl, false);
+    }
+
+    /**
+     * @param string|string[] $userId
+     */
+    private function buildCalendarMeetingQuery(
+        string|array $userId,
+        string $from,
+        string $to,
+        bool $skipAcl,
+        bool $includeCalendarUserId
+    ): Select {
         $builder = $this->selectBuilderFactory
             ->create()
             ->from(Meeting::ENTITY_TYPE);
@@ -421,6 +688,10 @@ class Service
                 ['null', $attribute];
         }
 
+        if ($includeCalendarUserId) {
+            $select[] = ['usersMiddle.userId', self::CALENDAR_USER_ID_ALIAS];
+        }
+
         try {
             return $builder
                 ->buildQueryBuilder()
@@ -452,6 +723,19 @@ class Service
 
     protected function getCalendarCallQuery(string $userId, string $from, string $to, bool $skipAcl): Select
     {
+        return $this->buildCalendarCallQuery($userId, $from, $to, $skipAcl, false);
+    }
+
+    /**
+     * @param string|string[] $userId
+     */
+    private function buildCalendarCallQuery(
+        string|array $userId,
+        string $from,
+        string $to,
+        bool $skipAcl,
+        bool $includeCalendarUserId
+    ): Select {
         $builder = $this->selectBuilderFactory
             ->create()
             ->from(Call::ENTITY_TYPE);
@@ -486,6 +770,10 @@ class Service
                 ['null', $attribute];
         }
 
+        if ($includeCalendarUserId) {
+            $select[] = ['usersMiddle.userId', self::CALENDAR_USER_ID_ALIAS];
+        }
+
         try {
             return $builder
                 ->buildQueryBuilder()
@@ -517,6 +805,19 @@ class Service
 
     protected function getCalendarTaskQuery(string $userId, string $from, string $to, bool $skipAcl): Select
     {
+        return $this->buildCalendarTaskQuery($userId, $from, $to, $skipAcl, false);
+    }
+
+    /**
+     * @param string|string[] $userId
+     */
+    private function buildCalendarTaskQuery(
+        string|array $userId,
+        string $from,
+        string $to,
+        bool $skipAcl,
+        bool $includeCalendarUserId
+    ): Select {
         $builder = $this->selectBuilderFactory
             ->create()
             ->from(Task::ENTITY_TYPE);
@@ -551,6 +852,10 @@ class Service
                 ['null', $attribute];
         }
 
+        if ($includeCalendarUserId) {
+            $select[] = ['assignedUserId', self::CALENDAR_USER_ID_ALIAS];
+        }
+
         try {
             $queryBuilder = $builder
                 ->buildQueryBuilder()
@@ -577,11 +882,11 @@ class Service
             throw new RuntimeException($e->getMessage());
         }
 
-        if (
-            $this->metadata->get(['entityDefs', 'Task', 'fields', Field::ASSIGNED_USERS, 'type']) ===
-                FieldType::LINK_MULTIPLE &&
-            !$this->metadata->get(['entityDefs', 'Task', 'fields', Field::ASSIGNED_USERS, 'disabled'])
-        ) {
+        if (is_array($userId)) {
+            $queryBuilder->where([
+                'assignedUserId' => $userId,
+            ]);
+        } elseif ($this->isTaskAssignedUsersEnabled()) {
             $queryBuilder->where(
                 $this->relationQueryHelper->prepareAssignedUsersWhere(Task::ENTITY_TYPE, $userId)
             );
@@ -600,6 +905,10 @@ class Service
      */
     public function fetchTimelineForUsers(array $userIdList, FetchParams $fetchParams): array
     {
+        if ($userIdList === []) {
+            return [];
+        }
+
         $scopeList = $fetchParams->getScopeList();
 
         $brScopeList = $this->getBusyRangesEntityList();
@@ -616,26 +925,68 @@ class Service
             ->withIsAgenda()
             ->withWorkingTimeRangesInverted();
 
-        $resultData = [];
+        $userMap = $this->fetchUsersByIdList($userIdList);
+
+        /** @var array<int, array{string, User}> $permittedUserList */
+        $permittedUserList = [];
+        /** @var string[] $permittedUserIdList */
+        $permittedUserIdList = [];
+        /** @var array<string, bool> $checkedUserAccessMap */
+        $checkedUserAccessMap = [];
 
         foreach ($userIdList as $userId) {
+            $userId = (string) $userId;
+            $user = $userMap[$userId] ?? null;
+
+            if (!$user) {
+                $e = new NotFound("User $userId not found.");
+
+                throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
+            }
+
+            if (array_key_exists($userId, $checkedUserAccessMap)) {
+                continue;
+            }
+
             try {
-                $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+                $this->accessCheck($user);
+                $checkedUserAccessMap[$userId] = true;
+            } catch (Forbidden) {
+                $checkedUserAccessMap[$userId] = false;
 
-                if (!$user) {
-                    throw new NotFound("User $userId not found.");
-                }
+                continue;
+            }
 
-                $eventList = $this->fetchInternal($user, $itemFetchParams);
+            $permittedUserList[] = [$userId, $user];
+            $permittedUserIdList[] = $userId;
+        }
 
-                $busyParams = new FetchBusyParams(
-                    from: $fetchParams->getFrom(),
-                    to: $fetchParams->getTo(),
-                    accessCheck: true,
-                    ignoreEventList: array_filter($eventList, fn (Item $item) => $item instanceof Event),
+        if ($permittedUserList === []) {
+            return [];
+        }
+
+        try {
+            $eventsByUserId = $this->fetchEventsForUserIdList($permittedUserIdList, $itemFetchParams);
+            $busyEventsByUserId = $this->fetchEventsForUserIdList(
+                $permittedUserIdList,
+                $fetchParams
+                    ->withScopeList($brScopeList)
+                    ->withSkipAcl()
+            );
+        } catch (Exception $e) {
+            throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
+        }
+
+        $resultData = [];
+
+        foreach ($permittedUserList as [$userId, $user]) {
+            try {
+                $userEventList = $eventsByUserId[$userId] ?? [];
+                $workingRangeItemList = $this->fetchWorkingRangeListForUser($user, $itemFetchParams);
+                $busyRangeList = $this->buildBusyRangesFromEvents(
+                    $busyEventsByUserId[$userId] ?? [],
+                    $userEventList
                 );
-
-                $busyRangeList = $this->fetchBusyRanges($user, $busyParams, $fetchParams->withScopeList($brScopeList));
             } catch (Exception $e) {
                 if ($e instanceof Forbidden) {
                     continue;
@@ -644,7 +995,7 @@ class Service
                 throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
             }
 
-            $resultData[$userId] = array_merge($eventList, $busyRangeList);
+            $resultData[$userId] = array_merge($userEventList, $workingRangeItemList, $busyRangeList);
         }
 
         return $resultData;
@@ -676,7 +1027,6 @@ class Service
 
         $users = $this->entityManager
             ->getRDBRepositoryByClass(User::class)
-            ->select([Attribute::ID, 'name'])
             ->where(['isActive' => true])
             ->where(
                 $this->relationQueryHelper->prepareLinkWhereMany(User::ENTITY_TYPE, 'teams', $teamIdList)
@@ -686,33 +1036,33 @@ class Service
         $userNames = [];
 
         foreach ($users as $user) {
-            $userIdList[] = $user->getId();
+            $this->accessCheck($user);
 
-            $userNames[$user->getId()] = $user->getName();
+            $userId = (string) $user->getId();
+            $userIdList[] = $userId;
+            $userNames[$userId] = $user->getName();
         }
+
+        $eventsByUserId = $userIdList !== [] ?
+            $this->fetchEventsForUserIdList($userIdList, $fetchParams) : [];
 
         /** @var Event[] $eventList */
         $eventList = [];
+        /** @var array<string, int> $eventIndexMap */
+        $eventIndexMap = [];
 
         foreach ($userIdList as $userId) {
-            $userEventList = $this->fetch($userId, $fetchParams);
+            foreach ($eventsByUserId[$userId] ?? [] as $event) {
+                $key = $event->getEntityType() . "\0" . $event->getId();
 
-            foreach ($userEventList as $event) {
-                if (!$event instanceof Event) {
+                if (isset($eventIndexMap[$key])) {
+                    $index = $eventIndexMap[$key];
+                    $eventList[$index] = $eventList[$index]->withUserIdAdded($userId);
+
                     continue;
                 }
 
-                foreach ($eventList as $i => $e) {
-                    if (
-                        $e->getEntityType() === $event->getEntityType() &&
-                        $e->getId() === $event->getId()
-                    ) {
-                        $eventList[$i] = $e->withUserIdAdded($userId);
-
-                        continue 2;
-                    }
-                }
-
+                $eventIndexMap[$key] = count($eventList);
                 $eventList[] = $event->withUserIdAdded($userId);
             }
         }
@@ -792,24 +1142,57 @@ class Service
      */
     public function fetchForUsers(array $userIdList, FetchParams $fetchParams): array
     {
-        $itemList = [];
+        if ($userIdList === []) {
+            return [];
+        }
+
+        $userMap = $this->fetchUsersByIdList($userIdList);
+
+        /** @var string[] $permittedUserIdList */
+        $permittedUserIdList = [];
+        /** @var array<string, bool> $checkedUserAccessMap */
+        $checkedUserAccessMap = [];
 
         foreach ($userIdList as $userId) {
-            try {
-                $userItemList = $this->fetch($userId, $fetchParams);
-            } catch (Exception $e) {
-                if ($e instanceof Forbidden) {
-                    continue;
-                }
+            $userId = (string) $userId;
+            $user = $userMap[$userId] ?? null;
+
+            if (!$user) {
+                $e = new NotFound();
 
                 throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
             }
 
-            foreach ($userItemList as $event) {
-                if (!$event instanceof Event) {
-                    continue;
+            if (!array_key_exists($userId, $checkedUserAccessMap)) {
+                try {
+                    $this->accessCheck($user);
+                    $checkedUserAccessMap[$userId] = true;
+                } catch (Forbidden) {
+                    $checkedUserAccessMap[$userId] = false;
                 }
+            }
 
+            if (!$checkedUserAccessMap[$userId]) {
+                continue;
+            }
+
+            $permittedUserIdList[] = $userId;
+        }
+
+        if ($permittedUserIdList === []) {
+            return [];
+        }
+
+        try {
+            $eventsByUserId = $this->fetchEventsForUserIdList($permittedUserIdList, $fetchParams);
+        } catch (Exception $e) {
+            throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
+        }
+
+        $itemList = [];
+
+        foreach ($permittedUserIdList as $userId) {
+            foreach ($eventsByUserId[$userId] ?? [] as $event) {
                 $itemList[] = $event->withAttribute('userId', $userId);
             }
         }
@@ -825,11 +1208,11 @@ class Service
      */
     public function fetchBusyRanges(User $user, FetchBusyParams $params, FetchParams $fetchParams): array
     {
-        $rangeList = [];
-
         $fetchParams = $fetchParams
             ->withFrom($params->from)
-            ->withTo($params->to);
+            ->withTo($params->to)
+            ->withWorkingTimeRanges(false)
+            ->withWorkingTimeRangesInverted(false);
 
         if ($fetchParams->getScopeList() === null) {
             $fetchParams = $fetchParams->withScopeList($this->getBusyRangesEntityList());
@@ -837,13 +1220,25 @@ class Service
 
         $eventList = $this->fetchInternal($user, $fetchParams->withSkipAcl(), !$params->accessCheck);
 
-        $ignoreHash = (object) [];
+        return $this->buildBusyRangesFromEvents($eventList, $params->ignoreEventList);
+    }
 
-        foreach ($params->ignoreEventList as $event) {
+    /**
+     * @param Item[] $eventList
+     * @param Event[] $ignoreEventList
+     * @return BusyRange[]
+     */
+    private function buildBusyRangesFromEvents(array $eventList, array $ignoreEventList = []): array
+    {
+        $rangeList = [];
+        /** @var array<string, true> $ignoreIdMap */
+        $ignoreIdMap = [];
+
+        foreach ($ignoreEventList as $event) {
             $id = $event->getId();
 
-            if ($id) {
-                $ignoreHash->$id = true;
+            if ($id !== null && $id !== '') {
+                $ignoreIdMap[$id] = true;
             }
         }
 
@@ -865,7 +1260,7 @@ class Service
                 continue;
             }
 
-            if (isset($ignoreHash->$id)) {
+            if (isset($ignoreIdMap[$id])) {
                 continue;
             }
 
@@ -1036,48 +1431,81 @@ class Service
             );
         }
 
+        if ($userIdList === []) {
+            return [];
+        }
+
         $result = [];
 
         $fetchParams = FetchParams
             ::create($from, $to)
             ->withScopeList($scopeList);
 
+        $workingRangeFetchParams = $fetchParams
+            ->withWorkingTimeRangesInverted()
+            ->withIsAgenda();
+
+        $userMap = $this->fetchUsersByIdList($userIdList);
+
+        /** @var array<int, array{string, User}> $permittedUserList */
+        $permittedUserList = [];
+        /** @var string[] $permittedUserIdList */
+        $permittedUserIdList = [];
+        /** @var array<string, bool> $checkedUserAccessMap */
+        $checkedUserAccessMap = [];
+
         foreach ($userIdList as $userId) {
-            $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+            $userId = (string) $userId;
+            $user = $userMap[$userId] ?? null;
 
             if (!$user) {
                 continue;
             }
 
+            if (array_key_exists($userId, $checkedUserAccessMap)) {
+                continue;
+            }
+
+            try {
+                $this->accessCheck($user);
+                $checkedUserAccessMap[$userId] = true;
+            } catch (Forbidden) {
+                $checkedUserAccessMap[$userId] = false;
+
+                continue;
+            }
+
+            $permittedUserList[] = [$userId, $user];
+            $permittedUserIdList[] = $userId;
+        }
+
+        if ($permittedUserList === []) {
+            return [];
+        }
+
+        $busyEventsByUserId = [];
+
+        if ($toReturn) {
+            try {
+                $busyEventsByUserId = $this->fetchEventsForUserIdList(
+                    $permittedUserIdList,
+                    $fetchParams->withSkipAcl()
+                );
+            } catch (Exception $e) {
+                throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
+            }
+        }
+
+        foreach ($permittedUserList as [$userId, $user]) {
             $workingCalendar = $this->workingCalendarFactory->createForUser($user);
 
             /** @var NonWorkingRange[] $workingRangeItemList */
             $workingRangeItemList = $workingCalendar->isAvailable() ?
-                $this->getWorkingRangeList(
-                    $workingCalendar,
-                    $fetchParams
-                        ->withWorkingTimeRangesInverted()
-                        ->withIsAgenda()
-                ) :
+                $this->getWorkingRangeList($workingCalendar, $workingRangeFetchParams) :
                 [];
 
-            $busyParams = new FetchBusyParams(
-                from: $fetchParams->getFrom(),
-                to: $fetchParams->getTo(),
-                accessCheck: true,
-                ignoreEventList: $ignoreList,
-            );
-
-            try {
-                $busyRangeList = $toReturn ?
-                    $this->fetchBusyRanges($user, $busyParams, $fetchParams) : [];
-            } catch (Exception $e) {
-                if ($e instanceof Forbidden) {
-                    continue;
-                }
-
-                throw new RuntimeException($e->getMessage(), (int) $e->getCode(), $e);
-            }
+            $busyRangeList = $toReturn ?
+                $this->buildBusyRangesFromEvents($busyEventsByUserId[$userId] ?? [], $ignoreList) : [];
 
             $result[$userId] = array_merge($busyRangeList, $workingRangeItemList);
         }
@@ -1099,15 +1527,23 @@ class Service
      */
     private function getCurrentUserTimezoneString(): string
     {
-        $preferences = $this->entityManager
-            ->getRepositoryByClass(Preferences::class)
-            ->getById($this->user->getId());
+        $userId = $this->user->getId();
 
-        if ($preferences && $preferences->getTimeZone()) {
-            return $preferences->getTimeZone();
+        if (array_key_exists($userId, $this->userTimezoneStringCache)) {
+            return $this->userTimezoneStringCache[$userId];
         }
 
-        return $this->applicationConfig->getTimeZone();
+        $preferences = $this->entityManager
+            ->getRepositoryByClass(Preferences::class)
+            ->getById($userId);
+
+        $timezone = ($preferences && $preferences->getTimeZone()) ?
+            $preferences->getTimeZone() :
+            $this->applicationConfig->getTimeZone();
+
+        $this->userTimezoneStringCache[$userId] = $timezone;
+
+        return $timezone;
     }
 
     /**
