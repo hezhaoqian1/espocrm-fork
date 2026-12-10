@@ -33,17 +33,22 @@ use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
 
 class GroupService
 {
-    private const LIMIT = 100;
+    private const int LIMIT = 100;
+    private const int BATCH_SIZE = 100;
+    private const int ITERATION_LIMIT = 50;
 
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
         private RecordService $recordService,
+        private AccessChecker $accessChecker,
     ) {}
 
     /**
@@ -51,25 +56,83 @@ class GroupService
      */
     public function get(Notification $notification): RecordCollection
     {
-        if (!$notification->getActionId()) {
+        try {
+            return $this->getInternal($notification);
+        } finally {
+            $this->accessChecker->clearCache();
+            $this->recordService->clearAccessCache();
+        }
+    }
+
+    /**
+     * @return RecordCollection<Notification>
+     */
+    private function getInternal(Notification $notification): RecordCollection
+    {
+        $actionId = $notification->getActionId();
+
+        if (
+            $actionId === null ||
+            $actionId === '' ||
+            $notification->getUserId() !== $this->user->getId() ||
+            !$this->accessChecker->check($this->user, $notification)
+        ) {
             /** @var Collection<Notification> $collection */
             $collection = $this->entityManager->getCollectionFactory()->create(Notification::ENTITY_TYPE);
 
             return RecordCollection::create($collection, 0);
         }
 
-        $collection = $this->entityManager
-            ->getRDBRepositoryByClass(Notification::class)
-            ->where([
-                Attribute::ID . '!=' => $notification->getId(),
-                Notification::ATTR_ACTION_ID => $notification->getActionId(),
-                Notification::ATTR_USER_ID => $this->user->getId(),
-            ])
-            ->limit(0, self::LIMIT)
-            ->order(Notification::ATTR_NUMBER)
-            ->find();
+        /** @var Notification[] $list */
+        $list = [];
+        $cursorNumber = null;
 
-        $collection = $this->recordService->prepareCollection($collection, $this->user);
+        for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
+            $where = [
+                Attribute::ID . '!=' => $notification->getId(),
+                Notification::ATTR_ACTION_ID => $actionId,
+                Notification::ATTR_USER_ID => $this->user->getId(),
+            ];
+
+            if ($cursorNumber !== null) {
+                $where[Notification::ATTR_NUMBER . '>'] = $cursorNumber;
+            }
+
+            $batch = $this->entityManager
+                ->getRDBRepositoryByClass(Notification::class)
+                ->where($where)
+                ->limit(0, self::BATCH_SIZE)
+                ->order(Notification::ATTR_NUMBER, Order::ASC)
+                ->find();
+
+            /** @var Notification[] $subList */
+            $subList = iterator_to_array($batch);
+
+            if ($subList === []) {
+                break;
+            }
+
+            $last = end($subList);
+            $rawNumber = $last->get(Notification::ATTR_NUMBER);
+            $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
+
+            foreach ($subList as $entity) {
+                if ($this->recordService->prepareListItem($entity, $this->user)) {
+                    $list[] = $entity;
+
+                    if (count($list) >= self::LIMIT) {
+                        break 2;
+                    }
+                }
+            }
+
+            if (count($subList) < self::BATCH_SIZE || $cursorNumber === null) {
+                break;
+            }
+        }
+
+        /** @var EntityCollection<Notification> $collection */
+        $collection = new EntityCollection($list, Notification::ENTITY_TYPE);
 
         return RecordCollection::create($collection, count($collection));
     }
