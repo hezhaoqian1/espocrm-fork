@@ -2854,7 +2854,7 @@ function Resolve-QaLatestTimingBaselineJunit {
                 if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
                     continue
                 }
-                $tcNodes = @($doc.SelectNodes('//testcase'))
+                $tcNodes = @($doc.SelectNodes("//*[local-name()='testcase']"))
                 if ($tcNodes.Count -eq 0) {
                     continue
                 }
@@ -2926,7 +2926,7 @@ function Get-QaJunitFileTimings {
             }
 
             $fileTimingsInThisDoc = @{}
-            $tcNodes = @($doc.SelectNodes('//testcase'))
+            $tcNodes = @($doc.SelectNodes("//*[local-name()='testcase']"))
             foreach ($tc in $tcNodes) {
                 $tcTime = 0.0
                 if ($tc.Attributes['time']) {

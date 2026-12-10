@@ -377,6 +377,11 @@ function Parse-VcJunitXml {
             }
         }
 
+        $orphanFaults = @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning'][not(parent::*[local-name()='testcase']) and not(parent::*[local-name()='testsuite']) and not(parent::*[local-name()='testsuites'])]"))
+        if ($orphanFaults.Count -gt 0) {
+            throw "JUnit XML contains $($orphanFaults.Count) wrapper-level <error>/<failure>/<warning> element(s) outside <testcase>/<testsuite>."
+        }
+
         $cases = @($doc.SelectNodes("//*[local-name()='testcase']"))
         $total = 0; $passed = 0; $failed = 0; $errors = 0; $skipped = 0; $duration = 0.0
         $failureList = [System.Collections.Generic.List[object]]::new()

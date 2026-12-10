@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -18494,6 +18494,275 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
 }
 catch {
     Add-HarnessTestResult -Id 'T77-AUDIT-3901' -Name 'AUDIT-3901 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T78: AUDIT-4001 Q40-01..Q40-05 (all-4 JUnit wrapper-level orphan fault parity, parseIniBytes strict PHP 8.4 K/M/G rejecting KB/MB/GB/B, common.ps1 NS-safe LPT timing parsers, check-env +3 PHP 8.2/8.3 exception classes +8 runtime funcs + stream_socket_accept, router.php /client/ URL-decoded & realpath config guard, docs78 parity)
+try {
+    $t78Dir = Join-Path $tmpRoot ('harness-t78-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t78Dir -Force | Out-Null
+    try {
+        $cePath78 = Join-Path $PSScriptRoot 'check-env.php'
+        $grPath78 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $rrPath78 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vrPath78 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $vcPath78 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $routerPath78 = Join-Path $PSScriptRoot 'router.php'
+
+        $runPhp78 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            foreach ($ia in $IniArgs) { $argsList.Add('-d'); $argsList.Add($ia) }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) { $stderrLines.Add($rec.ToString()) }
+                else { $stdoutLines.Add([string]$rec) }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q40-01: All 4 JUnit validators fail closed on wrapper-level <error>/<failure>/<warning> outside <testcase>/<testsuite>
+        $q4001Fail = [System.Collections.Generic.List[string]]::new()
+        $rootWrapErrXml = Join-Path $t78Dir 'root-wrap-err.xml'
+        $suiteWrapFailXml = Join-Path $t78Dir 'suite-wrap-fail.xml'
+        $cleanWrapXml = Join-Path $t78Dir 'clean-wrap.xml'
+        [System.IO.File]::WriteAllText($rootWrapErrXml, '<testsuites tests="1" failures="0" errors="0"><wrapper><error type="RuntimeException">WRAP_ROOT_ERR</error><testsuite name="S1" tests="1" failures="0" errors="0" time="0.1"><testcase classname="C1" name="t1" time="0.1"/></testsuite></wrapper></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($suiteWrapFailXml, '<testsuites tests="1" failures="0" errors="0"><testsuite name="S1" tests="1" failures="0" errors="0" time="0.1"><wrapper><failure type="AssertionFailedError">WRAP_SUITE_FAIL</failure></wrapper><testcase classname="C1" name="t1" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($cleanWrapXml, '<testsuites tests="1" failures="0" errors="0"><testsuite name="S1" tests="1" failures="0" errors="0" time="0.1"><testcase classname="C1" name="t1" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+
+        $rrFn78 = Get-AstFunctionDefinition -ScriptPath $rrPath78 -FunctionName 'Get-JunitSummary'
+        $vrFn78 = Get-AstFunctionDefinition -ScriptPath $vrPath78 -FunctionName 'Parse-QaJunitFile'
+        $vcFn78 = Get-AstFunctionDefinition -ScriptPath $vcPath78 -FunctionName 'Parse-VcJunitXml'
+        foreach ($pSpec78 in @(
+            @{ Tag = 'rr'; Fn = $rrFn78; Call = { param($p) Get-JunitSummary -JunitFile $p } },
+            @{ Tag = 'vr'; Fn = $vrFn78; Call = { param($p) Parse-QaJunitFile -JunitFile $p } },
+            @{ Tag = 'vc'; Fn = $vcFn78; Call = { param($p) Parse-VcJunitXml -Path $p } }
+        )) {
+            if ($null -eq $pSpec78.Fn) { $q4001Fail.Add("$($pSpec78.Tag):missing-fn"); continue }
+            $ev78 = & {
+                Invoke-Expression $pSpec78.Fn.Extent.Text
+                $r1 = & $pSpec78.Call $rootWrapErrXml
+                $r2 = & $pSpec78.Call $suiteWrapFailXml
+                $rOk = & $pSpec78.Call $cleanWrapXml
+                return [PSCustomObject]@{
+                    RootWrapRejected  = ($r1.ParseError -and ([string]$r1.ParseErrorMessage -match 'wrapper-level'))
+                    SuiteWrapRejected = ($r2.ParseError -and ([string]$r2.ParseErrorMessage -match 'wrapper-level'))
+                    CleanAccepted     = (-not $rOk.ParseError -and $rOk.Passed -eq 1 -and $rOk.Failed -eq 0 -and $rOk.Errors -eq 0)
+                }
+            }
+            if (-not $ev78.RootWrapRejected) { $q4001Fail.Add("$($pSpec78.Tag):rootWrap-passed") }
+            if (-not $ev78.SuiteWrapRejected) { $q4001Fail.Add("$($pSpec78.Tag):suiteWrap-passed") }
+            if (-not $ev78.CleanAccepted) { $q4001Fail.Add("$($pSpec78.Tag):clean-rejected") }
+        }
+        $mdWrap78 = Join-Path $t78Dir 'rep-suite-wrap.md'
+        $prevN78g = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $grPath78 -JunitFiles @($suiteWrapFailXml) -OutputPath $mdWrap78 *> $null
+        } finally { $PSNativeCommandUseErrorActionPreference = $prevN78g }
+        $mdWrapTxt78 = if (Test-Path -LiteralPath $mdWrap78) { Get-Content -LiteralPath $mdWrap78 -Raw -Encoding UTF8 } else { '' }
+        if ($mdWrapTxt78 -notmatch '\|\s*Overall Status\s*\|\s*\*\*FAIL\*\*\s*\|' -or $mdWrapTxt78 -notmatch 'wrapper-level') {
+            $q4001Fail.Add('gr:suiteWrap-not-fail')
+        }
+        $q4001Ok = ($q4001Fail.Count -eq 0)
+
+        # Q40-02: parseIniBytes rejects invalid PHP 8.4 KB/MB/GB/B suffixes while preserving valid K/M/G and 0x10B hex
+        $q4002Fail = [System.Collections.Generic.List[string]]::new()
+        $pibProbePhp = Join-Path $t78Dir 'probe-pib.php'
+        @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+echo json_encode([
+    'mb50' => parseIniBytes('50MB'),
+    'kb256' => parseIniBytes('256KB'),
+    'gb1' => parseIniBytes('1GB'),
+    'b100' => parseIniBytes('100B'),
+    'm50' => parseIniBytes('50M'),
+    'k512' => parseIniBytes('512K'),
+    'g1' => parseIniBytes('1G'),
+    'hexB' => parseIniBytes('0x10B'),
+    'hexK' => parseIniBytes('0x10K'),
+    'neg1' => parseIniBytes('-1'),
+]);
+'@ | Set-Content -LiteralPath $pibProbePhp -Encoding UTF8 -NoNewline
+        $rPib = & $runPhp78 @() $pibProbePhp @($cePath78)
+        if ($rPib.ExitCode -ne 0 -or -not $rPib.JsonClean -or $null -eq $rPib.Obj) {
+            $q4002Fail.Add("pib-probe(ec=$($rPib.ExitCode))")
+        }
+        else {
+            if ($null -ne $rPib.Obj.mb50) { $q4002Fail.Add("mb50=$($rPib.Obj.mb50)") }
+            if ($null -ne $rPib.Obj.kb256) { $q4002Fail.Add("kb256=$($rPib.Obj.kb256)") }
+            if ($null -ne $rPib.Obj.gb1) { $q4002Fail.Add("gb1=$($rPib.Obj.gb1)") }
+            if ($null -ne $rPib.Obj.b100) { $q4002Fail.Add("b100=$($rPib.Obj.b100)") }
+            if ([int64]$rPib.Obj.m50 -ne 52428800) { $q4002Fail.Add("m50=$($rPib.Obj.m50)") }
+            if ([int64]$rPib.Obj.k512 -ne 524288) { $q4002Fail.Add("k512=$($rPib.Obj.k512)") }
+            if ([int64]$rPib.Obj.g1 -ne 1073741824) { $q4002Fail.Add("g1=$($rPib.Obj.g1)") }
+            if ([int64]$rPib.Obj.hexB -ne 267) { $q4002Fail.Add("hexB=$($rPib.Obj.hexB)") }
+            if ([int64]$rPib.Obj.hexK -ne 16384) { $q4002Fail.Add("hexK=$($rPib.Obj.hexK)") }
+            if ([int64]$rPib.Obj.neg1 -ne -1) { $q4002Fail.Add("neg1=$($rPib.Obj.neg1)") }
+        }
+        $rMbIni = & $runPhp78 @('display_errors=0', 'log_errors=0', 'post_max_size=50MB', 'upload_max_filesize=50MB') $cePath78 @('--json')
+        $postChk78 = if ($null -ne $rMbIni.Obj) { @($rMbIni.Obj.checks | Where-Object { $_.name -eq 'PHP post_max_size' }) | Select-Object -First 1 } else { $null }
+        $uplChk78 = if ($null -ne $rMbIni.Obj) { @($rMbIni.Obj.checks | Where-Object { $_.name -eq 'PHP upload_max_filesize' }) | Select-Object -First 1 } else { $null }
+        if ($null -eq $postChk78 -or $postChk78.status -ne 'WARN') {
+            $q4002Fail.Add("post_max_size_50MB(st=$(if($null -ne $postChk78){$postChk78.status}else{'null'}))")
+        }
+        if ($null -eq $uplChk78 -or $uplChk78.status -ne 'WARN') {
+            $q4002Fail.Add("upload_max_filesize_50MB(st=$(if($null -ne $uplChk78){$uplChk78.status}else{'null'}))")
+        }
+        $q4002Ok = ($q4002Fail.Count -eq 0)
+
+        # Q40-03: common.ps1 Resolve-QaLatestTimingBaselineJunit & Get-QaJunitFileTimings support namespaced JUnit XML
+        $q4003Fail = [System.Collections.Generic.List[string]]::new()
+        $runsDir78 = Join-Path $t78Dir 'runs\run-20261210-000100'
+        New-Item -ItemType Directory -Path $runsDir78 -Force | Out-Null
+        $nsTimingXml = Join-Path $runsDir78 'junit-integration.xml'
+        $sampleRelTest = 'tests\integration\Espo\QaRegression\ExampleNsTest.php'
+        $sampleAbsTest = Join-Path $repoRoot $sampleRelTest
+        [System.IO.File]::WriteAllText($nsTimingXml, "<testsuites xmlns=`"https://phpunit.de/junit`"><testsuite name=`"Integration`" tests=`"1`" failures=`"0`" errors=`"0`" time=`"1.234`"><testcase classname=`"tests.integration.Espo.QaRegression.ExampleNsTest`" file=`"$sampleAbsTest`" name=`"testNsTiming`" time=`"1.234`"/></testsuite></testsuites>", [System.Text.UTF8Encoding]::new($false))
+        $resolvedBaseline78 = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot (Join-Path $t78Dir 'runs'))
+        if ($resolvedBaseline78.Count -ne 1 -or $resolvedBaseline78[0] -ne $nsTimingXml) {
+            $q4003Fail.Add("resolveBaseline(cnt=$($resolvedBaseline78.Count))")
+        }
+        $timings78 = Get-QaJunitFileTimings -JunitFiles @($nsTimingXml) -RepoRoot $repoRoot
+        $normKey78 = 'tests/integration/Espo/QaRegression/ExampleNsTest.php'
+        $parsedSec78 = if ($timings78.Timings.ContainsKey($normKey78)) { [double]$timings78.Timings[$normKey78] } else { -1.0 }
+        if ($timings78.MatchedFiles -ne 1 -or [Math]::Abs($parsedSec78 - 1.234) -gt 0.001) {
+            $q4003Fail.Add("getTimings(matched=$($timings78.MatchedFiles),sec=$parsedSec78)")
+        }
+        $q4003Ok = ($q4003Fail.Count -eq 0)
+
+        # Q40-04: check-env.php enforces +3 PHP 8.2/8.3 exception classes, +8 runtime functions, and stream_socket_accept
+        $q4004Fail = [System.Collections.Generic.List[string]]::new()
+        $dcClasses78 = @('Random\RandomException', 'DateInvalidTimeZoneException', 'DateMalformedStringException')
+        foreach ($cls78 in $dcClasses78) {
+            $r = & $runPhp78 @("disable_classes=$cls78") $cePath78 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and [string]$_.value -like "*$cls78*" }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q4004Fail.Add("dc:$cls78(ec=$($r.ExitCode),clean=$($r.JsonClean),hit=$hit)")
+            }
+        }
+        $dfFuncs78 = @('rawurldecode', 'round', 'php_ini_scanned_files', 'usleep', 'libxml_use_internal_errors', 'json_last_error', 'urlencode', 'urldecode')
+        foreach ($fn78 in $dfFuncs78) {
+            $r = & $runPhp78 @("disable_functions=$fn78") $cePath78 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($fn78) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q4004Fail.Add("df:$fn78(ec=$($r.ExitCode),clean=$($r.JsonClean),hit=$hit)")
+            }
+        }
+        $rAccept78 = & $runPhp78 @('disable_functions=stream_socket_accept') $cePath78 @('--json')
+        $accHit78 = if ($null -ne $rAccept78.Obj) {
+            @($rAccept78.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Loopback Socket Functions*' -and [string]$_.value -match 'stream_socket_accept' }).Count -ge 1
+        } else { $false }
+        if ($rAccept78.ExitCode -ne 1 -or -not $rAccept78.JsonClean -or $rAccept78.Stderr -ne '' -or -not $accHit78) {
+            $q4004Fail.Add("df:stream_socket_accept(ec=$($rAccept78.ExitCode),hit=$accHit78)")
+        }
+        $rPass78 = & $runPhp78 @() $cePath78 @('--json')
+        $cap78 = if ($null -ne $rPass78.Obj) { @($rPass78.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        $lb78 = if ($null -ne $rPass78.Obj) { @($rPass78.Obj.checks | Where-Object { $_.name -like 'PHP Loopback Socket Functions*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass78.ExitCode -ne 0 -or -not $rPass78.JsonClean -or $null -eq $cap78 -or $cap78.status -ne 'PASS' -or $null -eq $lb78 -or $lb78.status -ne 'PASS') {
+            $q4004Fail.Add("default-pass(ec=$($rPass78.ExitCode))")
+        }
+        else {
+            foreach ($cls78 in $dcClasses78) {
+                if ([string]$cap78.value -notlike "*$cls78*") { $q4004Fail.Add("val:$cls78") }
+                if ([string]$cap78.required -notlike "*$cls78*") { $q4004Fail.Add("req:$cls78") }
+            }
+            foreach ($fn78 in $dfFuncs78) {
+                if ([string]$cap78.value -notmatch ('\b' + [regex]::Escape($fn78) + '\b')) { $q4004Fail.Add("val:$fn78") }
+                if ([string]$cap78.required -notmatch ('\b' + [regex]::Escape($fn78) + '\b')) { $q4004Fail.Add("req:$fn78") }
+            }
+            if ([string]$lb78.required -notmatch 'stream_socket_accept') { $q4004Fail.Add('lb-req:stream_socket_accept') }
+        }
+        $q4004Ok = ($q4004Fail.Count -eq 0)
+
+        # Q40-05: router.php /client/ uses $decodedUriPath (serves encoded filename) and blocks /client/web.config & /.htaccess variants
+        $q4005Fail = [System.Collections.Generic.List[string]]::new()
+        $fakeApp78 = Join-Path $t78Dir 'router-app'
+        $fakePub78 = Join-Path $fakeApp78 'public'
+        $fakeCliLib78 = Join-Path $fakeApp78 'client\lib'
+        New-Item -ItemType Directory -Path $fakePub78 -Force | Out-Null
+        New-Item -ItemType Directory -Path $fakeCliLib78 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fakePub78 'index.php'), '<?php http_response_code(302); echo "INDEX";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeCliLib78 'test file.js'), 'console.log("OK_ENCODED_JS");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeApp78 'client\web.config'), '<configuration/>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeApp78 'client\.htaccess'), 'Deny from all', [System.Text.UTF8Encoding]::new($false))
+        $cliRouterProbePhp = Join-Path $t78Dir 'probe-cli-router.php'
+        @'
+<?php
+declare(strict_types=1);
+$_SERVER['DOCUMENT_ROOT'] = $argv[1];
+$_SERVER['REQUEST_URI'] = $argv[3];
+http_response_code(200);
+ob_start();
+$ret = require $argv[2];
+$body = (string) ob_get_clean();
+echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => $body]);
+'@ | Set-Content -LiteralPath $cliRouterProbePhp -Encoding UTF8 -NoNewline
+        foreach ($rc78 in @(
+            @{ Uri = '/client/lib/test%20file.js'; ExpectCode = 200; ExpectBody = 'OK_ENCODED_JS' },
+            @{ Uri = '/client/web.config.'; ExpectCode = 403; ExpectBody = 'Forbidden' },
+            @{ Uri = '/client/web.config::$DATA'; ExpectCode = 403; ExpectBody = 'Forbidden' },
+            @{ Uri = '/client/.htaccess%20'; ExpectCode = 403; ExpectBody = 'Forbidden' },
+            @{ Uri = '/client/lib/missing%20file.js'; ExpectCode = 404; ExpectBody = 'Not Found' }
+        )) {
+            $rCli = & $runPhp78 @() $cliRouterProbePhp @($fakePub78, $routerPath78, $rc78.Uri)
+            if ($rCli.ExitCode -ne 0 -or -not $rCli.JsonClean -or $null -eq $rCli.Obj) {
+                $q4005Fail.Add("cli:$($rc78.Uri)(ec=$($rCli.ExitCode))")
+            }
+            elseif ([int]$rCli.Obj.code -ne $rc78.ExpectCode -or [string]$rCli.Obj.body -notlike "*$($rc78.ExpectBody)*") {
+                $q4005Fail.Add("cli:$($rc78.Uri)(code=$($rCli.Obj.code),body=$($rCli.Obj.body))")
+            }
+        }
+        $q4005Ok = ($q4005Fail.Count -eq 0)
+
+        # Docs parity: 92 core classes, 104 runtime funcs, stream_socket_accept, 78 harness checks (T1..T78)
+        $qaDoc78 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc78 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs78Ok = ($qaDoc78 -match '(?:7[8-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[8-9]|[8-9][0-9])`?') -and ($qaDoc78 -notmatch '77\s*项\s*`?T1\.\.T77`?') `
+            -and ($qaDoc78 -match '(?:9[2-9]|1[0-9]{2})\s*项') -and ($qaDoc78 -notmatch '89\s*项') `
+            -and ($qaDoc78 -match '(?:10[4-9]|1[1-9][0-9])\s*项') -and ($qaDoc78 -notmatch '96\s*项') `
+            -and ($qaDoc78 -match 'Random\\RandomException') -and ($qaDoc78 -match '\brawurldecode\b') -and ($qaDoc78 -match '\bstream_socket_accept\b') `
+            -and ($winDoc78 -match '(?:9[2-9]|1[0-9]{2})\s*项核心类') -and ($winDoc78 -notmatch '89\s*项核心类') `
+            -and ($winDoc78 -match '(?:10[4-9]|1[1-9][0-9])\s*项') -and ($winDoc78 -notmatch '96\s*项') `
+            -and ($winDoc78 -match 'Random\\RandomException') -and ($winDoc78 -match '\brawurldecode\b') -and ($winDoc78 -match '\bstream_socket_accept\b')
+
+        $ok78 = $q4001Ok -and $q4002Ok -and $q4003Ok -and $q4004Ok -and $q4005Ok -and $docs78Ok
+        Add-HarnessTestResult `
+            -Id 'T78-AUDIT-4001' `
+            -Name 'AUDIT-4001 Q40-01..Q40-05 (all-4 JUnit wrapper-level orphan faults, strict PHP 8.4 parseIniBytes K/M/G, NS-safe common.ps1 LPT timing parsers, +3 exception classes +8 runtime funcs + stream_socket_accept, router.php /client/ URL-decoded & realpath config guard, docs78)' `
+            -Passed $ok78 `
+            -Detail "q4001=$q4001Ok([$($q4001Fail -join ';')]), q4002=$q4002Ok([$($q4002Fail -join ';')]), q4003=$q4003Ok([$($q4003Fail -join ';')]), q4004=$q4004Ok([$($q4004Fail -join ';')]), q4005=$q4005Ok([$($q4005Fail -join ';')]), docs78=$docs78Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t78Dir) { Remove-QaDirectorySafe -Path $t78Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T78-AUDIT-4001' -Name 'AUDIT-4001 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

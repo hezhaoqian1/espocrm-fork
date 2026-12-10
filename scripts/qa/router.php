@@ -128,9 +128,10 @@ if (preg_match('#^/\.well-known(?:/|$)#', $uriPath) === 1) {
     );
 }
 
-if (str_starts_with($uriPath, '/client/')) {
+$decodedClientPath = str_replace('\\', '/', $decodedUriPath);
+if (str_starts_with($decodedClientPath, '/client/')) {
     $clientBase = realpath($appRoot . DIRECTORY_SEPARATOR . 'client');
-    $candidate = realpath($appRoot . str_replace('/', DIRECTORY_SEPARATOR, $uriPath));
+    $candidate = realpath($appRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedUriPath));
     $clientPrefix = $clientBase !== false ? rtrim($clientBase, '\\/') . DIRECTORY_SEPARATOR : null;
 
     if (
@@ -139,6 +140,13 @@ if (str_starts_with($uriPath, '/client/')) {
         && str_starts_with($candidate, $clientPrefix)
         && is_file($candidate)
     ) {
+        $candBase = strtolower(basename($candidate));
+        if ($candBase === 'web.config' || $candBase === '.htaccess') {
+            http_response_code(403);
+            echo 'Forbidden';
+
+            return true;
+        }
         $ext = strtolower(pathinfo($candidate, PATHINFO_EXTENSION));
         $mimeMap = [
             'js' => 'application/javascript; charset=utf-8',
