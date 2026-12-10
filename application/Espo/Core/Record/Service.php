@@ -884,14 +884,21 @@ class Service implements Crud,
             ->clone($query)
             ->find();
 
+        $recordCollection = null;
+
+        if ($disableCount) {
+            $recordCollection = RecordCollection::createNoCount($collection, $maxSize);
+            $collection = $recordCollection->getCollection();
+        }
+
         $this->loadListAdditionalFieldsForCollection($collection, $preparedSearchParams);
 
         foreach ($collection as $entity) {
             $this->prepareEntityForOutput($entity);
         }
 
-        if ($disableCount) {
-            return RecordCollection::createNoCount($collection, $maxSize);
+        if ($recordCollection !== null) {
+            return $recordCollection;
         }
 
         $total = $this->getRepository()
@@ -1067,14 +1074,21 @@ class Service implements Crud,
             ->clone($query)
             ->find();
 
+        $recordCollection = null;
+
+        if ($disableCount) {
+            $recordCollection = RecordCollection::createNoCount($collection, $maxSize);
+            $collection = $recordCollection->getCollection();
+        }
+
         $this->loadListAdditionalFieldsForCollection($collection, $preparedSearchParams);
 
         foreach ($collection as $itemEntity) {
             $recordService->prepareEntityForOutput($itemEntity);
         }
 
-        if ($disableCount) {
-            return RecordCollection::createNoCount($collection, $maxSize);
+        if ($recordCollection !== null) {
+            return $recordCollection;
         }
 
         $total = $this->entityManager

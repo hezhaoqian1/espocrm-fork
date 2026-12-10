@@ -211,4 +211,198 @@ class ServiceTest extends TestCase
             $log
         );
     }
+
+    public function testFindActivitiesEntityTypeForwardsPreparedSelectWithMandatoryAttributes(): void
+    {
+        $rawSearchParams = SearchParams::fromRaw([
+            'select' => ['id', 'name'],
+            'maxSize' => 20,
+            'offset' => 0,
+        ]);
+
+        // Simulates Record\Service::prepareSearchParams() appending mandatoryAttributeList.
+        $preparedSearchParams = $rawSearchParams->withSelect([
+            'id',
+            'name',
+            'parentId',
+            'parentType',
+            'parentName',
+        ]);
+
+        $capturedSelect = $this->runFindActivitiesEntityTypeAndCaptureLoaderSelect(
+            $rawSearchParams,
+            $preparedSearchParams
+        );
+
+        $this->assertSame(
+            ['id', 'name', 'parentId', 'parentType', 'parentName'],
+            $capturedSelect
+        );
+    }
+
+    public function testFindActivitiesEntityTypeForwardsPreparedSelectWithForceSelectAllAttributes(): void
+    {
+        $rawSearchParams = SearchParams::fromRaw([
+            'select' => ['id', 'name'],
+            'maxSize' => 20,
+            'offset' => 0,
+        ]);
+
+        // Simulates Record\Service::prepareSearchParams() when forceSelectAllAttributes is enabled (null -> ['*']).
+        $preparedSearchParams = $rawSearchParams->withSelect(['*']);
+
+        $capturedSelect = $this->runFindActivitiesEntityTypeAndCaptureLoaderSelect(
+            $rawSearchParams,
+            $preparedSearchParams
+        );
+
+        $this->assertSame(['*'], $capturedSelect);
+    }
+
+    public function testFindActivitiesEntityTypeLeavesLoaderSelectNullWhenPreparedSelectIsEmptyOrNull(): void
+    {
+        $rawSearchParams = SearchParams::fromRaw([
+            'select' => ['id', 'name'],
+            'maxSize' => 20,
+            'offset' => 0,
+        ]);
+
+        $capturedNullSelect = $this->runFindActivitiesEntityTypeAndCaptureLoaderSelect(
+            $rawSearchParams,
+            $rawSearchParams->withSelect(null)
+        );
+        $this->assertNull($capturedNullSelect);
+
+        $capturedEmptySelect = $this->runFindActivitiesEntityTypeAndCaptureLoaderSelect(
+            $rawSearchParams,
+            $rawSearchParams->withSelect([])
+        );
+        $this->assertNull($capturedEmptySelect);
+    }
+
+    /**
+     * @return ?string[]
+     */
+    private function runFindActivitiesEntityTypeAndCaptureLoaderSelect(
+        SearchParams $rawSearchParams,
+        SearchParams $preparedSearchParams,
+    ): ?array {
+        $account = new BaseEntity('Account', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $account->set('id', 'acc-1');
+
+        $meetingSeed = new BaseEntity('Meeting', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'dateStartDate' => ['type' => Entity::DATE],
+                'dateEndDate' => ['type' => Entity::DATE],
+            ],
+        ]);
+
+        $m1 = new BaseEntity('Meeting', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $m1->set('id', 'm1');
+
+        $entityCollection = new EntityCollection([$m1], 'Meeting');
+        $sthCollection = $this->createMock(SthCollection::class);
+
+        $capturedParams = null;
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor
+            ->expects($this->once())
+            ->method('processCollection')
+            ->willReturnCallback(
+                function (iterable $collection, ?FieldLoaderParams $params) use (&$capturedParams): void {
+                    $capturedParams = $params;
+                }
+            );
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService
+            ->expects($this->once())
+            ->method('prepareSearchParams')
+            ->with($rawSearchParams)
+            ->willReturn($preparedSearchParams);
+        $recordService->expects($this->once())->method('prepareEntityForOutput');
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Meeting')->willReturn($recordService);
+
+        $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreSelectBuilder->method('from')->willReturnSelf();
+        $coreSelectBuilder->method('clone')->willReturnSelf();
+        $coreSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
+        $coreSelectBuilder->method('withSearchParams')->willReturnSelf();
+        $coreSelectBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreSelectBuilder->method('withWherePermissionCheck')->willReturnSelf();
+        $coreSelectBuilder->method('buildQueryBuilder')->willReturnCallback(
+            fn (): OrmSelectBuilder => OrmSelectBuilder::create()->from('Meeting')
+        );
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($coreSelectBuilder);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(static function (mixed $path): mixed {
+            if ($path === ['scopes', 'Meeting', 'activity']) {
+                return true;
+            }
+
+            if ($path === ['scopes', 'Meeting', 'activityStatusList']) {
+                return ['Planned'];
+            }
+
+            return null;
+        });
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with('Meeting')->willReturn(true);
+        $acl->method('check')->with($account, Acl\Table::ACTION_READ)->willReturn(true);
+
+        $serviceFactory = $this->createMock(ServiceFactory::class);
+        $serviceFactory->method('checkExists')->willReturn(false);
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('findBySql')->with('SELECT 1')->willReturn($sthCollection);
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')->with($sthCollection)->willReturn($entityCollection);
+
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')->willReturn('SELECT 1');
+
+        $pdoStatement = $this->createMock(PDOStatement::class);
+        $pdoStatement->method('fetch')->willReturn(['count' => 1]);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($pdoStatement);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getEntityById')->with('Account', 'acc-1')->willReturn($account);
+        $entityManager->method('getNewEntity')->with('Meeting')->willReturn($meetingSeed);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+        $entityManager->method('getRDBRepository')->with('Meeting')->willReturn($repository);
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $service = new Service(
+            listLoadProcessor: $listLoadProcessor,
+            recordServiceContainer: $recordServiceContainer,
+            selectBuilderFactory: $selectBuilderFactory,
+            config: $this->createMock(Config::class),
+            metadata: $metadata,
+            acl: $acl,
+            serviceFactory: $serviceFactory,
+            entityManager: $entityManager,
+            user: $this->createMock(User::class),
+            relationQueryHelper: $this->createMock(RelationQueryHelper::class),
+        );
+
+        $service->findActivitiesEntityType('Account', 'acc-1', 'Meeting', false, $rawSearchParams);
+
+        $this->assertInstanceOf(FieldLoaderParams::class, $capturedParams);
+
+        return $capturedParams->getSelect();
+    }
 }

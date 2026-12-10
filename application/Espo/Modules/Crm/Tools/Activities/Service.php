@@ -908,9 +908,11 @@ class Service
                     ->findBySql($sql)
             );
 
-        $loadProcessorParams = FieldLoaderParams
-            ::create()
-            ->withSelect($searchParams->getSelect());
+        $loadProcessorParams = FieldLoaderParams::create();
+
+        if ($preparedSearchParams->getSelect()) {
+            $loadProcessorParams = $loadProcessorParams->withSelect($preparedSearchParams->getSelect());
+        }
 
         $this->listLoadProcessor->processCollection($collection, $loadProcessorParams);
 
