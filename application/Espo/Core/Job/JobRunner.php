@@ -81,17 +81,35 @@ class JobRunner
             throw new RuntimeException("Empty job ID.");
         }
 
-        $jobEntity = $this->entityManager->getRDBRepositoryByClass(JobEntity::class)->getById($id);
+        $this->entityManager
+            ->getTransactionManager()
+            ->run(function () use ($id): void {
+                $jobEntity = $this->entityManager
+                    ->getRDBRepositoryByClass(JobEntity::class)
+                    ->select([Attribute::ID, JobEntity::FIELD_STATUS, 'startedAt', 'pid'])
+                    ->forUpdate()
+                    ->where([Attribute::ID => $id])
+                    ->findOne();
+
+                if (!$jobEntity) {
+                    throw new RuntimeException("Job '$id' not found.");
+                }
+
+                if ($jobEntity->getStatus() !== Status::READY) {
+                    throw new RuntimeException("Can't run job '$id' with not Ready status.");
+                }
+
+                $this->setJobRunning($jobEntity);
+            });
+
+        $jobEntity = $this->entityManager
+            ->getRDBRepositoryByClass(JobEntity::class)
+            ->getById($id);
 
         if (!$jobEntity) {
             throw new RuntimeException("Job '$id' not found.");
         }
 
-        if ($jobEntity->getStatus() !== Status::READY) {
-            throw new RuntimeException("Can't run job '$id' with not Ready status.");
-        }
-
-        $this->setJobRunning($jobEntity);
         $this->run($jobEntity);
     }
 

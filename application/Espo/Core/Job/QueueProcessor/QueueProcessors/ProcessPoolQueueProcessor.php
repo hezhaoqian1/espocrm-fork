@@ -40,6 +40,7 @@ use Espo\Core\Job\QueueUtil;
 use Espo\Core\ORM\EntityManager;
 use Espo\Entities\Job;
 use Spatie\Async\Pool as AsyncPool;
+use Throwable;
 
 class ProcessPoolQueueProcessor implements QueueProcessor
 {
@@ -69,25 +70,67 @@ class ProcessPoolQueueProcessor implements QueueProcessor
         $lockTable = !$noLock && $job->getScheduledJobId();
 
         if ($lockTable) {
-            // MySQL doesn't allow to lock non-existent rows. We resort to locking an entire table.
-            $this->entityManager->getLocker()->lockExclusive(Job::ENTITY_TYPE);
-        }
+            $locker = $this->entityManager->getLocker();
 
-        $skip = $this->toSkip($noLock, $job);
+            try {
+                // MySQL doesn't allow to lock non-existent rows. We resort to locking an entire table.
+                $locker->lockExclusive(Job::ENTITY_TYPE);
 
-        if ($skip) {
-            if ($lockTable) {
-                $this->entityManager->getLocker()->rollback();
+                $skip = $this->toSkip($noLock, $job);
+
+                if ($skip) {
+                    $locker->rollback();
+
+                    return;
+                }
+
+                $this->prepareJob($job);
+
+                $locker->commit();
+            } catch (Throwable $e) {
+                if ($locker->isLocked()) {
+                    try {
+                        $locker->rollback();
+                    } catch (Throwable) {
+                    }
+                }
+
+                throw $e;
             }
+
+            $this->runJob($job, $pool);
 
             return;
         }
 
-        $this->prepareJob($job);
+        if (!$noLock) {
+            /** @var bool $prepared */
+            $prepared = $this->entityManager
+                ->getTransactionManager()
+                ->run(function () use ($job): bool {
+                    if ($this->toSkip(false, $job)) {
+                        return false;
+                    }
 
-        if ($lockTable) {
-            $this->entityManager->getLocker()->commit();
+                    $this->prepareJob($job);
+
+                    return true;
+                });
+
+            if (!$prepared) {
+                return;
+            }
+
+            $this->runJob($job, $pool);
+
+            return;
         }
+
+        if ($this->toSkip(true, $job)) {
+            return;
+        }
+
+        $this->prepareJob($job);
 
         $this->runJob($job, $pool);
     }
@@ -107,6 +150,11 @@ class ProcessPoolQueueProcessor implements QueueProcessor
 
     private function prepareJob(Job $job): void
     {
+        if ($job->getFetched(Job::FIELD_STATUS) === Status::READY) {
+            $job->setFetched(Job::FIELD_STATUS, Status::PENDING);
+            $job->setFetched('startedAt', null);
+        }
+
         $job
             // Needed for failing not started.
             ->setStartedAtNow()

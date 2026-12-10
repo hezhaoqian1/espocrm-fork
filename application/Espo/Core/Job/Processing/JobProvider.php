@@ -30,6 +30,7 @@
 namespace Espo\Core\Job\Processing;
 
 use Espo\Core\Job\Job\Status;
+use Espo\Core\Utils\System;
 use Espo\Entities\Job;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -46,18 +47,40 @@ class JobProvider
      */
     public function get(string $id): Job
     {
+        $this->entityManager
+            ->getTransactionManager()
+            ->run(function () use ($id): void {
+                $job = $this->entityManager
+                    ->getRDBRepositoryByClass(Job::class)
+                    ->select([Attribute::ID, Job::FIELD_STATUS, 'startedAt', 'pid'])
+                    ->forUpdate()
+                    ->where([Attribute::ID => $id])
+                    ->findOne();
+
+                if (!$job) {
+                    throw new Exception("Job $id not found.");
+                }
+
+                if ($job->getStatus() !== Status::READY) {
+                    throw new Exception("Job $id is not in status Ready.");
+                }
+
+                if (!$job->getStartedAt()) {
+                    $job->setStartedAtNow();
+                }
+
+                $job->setStatus(Status::RUNNING);
+                $job->setPid(System::getPid());
+
+                $this->entityManager->saveEntity($job);
+            });
+
         $job = $this->entityManager
             ->getRDBRepositoryByClass(Job::class)
-            ->forUpdate()
-            ->where([Attribute::ID => $id])
-            ->findOne();
+            ->getById($id);
 
         if (!$job) {
             throw new Exception("Job $id not found.");
-        }
-
-        if ($job->getStatus() !== Status::READY) {
-            throw new Exception("Job $id is not in status Ready.");
         }
 
         return $job;
