@@ -117,18 +117,59 @@ class QueryHelper implements Di\AclAware
             ]);
         }
 
-        if (
-            $where &&
-            $this->whereReferencesAnyAttribute(
+        if ($where) {
+            $createdByAttrs = $this->collectMatchingAttributes(
                 $where,
                 ['createdBy', 'createdById', 'createdByName', 'createdByGender'],
                 ['createdBy.'],
-            ) &&
-            (!$this->canReadEmailFrom() || !$this->canReadAllUsers())
-        ) {
-            $builder->where([
-                Note::FIELD_TYPE . '!=' => Note::TYPE_EMAIL_SENT,
-            ]);
+            );
+
+            if ($createdByAttrs !== []) {
+                $this->checkCreatedByWhereFieldAccess($createdByAttrs);
+
+                if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
+                    $builder->where([
+                        Note::FIELD_TYPE . '!=' => Note::TYPE_EMAIL_SENT,
+                    ]);
+                }
+
+                if (!$this->canReadUserScope()) {
+                    $systemUsersQuery = SelectBuilder::create()
+                        ->from(User::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where(['type' => User::TYPE_SYSTEM])
+                        ->build();
+
+                    $builder->where(
+                        OrGroup::create(
+                            Expr::isNull(Expr::column('createdById')),
+                            Cond::in(Expr::column('createdById'), $systemUsersQuery),
+                        )
+                    );
+                } elseif ($this->acl && !$this->acl->checkAdmin()) {
+                    $readableUsersQuery = $this->selectBuilderFactory
+                        ->create()
+                        ->from(User::ENTITY_TYPE)
+                        ->withAccessControlFilter()
+                        ->buildQueryBuilder()
+                        ->select([Attribute::ID])
+                        ->build();
+
+                    $systemUsersQuery = SelectBuilder::create()
+                        ->from(User::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where(['type' => User::TYPE_SYSTEM])
+                        ->build();
+
+                    $builder->where(
+                        OrGroup::create(
+                            Cond::in(Expr::column('createdById'), $readableUsersQuery),
+                            Expr::isNull(Expr::column('createdById')),
+                            Cond::in(Expr::column('createdById'), $systemUsersQuery),
+                        )
+                    );
+                }
+            }
         }
 
         if (
@@ -442,6 +483,10 @@ class QueryHelper implements Di\AclAware
             return false;
         }
 
+        if ($this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
+
         $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
         $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
 
@@ -504,17 +549,175 @@ class QueryHelper implements Di\AclAware
         return $this->acl->checkField(Email::ENTITY_TYPE, 'from', Table::ACTION_READ);
     }
 
-    private function canReadAllUsers(): bool
+    private function canReadUserScope(): bool
     {
         if (!$this->acl) {
             return false;
         }
 
         try {
-            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+            return $this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadUserName(): bool
+    {
+        if (!$this->acl || !$this->canReadUserScope()) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+
+        foreach (['name', 'firstName', 'middleName', 'lastName', 'userName'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true) ||
+                !$this->acl->checkField(User::ENTITY_TYPE, $field, Table::ACTION_READ)
+            ) {
                 return false;
             }
-        } catch (AclNotImplemented) {
+        }
+
+        return true;
+    }
+
+    private function canReadUserGender(): bool
+    {
+        if (!$this->acl || !$this->canReadUserScope()) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (
+            in_array('gender', $forbiddenFields, true) ||
+            in_array('gender', $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        return $this->acl->checkField(User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
+    }
+
+    /**
+     * @param string[] $attributes
+     * @throws Forbidden
+     */
+    private function checkCreatedByWhereFieldAccess(array $attributes): void
+    {
+        if (!$this->acl) {
+            return;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE, Table::ACTION_READ);
+
+        foreach ($attributes as $attr) {
+            if ($attr === 'createdById') {
+                continue;
+            }
+
+            if ($attr === 'createdByGender' || $attr === 'createdBy.gender') {
+                if (!$this->canReadUserGender()) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if ($attr === 'createdByName' || $attr === 'createdBy') {
+                if (!$this->canReadUserName()) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if (!str_starts_with($attr, 'createdBy.')) {
+                continue;
+            }
+
+            $subAttr = substr($attr, strlen('createdBy.'));
+
+            if ($subAttr === '' || $subAttr === Attribute::ID) {
+                continue;
+            }
+
+            if (!$this->canReadUserScope()) {
+                throw new Forbidden("Forbidden attribute '$attr' in where.");
+            }
+
+            $firstSegment = str_contains($subAttr, '.') ? explode('.', $subAttr, 2)[0] : $subAttr;
+
+            if ($firstSegment === Field::NAME) {
+                if (!$this->canReadUserName()) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if ($firstSegment === 'gender') {
+                if (!$this->canReadUserGender()) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if (in_array($firstSegment, ['emailAddress', 'emailAddressData', 'emailAddresses'], true)) {
+                if (
+                    in_array('emailAddresses', $forbiddenLinks, true) ||
+                    in_array('emailAddress', $forbiddenFields, true) ||
+                    in_array('emailAddress', $forbiddenAttrs, true) ||
+                    in_array('emailAddressData', $forbiddenFields, true) ||
+                    in_array('emailAddressData', $forbiddenAttrs, true) ||
+                    in_array('emailAddresses', $forbiddenFields, true) ||
+                    in_array('emailAddresses', $forbiddenAttrs, true) ||
+                    !$this->acl->checkField(User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ)
+                ) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if (in_array($firstSegment, ['phoneNumber', 'phoneNumberData', 'phoneNumbers'], true)) {
+                if (
+                    in_array('phoneNumbers', $forbiddenLinks, true) ||
+                    in_array('phoneNumber', $forbiddenFields, true) ||
+                    in_array('phoneNumber', $forbiddenAttrs, true) ||
+                    in_array('phoneNumberData', $forbiddenFields, true) ||
+                    in_array('phoneNumberData', $forbiddenAttrs, true) ||
+                    in_array('phoneNumbers', $forbiddenFields, true) ||
+                    in_array('phoneNumbers', $forbiddenAttrs, true) ||
+                    !$this->acl->checkField(User::ENTITY_TYPE, 'phoneNumber', Table::ACTION_READ)
+                ) {
+                    throw new Forbidden("Forbidden attribute '$attr' in where.");
+                }
+
+                continue;
+            }
+
+            if (
+                in_array($firstSegment, $forbiddenFields, true) ||
+                in_array($firstSegment, $forbiddenAttrs, true) ||
+                in_array($firstSegment, $forbiddenLinks, true) ||
+                !$this->acl->checkField(User::ENTITY_TYPE, $firstSegment, Table::ACTION_READ)
+            ) {
+                throw new Forbidden("Forbidden attribute '$attr' in where.");
+            }
+        }
+    }
+
+    private function canReadAllUsers(): bool
+    {
+        if (!$this->acl || !$this->canReadUserScope()) {
             return false;
         }
 
@@ -593,6 +796,35 @@ class QueryHelper implements Di\AclAware
      */
     private function whereReferencesAnyAttribute(Item $item, array $targets, array $prefixes = []): bool
     {
+        return $this->collectMatchingAttributes($item, $targets, $prefixes) !== [];
+    }
+
+    /**
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @return string[]
+     * @throws BadRequest
+     */
+    private function collectMatchingAttributes(Item $item, array $targets, array $prefixes = []): array
+    {
+        $matched = [];
+        $this->collectMatchingAttributesRecursive($item, $targets, $prefixes, $matched);
+
+        return array_values(array_unique($matched));
+    }
+
+    /**
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @param string[] $matched
+     * @throws BadRequest
+     */
+    private function collectMatchingAttributesRecursive(
+        Item $item,
+        array $targets,
+        array $prefixes,
+        array &$matched,
+    ): void {
         $type = $item->getType();
 
         if (in_array($type, [Type::AND, Type::OR], true)) {
@@ -615,62 +847,60 @@ class QueryHelper implements Di\AclAware
                     throw new BadRequest("Malformed 'where' clause.");
                 }
 
-                if ($this->whereReferencesAnyAttribute($subItem, $targets, $prefixes)) {
-                    return true;
-                }
+                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched);
             }
 
-            return false;
+            return;
         }
 
         if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
             $value = $item->getValue();
 
             if ($value instanceof Item) {
-                return $this->whereReferencesAnyAttribute($value, $targets, $prefixes);
+                $this->collectMatchingAttributesRecursive($value, $targets, $prefixes, $matched);
+
+                return;
             }
 
             if (!is_array($value)) {
-                return false;
+                throw new BadRequest("Malformed 'where' clause.");
             }
 
             if (isset($value['type']) && is_string($value['type'])) {
                 try {
-                    return $this->whereReferencesAnyAttribute(Item::fromRaw($value), $targets, $prefixes);
+                    $subItem = Item::fromRaw($value);
                 } catch (InvalidArgumentException) {
-                    return false;
+                    throw new BadRequest("Malformed 'where' clause.");
                 }
+
+                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched);
+
+                return;
             }
 
             foreach ($value as $subRaw) {
                 if ($subRaw instanceof Item) {
-                    if ($this->whereReferencesAnyAttribute($subRaw, $targets, $prefixes)) {
-                        return true;
+                    $subItem = $subRaw;
+                } elseif (is_array($subRaw)) {
+                    try {
+                        $subItem = Item::fromRaw($subRaw);
+                    } catch (InvalidArgumentException) {
+                        throw new BadRequest("Malformed 'where' clause.");
                     }
-
-                    continue;
+                } else {
+                    throw new BadRequest("Malformed 'where' clause.");
                 }
 
-                if (!is_array($subRaw)) {
-                    continue;
-                }
-
-                try {
-                    if ($this->whereReferencesAnyAttribute(Item::fromRaw($subRaw), $targets, $prefixes)) {
-                        return true;
-                    }
-                } catch (InvalidArgumentException) {
-                    continue;
-                }
+                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched);
             }
 
-            return false;
+            return;
         }
 
         $attribute = $item->getAttribute();
 
         if ($attribute === null || $attribute === '') {
-            return false;
+            return;
         }
 
         if ($type === Type::EXPRESSION && str_ends_with($attribute, ':')) {
@@ -691,16 +921,18 @@ class QueryHelper implements Di\AclAware
             }
 
             if (in_array($normalized, $targets, true)) {
-                return true;
+                $matched[] = $normalized;
+
+                continue;
             }
 
             foreach ($prefixes as $prefix) {
                 if (str_starts_with($normalized, $prefix)) {
-                    return true;
+                    $matched[] = $normalized;
+
+                    break;
                 }
             }
         }
-
-        return false;
     }
 }

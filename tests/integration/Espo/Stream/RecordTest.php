@@ -34,13 +34,17 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
 use Espo\Entities\Role;
+use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Tools\Stream\RecordService;
+use Espo\Tools\Stream\UserRecordService;
 use tests\integration\Core\BaseTestCase;
 
 class RecordTest extends BaseTestCase
@@ -288,5 +292,180 @@ class RecordTest extends BaseTestCase
             $updateIds,
             'Audit log findUpdates() must hide child Opportunity updates when Opportunity has STREAM=no.'
         );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testStreamCreatedByAndEmailBodyOraclesBlockedForRestrictedUser(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Oracle Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Oracle Team B']);
+
+        $userA = $this->createUser([
+            'userName' => 'oracle_user_a',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    'gender' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $userB = $this->createUser([
+            'userName' => 'oracle_user_b',
+            'gender' => 'Female',
+            'teamsIds' => [$teamB->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Shared Stream Account']);
+
+        $noteByA = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'Post by user A',
+        ], [SaveOption::CREATED_BY_ID => $userA->getId(), SaveOption::SILENT => true]);
+
+        $noteByB = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'Post by other-team user B',
+        ], [SaveOption::CREATED_BY_ID => $userB->getId(), SaveOption::SILENT => true]);
+
+        $systemUserId = (string) ($this->getConfig()->get('systemUserId') ?: 'system');
+        $noteBySystem = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'Automated system post',
+        ], [SaveOption::CREATED_BY_ID => $systemUserId, SaveOption::SILENT => true]);
+
+        $nullAuthorNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'Silent null-author post',
+        ], [SaveOption::SILENT => true]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Note::ENTITY_TYPE)
+                ->set(['createdById' => null])
+                ->where(['id' => $nullAuthorNote->getId()])
+                ->build()
+        );
+
+        $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'UltraSecretSalaryPayload999',
+            'data' => (object) ['emailName' => 'Private Email'],
+        ], [SaveOption::SILENT => true]);
+
+        $this->authenticate('oracle_user_a');
+
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $userRecordService = $this->getInjectableFactory()->create(UserRecordService::class);
+
+        // 1. Filtering createdById for unreadable other-team userB MUST return 0 rows (closes non-EmailSent User ACL oracle).
+        $otherTeamFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'equals', 'attribute' => 'createdById', 'value' => $userB->getId()],
+            ],
+        ]);
+        $otherTeamNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $otherTeamFilter)->getCollection();
+        $this->assertCount(0, $otherTeamNotes, 'createdById filter must not act as an oracle for unreadable other-team users.');
+
+        // 2. Filtering createdById for readable self (userA) MUST still return userA's post (BC intact).
+        $selfFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'equals', 'attribute' => 'createdById', 'value' => $userA->getId()],
+            ],
+        ]);
+        $selfNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $selfFilter)->getCollection();
+        $selfIds = array_map(static fn (Note $n): string => $n->getId(), [...$selfNotes]);
+        $this->assertSame([$noteByA->getId()], $selfIds);
+
+        // 2b. #155 R1 B1: createdById IS NULL, createdById = system, and createdById != userA must preserve NULL/system notes
+        //     while still hiding unreadable other-team userB's note!
+        $nullFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'isNull', 'attribute' => 'createdById'],
+            ],
+        ]);
+        $nullNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $nullFilter)->getCollection();
+        $nullIds = array_map(static fn (Note $n): string => $n->getId(), [...$nullNotes]);
+        $this->assertContains($nullAuthorNote->getId(), $nullIds, 'createdById IS NULL must still match NULL-authored notes for non-admins.');
+
+        $sysFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'equals', 'attribute' => 'createdById', 'value' => $systemUserId],
+            ],
+        ]);
+        $sysNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $sysFilter)->getCollection();
+        $sysIds = array_map(static fn (Note $n): string => $n->getId(), [...$sysNotes]);
+        $this->assertContains($noteBySystem->getId(), $sysIds, 'createdById=system must still match system-authored notes for non-admins.');
+        $this->assertNotContains($noteByA->getId(), $sysIds);
+        $this->assertNotContains($noteByB->getId(), $sysIds);
+
+        $notSelfFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'notEquals', 'attribute' => 'createdById', 'value' => $userA->getId()],
+            ],
+        ]);
+        $notSelfNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $notSelfFilter)->getCollection();
+        $notSelfIds = array_map(static fn (Note $n): string => $n->getId(), [...$notSelfNotes]);
+        $this->assertContains($noteBySystem->getId(), $notSelfIds, 'notEquals(createdById, self) must preserve system-authored notes.');
+        $this->assertNotContains($noteByB->getId(), $notSelfIds, 'notEquals(createdById, self) must still exclude unreadable other-team userB notes.');
+
+        // 3. UserRecordService::find() joins createdBy (User) — verify createdById subquery executes with zero SQL ambiguity!
+        $userStreamSelf = $userRecordService->find(null, $selfFilter)->getCollection();
+        $this->assertIsArray([...$userStreamSelf]);
+
+        // 4. Filtering createdByGender when User.gender is READ-forbidden MUST throw Forbidden.
+        $genderFilter = SearchParams::fromRaw([
+            'where' => [
+                ['type' => 'equals', 'attribute' => 'createdByGender', 'value' => 'Female'],
+            ],
+        ]);
+        $genderForbidden = false;
+        try {
+            $recordService->find(Account::ENTITY_TYPE, $account->getId(), $genderFilter);
+        } catch (Forbidden) {
+            $genderForbidden = true;
+        }
+        $this->assertTrue($genderForbidden, 'Filtering createdByGender when User.gender is READ-forbidden must throw Forbidden.');
+
+        // 5. Text-filtering EmailReceived note.post when Email READ=own (< LEVEL_ALL) MUST return 0 rows.
+        $emailBodyFilter = SearchParams::create()->withTextFilter('UltraSecretSalaryPayload999');
+        $bodyMatches = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $emailBodyFilter)->getCollection();
+        $this->assertCount(0, $bodyMatches, 'textFilter must exclude EmailReceived/EmailSent notes when Email READ < LEVEL_ALL.');
     }
 }

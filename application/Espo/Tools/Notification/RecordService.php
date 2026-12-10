@@ -572,7 +572,10 @@ class RecordService
             $relatedType &&
             $notification->getType() !== Notification::TYPE_USER_REACTION
         ) {
-            if ($this->canReadEntityName($relatedType)) {
+            $canReadRelated = $relatedType === Note::ENTITY_TYPE ||
+                $this->canReadRecord($relatedType, $relatedId);
+
+            if ($canReadRelated && $this->canReadEntityName($relatedType)) {
                 $note->loadParentNameField(Note::FIELD_RELATED);
             } else {
                 $note->clear(Note::FIELD_RELATED . 'Name');
@@ -677,10 +680,21 @@ class RecordService
         $rawCreatedById = $note->get('createdById');
         $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
 
-        if (
-            !$this->canReadScope(User::ENTITY_TYPE) ||
-            ($createdById !== null && !$this->canReadUserRecord($createdById))
-        ) {
+        if ($createdById !== null) {
+            $actorAccess = $this->resolveUserActorAccess($createdById);
+
+            if ($actorAccess === 'system') {
+                return;
+            }
+
+            if ($actorAccess !== 'readable') {
+                $note->clear('createdById');
+                $note->clear('createdByName');
+                $note->clear('createdByGender');
+
+                return;
+            }
+        } elseif (!$this->canReadScope(User::ENTITY_TYPE)) {
             $note->clear('createdById');
             $note->clear('createdByName');
             $note->clear('createdByGender');
@@ -823,10 +837,12 @@ class RecordService
         $dataUserId = is_string($rawDataUserId) && $rawDataUserId !== '' ? $rawDataUserId : null;
 
         $canReadUserName = $this->canReadEntityName(User::ENTITY_TYPE);
-        $canReadCreatedByRecord = $createdById === null || $this->canReadUserRecord($createdById);
-        $canReadDataUserRecord = $dataUserId === null || $this->canReadUserRecord($dataUserId);
+        $createdByAccess = $createdById !== null ? $this->resolveUserActorAccess($createdById) : 'none';
+        $dataUserAccess = $dataUserId !== null
+            ? ($dataUserId === $createdById ? $createdByAccess : $this->resolveUserActorAccess($dataUserId))
+            : 'none';
 
-        if (!$canReadCreatedByRecord) {
+        if ($createdByAccess === 'denied') {
             $entity->clear('createdById');
             $entity->clear('createdByName');
 
@@ -841,7 +857,7 @@ class RecordService
                     $dataChanged = true;
                 }
             }
-        } elseif ($canReadUserName) {
+        } elseif ($createdByAccess === 'system' || $canReadUserName) {
             if ($entity->getCreatedBy() && $createdByName !== null) {
                 $entity->set('createdByName', $createdByName);
             }
@@ -854,7 +870,7 @@ class RecordService
             }
         }
 
-        if (!$canReadDataUserRecord) {
+        if ($dataUserAccess === 'denied') {
             if ($clonedData) {
                 if (property_exists($clonedData, 'userId')) {
                     unset($clonedData->userId);
@@ -866,7 +882,7 @@ class RecordService
                     $dataChanged = true;
                 }
             }
-        } elseif (!$canReadUserName) {
+        } elseif ($dataUserAccess !== 'system' && !$canReadUserName) {
             if ($clonedData && property_exists($clonedData, 'userName')) {
                 unset($clonedData->userName);
                 $dataChanged = true;
@@ -1580,17 +1596,44 @@ class RecordService
         return $this->acl->checkField(Note::ENTITY_TYPE, $field, Table::ACTION_READ);
     }
 
-    private function canReadUserRecord(string $userId): bool
+    /**
+     * @return 'system'|'readable'|'denied'
+     */
+    private function resolveUserActorAccess(string $userId): string
     {
-        if (!$this->canReadScope(User::ENTITY_TYPE)) {
-            return false;
+        $systemUserId = $this->config->get('systemUserId');
+
+        if (is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId) {
+            return 'system';
         }
 
         if (!$this->entityManager->hasRepository(User::ENTITY_TYPE)) {
-            return true;
+            return 'denied';
         }
 
-        return $this->canReadRecord(User::ENTITY_TYPE, $userId);
+        $repository = $this->entityManager->getRepository(User::ENTITY_TYPE);
+
+        if (!$repository instanceof RDBRepository) {
+            return 'denied';
+        }
+
+        $record = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+
+        if ($record instanceof User && $record->isSystem()) {
+            return 'system';
+        }
+
+        if (!$this->canReadScope(User::ENTITY_TYPE)) {
+            return 'denied';
+        }
+
+        if ($record) {
+            return $this->acl->tryCheck($record, Table::ACTION_READ) ? 'readable' : 'denied';
+        }
+
+        return $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL
+            ? 'readable'
+            : 'denied';
     }
 
     private function canReadUserGender(): bool

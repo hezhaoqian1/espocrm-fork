@@ -699,9 +699,10 @@ class NotificationAndQueryHelperAclHardeningTest extends TestCase
         $qDate = $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($whereDate))->build()->getRaw();
         $this->assertStringNotContainsString('EmailReceived', (string) json_encode($qDate));
 
-        // 4. Allowed Email.body + bodyPlain -> textFilter does NOT exclude EmailReceived/EmailSent
+        // 4. Allowed Email.body + bodyPlain (with Email READ=all) -> textFilter does NOT exclude EmailReceived/EmailSent
         $aclAllowed = $this->createMock(Acl::class);
         $aclAllowed->method('checkScope')->willReturn(true);
+        $aclAllowed->method('getLevel')->willReturn(Table::LEVEL_ALL);
         $aclAllowed->method('checkField')->willReturn(true);
         $aclAllowed->method('getScopeForbiddenFieldList')->willReturn([]);
         $aclAllowed->method('getScopeForbiddenAttributeList')->willReturn([]);

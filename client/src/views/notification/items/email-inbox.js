@@ -37,6 +37,7 @@ class EmailInboxNotificationItemView extends BaseNotificationItemView {
         <div class="stream-head-container">
             <div class="avatar-container">{{{avatar}}}</div>
             <div class="stream-head-text-container">
+                {{#if model.attributes.relatedId}}
                 <span
                     class="fas fa-envelope text-muted action icon"
                     style="cursor: pointer;"
@@ -44,7 +45,7 @@ class EmailInboxNotificationItemView extends BaseNotificationItemView {
                     data-action="quickView"
                     data-id="{{model.attributes.relatedId}}"
                     data-scope="Email"
-                ></span><span class="message">{{{message}}}</span>
+                ></span>{{else}}<span class="fas fa-envelope text-muted icon"></span>{{/if}}<span class="message">{{{message}}}</span>
             </div>
         </div>
         <div class="stream-date-container">

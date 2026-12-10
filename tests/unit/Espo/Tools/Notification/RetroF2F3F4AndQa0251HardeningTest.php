@@ -56,6 +56,7 @@ class RetroF2F3F4AndQa0251HardeningTest extends TestCase
         $coreSb->method('from')->willReturn($coreSb);
         $coreSb->method('withComplexExpressionsForbidden')->willReturn($coreSb);
         $coreSb->method('withWherePermissionCheck')->willReturn($coreSb);
+        $coreSb->method('withAccessControlFilter')->willReturn($coreSb);
         $coreSb->method('withSearchParams')->willReturn($coreSb);
         $coreSb->method('buildQueryBuilder')->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
         $sbf = $this->createMock(SelectBuilderFactory::class);
@@ -556,6 +557,353 @@ class RetroF2F3F4AndQa0251HardeningTest extends TestCase
             $badBeforeThrown = true;
         }
         $this->assertTrue($badBeforeThrown, 'Finding 4: Non-digit beforeNumber must throw BadRequest (400).');
+    }
+
+    public function testRetroAudit152SystemUserAttributionPreservedAndLoadNoteFieldsChecksRelatedRecordAcl(): void
+    {
+        $ormHelper = $this->createMock(OrmHelper::class);
+        $userEm = $this->createMock(EntityManager::class);
+
+        $viewer = new User(User::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'type' => ['type' => AttributeType::VARCHAR],
+            ],
+        ], $userEm, $ormHelper);
+        $viewer->set(['id' => 'u-regular', 'name' => 'Regular User', 'type' => User::TYPE_REGULAR]);
+        $viewer->setAsFetched();
+
+        $systemUser = new User(User::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'type' => ['type' => AttributeType::VARCHAR],
+            ],
+        ], $userEm, $ormHelper);
+        $systemUser->set(['id' => 'system', 'name' => 'System', 'type' => User::TYPE_SYSTEM]);
+        $systemUser->setAsFetched();
+
+        $accountOk = new \Espo\Core\ORM\Entity('Account', ['attributes' => ['id' => ['type' => AttributeType::ID], 'name' => ['type' => AttributeType::VARCHAR]]]);
+        $accountOk->set(['id' => 'acc-1', 'name' => 'Public Account']);
+        $accountOk->setAsFetched();
+
+        $secretTask = new \Espo\Core\ORM\Entity('Task', ['attributes' => ['id' => ['type' => AttributeType::ID], 'name' => ['type' => AttributeType::VARCHAR]]]);
+        $secretTask->set(['id' => 'task-secret', 'name' => 'Executive Layoff Plan']);
+        $secretTask->setAsFetched();
+
+        // Note authored by 'system' on readable Account, relating an UNREADABLE Task (Task READ=own -> denied)
+        $note = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([
+                Note::ENTITY_TYPE,
+                [
+                    'attributes' => [
+                        'id' => ['type' => AttributeType::ID],
+                        'type' => ['type' => AttributeType::VARCHAR],
+                        'isGlobal' => ['type' => AttributeType::BOOL],
+                        'isInternal' => ['type' => AttributeType::BOOL],
+                        'parentId' => ['type' => AttributeType::FOREIGN_ID],
+                        'parentType' => ['type' => AttributeType::VARCHAR],
+                        'parentName' => ['type' => AttributeType::VARCHAR],
+                        'relatedId' => ['type' => AttributeType::FOREIGN_ID],
+                        'relatedType' => ['type' => AttributeType::VARCHAR],
+                        'relatedName' => ['type' => AttributeType::VARCHAR],
+                        'createdById' => ['type' => AttributeType::FOREIGN_ID],
+                        'createdByName' => ['type' => AttributeType::VARCHAR],
+                        'createdByGender' => ['type' => AttributeType::VARCHAR],
+                        'data' => ['type' => AttributeType::JSON_OBJECT],
+                    ],
+                ],
+            ])
+            ->onlyMethods(['loadParentNameField', 'loadLinkMultipleField'])
+            ->getMock();
+        $note->set([
+            'id' => 'note-sys-1',
+            'type' => Note::TYPE_CREATE_RELATED,
+            'isGlobal' => false,
+            'isInternal' => false,
+            'parentId' => 'acc-1',
+            'parentType' => 'Account',
+            'relatedId' => 'task-secret',
+            'relatedType' => 'Task',
+            'relatedName' => 'Executive Layoff Plan',
+            'createdById' => 'system',
+            'createdByName' => 'System',
+            'data' => (object) [],
+        ]);
+        $note->setAsFetched();
+        $note->method('loadParentNameField')->willReturnCallback(static function (string $field) use ($note): void {
+            if ($field === 'parent') {
+                $note->set('parentName', 'Public Account');
+            } elseif ($field === 'related') {
+                $note->set('relatedName', 'Executive Layoff Plan');
+            }
+        });
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('getById')->with('note-sys-1')->willReturn($note);
+
+        $dummyRdb = $this->createMock(RDBRepository::class);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturnCallback(static fn (string $t): bool => in_array($t, [User::ENTITY_TYPE, 'Account', 'Task', Note::ENTITY_TYPE], true));
+        $em->method('getRepository')->willReturn($dummyRdb);
+        $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $em->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): ?Entity => match ("$t:$id") {
+            'User:system' => $systemUser,
+            'Account:acc-1' => $accountOk,
+            'Task:task-secret' => $secretTask,
+            default => null,
+        });
+
+        // Simulate real User\AccessChecker: non-admin tryCheck($systemUser, READ) ALWAYS returns false!
+        // Also Task READ=own -> tryCheck($secretTask, READ) returns false!
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')->willReturnCallback(static function (Entity $e): bool {
+            if ($e instanceof User && $e->isSystem()) {
+                return false;
+            }
+            if ($e->getEntityType() === 'Task' && $e->getId() === 'task-secret') {
+                return false;
+            }
+
+            return true;
+        });
+        $acl->method('getLevel')->willReturn(Table::LEVEL_OWN);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('checkField')->willReturn(true);
+
+        $cfg = $this->createMock(Config::class);
+        $cfg->method('get')->willReturnCallback(static fn (string $k): mixed => $k === 'systemUserId' ? 'system' : false);
+
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturnCallback(static fn (mixed $k): mixed => $k === 'scopes' ? [] : null);
+
+        $svc = new NotificationRecordService(
+            $em,
+            $acl,
+            $meta,
+            $this->createMock(NoteAccessControl::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $cfg,
+            $this->createMock(PreferencesProvider::class),
+        );
+
+        // 1. Retro-Audit HIGH-1: Assign notification from System user MUST preserve createdById/Name and data->userId/userName!
+        $assignNotif = $this->makeNotification('n-sys-assign', Notification::TYPE_ASSIGN, [
+            'relatedType' => 'Account',
+            'relatedId' => 'acc-1',
+            'createdById' => 'system',
+            'createdByName' => 'System',
+            'data' => (object) [
+                'entityType' => 'Account',
+                'entityId' => 'acc-1',
+                'entityName' => 'Public Account',
+                'userId' => 'system',
+                'userName' => 'System',
+                'createdByName' => 'System',
+            ],
+        ], LinkParent::create('Account', 'acc-1'));
+
+        $svc->prepareCollection(new EntityCollection([$assignNotif], Notification::ENTITY_TYPE), $viewer);
+        $this->assertSame('system', $assignNotif->get('createdById'), 'Retro-Audit HIGH-1: System actor createdById must not be stripped.');
+        $this->assertSame('System', $assignNotif->get('createdByName'), 'Retro-Audit HIGH-1: System actor createdByName must not be stripped.');
+        $this->assertSame('system', $assignNotif->getData()?->userId ?? null, 'Retro-Audit HIGH-1: System actor data->userId must not be stripped.');
+        $this->assertSame('System', $assignNotif->getData()?->userName ?? null, 'Retro-Audit HIGH-1: System actor data->userName must not be stripped.');
+
+        // 2. Retro-Audit HIGH-1 + QA 13:24 MEDIUM-2: Note notification from System relating an unreadable Task:
+        //    - noteData.createdById/createdByName ('system'/'System') MUST be preserved;
+        //    - noteData.relatedName ('Executive Layoff Plan') MUST be cleared because Task:task-secret is unreadable!
+        $noteNotif = $this->makeNotification('n-sys-note', Notification::TYPE_NOTE, [
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-sys-1',
+            'data' => (object) ['noteId' => 'note-sys-1'],
+        ], LinkParent::create(Note::ENTITY_TYPE, 'note-sys-1'));
+
+        $svc->prepareCollection(new EntityCollection([$noteNotif], Notification::ENTITY_TYPE), $viewer);
+        $noteData = $noteNotif->get('noteData');
+        $this->assertInstanceOf(stdClass::class, $noteData);
+        $this->assertSame('system', $noteData->createdById ?? null, 'Retro-Audit HIGH-1: Note created by System must keep createdById.');
+        $this->assertSame('System', $noteData->createdByName ?? null, 'Retro-Audit HIGH-1: Note created by System must keep createdByName.');
+        $this->assertObjectNotHasProperty(
+            'relatedName',
+            $noteData,
+            'QA 13:24 MEDIUM-2: loadNoteFields() must clear relatedName when related Task record is unreadable.'
+        );
+    }
+
+    public function testQueryHelperClosesEmailBodyTeamOracleCreatedByGenderAndNonEmailSentUserOracles(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
+
+        $lastFrom = Note::ENTITY_TYPE;
+        $userFilterApplied = false;
+
+        $coreSb = $this->createMock(CoreSelectBuilder::class);
+        $coreSb->method('from')->willReturnCallback(static function (string $entityType) use ($coreSb, &$lastFrom): CoreSelectBuilder {
+            $lastFrom = $entityType;
+
+            return $coreSb;
+        });
+        $coreSb->method('withComplexExpressionsForbidden')->willReturn($coreSb);
+        $coreSb->method('withWherePermissionCheck')->willReturn($coreSb);
+        $coreSb->method('withSearchParams')->willReturn($coreSb);
+        $coreSb->method('withAccessControlFilter')->willReturnCallback(static function () use ($coreSb, &$lastFrom, &$userFilterApplied): CoreSelectBuilder {
+            if ($lastFrom === User::ENTITY_TYPE) {
+                $userFilterApplied = true;
+            }
+
+            return $coreSb;
+        });
+        $coreSb->method('buildQueryBuilder')->willReturnCallback(static function () use (&$lastFrom): SelectBuilder {
+            return SelectBuilder::create()->from($lastFrom);
+        });
+        $sbf = $this->createMock(SelectBuilderFactory::class);
+        $sbf->method('create')->willReturn($coreSb);
+
+        // 1. QA 13:24 MEDIUM-1: Email READ=own (< LEVEL_ALL) with body readable must STILL exclude EmailReceived/EmailSent on textFilter & post!
+        $aclEmailOwn = $this->createMock(Acl::class);
+        $aclEmailOwn->method('checkScope')->willReturn(true);
+        $aclEmailOwn->method('getLevel')->willReturnCallback(static fn (string $s): string => $s === Email::ENTITY_TYPE ? Table::LEVEL_OWN : Table::LEVEL_ALL);
+        $aclEmailOwn->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclEmailOwn->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclEmailOwn->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclEmailOwn->method('checkField')->willReturn(true);
+
+        $qhEmailOwn = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhEmailOwn->setAcl($aclEmailOwn);
+
+        $qBodyText = $qhEmailOwn->buildBaseQueryBuilder(SearchParams::create()->withTextFilter('confidential'))->build()->getRaw();
+        $bodyJson = (string) json_encode($qBodyText);
+        $this->assertStringContainsString(Note::TYPE_EMAIL_RECEIVED, $bodyJson, 'QA 13:24 MEDIUM-1: Email READ=own must exclude EmailReceived on textFilter.');
+        $this->assertStringContainsString(Note::TYPE_EMAIL_SENT, $bodyJson, 'QA 13:24 MEDIUM-1: Email READ=own must exclude EmailSent on textFilter.');
+
+        // 2. Retro-Audit HIGH-2a: User.gender forbidden with User READ=all & Email READ=all -> filtering createdByGender MUST throw Forbidden!
+        $aclNoGender = $this->createMock(Acl::class);
+        $aclNoGender->method('checkScope')->willReturn(true);
+        $aclNoGender->method('checkAdmin')->willReturn(false);
+        $aclNoGender->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclNoGender->method('getScopeForbiddenFieldList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['gender'] : []);
+        $aclNoGender->method('getScopeForbiddenAttributeList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['gender'] : []);
+        $aclNoGender->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclNoGender->method('checkField')->willReturnCallback(static fn (string $s, string $f): bool => !($s === User::ENTITY_TYPE && $f === 'gender'));
+
+        $qhNoGender = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhNoGender->setAcl($aclNoGender);
+
+        $genderWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('createdByGender')->setValue('Female')->build();
+        $genderForbidden = false;
+        try {
+            $qhNoGender->buildBaseQueryBuilder(SearchParams::create()->withWhere($genderWhere));
+        } catch (Forbidden) {
+            $genderForbidden = true;
+        }
+        $this->assertTrue($genderForbidden, 'Retro-Audit HIGH-2a: Filtering createdByGender when User.gender is READ-forbidden must throw Forbidden.');
+
+        // 3. Retro-Audit HIGH-2b + QA 13:24 MEDIUM-3: Non-admin filtering createdById must constrain createdById to ACL-readable Users across ALL note types!
+        $aclUserTeam = $this->createMock(Acl::class);
+        $aclUserTeam->method('checkScope')->willReturn(true);
+        $aclUserTeam->method('checkAdmin')->willReturn(false);
+        $aclUserTeam->method('getLevel')->willReturnCallback(static fn (string $s): string => $s === User::ENTITY_TYPE ? Table::LEVEL_TEAM : Table::LEVEL_ALL);
+        $aclUserTeam->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclUserTeam->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclUserTeam->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclUserTeam->method('checkField')->willReturn(true);
+
+        $qhUserTeam = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhUserTeam->setAcl($aclUserTeam);
+
+        $userFilterApplied = false;
+        $createdByWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('createdById')->setValue('u-other-team')->build();
+        $qCreated = $qhUserTeam->buildBaseQueryBuilder(SearchParams::create()->withWhere($createdByWhere))->build()->getRaw();
+        $qCreatedJson = (string) json_encode($qCreated);
+        $this->assertTrue($userFilterApplied, 'Retro-Audit HIGH-2b: createdById filter for non-admin must build a User withAccessControlFilter() subquery.');
+        $this->assertStringContainsString('createdById=s', $qCreatedJson, 'Retro-Audit HIGH-2b: createdById filter must constrain createdById via IN (SELECT id FROM User ...).');
+        // #155 R1 B1: Must preserve NULL-authored and system-authored notes via OrGroup alongside readable Users subquery.
+        $this->assertStringContainsString(
+            'IS_NULL:(createdById):',
+            $qCreatedJson,
+            '#155 R1 B1: createdById ACL constraint must allow NULL-authored notes in OrGroup so createdById IS NULL / notEquals / OR do not silently drop them.'
+        );
+        $orBranches = $qCreated['whereClause']['OR'] ?? [];
+        $this->assertIsArray($orBranches);
+        $foundSystemSubquery = false;
+        foreach ($orBranches as $branch) {
+            if (is_array($branch) && isset($branch['createdById=s']) && $branch['createdById=s'] instanceof Select) {
+                $subRaw = $branch['createdById=s']->getRaw();
+                if (($subRaw['whereClause']['type'] ?? null) === User::TYPE_SYSTEM) {
+                    $foundSystemSubquery = true;
+                }
+            }
+        }
+        $this->assertTrue(
+            $foundSystemSubquery,
+            '#155 R1 B1: createdById ACL constraint must allow system-authored notes (type=system) in OrGroup so createdById=system works for non-admins.'
+        );
+
+        // #155 R1 NB1: Multi-hop dotted createdBy.emailAddresses.lower with emailAddresses link forbidden must throw Forbidden.
+        $aclNoEmailLink = $this->createMock(Acl::class);
+        $aclNoEmailLink->method('checkScope')->willReturn(true);
+        $aclNoEmailLink->method('checkAdmin')->willReturn(false);
+        $aclNoEmailLink->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclNoEmailLink->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclNoEmailLink->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclNoEmailLink->method('getScopeForbiddenLinkList')->willReturnCallback(static fn (string $s): array => $s === User::ENTITY_TYPE ? ['emailAddresses'] : []);
+        $aclNoEmailLink->method('checkField')->willReturn(true);
+
+        $qhNoEmailLink = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qhNoEmailLink->setAcl($aclNoEmailLink);
+
+        $multiHopWhere = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('createdBy.emailAddresses.lower')->setValue('ceo@corp.test')->build();
+        $multiHopForbidden = false;
+        try {
+            $qhNoEmailLink->buildBaseQueryBuilder(SearchParams::create()->withWhere($multiHopWhere));
+        } catch (Forbidden) {
+            $multiHopForbidden = true;
+        }
+        $this->assertTrue($multiHopForbidden, '#155 R1 NB1: Multi-hop createdBy.emailAddresses.lower with emailAddresses forbidden must throw Forbidden.');
+    }
+
+    public function testQueryHelperThrowsBadRequestOnMalformedNotAndSubqueryWhereItems(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
+
+        $coreSb = $this->createMock(CoreSelectBuilder::class);
+        $coreSb->method('from')->willReturn($coreSb);
+        $coreSb->method('withComplexExpressionsForbidden')->willReturn($coreSb);
+        $coreSb->method('withWherePermissionCheck')->willReturn($coreSb);
+        $coreSb->method('withAccessControlFilter')->willReturn($coreSb);
+        $coreSb->method('withSearchParams')->willReturn($coreSb);
+        $coreSb->method('buildQueryBuilder')->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $sbf = $this->createMock(SelectBuilderFactory::class);
+        $sbf->method('create')->willReturn($coreSb);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $qh = new QueryHelper($em, $sbf, $this->createMock(AclManager::class), $this->createMock(StreamHelper::class), new Scanner($em));
+        $qh->setAcl($acl);
+
+        foreach ([WhereItemType::NOT, WhereItemType::SUBQUERY_IN, WhereItemType::SUBQUERY_NOT_IN] as $type) {
+            $badItem = Item::fromRaw(['type' => $type, 'value' => 'not-an-array']);
+            $threwBadRequest = false;
+            try {
+                $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($badItem));
+            } catch (BadRequest) {
+                $threwBadRequest = true;
+            }
+            $this->assertTrue($threwBadRequest, "QA 13:24 MEDIUM-3: Malformed $type where item must throw BadRequest (400).");
+        }
     }
 
     /**
