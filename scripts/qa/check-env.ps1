@@ -17,6 +17,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ([string]::IsNullOrWhiteSpace($DbHost) -or $DbHost -cnotmatch '\A[A-Za-z0-9.:\-\[\]]+\z') {
+    throw "Invalid -DbHost value '$DbHost': only ASCII [A-Za-z0-9.:-[]] characters are allowed."
+}
+
 $validatedDbNames = [System.Collections.Generic.List[string]]::new()
 if ($PSBoundParameters.ContainsKey('RequiredDbNames') -and $null -eq $RequiredDbNames) {
     throw 'Invalid -RequiredDbNames value: must not be null (expected schema name(s) matching [A-Za-z0-9_]+).'

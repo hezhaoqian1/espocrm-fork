@@ -52,6 +52,7 @@ $isDeniedConfigPath = static function (string $path): bool {
 if (
     str_contains($rawPath, '..')
     || str_contains($decodedRawPath, '..')
+    || preg_match('/[\x00-\x1F\x7F]/', $requestUri) === 1
     || preg_match('/[\x00-\x1F\x7F]/', $rawPath) === 1
     || preg_match('/[\x00-\x1F\x7F]/', $decodedRawPath) === 1
     || ($requestUri !== '' && !str_starts_with($requestUri, '/'))

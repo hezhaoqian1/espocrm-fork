@@ -2471,13 +2471,13 @@ try {
         $unfixedExpFailFalseProofJson = Join-Path $t23Dir 'proof-unfixed-expfail-false.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"expectedFailure":false,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedExpFailFalseProofJson -Encoding UTF8
         $allowErrValidProofJson = Join-Path $t23Dir 'proof-allow-err-valid.json'
-        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"PDOException","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"expectedFailure":true,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"failures":[{"test":"CaseA::testErr","kind":"error","type":"PDOException","message":"PDOException: db error"}],"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1,"signature":"CaseA::testOk=P"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"PDOException","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"expectedFailure":true,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"failures":[{"test":"CaseA::testErr","kind":"error","type":"PDOException","message":"PDOException: db error"}],"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1,"signature":"CaseA::testErr=P"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
         $unfixedSkippedProofJson = Join-Path $t23Dir 'proof-unfixed-skipped.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":2,"passed":0,"failed":1,"errors":0,"skipped":1,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":2,"passed":2,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedSkippedProofJson -Encoding UTF8
         $mixedRunsProofJson = Join-Path $t23Dir 'proof-mixed-runs.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":2,"fixed":{"runs":[{"run":1,"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $mixedRunsProofJson -Encoding UTF8
         $validProofJson = Join-Path $t23Dir 'proof-valid.json'
-        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"failures":[{"test":"CaseA::testFail","kind":"failure","type":"AssertionFailedError","message":"assert fail"}],"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"CaseA::testOk=P"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"failures":[{"test":"CaseA::testFail","kind":"failure","type":"AssertionFailedError","message":"assert fail"}],"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"CaseA::testFail=P"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
 
         $mdEmpty = Join-Path $t23Dir 'out-empty.md'
         $mdSmokeFail = Join-Path $t23Dir 'out-smoke-fail.md'
@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -19203,24 +19203,24 @@ echo json_encode([
         $passXml80 = Join-Path $t80Dir 'pass80.xml'
         [System.IO.File]::WriteAllText($passXml80, '<testsuites tests="1" failures="0" errors="0"><testsuite name="Ok" tests="1" failures="0" errors="0" time="0.1"><testcase classname="C1" name="t1" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
         $mkProof80 = {
-            param([string]$SigVal)
-            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[{"test":"A::t","kind":"failure","type":"AssertionFailedError","message":"boom"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $SigVal + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+            param([string]$SigVal, [string]$FailTest = 'A::t')
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[{"test":"' + $FailTest + '","kind":"failure","type":"AssertionFailedError","message":"boom"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $SigVal + '","parseError":false}],"allPassed":true,"deterministic":true}}'
         }
         foreach ($sigSpec in @(
-            @{ Tag = 'parseErr'; Sig = 'parse-error'; Expect = 'FAIL' },
-            @{ Tag = 'failSig'; Sig = 'Espo\\Tests\\BugTest::testBug=F'; Expect = 'FAIL' },
-            @{ Tag = 'errSig'; Sig = 'Espo\\Tests\\BugTest::testBug=E'; Expect = 'FAIL' },
-            @{ Tag = 'skipSig'; Sig = 'Espo\\Tests\\BugTest::testBug=S'; Expect = 'FAIL' },
-            @{ Tag = 'feSig'; Sig = 'Espo\\Tests\\BugTest::testBug=FE'; Expect = 'FAIL' },
-            @{ Tag = 'emptyId'; Sig = '=P'; Expect = 'FAIL' },
-            @{ Tag = 'trailNl'; Sig = 'Espo\\Tests\\BugTest::testBug=P\n'; Expect = 'FAIL' },
-            @{ Tag = 'cntMis'; Sig = 'Espo\\Tests\\BugTest::testA=P;Espo\\Tests\\BugTest::testB=P'; Expect = 'FAIL' },
-            @{ Tag = 'goodSig'; Sig = 'Espo\\Tests\\BugTest::testBug=P'; Expect = 'PASS' },
-            @{ Tag = 'goodDp'; Sig = 'Espo\\Tests\\BugTest::testBug with data set \"a=1\"=P'; Expect = 'PASS' }
+            @{ Tag = 'parseErr'; Sig = 'parse-error'; Fail = 'A::t'; Expect = 'FAIL' },
+            @{ Tag = 'failSig'; Sig = 'Espo\\Tests\\BugTest::testBug=F'; Fail = 'Espo\\Tests\\BugTest::testBug'; Expect = 'FAIL' },
+            @{ Tag = 'errSig'; Sig = 'Espo\\Tests\\BugTest::testBug=E'; Fail = 'Espo\\Tests\\BugTest::testBug'; Expect = 'FAIL' },
+            @{ Tag = 'skipSig'; Sig = 'Espo\\Tests\\BugTest::testBug=S'; Fail = 'Espo\\Tests\\BugTest::testBug'; Expect = 'FAIL' },
+            @{ Tag = 'feSig'; Sig = 'Espo\\Tests\\BugTest::testBug=FE'; Fail = 'Espo\\Tests\\BugTest::testBug'; Expect = 'FAIL' },
+            @{ Tag = 'emptyId'; Sig = '=P'; Fail = 'A::t'; Expect = 'FAIL' },
+            @{ Tag = 'trailNl'; Sig = 'Espo\\Tests\\BugTest::testBug=P\n'; Fail = 'Espo\\Tests\\BugTest::testBug'; Expect = 'FAIL' },
+            @{ Tag = 'cntMis'; Sig = 'Espo\\Tests\\BugTest::testA=P;Espo\\Tests\\BugTest::testB=P'; Fail = 'Espo\\Tests\\BugTest::testA'; Expect = 'FAIL' },
+            @{ Tag = 'goodSig'; Sig = 'Espo\\Tests\\BugTest::testBug=P'; Fail = 'Espo\\Tests\\BugTest::testBug'; Expect = 'PASS' },
+            @{ Tag = 'goodDp'; Sig = 'Espo\\Tests\\BugTest::testBug with data set \"a=1\"=P'; Fail = 'Espo\\Tests\\BugTest::testBug with data set \"a=1\"'; Expect = 'PASS' }
         )) {
             $pf80 = Join-Path $t80Dir ("proof-$($sigSpec.Tag).json")
             $md80p = Join-Path $t80Dir ("rep-p-$($sigSpec.Tag).md")
-            [System.IO.File]::WriteAllText($pf80, (& $mkProof80 $sigSpec.Sig), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($pf80, (& $mkProof80 $sigSpec.Sig $sigSpec.Fail), [System.Text.UTF8Encoding]::new($false))
             $prevN80p = $PSNativeCommandUseErrorActionPreference
             try {
                 $PSNativeCommandUseErrorActionPreference = $false
@@ -19521,24 +19521,29 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         $passXml82 = Join-Path $t82Dir 'pass82.xml'
         [System.IO.File]::WriteAllText($passXml82, '<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.1"><testsuite name="OkSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testPass" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
         $makeProof82 = {
-            param([string]$SigJson, [int]$Total = 1)
+            param([string]$SigJson, [int]$Total = 1, [string[]]$FailIds = @())
             $sigEsc = $SigJson.Replace('\', '\\').Replace('"', '\"')
-            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ((1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' }) -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+            $fItems = if ($FailIds.Count -gt 0) {
+                @($FailIds | ForEach-Object { '{"test":"' + $_.Replace('\', '\\').Replace('"', '\"') + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' })
+            } else {
+                @(1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' })
+            }
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ($fItems -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
         }
         foreach ($sc82 in @(
-            @{ Tag = 'double-status-FP'; Sig = 'CaseA::testOk=F=P'; Total = 1; ExpectValid = $false },
-            @{ Tag = 'double-status-PP'; Sig = 'CaseA::testOk=P=P'; Total = 1; ExpectValid = $false },
-            @{ Tag = 'no-colons'; Sig = 'bogus=P'; Total = 1; ExpectValid = $false },
-            @{ Tag = 'empty-method'; Sig = 'CaseA::=P'; Total = 1; ExpectValid = $false },
-            @{ Tag = 'untrimmed-outer'; Sig = ' CaseA::testOk=P '; Total = 1; ExpectValid = $false },
-            @{ Tag = 'untrimmed-entry'; Sig = 'CaseA::testOk=P; CaseB::testOk=P'; Total = 2; ExpectValid = $false },
-            @{ Tag = 'trailing-semi'; Sig = 'CaseA::testOk=P;'; Total = 1; ExpectValid = $false },
-            @{ Tag = 'dataset-semicolon-1'; Sig = 'CsvTest::testParse with data set "a;b"=P'; Total = 1; ExpectValid = $true },
-            @{ Tag = 'dataset-semicolon-2'; Sig = 'CsvTest::testParse with data set "a;b"=P;CsvTest::testOther=P'; Total = 2; ExpectValid = $true }
+            @{ Tag = 'double-status-FP'; Sig = 'CaseA::testOk=F=P'; Total = 1; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'double-status-PP'; Sig = 'CaseA::testOk=P=P'; Total = 1; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'no-colons'; Sig = 'bogus=P'; Total = 1; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'empty-method'; Sig = 'CaseA::=P'; Total = 1; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'untrimmed-outer'; Sig = ' CaseA::testOk=P '; Total = 1; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'untrimmed-entry'; Sig = 'CaseA::testOk=P; CaseB::testOk=P'; Total = 2; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'trailing-semi'; Sig = 'CaseA::testOk=P;'; Total = 1; FailIds = @(); ExpectValid = $false },
+            @{ Tag = 'dataset-semicolon-1'; Sig = 'CsvTest::testParse with data set "a;b"=P'; Total = 1; FailIds = @('CsvTest::testParse with data set "a;b"'); ExpectValid = $true },
+            @{ Tag = 'dataset-semicolon-2'; Sig = 'CsvTest::testParse with data set "a;b"=P;CsvTest::testOther=P'; Total = 2; FailIds = @('CsvTest::testParse with data set "a;b"', 'CsvTest::testOther'); ExpectValid = $true }
         )) {
             $pf82 = Join-Path $t82Dir ("proof82-$($sc82.Tag).json")
             $md82 = Join-Path $t82Dir ("report82-$($sc82.Tag).md")
-            [System.IO.File]::WriteAllText($pf82, (& $makeProof82 $sc82.Sig $sc82.Total), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($pf82, (& $makeProof82 $sc82.Sig $sc82.Total $sc82.FailIds), [System.Text.UTF8Encoding]::new($false))
             $prevN82g = $PSNativeCommandUseErrorActionPreference
             try {
                 $PSNativeCommandUseErrorActionPreference = $false
@@ -19805,28 +19810,33 @@ try {
         $passXml83 = Join-Path $t83Dir 'pass83.xml'
         [System.IO.File]::WriteAllText($passXml83, '<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.1"><testsuite name="OkSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testPass" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
         $makeProof83 = {
-            param([string]$SigJson, [int]$Total = 1)
+            param([string]$SigJson, [int]$Total = 1, [string[]]$FailIds = @())
             $sigEsc = $SigJson.Replace('\', '\\').Replace('"', '\"')
-            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ((1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' }) -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+            $fItems = if ($FailIds.Count -gt 0) {
+                @($FailIds | ForEach-Object { '{"test":"' + $_.Replace('\', '\\').Replace('"', '\"') + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' })
+            } else {
+                @(1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' })
+            }
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ($fItems -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
         }
         foreach ($sc83 in @(
-            @{ Tag = 'dp-int-0'; Sig = 'CsvTest::testParse with data set #0=P'; Total = 1; Expect = 'PASS' },
-            @{ Tag = 'dp-eqP-semi-1'; Sig = 'CsvTest::testParse with data set "a=P;b=1"=P'; Total = 1; Expect = 'PASS' },
-            @{ Tag = 'dp-eqF-semi-1'; Sig = 'CsvTest::testParse with data set "a=F;b=1"=P'; Total = 1; Expect = 'PASS' },
-            @{ Tag = 'dp-eqP-semi-2'; Sig = 'CsvTest::testParse with data set "a=P;b=1"=P;CsvTest::testOther=P'; Total = 2; Expect = 'PASS' },
-            @{ Tag = 'empty-class'; Sig = '::testFake=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'smuggle-space-1'; Sig = 'CaseA::testA=F ;CaseB::testB=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'smuggle-space-2'; Sig = 'CaseA::testA=F ;CaseB::testB=P'; Total = 2; Expect = 'FAIL' },
-            @{ Tag = 'dup-entry'; Sig = 'CaseA::testA=P;CaseA::testA=P'; Total = 2; Expect = 'FAIL' },
-            @{ Tag = 'bogus-tail'; Sig = 'CaseA::testA=P;bogus=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'dp-smuggle-int'; Sig = 'CaseA::testA with data set #0=F;bogus=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'dp-smuggle-str'; Sig = 'CaseA::testA with data set "a"=F;bogus=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'dp-smuggle-qstr'; Sig = 'CaseA::testA with data set "a"=F;"b"=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'dp-smuggle-emptycls'; Sig = 'CaseA::testA with data set #0=F;::testFake=P'; Total = 1; Expect = 'FAIL' }
+            @{ Tag = 'dp-int-0'; Sig = 'CsvTest::testParse with data set #0=P'; Total = 1; FailIds = @('CsvTest::testParse with data set #0'); Expect = 'PASS' },
+            @{ Tag = 'dp-eqP-semi-1'; Sig = 'CsvTest::testParse with data set "a=P;b=1"=P'; Total = 1; FailIds = @('CsvTest::testParse with data set "a=P;b=1"'); Expect = 'PASS' },
+            @{ Tag = 'dp-eqF-semi-1'; Sig = 'CsvTest::testParse with data set "a=F;b=1"=P'; Total = 1; FailIds = @('CsvTest::testParse with data set "a=F;b=1"'); Expect = 'PASS' },
+            @{ Tag = 'dp-eqP-semi-2'; Sig = 'CsvTest::testParse with data set "a=P;b=1"=P;CsvTest::testOther=P'; Total = 2; FailIds = @('CsvTest::testParse with data set "a=P;b=1"', 'CsvTest::testOther'); Expect = 'PASS' },
+            @{ Tag = 'empty-class'; Sig = '::testFake=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'smuggle-space-1'; Sig = 'CaseA::testA=F ;CaseB::testB=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'smuggle-space-2'; Sig = 'CaseA::testA=F ;CaseB::testB=P'; Total = 2; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'dup-entry'; Sig = 'CaseA::testA=P;CaseA::testA=P'; Total = 2; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'bogus-tail'; Sig = 'CaseA::testA=P;bogus=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-int'; Sig = 'CaseA::testA with data set #0=F;bogus=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-str'; Sig = 'CaseA::testA with data set "a"=F;bogus=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-qstr'; Sig = 'CaseA::testA with data set "a"=F;"b"=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-emptycls'; Sig = 'CaseA::testA with data set #0=F;::testFake=P'; Total = 1; FailIds = @(); Expect = 'FAIL' }
         )) {
             $pf83 = Join-Path $t83Dir ("proof83-$($sc83.Tag).json")
             $md83 = Join-Path $t83Dir ("report83-$($sc83.Tag).md")
-            [System.IO.File]::WriteAllText($pf83, (& $makeProof83 $sc83.Sig $sc83.Total), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($pf83, (& $makeProof83 $sc83.Sig $sc83.Total $sc83.FailIds), [System.Text.UTF8Encoding]::new($false))
             $prevN83g = $PSNativeCommandUseErrorActionPreference
             try {
                 $PSNativeCommandUseErrorActionPreference = $false
@@ -20090,25 +20100,30 @@ try {
         $passXml84 = Join-Path $t84Dir 'pass84.xml'
         [System.IO.File]::WriteAllText($passXml84, '<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.1"><testsuite name="OkSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testPass" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
         $makeProof84 = {
-            param([string]$SigJson, [int]$Total = 1)
+            param([string]$SigJson, [int]$Total = 1, [string[]]$FailIds = @())
             $sigEsc = $SigJson.Replace('\', '\\').Replace('"', '\"').Replace("`t", '\t')
-            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ((1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' }) -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+            $fItems = if ($FailIds.Count -gt 0) {
+                @($FailIds | ForEach-Object { '{"test":"' + $_.Replace('\', '\\').Replace('"', '\"') + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' })
+            } else {
+                @(1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' })
+            }
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ($fItems -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
         }
         foreach ($sc84 in @(
-            @{ Tag = 'dp-eqP-class-in-quotes'; Sig = 'CsvTest::testParse with data set "mode=P;Foo::bar"=P'; Total = 1; Expect = 'PASS' },
-            @{ Tag = 'dp-eqF-class-in-quotes'; Sig = 'CsvTest::testParse with data set "a=F;B::c"=P'; Total = 1; Expect = 'PASS' },
-            @{ Tag = 'dp-neg-int'; Sig = 'CsvTest::testParse with data set #-1=P'; Total = 1; Expect = 'PASS' },
-            @{ Tag = 'dp-multi-quotes'; Sig = 'CsvTest::testParse with data set "mode=P;Foo::bar"=P;Espo\Tests\BTest::testB with data set #-1=P'; Total = 2; Expect = 'PASS' },
-            @{ Tag = 'bad-bs-only'; Sig = '\::testFake=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'bad-dotdot'; Sig = 'A..B::testFake=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'bad-traildot'; Sig = 'A.::testFake=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'bad-tab-dp'; Sig = "CaseA::testA`twith data set`t#0=P"; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'bad-lead-semi'; Sig = ';CaseA::testA=P'; Total = 1; Expect = 'FAIL' },
-            @{ Tag = 'bad-unicode-digit'; Sig = ('CsvTest::testParse with data set #' + [char]0x0661 + '=P'); Total = 1; Expect = 'FAIL' }
+            @{ Tag = 'dp-eqP-class-in-quotes'; Sig = 'CsvTest::testParse with data set "mode=P;Foo::bar"=P'; Total = 1; FailIds = @('CsvTest::testParse with data set "mode=P;Foo::bar"'); Expect = 'PASS' },
+            @{ Tag = 'dp-eqF-class-in-quotes'; Sig = 'CsvTest::testParse with data set "a=F;B::c"=P'; Total = 1; FailIds = @('CsvTest::testParse with data set "a=F;B::c"'); Expect = 'PASS' },
+            @{ Tag = 'dp-neg-int'; Sig = 'CsvTest::testParse with data set #-1=P'; Total = 1; FailIds = @('CsvTest::testParse with data set #-1'); Expect = 'PASS' },
+            @{ Tag = 'dp-multi-quotes'; Sig = 'CsvTest::testParse with data set "mode=P;Foo::bar"=P;Espo\Tests\BTest::testB with data set #-1=P'; Total = 2; FailIds = @('CsvTest::testParse with data set "mode=P;Foo::bar"', 'Espo\Tests\BTest::testB with data set #-1'); Expect = 'PASS' },
+            @{ Tag = 'bad-bs-only'; Sig = '\::testFake=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'bad-dotdot'; Sig = 'A..B::testFake=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'bad-traildot'; Sig = 'A.::testFake=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'bad-tab-dp'; Sig = "CaseA::testA`twith data set`t#0=P"; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'bad-lead-semi'; Sig = ';CaseA::testA=P'; Total = 1; FailIds = @(); Expect = 'FAIL' },
+            @{ Tag = 'bad-unicode-digit'; Sig = ('CsvTest::testParse with data set #' + [char]0x0661 + '=P'); Total = 1; FailIds = @(); Expect = 'FAIL' }
         )) {
             $pf84 = Join-Path $t84Dir ("proof84-$($sc84.Tag).json")
             $md84 = Join-Path $t84Dir ("report84-$($sc84.Tag).md")
-            [System.IO.File]::WriteAllText($pf84, (& $makeProof84 $sc84.Sig $sc84.Total), [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($pf84, (& $makeProof84 $sc84.Sig $sc84.Total $sc84.FailIds), [System.Text.UTF8Encoding]::new($false))
             $prevN84g = $PSNativeCommandUseErrorActionPreference
             try {
                 $PSNativeCommandUseErrorActionPreference = $false
@@ -20420,7 +20435,7 @@ try {
             @{ Tag = 'sig-mixed-sep'; Sha = '"deadbeef12"'; Sig = 'Foo\Bar.Baz::testMix=P'; Total = 1; FailJ = ''; Expect = 'FAIL' },
             @{ Tag = 'sig-neg-zero'; Sha = '"deadbeef12"'; Sig = 'CsvTest::testParse with data set #-0=P'; Total = 1; FailJ = ''; Expect = 'FAIL' },
             @{ Tag = 'sig-lead-zero'; Sha = '"deadbeef12"'; Sig = 'CsvTest::testParse with data set #01=P'; Total = 1; FailJ = ''; Expect = 'FAIL' },
-            @{ Tag = 'sig-inner-quote-ok'; Sha = '"deadbeef12"'; Sig = 'CsvTest::testParse with data set "say "hi""=P'; Total = 1; FailJ = ''; Expect = 'PASS' },
+            @{ Tag = 'sig-inner-quote-ok'; Sha = '"deadbeef12"'; Sig = 'CsvTest::testParse with data set "say "hi""=P'; Total = 1; FailJ = '{"test":"CsvTest::testParse with data set \"say \"hi\"\"","kind":"failure","type":"AssertionFailedError","message":"boom"}'; Expect = 'PASS' },
             @{ Tag = 'sig-inner-quote-smuggle-F'; Sha = '"deadbeef12"'; Sig = 'CaseA::testA with data set "a"=F;"b"=P'; Total = 1; FailJ = ''; Expect = 'FAIL' },
             @{ Tag = 'sig-inner-quote-smuggle-bogus'; Sha = '"deadbeef12"'; Sig = 'CaseA::testA with data set "a"=P;bogus=P'; Total = 1; FailJ = ''; Expect = 'FAIL' },
             @{ Tag = 'fail-bogus-name'; Sha = '"deadbeef12"'; Sig = 'A::t1=P'; Total = 1; FailJ = '{"test":"not-a-test","kind":"failure","type":"E","message":"m"}'; Expect = 'FAIL' },
@@ -20512,6 +20527,253 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
 }
 catch {
     Add-HarnessTestResult -Id 'T85-AUDIT-4601' -Name 'AUDIT-4601 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T86-AUDIT-4701: check-env crash-free strrpos/stripos/strcasecmp + 7 runtime funcs -> 154, generate-report ProofJson unfixed/fixed test-ID subset & strict embedded-quote status smuggling guard, http-smoke quoted CLI & #fragment short-secret redaction, check-env --db-host / -DbHost DSN-injection guard, router raw query/fragment control-char 400, docs86
+try {
+    $t86Dir = Join-Path $defaults.TmpRoot ("qa-harness-t86-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t86Dir -Force | Out-Null
+    try {
+        $cePhpPath86 = Join-Path $repoRoot 'scripts\qa\check-env.php'
+        $cePsPath86 = Join-Path $repoRoot 'scripts\qa\check-env.ps1'
+        $hsPath86 = Join-Path $repoRoot 'scripts\qa\http-smoke.ps1'
+        $grPath86 = Join-Path $repoRoot 'scripts\qa\generate-report.ps1'
+        $routerPath86 = Join-Path $repoRoot 'scripts\qa\router.php'
+
+        $runPhp86 = {
+            param([string[]]$PhpFlags, [string]$ScriptFile, [string[]]$ScriptArgs)
+            $prevN86 = $PSNativeCommandUseErrorActionPreference
+            $raw86 = @(); $ec86 = 0
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw86 = @(& $toolchain.PhpBin @PhpFlags $ScriptFile @ScriptArgs 2>&1)
+                $ec86 = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN86 }
+            $txt86 = (($raw86 | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $obj86 = $null; $jsonOk86 = $false
+            if ($txt86.StartsWith('{')) { try { $obj86 = $txt86 | ConvertFrom-Json; $jsonOk86 = ($null -ne $obj86) } catch { $obj86 = $null } }
+            return [PSCustomObject]@{ ExitCode = $ec86; Raw = $txt86; JsonClean = $jsonOk86; Obj = $obj86 }
+        }
+
+        # Q47-01: check-env.php healthy positive control + crash-free under disabled strrpos/stripos/strcasecmp + flags all 7 new runtime funcs (147 -> 154)
+        $q4701Fail = [System.Collections.Generic.List[string]]::new()
+        $newFuncs86 = @('strpos', 'strrpos', 'stripos', 'strcasecmp', 'get_class', 'is_scalar', 'substr_count')
+        $rPos86 = & $runPhp86 @('-d', 'opcache.enable_cli=0') $cePhpPath86 @('--json')
+        $posOk86 = if ($null -ne $rPos86.Obj) { [bool]$rPos86.Obj.ok } else { $false }
+        $posCap86 = @(if ($null -ne $rPos86.Obj) { $rPos86.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+        if ($rPos86.ExitCode -ne 0 -or -not $rPos86.JsonClean -or -not $posOk86 -or $posCap86.Count -ne 1 -or $posCap86[0].status -ne 'PASS') {
+            $q4701Fail.Add("pos-healthy(ec=$($rPos86.ExitCode),json=$($rPos86.JsonClean),ok=$posOk86)")
+        }
+        else {
+            $posVal86 = [string]$posCap86[0].value
+            $posReq86 = [string]$posCap86[0].required
+            foreach ($fnP86 in $newFuncs86) {
+                if ($posVal86 -notmatch ("\b" + [regex]::Escape($fnP86) + "\b") -or $posReq86 -notmatch ("\b" + [regex]::Escape($fnP86) + "\b")) {
+                    $q4701Fail.Add("pos-missing:$fnP86")
+                }
+            }
+        }
+        $rMulti86 = & $runPhp86 @('-d', 'opcache.enable_cli=0', '-d', 'disable_functions=strpos,strrpos,stripos,strcasecmp') $cePhpPath86 @('--json')
+        $multiOk86 = if ($null -ne $rMulti86.Obj) { [bool]$rMulti86.Obj.ok } else { $true }
+        if ($rMulti86.ExitCode -ne 1 -or -not $rMulti86.JsonClean -or $multiOk86) {
+            $q4701Fail.Add("multi-str-disable(ec=$($rMulti86.ExitCode),json=$($rMulti86.JsonClean),ok=$multiOk86)")
+        }
+        $cmpProbe86 = Join-Path $t86Dir 'probe-strcasecmp86.php'
+        @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+echo json_encode([
+    'n01_1' => qaStrcasecmpSafe('01', '1') < 0,
+    'n1e2_100' => qaStrcasecmpSafe('1e2', '100') > 0,
+    'n10_2' => qaStrcasecmpSafe('10', '2') < 0,
+    'n0_00' => qaStrcasecmpSafe('0', '00') < 0,
+    'eqCase' => qaStrcasecmpSafe('InnoDB', 'innodb') === 0,
+]);
+'@ | Set-Content -LiteralPath $cmpProbe86 -Encoding UTF8 -NoNewline
+        $rCmp86 = & $runPhp86 @('-d', 'opcache.enable_cli=0', '-d', 'disable_functions=strcasecmp') $cmpProbe86 @($cePhpPath86)
+        $cmpAllOk86 = ($rCmp86.ExitCode -eq 0) -and $rCmp86.JsonClean -and ($null -ne $rCmp86.Obj) `
+            -and ([bool]$rCmp86.Obj.n01_1) -and ([bool]$rCmp86.Obj.n1e2_100) -and ([bool]$rCmp86.Obj.n10_2) -and ([bool]$rCmp86.Obj.n0_00) -and ([bool]$rCmp86.Obj.eqCase)
+        if (-not $cmpAllOk86) {
+            $q4701Fail.Add("strcasecmp-binary-fallback(ec=$($rCmp86.ExitCode),raw=$($rCmp86.Raw))")
+        }
+        foreach ($fn86 in $newFuncs86) {
+            $rFn86 = & $runPhp86 @('-d', 'opcache.enable_cli=0', '-d', "disable_functions=$fn86") $cePhpPath86 @('--json')
+            $fnOk86 = if ($null -ne $rFn86.Obj) { [bool]$rFn86.Obj.ok } else { $true }
+            if ($rFn86.ExitCode -ne 1 -or -not $rFn86.JsonClean -or $fnOk86) {
+                $q4701Fail.Add("fn:$fn86(ec=$($rFn86.ExitCode),json=$($rFn86.JsonClean),ok=$fnOk86)")
+            }
+            else {
+                $cap86 = @(if ($null -ne $rFn86.Obj) { $rFn86.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' } })
+                $capVal86 = if ($cap86.Count -ge 1) { [string]$cap86[0].value } else { 'MISSING' }
+                if ($cap86.Count -ne 1 -or $cap86[0].status -ne 'FAIL' -or $capVal86 -notmatch ("\b" + [regex]::Escape($fn86) + "\b")) {
+                    $q4701Fail.Add("fn:$fn86(bad-check:$capVal86)")
+                }
+            }
+        }
+        $q4701Ok = ($q4701Fail.Count -eq 0)
+
+        # Q47-02: generate-report.ps1 ProofJson rejects disjoint unfixed.failures vs fixed.runs[0].signature test IDs and forged "=X;" quote-swallowing status smuggling, while accepting matching valid proofs
+        $q4702Fail = [System.Collections.Generic.List[string]]::new()
+        $passXml86 = Join-Path $t86Dir 'pass86.xml'
+        [System.IO.File]::WriteAllText($passXml86, '<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.1"><testsuite name="OkSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testPass" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $makeProof86 = {
+            param([string]$FailTest, [string]$SigVal)
+            $ftEsc = $FailTest.Replace('\', '\\').Replace('"', '\"')
+            $sgEsc = $SigVal.Replace('\', '\\').Replace('"', '\"')
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[{"test":"' + $ftEsc + '","kind":"failure","type":"AssertionFailedError","message":"boom"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sgEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+        }
+        foreach ($sc86 in @(
+            @{ Tag = 'disjoint-ids'; Fail = 'Fake\OtherTest::testUnrelated'; Sig = 'Real\TargetTest::testFix=P'; Expect = 'FAIL' },
+            @{ Tag = 'smuggle-sig-X'; Fail = 'Foo::testA with data set "x"=X;Bar::testB with data set "y"'; Sig = 'Foo::testA with data set "x"=X;Bar::testB with data set "y"=P'; Expect = 'FAIL' },
+            @{ Tag = 'smuggle-fail-F'; Fail = 'Foo::testA with data set "x"=F;Bar::testB with data set "y"'; Sig = 'Foo::testA with data set "x"=P'; Expect = 'FAIL' },
+            @{ Tag = 'match-inner-quote-ok'; Fail = 'CsvTest::testParse with data set "say "hi""'; Sig = 'CsvTest::testParse with data set "say "hi""=P'; Expect = 'PASS' },
+            @{ Tag = 'match-plain-ok'; Fail = 'Real\TargetTest::testFix'; Sig = 'Real\TargetTest::testFix=P'; Expect = 'PASS' }
+        )) {
+            $pf86 = Join-Path $t86Dir ("proof86-$($sc86.Tag).json")
+            $md86 = Join-Path $t86Dir ("report86-$($sc86.Tag).md")
+            [System.IO.File]::WriteAllText($pf86, (& $makeProof86 $sc86.Fail $sc86.Sig), [System.Text.UTF8Encoding]::new($false))
+            $prevN86g = $PSNativeCommandUseErrorActionPreference
+            try { $PSNativeCommandUseErrorActionPreference = $false; & $grPath86 -JunitFiles @($passXml86) -ProofJson @($pf86) -OutputPath $md86 *> $null }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN86g }
+            $txtMd86 = if (Test-Path -LiteralPath $md86) { Get-Content -LiteralPath $md86 -Raw -Encoding UTF8 } else { '' }
+            if ($txtMd86 -notmatch ('\|\s*Overall Status\s*\|\s*\*\*' + $sc86.Expect + '\*\*\s*\|')) {
+                $q4702Fail.Add("gr:$($sc86.Tag)(not-$($sc86.Expect))")
+            }
+        }
+        $q4702Ok = ($q4702Fail.Count -eq 0)
+
+        # Q47-03: http-smoke Protect-QaSecretText redacts short secrets inside quoted CLI flags and before URL #fragment / ? without corrupting words
+        $q4703Fail = [System.Collections.Generic.List[string]]::new()
+        $regSecFn86 = Get-AstFunctionDefinition -ScriptPath $hsPath86 -FunctionName 'Register-QaSecretValue'
+        $protSecFn86 = Get-AstFunctionDefinition -ScriptPath $hsPath86 -FunctionName 'Protect-QaSecretText'
+        if ($null -ne $regSecFn86 -and $null -ne $protSecFn86) {
+            $secRes86 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $regSecFn86.Extent.Text
+                Invoke-Expression $protSecFn86.Extent.Text
+                Register-QaSecretValue -Value 'ab' -MinLength 1
+                return [PSCustomObject]@{
+                    DblQuotCli = Protect-QaSecretText -Text 'Argument "--admin-password=ab" failed'
+                    SglQuotCli = Protect-QaSecretText -Text "Invalid '--db-password=ab' option"
+                    SpaceQuot  = Protect-QaSecretText -Text 'Running "--admin-password ab" failed'
+                    UrlFrag    = Protect-QaSecretText -Text 'curl https://example.test/api?password=ab#frag'
+                    UrlQuery   = Protect-QaSecretText -Text 'password=ab?next'
+                    DotQuote   = Protect-QaSecretText -Text 'Error "password=ab." occurred'
+                    NegAbout   = Protect-QaSecretText -Text 'password=about token=abstract'
+                    NegDomain  = Protect-QaSecretText -Text 'password=ab.example.com'
+                }
+            }
+            if ($secRes86.DblQuotCli -cne 'Argument "--admin-password=[REDACTED]" failed') { $q4703Fail.Add("dq-cli:$($secRes86.DblQuotCli)") }
+            if ($secRes86.SglQuotCli -cne "Invalid '--db-password=[REDACTED]' option") { $q4703Fail.Add("sq-cli:$($secRes86.SglQuotCli)") }
+            if ($secRes86.SpaceQuot -cne 'Running "--admin-password [REDACTED]" failed') { $q4703Fail.Add("sp-quot:$($secRes86.SpaceQuot)") }
+            if ($secRes86.UrlFrag -cne 'curl https://example.test/api?password=[REDACTED]#frag') { $q4703Fail.Add("url-frag:$($secRes86.UrlFrag)") }
+            if ($secRes86.UrlQuery -cne 'password=[REDACTED]?next') { $q4703Fail.Add("url-q:$($secRes86.UrlQuery)") }
+            if ($secRes86.DotQuote -cne 'Error "password=[REDACTED]." occurred') { $q4703Fail.Add("dot-quot:$($secRes86.DotQuote)") }
+            if ($secRes86.NegAbout -cne 'password=about token=abstract') { $q4703Fail.Add("neg-about:$($secRes86.NegAbout)") }
+            if ($secRes86.NegDomain -cne 'password=ab.example.com') { $q4703Fail.Add("neg-domain:$($secRes86.NegDomain)") }
+        }
+        else { $q4703Fail.Add('hs-missing-secret-fns') }
+        $q4703Ok = ($q4703Fail.Count -eq 0)
+
+        # Q47-04: check-env.php & check-env.ps1 validate --db-host / -DbHost upfront against PDO DSN injection (even without -CheckLiveDb)
+        $q4704Fail = [System.Collections.Generic.List[string]]::new()
+        $rHostBadPhp86 = & $runPhp86 @('-d', 'opcache.enable_cli=0') $cePhpPath86 @('--check-live-db', '--db-host=127.0.0.1;port=1;dbname=evil', '--db-port=3307', '--no-db-password', '--json')
+        $hostCli86 = @(if ($null -ne $rHostBadPhp86.Obj) { $rHostBadPhp86.Obj.checks | Where-Object { $_.name -eq 'PHP CLI Arguments' } })
+        $hostLive86 = @(if ($null -ne $rHostBadPhp86.Obj) { $rHostBadPhp86.Obj.checks | Where-Object { $_.name -eq 'Live Database Connection' } })
+        if ($rHostBadPhp86.ExitCode -ne 1 -or -not $rHostBadPhp86.JsonClean -or $hostCli86.Count -ne 1 -or $hostLive86.Count -ne 0) {
+            $q4704Fail.Add("php-bad-host(ec=$($rHostBadPhp86.ExitCode),cli=$($hostCli86.Count),live=$($hostLive86.Count))")
+        }
+        $rHostPosPhp86 = & $runPhp86 @('-d', 'opcache.enable_cli=0') $cePhpPath86 @('--db-host=127.0.0.1', '--json')
+        $hostPosOk86 = if ($null -ne $rHostPosPhp86.Obj) { [bool]$rHostPosPhp86.Obj.ok } else { $false }
+        if ($rHostPosPhp86.ExitCode -ne 0 -or -not $rHostPosPhp86.JsonClean -or -not $hostPosOk86) {
+            $q4704Fail.Add("php-pos-host(ec=$($rHostPosPhp86.ExitCode),ok=$hostPosOk86)")
+        }
+        foreach ($badHost86 in @('127.0.0.1;dbname=evil', '', "127.0.0.1`n", '127.0.0.1 extra')) {
+            $threwHost86 = $false
+            try { & $cePsPath86 -Json -DbHost $badHost86 *> $null } catch { if ($_.Exception.Message -match 'DbHost') { $threwHost86 = $true } }
+            if (-not $threwHost86) { $q4704Fail.Add("ps-accepted-host:$badHost86") }
+        }
+        $psHostPosOk86 = $false
+        try {
+            $hpOut86 = (& $cePsPath86 -Json -DbHost '127.0.0.1' 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $hpOut86.StartsWith('{')) {
+                $hpObj86 = $hpOut86 | ConvertFrom-Json
+                $psHostPosOk86 = ($null -ne $hpObj86) -and ([bool]$hpObj86.ok)
+            }
+        }
+        catch { $psHostPosOk86 = $false }
+        if (-not $psHostPosOk86) { $q4704Fail.Add('ps-pos-host-failed') }
+        $q4704Ok = ($q4704Fail.Count -eq 0)
+
+        # Q47-05: router.php rejects raw control bytes (\r, \n, \0) anywhere in REQUEST_URI (incl. query/fragment) with 400 while allowing percent-encoded %0A in query
+        $q4705Fail = [System.Collections.Generic.List[string]]::new()
+        $fakePub86 = Join-Path $t86Dir 'r86-app\public'
+        New-Item -ItemType Directory -Path (Join-Path $fakePub86 'api\v1') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fakePub86 'index.php'), '<?php echo "IDX";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub86 'api\v1\index.php'), '<?php echo "API_IDX";', [System.Text.UTF8Encoding]::new($false))
+        $r86ProbePhp = Join-Path $t86Dir 'probe-r86.php'
+        @'
+<?php
+declare(strict_types=1);
+$_SERVER['DOCUMENT_ROOT'] = $argv[1];
+$uriHex = $argv[3];
+$uriBin = '';
+for ($i = 0; $i < strlen($uriHex); $i += 2) {
+    $uriBin .= chr((int) hexdec(substr($uriHex, $i, 2)));
+}
+$_SERVER['REQUEST_URI'] = $uriBin;
+unset($_SERVER['SCRIPT_NAME'], $_SERVER['SCRIPT_FILENAME']);
+http_response_code(200);
+ob_start();
+$ret = require $argv[2];
+$body = (string) ob_get_clean();
+echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => $body]);
+'@ | Set-Content -LiteralPath $r86ProbePhp -Encoding UTF8 -NoNewline
+
+        $toHex86 = { param([string]$s) ([System.BitConverter]::ToString([System.Text.Encoding]::UTF8.GetBytes($s))).Replace('-', '') }
+        foreach ($rc86 in @(
+            @{ Tag = 'query-crlf'; Uri = "/api/v1/App/user?x=1`r`nX-Inject: 1"; ExpectCode = 400; MustBody = '' },
+            @{ Tag = 'query-nul'; Uri = "/foo?bar=`0baz"; ExpectCode = 400; MustBody = '' },
+            @{ Tag = 'frag-lf'; Uri = "/api/v1/App/user#frag`n"; ExpectCode = 400; MustBody = '' },
+            @{ Tag = 'query-pct0a-ok'; Uri = '/api/v1/App/user?q=a%0Ab'; ExpectCode = 200; MustBody = 'API_IDX' }
+        )) {
+            $resR86 = & $runPhp86 @() $r86ProbePhp @($fakePub86, $routerPath86, (& $toHex86 $rc86.Uri))
+            $r86Code = if ($null -ne $resR86.Obj) { [int]$resR86.Obj.code } else { -1 }
+            $r86Body = if ($null -ne $resR86.Obj) { [string]$resR86.Obj.body } else { $resR86.Raw }
+            if ($resR86.ExitCode -ne 0 -or -not $resR86.JsonClean -or $r86Code -ne $rc86.ExpectCode -or ($rc86.MustBody -ne '' -and $r86Body -notlike "*$($rc86.MustBody)*")) {
+                $q4705Fail.Add("r86:$($rc86.Tag)(code=$r86Code,body=$r86Body)")
+            }
+        }
+        $q4705Ok = ($q4705Fail.Count -eq 0)
+
+        # Docs86 parity: 154 runtime funcs (strpos, strrpos, stripos, strcasecmp, get_class, is_scalar, substr_count) & 86 harness checks (T1..T86)
+        $qaDoc86 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc86 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs86Ok = ($qaDoc86 -match '(?:8[6-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[6-9]|9[0-9])`?') -and ($qaDoc86 -notmatch '85\s*项\s*`?T1\.\.T85`?') `
+            -and ($qaDoc86 -match '(?:15[4-9]|1[6-9][0-9])\s*项') -and ($qaDoc86 -notmatch '147\s*项') `
+            -and ($winDoc86 -match '(?:15[4-9]|1[6-9][0-9])\s*项') -and ($winDoc86 -notmatch '147\s*项')
+        foreach ($df86 in $newFuncs86) {
+            if ($qaDoc86 -notmatch ("\b" + [regex]::Escape($df86) + "\b") -or $winDoc86 -notmatch ("\b" + [regex]::Escape($df86) + "\b")) {
+                $docs86Ok = $false
+            }
+        }
+
+        $ok86 = $q4701Ok -and $q4702Ok -and $q4703Ok -and $q4704Ok -and $q4705Ok -and $docs86Ok
+        Add-HarnessTestResult `
+            -Id 'T86-AUDIT-4701' `
+            -Name 'AUDIT-4701 Q47-01..Q47-05 (check-env crash-free strrpos/stripos/strcasecmp + 7 runtime funcs -> 154, ProofJson unfixed/fixed test-ID subset & embedded-quote smuggling guard, http-smoke quoted CLI/#fragment redaction, --db-host/-DbHost DSN-injection guard, router raw query/fragment ctrl-char 400, docs86)' `
+            -Passed $ok86 `
+            -Detail "q4701=$q4701Ok([$($q4701Fail -join ';')]), q4702=$q4702Ok([$($q4702Fail -join ';')]), q4703=$q4703Ok([$($q4703Fail -join ';')]), q4704=$q4704Ok([$($q4704Fail -join ';')]), q4705=$q4705Ok([$($q4705Fail -join ';')]), docs86=$docs86Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t86Dir) { Remove-QaDirectorySafe -Path $t86Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T86-AUDIT-4701' -Name 'AUDIT-4701 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
