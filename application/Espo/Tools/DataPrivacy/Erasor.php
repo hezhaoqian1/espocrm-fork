@@ -121,6 +121,7 @@ class Erasor implements
         $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
         $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT);
         $forbiddenLinkList = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_EDIT);
+        $forbiddenLinkAttributeMap = $this->getForbiddenLinkAttributeMap($entityType, $forbiddenLinkList);
         $readOnlyAfterCreateAttributeMap = $this->getReadOnlyAfterCreateAttributeMap($entityType);
 
         foreach ($fieldList as $field) {
@@ -150,6 +151,12 @@ class Erasor implements
                 ($fieldType === FieldType::PHONE && in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true))
             ) {
                 throw new Forbidden("Field '$field' is forbidden to edit.");
+            }
+
+            foreach ($fieldAttributeList as $attribute) {
+                if (isset($forbiddenLinkAttributeMap[$attribute])) {
+                    throw new Forbidden("Field '$field' is forbidden to edit.");
+                }
             }
 
             if ($this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])) {
@@ -542,6 +549,47 @@ class Erasor implements
             Entity::JSON_OBJECT => (object) [],
             default => '',
         };
+    }
+
+    /**
+     * @param string[] $forbiddenLinkList
+     * @return array<string, true>
+     */
+    private function getForbiddenLinkAttributeMap(string $entityType, array $forbiddenLinkList): array
+    {
+        $forbidEmail = in_array(Link::EMAIL_ADDRESSES, $forbiddenLinkList, true);
+        $forbidPhone = in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true);
+
+        if (!$forbidEmail && !$forbidPhone) {
+            return [];
+        }
+
+        $fields = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+
+        if (!is_array($fields)) {
+            return [];
+        }
+
+        $map = [];
+
+        foreach ($fields as $fieldName => $fieldDefs) {
+            if (!is_string($fieldName) || !is_array($fieldDefs)) {
+                continue;
+            }
+
+            $type = $fieldDefs['type'] ?? null;
+
+            if (
+                ($forbidEmail && $type === FieldType::EMAIL) ||
+                ($forbidPhone && $type === FieldType::PHONE)
+            ) {
+                foreach ($this->fieldUtil->getAttributeList($entityType, $fieldName) as $attribute) {
+                    $map[$attribute] = true;
+                }
+            }
+        }
+
+        return $map;
     }
 
     /**

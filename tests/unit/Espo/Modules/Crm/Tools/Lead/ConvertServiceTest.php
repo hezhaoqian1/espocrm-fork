@@ -31,20 +31,27 @@ namespace tests\unit\Espo\Modules\Crm\Tools\Lead;
 
 use Espo\Classes\Acl\Email\AccessChecker as EmailAccessChecker;
 use Espo\Classes\Acl\Email\OwnershipChecker as EmailOwnershipChecker;
+use Espo\Classes\FieldSanitizers\Phone as PhoneFieldSanitizer;
 use Espo\Core\Acl;
+use Espo\Core\Acl\AccessChecker\ScopeChecker;
 use Espo\Core\Acl\DefaultAccessChecker;
 use Espo\Core\Acl\DefaultOwnershipChecker;
-use Espo\Core\Acl\AccessChecker\ScopeChecker;
 use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Api\Request;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\Link\LinkFactory;
+use Espo\Core\Field\LinkMultiple\LinkMultipleFactory;
+use Espo\Core\FieldSanitize\Sanitizer\Data as SanitizerData;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Defs\AttributeParam as CoreAttributeParam;
 use Espo\Core\ORM\Helper;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\PhoneNumber\Sanitizer as PhoneNumberSanitizer;
 use Espo\Core\Record\CreateResult;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
@@ -55,6 +62,7 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\User;
+use Espo\Modules\Crm\Controllers\Lead as LeadController;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Call;
 use Espo\Modules\Crm\Entities\Contact;
@@ -66,6 +74,9 @@ use Espo\Modules\Crm\Tools\Lead\Convert\Params;
 use Espo\Modules\Crm\Tools\Lead\Convert\Values;
 use Espo\Modules\Crm\Tools\Lead\ConvertService;
 use Espo\ORM\DataLoader\Loader as EntityDataLoader;
+use Espo\ORM\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
@@ -702,13 +713,64 @@ class ConvertServiceTest extends TestCase
         $spyLoader = $this->createMock(EntityDataLoader::class);
         $spyLoader->expects($this->never())->method('load');
 
+        $emailDefs = [
+            'fields' => [
+                'assignedUsers' => ['type' => FieldType::LINK_MULTIPLE],
+                'teams' => ['type' => FieldType::LINK_MULTIPLE],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'status' => ['type' => Entity::VARCHAR],
+                'assignedUserId' => ['type' => Entity::FOREIGN_ID],
+                'assignedUserName' => ['type' => Entity::FOREIGN, AttributeParam::NOT_STORABLE => true],
+                'createdById' => ['type' => Entity::FOREIGN_ID],
+                'createdByName' => ['type' => Entity::FOREIGN, AttributeParam::NOT_STORABLE => true],
+                'assignedUsersIds' => [
+                    'type' => Entity::JSON_ARRAY,
+                    AttributeParam::NOT_STORABLE => true,
+                    CoreAttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                ],
+                'assignedUsersNames' => [
+                    'type' => Entity::JSON_OBJECT,
+                    AttributeParam::NOT_STORABLE => true,
+                ],
+                'teamsIds' => [
+                    'type' => Entity::JSON_ARRAY,
+                    AttributeParam::NOT_STORABLE => true,
+                    CoreAttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                ],
+                'teamsNames' => [
+                    'type' => Entity::JSON_OBJECT,
+                    AttributeParam::NOT_STORABLE => true,
+                ],
+                'body' => ['type' => Entity::TEXT],
+            ],
+            'relations' => [
+                'assignedUsers' => ['type' => Entity::MANY_MANY, 'entity' => User::ENTITY_TYPE],
+                'teams' => ['type' => Entity::MANY_MANY, 'entity' => 'Team'],
+            ],
+        ];
+
+        $ormDefs = $this->createMock(Defs::class);
+        $ormDefs->method('getEntity')->with(Email::ENTITY_TYPE)->willReturn(EntityDefs::fromRaw($emailDefs, Email::ENTITY_TYPE));
+        $this->entityManager->method('getDefs')->willReturn($ormDefs);
+
         $linkFactory = new LinkFactory();
+        $linkMultipleFactory = new LinkMultipleFactory($ormDefs, $this->entityManager);
         $valueFactory = $this->createMock(GeneralValueFactory::class);
         $valueFactory->method('isCreatableFromEntity')->willReturnCallback(
-            fn (Entity $e, string $field): bool => $linkFactory->isCreatableFromEntity($e, $field)
+            fn (Entity $e, string $field): bool => match ($field) {
+                'assignedUsers', 'teams' => $linkMultipleFactory->isCreatableFromEntity($e, $field),
+                default => $linkFactory->isCreatableFromEntity($e, $field),
+            }
         );
         $valueFactory->method('createFromEntity')->willReturnCallback(
-            fn (Entity $e, string $field): object => $linkFactory->createFromEntity($e, $field)
+            fn (Entity $e, string $field): object => match ($field) {
+                'assignedUsers', 'teams' => $linkMultipleFactory->createFromEntity($e, $field),
+                default => $linkFactory->createFromEntity($e, $field),
+            }
         );
         $extractor = $this->createMock(GeneralAttributeExtractor::class);
 
@@ -716,21 +778,6 @@ class ConvertServiceTest extends TestCase
         $valueAccessorFactory->method('create')->willReturnCallback(
             fn (Entity $e): ValueAccessor => new ValueAccessor($e, $valueFactory, $extractor)
         );
-
-        $emailDefs = [
-            'attributes' => [
-                'id' => ['type' => Entity::ID],
-                'parentType' => ['type' => Entity::VARCHAR],
-                'parentId' => ['type' => Entity::FOREIGN_ID],
-                'status' => ['type' => Entity::VARCHAR],
-                'assignedUserId' => ['type' => Entity::FOREIGN_ID],
-                'assignedUserName' => ['type' => Entity::FOREIGN],
-                'createdById' => ['type' => Entity::FOREIGN_ID],
-                'createdByName' => ['type' => Entity::FOREIGN],
-                'body' => ['type' => Entity::TEXT],
-            ],
-            'relations' => [],
-        ];
 
         $rawRows = [
             [
@@ -762,6 +809,16 @@ class ConvertServiceTest extends TestCase
                 'assignedUserName' => 'Other User',
                 'createdById' => 'user-1',
                 'createdByName' => 'Current User',
+            ],
+            [
+                'id' => 'email-unowned-triggers-link-multiple',
+                'parentType' => Lead::ENTITY_TYPE,
+                'parentId' => 'lead-email-perf',
+                'status' => Email::STATUS_ARCHIVED,
+                'assignedUserId' => 'user-2',
+                'assignedUserName' => 'Other User',
+                'createdById' => 'user-2',
+                'createdByName' => 'Other User',
             ],
         ];
 
@@ -825,25 +882,38 @@ class ConvertServiceTest extends TestCase
             }
         );
 
+        $emptyRelBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $emptyRelBuilder->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
+        $emptyRel = $this->createMock(RDBRelation::class);
+        $emptyRel->method('select')->willReturn($emptyRelBuilder);
+        $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('getRelation')->willReturn($emptyRel);
+        $this->entityManager->method('getRDBRepository')->with(Email::ENTITY_TYPE)->willReturn($emailRepo);
+
         $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
             [Lead::class, $leadRepo],
         ]);
         $this->streamService->method('checkIsFollowed')->willReturn(false);
 
-        $realEmailOwnershipChecker = new EmailOwnershipChecker(new DefaultOwnershipChecker());
+        $this->user->method('getLinkMultipleIdList')->with('teams')->willReturn(['team-1']);
+
+        $defaultOwnershipChecker = new DefaultOwnershipChecker();
+        $realEmailOwnershipChecker = new EmailOwnershipChecker($defaultOwnershipChecker);
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkOwnershipOwn')->willReturnCallback(
             fn (User $u, Entity $e): bool => $realEmailOwnershipChecker->checkOwn($u, $e)
         );
-        $aclManager->method('checkOwnershipTeam')->willReturn(false);
+        $aclManager->method('checkOwnershipTeam')->willReturnCallback(
+            fn (User $u, Entity $e): bool => $realEmailOwnershipChecker->checkTeam($u, $e)
+        );
         $aclManager->method('checkOwnershipShared')->willReturn(false);
 
         $realEmailAccessChecker = new EmailAccessChecker(
             new DefaultAccessChecker($aclManager, $this->createMock(Config::class), new ScopeChecker())
         );
-        $ownScopeData = ScopeData::fromRaw((object) [
-            'read' => Table::LEVEL_OWN,
-            'edit' => Table::LEVEL_OWN,
+        $teamScopeData = ScopeData::fromRaw((object) [
+            'read' => Table::LEVEL_TEAM,
+            'edit' => Table::LEVEL_TEAM,
         ]);
 
         $aclCheckedEmailIds = [];
@@ -852,11 +922,11 @@ class ConvertServiceTest extends TestCase
         $this->acl->method('checkField')->willReturn(true);
         $this->acl->method('checkLink')->willReturn(true);
         $this->acl->method('checkEntityEdit')->willReturnCallback(
-            function (Entity $e) use (&$aclCheckedEmailIds, $realEmailAccessChecker, $ownScopeData): bool {
+            function (Entity $e) use (&$aclCheckedEmailIds, $realEmailAccessChecker, $teamScopeData): bool {
                 if ($e instanceof Email) {
                     $aclCheckedEmailIds[] = $e->getId();
 
-                    return $realEmailAccessChecker->checkEntityEdit($this->user, $e, $ownScopeData);
+                    return $realEmailAccessChecker->checkEntityEdit($this->user, $e, $teamScopeData);
                 }
 
                 return true;
@@ -876,13 +946,238 @@ class ConvertServiceTest extends TestCase
 
         // Non-Lead-parent email must short-circuit BEFORE checkEntityEdit() is invoked.
         $this->assertSame(
-            ['email-owned-by-user', 'email-draft-created-by-user'],
+            ['email-owned-by-user', 'email-draft-created-by-user', 'email-unowned-triggers-link-multiple'],
             $aclCheckedEmailIds,
             'isParentLead() must run before checkEntityEdit() on emails.'
         );
         $this->assertContains('Email:email-owned-by-user', $savedIds);
         $this->assertContains('Email:email-draft-created-by-user', $savedIds);
+        $this->assertNotContains('Email:email-unowned-triggers-link-multiple', $savedIds);
         $this->assertNotContains('Email:email-other-parent', $savedIds);
+    }
+
+    public function testDuplicateCheckRejectsNonStringScalarPhoneOrEmailAndAcceptsWhitespacePaddedData(): void
+    {
+        $lead = $this->createLeadEntity('lead-scalar-trim');
+        $leadService = $this->createMock(RecordService::class);
+        $leadService->method('getEntity')->with('lead-scalar-trim')->willReturn($lead);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('getNew')->willReturn(
+            new Account(Account::ENTITY_TYPE, [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'emailAddress' => ['type' => Entity::VARCHAR],
+                    'emailAddressData' => ['type' => Entity::JSON_ARRAY],
+                    'phoneNumber' => ['type' => Entity::VARCHAR],
+                    'phoneNumberData' => ['type' => Entity::JSON_ARRAY],
+                ],
+                'relations' => [],
+            ], $this->entityManager)
+        );
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [Account::class, $accountRepo],
+            [Lead::class, $leadRepo],
+        ]);
+
+        $this->metadata->method('get')->willReturnCallback(function (string|array $key, mixed $default = null) {
+            $path = is_array($key) ? implode('.', $key) : $key;
+
+            return match ($path) {
+                'entityDefs.Account.fields' => [
+                    'emailAddress' => ['type' => FieldType::EMAIL],
+                    'phoneNumber' => ['type' => FieldType::PHONE],
+                ],
+                default => $default,
+            };
+        });
+
+        $realPhoneSanitizer = new PhoneFieldSanitizer(new PhoneNumberSanitizer($this->createMock(Config::class)));
+
+        // Direct sanitizer safety check: non-string scalar phoneNumber must NOT throw TypeError.
+        $rawBadSanitizeData = (object) ['phoneNumber' => ['+15551234567']];
+        $realPhoneSanitizer->sanitize(new SanitizerData($rawBadSanitizeData), 'phoneNumber');
+        $this->assertSame(['+15551234567'], $rawBadSanitizeData->phoneNumber);
+
+        $capturedEntity = null;
+        $accountService = $this->createMock(RecordService::class);
+        $accountService->method('sanitizeInput')->willReturnCallback(
+            function (stdClass $data) use ($realPhoneSanitizer): void {
+                $realPhoneSanitizer->sanitize(new SanitizerData($data), 'phoneNumber');
+            }
+        );
+        $accountService->method('findDuplicates')->willReturnCallback(
+            function (Entity $entity) use (&$capturedEntity): ?EntityCollection {
+                $capturedEntity = $entity;
+
+                return null;
+            }
+        );
+        $accountService->method('create')->willReturn(new CreateResult($this->createAccountEntity('acc-trimmed')));
+
+        $this->recordServiceContainer->method('getByClass')->willReturnMap([
+            [Lead::class, $leadService],
+            [Account::class, $accountService],
+        ]);
+
+        $this->acl->method('checkEntityEdit')->willReturn(true);
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(false);
+        $this->acl->method('checkLink')->willReturn(false);
+        $this->streamService->method('checkIsFollowed')->willReturn(false);
+
+        // Non-string scalar phoneNumber / emailAddress must throw BadRequest (never 500 TypeError).
+        foreach (
+            [
+                'array phoneNumber' => (object) ['name' => 'Acme', 'phoneNumber' => ['+15551234567']],
+                'object emailAddress' => (object) ['name' => 'Acme', 'emailAddress' => (object) ['a' => 'b@c.com']],
+            ] as $label => $payload
+        ) {
+            try {
+                $this->service->convert(
+                    'lead-scalar-trim',
+                    Values::create()->with(Account::ENTITY_TYPE, $payload),
+                    new Params(skipDuplicateCheck: false)
+                );
+                $this->fail("Expected BadRequest for $label.");
+            } catch (BadRequest) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // Whitespace-padded emailAddressData & phoneNumberData must be trimmed and accepted.
+        $paddedRecords = Values::create()->with(Account::ENTITY_TYPE, (object) [
+            'name' => 'Acme',
+            'emailAddressData' => [(object) ['emailAddress' => '  alice@example.com  ']],
+            'phoneNumberData' => [(object) ['phoneNumber' => '  +15551234567  ']],
+        ]);
+
+        $this->service->convert('lead-scalar-trim', $paddedRecords, new Params(skipDuplicateCheck: false));
+
+        $this->assertInstanceOf(Account::class, $capturedEntity);
+        $emailData = $capturedEntity->get('emailAddressData');
+        $this->assertIsArray($emailData);
+        $this->assertSame('alice@example.com', $emailData[0]->emailAddress ?? null);
+    }
+
+    public function testLeadControllerRejectsMalformedConvertPayloadsWithBadRequestInsteadOfTypeError(): void
+    {
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->expects($this->never())->method('create');
+
+        $controller = new class ($injectableFactory) extends LeadController {
+            public function __construct(InjectableFactory $injectableFactory)
+            {
+                $this->injectableFactory = $injectableFactory;
+            }
+        };
+
+        $badConvertBodies = [
+            'non-string id' => (object) ['id' => ['lead-1'], 'records' => (object) []],
+            'non-object record payload' => (object) ['id' => 'lead-1', 'records' => (object) ['Account' => 'bad']],
+            'non-bool skipDuplicateCheck' => (object) ['id' => 'lead-1', 'records' => (object) [], 'skipDuplicateCheck' => 'yes'],
+        ];
+
+        foreach ($badConvertBodies as $label => $body) {
+            $request = $this->createMock(Request::class);
+            $request->method('getParsedBody')->willReturn($body);
+
+            try {
+                $controller->postActionConvert($request);
+                $this->fail("Expected BadRequest for postActionConvert $label.");
+            } catch (BadRequest) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $badAttrRequest = $this->createMock(Request::class);
+        $badAttrRequest->method('getParsedBody')->willReturn((object) ['id' => ['lead-1']]);
+
+        $this->expectException(BadRequest::class);
+        $controller->postActionGetConvertAttributes($badAttrRequest);
+    }
+
+    public function testContactOnlyConversionWithReadOnlySelectedAccountReparentsActivitiesButBlocksAccountMutations(): void
+    {
+        $lead = $this->createLeadEntity('lead-ro-contact-only');
+        $readOnlyAccount = $this->createAccountEntity('acc-ro-only');
+
+        $contact = $this->getMockBuilder(Contact::class)
+            ->setConstructorArgs([
+                Contact::ENTITY_TYPE,
+                [
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'accountId' => ['type' => Entity::FOREIGN_ID],
+                    ],
+                    'relations' => [],
+                ],
+                $this->entityManager,
+                $this->createMock(Helper::class),
+            ])
+            ->onlyMethods(['getAccount'])
+            ->getMock();
+        $contact->setMultiple(['id' => 'con-ro-only', 'accountId' => 'acc-ro-only']);
+        $contact->setAsFetched();
+        $contact->method('getAccount')->willReturn($readOnlyAccount);
+
+        $meeting = $this->createActivityEntity(Meeting::class, Meeting::ENTITY_TYPE, 'm-ro-only', Lead::ENTITY_TYPE, 'lead-ro-contact-only');
+        $call = $this->createActivityEntity(Call::class, Call::ENTITY_TYPE, 'c-ro-only', Lead::ENTITY_TYPE, 'lead-ro-contact-only');
+        $email = $this->createActivityEntity(Email::class, Email::ENTITY_TYPE, 'e-ro-only', Lead::ENTITY_TYPE, 'lead-ro-contact-only');
+        $doc = $this->createDocumentEntity('d-ro-only');
+
+        $this->setupConvertMocks(
+            lead: $lead,
+            createdAccount: null,
+            createdContact: $contact,
+            createdOpportunity: null,
+            meetings: [$meeting],
+            calls: [$call],
+            emails: [$email],
+            documents: [$doc],
+            selectedAccountById: ['acc-ro-only' => $readOnlyAccount],
+        );
+
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(true);
+        $this->acl->method('checkLink')->willReturn(true);
+        $this->acl->method('checkEntityRead')->willReturnCallback(
+            fn (Entity $e): bool => $e->getId() === 'acc-ro-only'
+        );
+        $this->acl->method('checkEntityEdit')->willReturnCallback(
+            fn (Entity $e): bool => $e->getId() !== 'acc-ro-only'
+        );
+
+        $savedIds = [];
+        $this->entityManager->method('saveEntity')->willReturnCallback(
+            function (Entity $e) use (&$savedIds): void {
+                $savedIds[] = $e->getEntityType() . ':' . $e->getId();
+            }
+        );
+
+        $relatedOps = [];
+        $this->setupRelationRecorder($relatedOps);
+
+        $records = Values::create()->with(Contact::ENTITY_TYPE, (object) ['lastName' => 'Solo', 'accountId' => 'acc-ro-only']);
+
+        $this->service->convert('lead-ro-contact-only', $records, new Params(skipDuplicateCheck: true));
+
+        // Editable activities MUST reparent to readable selected Account (LinkCheck only requires READ on parent Account).
+        $this->assertSame(Account::ENTITY_TYPE, $meeting->get('parentType'));
+        $this->assertSame('acc-ro-only', $meeting->get('parentId'));
+        $this->assertSame(Account::ENTITY_TYPE, $call->get('parentType'));
+        $this->assertSame('acc-ro-only', $call->get('parentId'));
+        $this->assertSame(Account::ENTITY_TYPE, $email->get('parentType'));
+        $this->assertSame('acc-ro-only', $email->get('parentId'));
+        $this->assertContains('Meeting:m-ro-only', $savedIds);
+        $this->assertContains('Call:c-ro-only', $savedIds);
+        $this->assertContains('Email:e-ro-only', $savedIds);
+
+        // Read-only Account MUST NOT be mutated via Lead.createdAccount or Document.accounts M2M link.
+        $this->assertNull($lead->get('createdAccountId'));
+        $this->assertNotContains('Document:d-ro-only:accounts->acc-ro-only', $relatedOps);
     }
 
     public function testReadOnlySelectedAccountStillLinksOpportunityButBlocksAccountMutationAndReparenting(): void

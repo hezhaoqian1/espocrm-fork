@@ -138,7 +138,8 @@ class LinkCheckTest extends TestCase
             }
         );
 
-        // User CAN read PublicRef, CANNOT read Account.
+        // User CAN read PublicRef, CANNOT read Account (scope read = own so record-level check runs).
+        $this->acl->method('checkScope')->willReturn(true);
         $this->acl->method('check')->willReturnCallback(
             fn (Entity $target, ?string $action): bool =>
                 $target->getEntityType() === 'PublicRef' && $action === AclTable::ACTION_READ
@@ -194,6 +195,7 @@ class LinkCheckTest extends TestCase
             fn (string $type, string $id): ?Entity =>
                 $type === 'PublicRef' ? $publicRef : ($type === 'Account' ? $account : null)
         );
+        $this->acl->method('checkScope')->willReturn(true);
         $this->acl->method('check')->willReturn(true);
 
         $this->linkCheck->processFields($entity);
@@ -425,6 +427,7 @@ class LinkCheckTest extends TestCase
             ->with('Case', 'secret-case-1')
             ->willReturn($secretCase);
 
+        $this->acl->method('checkScope')->with('Case', AclTable::ACTION_READ)->willReturn(true);
         $this->acl->method('check')->willReturn(false);
 
         $this->expectException(ForbiddenSilent::class);
@@ -547,6 +550,7 @@ class LinkCheckTest extends TestCase
             ->method('getEntityById')
             ->with('Team', 'team-1')
             ->willReturn($team);
+        $this->acl->method('checkScope')->with('Team', AclTable::ACTION_READ)->willReturn(true);
         $this->acl->method('check')->willReturn(true);
 
         $this->linkCheck->processFields($entity);
@@ -588,7 +592,9 @@ class LinkCheckTest extends TestCase
 
         $this->entityManager->method('hasRepository')->with('EntityTeam')->willReturn(true);
         $this->entityManager->method('getEntityById')->with('EntityTeam', 'et-1')->willReturn($internalRecord);
-        $this->acl->method('check')
+        $this->acl->method('checkScope')->with('EntityTeam', AclTable::ACTION_READ)->willReturn(true);
+        $this->acl->expects($this->once())
+            ->method('check')
             ->with($internalRecord, AclTable::ACTION_READ)
             ->willThrowException(new NotImplemented('No ACL for EntityTeam'));
 
@@ -631,12 +637,67 @@ class LinkCheckTest extends TestCase
         $internalRecord->set('id', 'et-1');
 
         $this->entityManager->method('getEntityById')->with('EntityTeam', 'et-1')->willReturn($internalRecord);
-        $this->acl->method('check')
+        $this->acl->method('checkScope')->with('EntityTeam', AclTable::ACTION_READ)->willReturn(true);
+        $this->acl->expects($this->once())
+            ->method('check')
             ->with($internalRecord, AclTable::ACTION_READ)
             ->willThrowException(new NotImplemented('No ACL for EntityTeam'));
 
         $this->expectException(ForbiddenSilent::class);
 
         $this->linkCheck->processFields($entity);
+    }
+
+    public function testBelongsToParentWithInternalNonAclEntityDeniesBeforeDbLookupWithoutExistenceOracle(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'parent' => ['type' => FieldType::LINK_PARENT],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Email');
+        $this->ormDefs->method('getEntity')->with('Email')->willReturn($entityDefs);
+
+        $this->entityManager->method('hasRepository')->with('AuthToken')->willReturn(true);
+        // Critical: DB lookup MUST NOT occur before scope check — prevents existence oracle on internal tables!
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $this->acl->method('checkScope')
+            ->with('AuthToken', AclTable::ACTION_READ)
+            ->willThrowException(new NotImplemented('No ACL for AuthToken'));
+
+        $bodies = [];
+
+        foreach (['existing-token-id', 'missing-token-id'] as $candidateId) {
+            $entity = new CoreEntity('Email', $rawDefs, $this->entityManager);
+            $entity->setMultiple([
+                'id' => 'email-oracle-' . $candidateId,
+                'parentType' => 'AuthToken',
+                'parentId' => $candidateId,
+            ]);
+
+            try {
+                $this->linkCheck->processFields($entity);
+                $this->fail("Expected ForbiddenSilent for AuthToken:$candidateId.");
+            } catch (ForbiddenSilent $e) {
+                $body = $e->getBody();
+                $this->assertNotNull($body);
+                $this->assertStringContainsString('cannotRelateForbidden', $body);
+                $this->assertStringNotContainsString('cannotRelateNonExisting', $body);
+                $bodies[] = $body;
+            }
+        }
+
+        $this->assertSame($bodies[0], $bodies[1], 'Existing and missing internal IDs must yield identical error bodies.');
     }
 }

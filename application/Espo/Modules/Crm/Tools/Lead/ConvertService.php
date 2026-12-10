@@ -136,7 +136,7 @@ class ConvertService
 
         $this->entityManager->saveEntity($lead);
 
-        $this->processLinks($lead, $editableAccount, $contact, $opportunity);
+        $this->processLinks($lead, $account, $editableAccount, $contact, $opportunity);
         $this->processStream($lead, $account, $contact, $opportunity);
 
         return $lead;
@@ -442,6 +442,7 @@ class ConvertService
     private function processLinks(
         Lead $lead,
         ?Account $account,
+        ?Account $editableAccount,
         ?Contact $contact,
         ?Opportunity $opportunity,
     ): void {
@@ -450,6 +451,7 @@ class ConvertService
 
         $hasContact = $contact !== null && $contact->hasId();
         $hasAccount = $account !== null && $account->hasId();
+        $hasEditableAccount = $editableAccount !== null && $editableAccount->hasId();
         $hasOpportunity = $opportunity !== null && $opportunity->hasId();
         $hasReparentTarget = $hasOpportunity || $hasAccount;
 
@@ -578,7 +580,7 @@ class ConvertService
             }
         }
 
-        $canRelateDocumentAccounts = $hasAccount && $this->canEditFieldAndLink(Document::ENTITY_TYPE, 'accounts');
+        $canRelateDocumentAccounts = $hasEditableAccount && $this->canEditFieldAndLink(Document::ENTITY_TYPE, 'accounts');
         $canRelateDocumentOpportunities = $hasOpportunity && $this->canEditFieldAndLink(Document::ENTITY_TYPE, 'opportunities');
 
         if (
@@ -596,10 +598,10 @@ class ConvertService
                     continue;
                 }
 
-                if ($canRelateDocumentAccounts && $account !== null) {
+                if ($canRelateDocumentAccounts && $editableAccount !== null) {
                     $this->entityManager
                         ->getRelation($document, 'accounts')
-                        ->relate($account);
+                        ->relate($editableAccount);
                 }
 
                 if ($canRelateDocumentOpportunities && $opportunity !== null) {
@@ -776,6 +778,10 @@ class ConvertService
                 continue;
             }
 
+            if (property_exists($data, $field) && $data->$field !== null && !is_string($data->$field)) {
+                throw new BadRequest("Invalid '$field' value.");
+            }
+
             $dataAttr = $field . 'Data';
 
             if (!property_exists($data, $dataAttr) || $data->$dataAttr === null) {
@@ -837,6 +843,10 @@ class ConvertService
                 continue;
             }
 
+            if (property_exists($data, $field) && $data->$field !== null && !is_string($data->$field)) {
+                throw new BadRequest("Invalid '$field' value.");
+            }
+
             $dataAttr = $field . 'Data';
 
             if (!property_exists($data, $dataAttr) || $data->$dataAttr === null) {
@@ -850,6 +860,7 @@ class ConvertService
             try {
                 if ($type === FieldType::EMAIL) {
                     $emailList = [];
+                    $normalizedItems = [];
 
                     foreach ($data->$dataAttr as $item) {
                         $obj = is_array($item) ? (object) $item : $item;
@@ -858,16 +869,22 @@ class ConvertService
                             throw new BadRequest("Invalid 'emailAddress' in '$dataAttr'.");
                         }
 
-                        if (trim($obj->emailAddress) === '') {
+                        $trimmedEmail = trim($obj->emailAddress);
+
+                        if ($trimmedEmail === '') {
                             throw new BadRequest("Empty 'emailAddress' in '$dataAttr'.");
                         }
 
-                        $emailList[] = EmailAddressValue::create($obj->emailAddress);
+                        $obj->emailAddress = $trimmedEmail;
+                        $normalizedItems[] = $obj;
+                        $emailList[] = EmailAddressValue::create($trimmedEmail);
                     }
 
                     EmailAddressGroup::create($emailList);
+                    $data->$dataAttr = $normalizedItems;
                 } else {
                     $phoneList = [];
+                    $normalizedItems = [];
 
                     foreach ($data->$dataAttr as $item) {
                         $obj = is_array($item) ? (object) $item : $item;
@@ -876,11 +893,16 @@ class ConvertService
                             throw new BadRequest("Invalid 'phoneNumber' in '$dataAttr'.");
                         }
 
-                        if (trim($obj->phoneNumber) === '') {
+                        $trimmedPhone = trim($obj->phoneNumber);
+
+                        if ($trimmedPhone === '') {
                             throw new BadRequest("Empty 'phoneNumber' in '$dataAttr'.");
                         }
 
-                        $phone = PhoneNumberValue::create($obj->phoneNumber);
+                        $obj->phoneNumber = $trimmedPhone;
+                        $normalizedItems[] = $obj;
+
+                        $phone = PhoneNumberValue::create($trimmedPhone);
 
                         if (isset($obj->type) && is_string($obj->type)) {
                             $phone = $phone->withType($obj->type);
@@ -890,6 +912,7 @@ class ConvertService
                     }
 
                     PhoneNumberGroup::create($phoneList);
+                    $data->$dataAttr = $normalizedItems;
                 }
             } catch (InvalidArgumentException $e) {
                 throw new BadRequest($e->getMessage());

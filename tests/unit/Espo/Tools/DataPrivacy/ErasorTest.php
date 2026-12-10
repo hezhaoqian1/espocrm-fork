@@ -795,17 +795,34 @@ class ErasorTest extends TestCase
 
         $this->configureMetadata([
             'emailAddress' => ['type' => FieldType::EMAIL],
+            'emailAddressIsOptedOut' => ['type' => FieldType::BOOL],
+            'emailAddressIsInvalid' => ['type' => FieldType::BOOL],
             'phoneNumber' => ['type' => FieldType::PHONE],
+            'phoneNumberIsOptedOut' => ['type' => FieldType::BOOL],
+            'phoneNumberIsInvalid' => ['type' => FieldType::BOOL],
         ]);
 
         $this->fieldUtil->method('getAttributeList')->willReturnMap([
-            ['Contact', 'emailAddress', ['emailAddress', 'emailAddressData']],
-            ['Contact', 'phoneNumber', ['phoneNumber', 'phoneNumberData']],
+            ['Contact', 'emailAddress', ['emailAddress', 'emailAddressData', 'emailAddressIsOptedOut', 'emailAddressIsInvalid']],
+            ['Contact', 'emailAddressIsOptedOut', ['emailAddressIsOptedOut']],
+            ['Contact', 'emailAddressIsInvalid', ['emailAddressIsInvalid']],
+            ['Contact', 'phoneNumber', ['phoneNumber', 'phoneNumberData', 'phoneNumberIsOptedOut', 'phoneNumberIsInvalid']],
+            ['Contact', 'phoneNumberIsOptedOut', ['phoneNumberIsOptedOut']],
+            ['Contact', 'phoneNumberIsInvalid', ['phoneNumberIsInvalid']],
         ]);
 
         $this->entityManager->expects($this->never())->method('saveEntity');
 
-        foreach (['emailAddress', 'phoneNumber'] as $field) {
+        foreach (
+            [
+                'emailAddress',
+                'emailAddressIsOptedOut',
+                'emailAddressIsInvalid',
+                'phoneNumber',
+                'phoneNumberIsOptedOut',
+                'phoneNumberIsInvalid',
+            ] as $field
+        ) {
             try {
                 $this->erasor->erase('Contact', 'contact-forbidden-ep-links', [$field]);
                 $this->fail("Expected Forbidden for '$field' when underlying link is forbidden.");

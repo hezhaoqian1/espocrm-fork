@@ -135,6 +135,12 @@ class BaseLocker implements Locker
 
         try {
             $this->transactionManager->commit();
+        } catch (PDOException $e) {
+            if ($this->isDeadlockException($e)) {
+                throw new DeadlockException($e->getMessage(), previous: $e);
+            }
+
+            throw $e;
         } finally {
             $this->isLocked = false;
         }

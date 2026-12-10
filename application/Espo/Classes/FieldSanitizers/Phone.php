@@ -44,7 +44,7 @@ class Phone implements Sanitizer
     {
         $number = $data->get($field);
 
-        if ($number !== null) {
+        if (is_string($number)) {
             $number = $this->phoneNumberSanitizer->sanitize($number);
 
             $data->set($field, $number);

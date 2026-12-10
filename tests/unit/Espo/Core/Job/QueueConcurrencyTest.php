@@ -1624,6 +1624,29 @@ class QueueConcurrencyTest extends TestCase
             $this->assertSame($timeoutErr, $e);
             $this->assertFalse($mysqlTimeoutLocker->isLocked());
         }
+
+        // BaseLocker::commit() must also wrap commit-time deadlock PDOException and reset isLocked.
+        $commitDeadlock = new PDOException('Commit deadlock 40P01');
+        $commitDeadlock->errorInfo = ['40P01', 7, 'ERROR: deadlock detected'];
+
+        $commitPdo = $this->createMock(PDO::class);
+        $commitPdo->expects($this->once())->method('exec')->willReturn(0);
+
+        $commitTx = $this->createMock(TransactionManager::class);
+        $commitTx->expects($this->once())->method('start');
+        $commitTx->expects($this->once())->method('commit')->willThrowException($commitDeadlock);
+
+        $commitLocker = new BaseLocker($commitPdo, $composer, $commitTx);
+        $commitLocker->lockExclusive(Job::ENTITY_TYPE);
+
+        try {
+            $commitLocker->commit();
+            $this->fail('Expected DeadlockException from BaseLocker::commit().');
+        } catch (DeadlockException $e) {
+            $this->assertSame('Commit deadlock 40P01', $e->getMessage());
+            $this->assertSame($commitDeadlock, $e->getPrevious());
+            $this->assertFalse($commitLocker->isLocked());
+        }
     }
 
     private function createAffectedStatement(int $rowCount): PDOStatement

@@ -271,6 +271,8 @@ class LinkCheck
 
         $foreignEntityType ??= $defs->getForeignEntityType();
 
+        $this->checkForeignScopeAccess($entity, $link, $foreignEntityType, $id, $isOne);
+
         $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $id);
 
         if (!$foreignEntity) {
@@ -479,25 +481,115 @@ class LinkCheck
 
     public function checkIsAllowedForPortal(Entity $foreignEntity): bool
     {
+        return $this->checkIsAllowedForPortalById(
+            $foreignEntity->getEntityType(),
+            $foreignEntity->getId()
+        );
+    }
+
+    private function checkIsAllowedForPortalById(string $foreignEntityType, string $id): bool
+    {
         if (!$this->user->isPortal()) {
             return false;
         }
 
         if (
-            $foreignEntity->getEntityType() === Account::ENTITY_TYPE &&
-            $this->user->getAccounts()->hasId($foreignEntity->getId())
+            $foreignEntityType === Account::ENTITY_TYPE &&
+            $this->user->getAccounts()->hasId($id)
         ) {
             return true;
         }
 
         if (
-            $foreignEntity->getEntityType() === Contact::ENTITY_TYPE &&
-            $this->user->getContactId() === $foreignEntity->getId()
+            $foreignEntityType === Contact::ENTITY_TYPE &&
+            $this->user->getContactId() === $id
         ) {
             return true;
         }
 
         return false;
+    }
+
+    /**
+     * Pre-check scope access before fetching foreign record to avoid existence oracles on
+     * unauthorized or non-ACL internal entity tables.
+     *
+     * @throws Forbidden
+     */
+    private function checkForeignScopeAccess(
+        Entity $entity,
+        string $link,
+        string $foreignEntityType,
+        string $id,
+        bool $isOne,
+    ): void {
+        $entityType = $entity->getEntityType();
+
+        if ($this->getParam($entityType, $link, 'linkForeignAccessCheckDisabled')) {
+            return;
+        }
+
+        if ($this->getLinkChecker($entityType, $link)) {
+            return;
+        }
+
+        $fieldDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity($entityType)
+            ->tryGetField($link);
+
+        if ($isOne) {
+            $action = AclTable::ACTION_READ;
+
+            if (
+                $fieldDefs &&
+                in_array($fieldDefs->getType(), $this->oneFieldTypeList) &&
+                $id === $this->getDefault($fieldDefs, $link . 'Id')
+            ) {
+                return;
+            }
+        } else {
+            /** @var AclTable::ACTION_* $action */
+            $action = $this->getParam($entityType, $link, 'linkRequiredForeignAccess') ?? AclTable::ACTION_EDIT;
+
+            if (
+                $fieldDefs &&
+                in_array($fieldDefs->getType(), $this->manyFieldTypeList)
+            ) {
+                $action = AclTable::ACTION_READ;
+
+                /** @var string[] $defaults */
+                $defaults = $this->getDefault($fieldDefs, $link . 'Ids') ?? [];
+
+                if (in_array($id, $defaults)) {
+                    return;
+                }
+            }
+        }
+
+        if (
+            $action === AclTable::ACTION_READ &&
+            $this->checkIsAllowedForPortalById($foreignEntityType, $id)
+        ) {
+            return;
+        }
+
+        try {
+            if ($this->acl->checkScope($foreignEntityType, $action)) {
+                return;
+            }
+        } catch (NotImplemented) {
+        }
+
+        throw ForbiddenSilent::createWithBody(
+            "No foreign record access for link operation ($entityType:$link).",
+            ErrorBody::create()
+                ->withMessageTranslation('cannotRelateForbidden', null, [
+                    'foreignEntityType' => $foreignEntityType,
+                    'action' => $action,
+                ])
+                ->encode()
+        );
     }
 
     /**
