@@ -38,6 +38,8 @@ use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\WhereItem;
+use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Type\AttributeType;
@@ -408,15 +410,24 @@ class MoveService
             return strcmp($a->getId(), $b->getId());
         });
 
+        if ($this->isFilterlessBaseQuery($baseQuery)) {
+            return $candidates[0];
+        }
+
         /** @var list<string> $candidateIds */
         $candidateIds = array_map(static fn (Pipeline $r): string => $r->getId(), $candidates);
 
-        $visibleCollection = $this->entityManager
+        $visBuilder = $this->entityManager
             ->getRDBRepositoryByClass($entity::class)
             ->clone($baseQuery)
             ->select([Attribute::ID])
-            ->where([Attribute::ID => $candidateIds])
-            ->find();
+            ->where([Attribute::ID => $candidateIds]);
+
+        if ($this->isJoinFreeScalarQuery($baseQuery)) {
+            $visBuilder->forUpdate();
+        }
+
+        $visibleCollection = $visBuilder->find();
 
         /** @var array<string, true> $visibleIdSet */
         $visibleIdSet = [];
@@ -432,6 +443,96 @@ class MoveService
         }
 
         return null;
+    }
+
+    private function isFilterlessBaseQuery(Select $query): bool
+    {
+        $raw = $query->getRaw();
+
+        foreach ([
+            'whereClause',
+            'joins',
+            'leftJoins',
+            'havingClause',
+            'groupBy',
+            'distinct',
+            'fromQuery',
+            'customWhere',
+            'customHaving',
+            'customJoin',
+            'withRecursive',
+        ] as $key) {
+            if (!empty($raw[$key])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isJoinFreeScalarQuery(Select $query): bool
+    {
+        $raw = $query->getRaw();
+
+        foreach ([
+            'joins',
+            'leftJoins',
+            'havingClause',
+            'groupBy',
+            'distinct',
+            'fromQuery',
+            'customJoin',
+            'customHaving',
+            'customWhere',
+            'forShare',
+            'withRecursive',
+        ] as $key) {
+            if (!empty($raw[$key])) {
+                return false;
+            }
+        }
+
+        if (isset($raw['whereClause']) && $this->whereClauseContainsSubquery($raw['whereClause'])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function whereClauseContainsSubquery(mixed $clause): bool
+    {
+        if ($clause instanceof Query) {
+            return true;
+        }
+
+        if ($clause instanceof WhereItem) {
+            return $this->whereClauseContainsSubquery($clause->getRaw());
+        }
+
+        if (!is_array($clause)) {
+            return false;
+        }
+
+        foreach ($clause as $key => $value) {
+            if (is_string($key)) {
+                $normalized = strtolower(trim($key));
+
+                if (
+                    $normalized === 'exists' ||
+                    str_ends_with($normalized, '=s') ||
+                    str_ends_with($normalized, '!=s') ||
+                    preg_match('/(?:=|!=|>|<|>=|<=)(?:any|all)$/', $normalized) === 1
+                ) {
+                    return true;
+                }
+            }
+
+            if ($this->whereClauseContainsSubquery($value)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function savePairInIdOrder(Pipeline $a, Pipeline $b): void

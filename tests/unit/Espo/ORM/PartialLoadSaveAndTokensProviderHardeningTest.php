@@ -1044,4 +1044,180 @@ class PartialLoadSaveAndTokensProviderHardeningTest extends TestCase
             'QA 05:42 LOW-1: Subset partial remove with SKIP_HOOKS and no afterRemove observers must execute 0 RDBLoader::load() calls.'
         );
     }
+
+    public function testQa0803Medium1HardDeleteCascadeBelongsToPreloadsUnderSkipHooksAndStagedNonNameForeignPreloadsAndNonObjectZeroLoad(): void
+    {
+        // Part A (#149 MEDIUM-1): Hard-delete entity (no bool 'deleted' col) with cascadeRemoval=true BELONGS_TO <-> HAS_ONE
+        // and unfetched FK removed under SKIP_HOOKS MUST still preload before delete() so cascadeRemoveRelation() finds related row!
+        $hardDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'detailId' => ['type' => AttributeType::FOREIGN_ID],
+            ],
+            'relations' => [
+                'detail' => ['type' => Entity::BELONGS_TO, 'entity' => 'HardDetail', 'key' => 'detailId'],
+            ],
+        ];
+        $dbRow = ['id' => 'h-1', 'detailId' => 'det-99', 'deleted' => false];
+        $loadCalls = 0;
+        $loader = $this->createMock(Loader::class);
+        $loader->method('load')->willReturnCallback(static function (Entity $e, array $clearedMap) use (&$dbRow, &$loadCalls): void {
+            $loadCalls++;
+            if ($dbRow['deleted']) {
+                return;
+            }
+            foreach (['id', 'detailId'] as $attr) {
+                if (!$e->hasFetched($attr)) {
+                    $e->setFetched($attr, $dbRow[$attr]);
+                }
+                if (!$e->has($attr) && !($clearedMap[$attr] ?? false)) {
+                    $e->set($attr, $dbRow[$attr]);
+                }
+            }
+        });
+
+        $relDefs = $this->createMock(RelationDefs::class);
+        $relDefs->method('getName')->willReturn('detail');
+        $relDefs->method('getType')->willReturn(RelationType::BELONGS_TO);
+        $relDefs->method('tryGetForeignEntityType')->willReturn('HardDetail');
+        $relDefs->method('tryGetForeignRelationName')->willReturn('parent');
+        $relDefs->method('getParam')->willReturnCallback(static fn (string $p): mixed => match ($p) {
+            'cascadeRemoval' => true,
+            'key' => 'detailId',
+            default => null,
+        });
+        $foreignRelDefs = $this->createMock(RelationDefs::class);
+        $foreignRelDefs->method('getType')->willReturn(RelationType::HAS_ONE);
+
+        $hardEntityDefs = $this->createMock(EntityDefs::class);
+        $hardEntityDefs->method('getRelationList')->willReturn([$relDefs]);
+        $foreignEntityDefs = $this->createMock(EntityDefs::class);
+        $foreignEntityDefs->method('tryGetRelation')->with('parent')->willReturn($foreignRelDefs);
+
+        $defsMock = $this->createMock(Defs::class);
+        $defsMock->method('getEntity')->with('HardParent')->willReturn($hardEntityDefs);
+        $defsMock->method('tryGetEntity')->willReturnCallback(static fn (string $t): ?EntityDefs => match ($t) {
+            'HardParent' => $hardEntityDefs,
+            'HardDetail' => $foreignEntityDefs,
+            default => null,
+        });
+
+        $mapper = $this->createMock(RDBMapper::class);
+        $mapper->method('delete')->willReturnCallback(static function () use (&$dbRow): void {
+            $dbRow['deleted'] = true;
+        });
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('isStarted')->willReturn(false);
+
+        $seenDetailIdDuringCascade = null;
+        $relSelectBuilder = $this->createMock(\Espo\ORM\Repository\RDBRelationSelectBuilder::class);
+        $relSelectBuilder->method('sth')->willReturn($relSelectBuilder);
+        $relSelectBuilder->method('find')->willReturn(new \Espo\ORM\EntityCollection([], 'HardDetail'));
+        $rdbRelation = $this->createMock(\Espo\ORM\Repository\RDBRelation::class);
+        $rdbRelation->method('sth')->willReturn($relSelectBuilder);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getMapper')->willReturn($mapper);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getDefs')->willReturn($defsMock);
+        $em->method('getRelation')->willReturnCallback(static function (Entity $e, string $link) use (&$seenDetailIdDuringCascade, $rdbRelation) {
+            $seenDetailIdDuringCascade = $e->get('detailId');
+
+            return $rdbRelation;
+        });
+
+        $repo = new RDBRepository('HardParent', $em, $this->createMock(OrmEntityFactory::class));
+
+        $hard = new BaseEntity('HardParent', $hardDefs, null, null, null, $loader);
+        $hard->set(['id' => 'h-1']);
+        $hard->setAsFetched();
+        $hard->setAsPartiallyLoaded();
+
+        $repo->remove($hard, [SaveOption::SKIP_HOOKS => true]);
+
+        $this->assertSame(1, $loadCalls, '#149 MEDIUM-1: Hard-delete entity with cascadeRemoval BELONGS_TO unfetched FK must preload before delete() even under SKIP_HOOKS.');
+        $this->assertSame('det-99', $seenDetailIdDuringCascade);
+
+        // Part B (71031907 LOW): Staged BELONGS_TO with accountId & accountName fetched, but non-Name Entity::FOREIGN
+        // 'accountCode' unfetched -> must preload before UPDATE!
+        $stagedDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                'accountName' => ['type' => AttributeType::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                'accountCode' => ['type' => AttributeType::FOREIGN, 'relation' => 'account', 'foreign' => 'code'],
+            ],
+            'relations' => [
+                'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId'],
+            ],
+        ];
+        $accRelDefs = $this->createMock(RelationDefs::class);
+        $accRelDefs->method('getType')->willReturn(RelationType::BELONGS_TO);
+        $accRelDefs->method('getParam')->willReturn('name');
+        $stagedEntityDefs = $this->createMock(EntityDefs::class);
+        $stagedEntityDefs->method('tryGetRelation')->willReturn($accRelDefs);
+        $stagedEntityDefs->method('getRelation')->willReturn($accRelDefs);
+        $stagedDefsMock = $this->createMock(Defs::class);
+        $stagedDefsMock->method('tryGetEntity')->willReturn($stagedEntityDefs);
+        $stagedDefsMock->method('getEntity')->willReturn($stagedEntityDefs);
+
+        $stagedLoadCalls = 0;
+        $stagedLoader = $this->createMock(Loader::class);
+        $stagedLoader->method('load')->willReturnCallback(static function (Entity $e) use (&$stagedLoadCalls): void {
+            $stagedLoadCalls++;
+            $e->setFetched('accountCode', 'OLD-CODE');
+        });
+        $stagedEm = $this->createMock(EntityManager::class);
+        $stagedEm->method('getDefs')->willReturn($stagedDefsMock);
+        $stagedEm->method('getMapper')->willReturn($this->createMock(RDBMapper::class));
+        $stagedEm->method('getTransactionManager')->willReturn($tm);
+
+        $relations = new RDBRelations($stagedEm);
+        $relationsMap = $this->createMock(RelationsMap::class);
+        $relationsMap->method('get')->willReturn($relations);
+
+        $eStaged = new BaseEntity('CustomItem', $stagedDefs, $stagedEm, null, $relations, $stagedLoader);
+        $relations->setEntity($eStaged);
+        $eStaged->set(['id' => 'ci-1', 'accountId' => 'a-1', 'accountName' => 'Old Acc']);
+        $eStaged->setAsFetched();
+        $eStaged->setAsPartiallyLoaded();
+
+        $newAcc = new BaseEntity('Account', ['attributes' => ['id' => ['type' => AttributeType::ID], 'name' => ['type' => AttributeType::VARCHAR]]]);
+        $newAcc->set(['id' => 'a-2', 'name' => 'New Acc']);
+        $relations->set('account', $newAcc);
+
+        $plainRepo = new RDBRepository('CustomItem', $stagedEm, $this->createMock(OrmEntityFactory::class), null, $relationsMap);
+        $rmShould = new ReflectionMethod(RDBRepository::class, 'shouldEnsureFullyLoadedBeforeUpdate');
+        $this->assertTrue(
+            $rmShould->invoke($plainRepo, $eStaged, []),
+            '71031907 LOW: Staged BELONGS_TO with unfetched non-Name Entity::FOREIGN (accountCode) must trigger pre-update load.'
+        );
+
+        // Part C (#149 LOW negative control): Non-object scope Database entity changing non-audited BELONGS_TO FK
+        // with NO_STREAM -> 0 RDBLoader::load() calls!
+        $nonObjMeta = $this->createMock(AppMetadata::class);
+        $nonObjMeta->method('get')->willReturn(null);
+        $nonObjRepo = new class (
+            'Pipeline',
+            $stagedEm,
+            $this->createMock(EntityFactory::class),
+            $nonObjMeta,
+            $this->createMock(HookManager::class),
+            $this->createMock(ApplicationState::class),
+            $this->createMock(RecordIdGenerator::class),
+            $this->createMock(SystemUser::class),
+            null,
+        ) extends Database {};
+        $nonObjEntity = new BaseEntity('Pipeline', $stagedDefs, null, null, null, $stagedLoader);
+        $nonObjEntity->set(['id' => 'p-1', 'accountId' => 'a-1']);
+        $nonObjEntity->setAsFetched();
+        $nonObjEntity->setAsPartiallyLoaded();
+        $nonObjEntity->set('accountId', 'a-2');
+
+        $rmDbShould = new ReflectionMethod(Database::class, 'shouldEnsureFullyLoadedBeforeUpdate');
+        $this->assertFalse(
+            $rmDbShould->invoke($nonObjRepo, $nonObjEntity, [SaveOption::NO_STREAM => true]),
+            '#149 LOW negative control: Non-object scope with changed non-audited BELONGS_TO FK under NO_STREAM must NOT force RDBLoader::load().'
+        );
+    }
 }

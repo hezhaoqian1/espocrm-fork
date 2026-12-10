@@ -188,6 +188,10 @@ class MoveServiceMvccAndCategoryRollbackHardeningTest extends TestCase
         }
         $this->assertSame('p-1', $cat->get('parentId'), 'Retro-F5: Outer tx rollback must restore originalEntity parentId to S0.');
         $this->assertSame(3, $cat->get('order'), 'Retro-F5: Outer tx rollback must restore originalEntity order to S0.');
+        $this->assertSame('p-1', $cat->getFetched('parentId'), 'Retro-F5: Outer tx rollback must restore fetched parentId to S0.');
+        $this->assertSame(3, $cat->getFetched('order'), 'Retro-F5: Outer tx rollback must restore fetched order to S0.');
+        $this->assertFalse($cat->isAttributeChanged('parentId'));
+        $this->assertFalse($cat->isAttributeChanged('order'));
 
         // Part C: TYPE_BEFORE (processReorder) also syncs setFetched() AND restores S0 on outer rollback
         $rollbackCallbacks = [];
@@ -356,5 +360,177 @@ class MoveServiceMvccAndCategoryRollbackHardeningTest extends TestCase
         $this->assertSame(2, $liveRows['p-2']->get(Pipeline::FIELD_ORDER), 'R42-F1: p-2 must swap from live order=1 to order=2.');
         $this->assertSame(1, $p1Caller->get(Pipeline::FIELD_ORDER));
         $this->assertFalse($p1Caller->isAttributeChanged(Pipeline::FIELD_ORDER));
+    }
+
+    public function testQa0803High1PipelineMoveServiceSeesT1InsertedNeighborUnderFilterlessAndJoinFreeBaseQueryAndSavesReverseIdOrder(): void
+    {
+        $makePipe = static function (string $id, int $order): Pipeline {
+            $p = new Pipeline(Pipeline::ENTITY_TYPE, [
+                'attributes' => ['id' => ['type' => AttributeType::ID], 'order' => ['type' => AttributeType::INT]],
+            ]);
+            $p->set(['id' => $id, 'order' => $order]);
+            $p->setAsFetched();
+
+            return $p;
+        };
+
+        // T0 snapshot only has p-1(1) and p-3(3); concurrent TX2 committed p-2(2) at T1!
+        $staleT0Rows = [
+            'p-1' => $makePipe('p-1', 1),
+            'p-3' => $makePipe('p-3', 3),
+        ];
+        $liveRows = [
+            'p-1' => $makePipe('p-1', 1),
+            'p-2' => $makePipe('p-2', 2),
+            'p-3' => $makePipe('p-3', 3),
+        ];
+
+        $visibilityFindCalls = 0;
+        $visibilityForUpdateFlags = [];
+        $saveOrder = [];
+
+        $repo = $this->createMock(RDBRepository::class);
+        $makeSb = function (bool $isClonedBase = false) use (&$liveRows, &$staleT0Rows, &$visibilityFindCalls, &$visibilityForUpdateFlags): RDBSelectBuilder {
+            $isForUpdate = false;
+            $where = [];
+
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('select')->willReturn($sb);
+            $sb->method('order')->willReturn($sb);
+            $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                $isForUpdate = true;
+
+                return $sb;
+            });
+            $sb->method('where')->willReturnCallback(static function (array $w) use ($sb, &$where): RDBSelectBuilder {
+                $where = array_merge($where, $w);
+
+                return $sb;
+            });
+            $sb->method('find')->willReturnCallback(static function () use ($isClonedBase, &$isForUpdate, &$where, &$liveRows, &$staleT0Rows, &$visibilityFindCalls, &$visibilityForUpdateFlags): EntityCollection {
+                if ($isClonedBase) {
+                    $visibilityFindCalls++;
+                    $visibilityForUpdateFlags[] = $isForUpdate;
+                    $source = $isForUpdate ? $liveRows : $staleT0Rows;
+                    $vis = [];
+                    foreach (($where['id'] ?? []) as $id) {
+                        if (isset($source[$id])) {
+                            $vis[] = $source[$id];
+                        }
+                    }
+
+                    return new EntityCollection($vis, Pipeline::ENTITY_TYPE);
+                }
+
+                return new EntityCollection(array_values($liveRows), Pipeline::ENTITY_TYPE);
+            });
+            $sb->method('findOne')->willReturnCallback(static function () use (&$where, &$liveRows): ?Pipeline {
+                if (isset($where['id']) && is_string($where['id'])) {
+                    return isset($liveRows[$where['id']]) ? clone $liveRows[$where['id']] : null;
+                }
+
+                return null;
+            });
+
+            return $sb;
+        };
+
+        $repo->method('select')->willReturnCallback(static fn (): RDBSelectBuilder => $makeSb(false));
+        $repo->method('where')->willReturnCallback(static fn (array $w): RDBSelectBuilder => $makeSb(false)->where($w));
+        $repo->method('clone')->willReturnCallback(static fn (Select $q): RDBSelectBuilder => $makeSb(true));
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getRDBRepositoryByClass')->with(Pipeline::class)->willReturn($repo);
+        $em->method('getDefs')->willReturn($this->createMock(Defs::class));
+        $em->method('saveEntity')->willReturnCallback(static function (Entity $e) use (&$liveRows, &$saveOrder): void {
+            if (!$e->isAttributeChanged(Pipeline::FIELD_ORDER)) {
+                return;
+            }
+            $saveOrder[] = $e->getId();
+            $liveRows[$e->getId()]->set(Pipeline::FIELD_ORDER, $e->get(Pipeline::FIELD_ORDER));
+            $liveRows[$e->getId()]->setFetched(Pipeline::FIELD_ORDER, $e->get(Pipeline::FIELD_ORDER));
+        });
+
+        // Case A: Filterless $baseQuery (empty where/joins) -> must short-circuit with 0 visibility queries,
+        // swap p-3 (id > p-2) with T1-inserted p-2, AND save in ascending ID order ['p-2', 'p-3']!
+        $currentBaseQuery = SelectBuilder::create()->from(Pipeline::ENTITY_TYPE);
+        $coreSb = $this->createMock(CoreSelectBuilder::class);
+        $coreSb->method('from')->willReturn($coreSb);
+        $coreSb->method('withSearchParams')->willReturn($coreSb);
+        $coreSb->method('withStrictAccessControl')->willReturn($coreSb);
+        $coreSb->method('buildQueryBuilder')->willReturnCallback(static function () use (&$currentBaseQuery): SelectBuilder {
+            return clone $currentBaseQuery;
+        });
+        $sbf = $this->createMock(SelectBuilderFactory::class);
+        $sbf->method('create')->willReturn($coreSb);
+
+        $svc = new PipelineMoveService($em, $sbf, $this->createMock(CacheClearer::class));
+
+        $p3Caller = $makePipe('p-3', 3);
+        $svc->move($p3Caller, PipelineMoveService::TYPE_UP, SearchParams::create());
+
+        $this->assertSame(0, $visibilityFindCalls, '#148 HIGH-1: Filterless baseQuery must short-circuit without non-locking T0 visibility query.');
+        $this->assertSame(2, $liveRows['p-3']->get(Pipeline::FIELD_ORDER), '#148 HIGH-1: p-3 must swap with T1-inserted p-2 (order 2), not skip over it to p-1.');
+        $this->assertSame(3, $liveRows['p-2']->get(Pipeline::FIELD_ORDER));
+        $this->assertSame(['p-2', 'p-3'], $saveOrder, '#148 MEDIUM-1: Reverse-ID swap (p-3 > p-2) must save in ascending ID order [p-2, p-3].');
+
+        // Case B: Join-free scalar-filtered $baseQuery (where entityType='Opportunity') -> MUST attach forUpdate()
+        // so current read sees T1-inserted p-2 instead of stale T0 snapshot!
+        $liveRows = [
+            'p-1' => $makePipe('p-1', 1),
+            'p-2' => $makePipe('p-2', 2),
+            'p-3' => $makePipe('p-3', 3),
+        ];
+        $saveOrder = [];
+        $visibilityFindCalls = 0;
+        $visibilityForUpdateFlags = [];
+        $currentBaseQuery = SelectBuilder::create()
+            ->from(Pipeline::ENTITY_TYPE)
+            ->where(['entityType' => 'Opportunity']);
+
+        $p3Caller2 = $makePipe('p-3', 3);
+        $svc->move($p3Caller2, PipelineMoveService::TYPE_UP, SearchParams::create());
+
+        $this->assertSame(1, $visibilityFindCalls);
+        $this->assertSame([true], $visibilityForUpdateFlags, '#148 HIGH-1: Join-free scalar baseQuery must use forUpdate() current read on already-locked candidates.');
+        $this->assertSame(2, $liveRows['p-3']->get(Pipeline::FIELD_ORDER), '#148 HIGH-1: Join-free filtered moveUp must swap with T1-inserted p-2.');
+        $this->assertSame(3, $liveRows['p-2']->get(Pipeline::FIELD_ORDER));
+
+        // Case C (#151 R1 Blockers #1 & #2): Queries with leftJoins, embedded WHERE subqueries (OnlyTeam id=s),
+        // customHaving (PG 0A000), or forShare (RuntimeException) MUST NOT attach forUpdate()!
+        $onlyTeamSub = SelectBuilder::create()->from('EntityTeam')->select(['entityId'])->where(['teamId' => 't-1'])->build();
+        $unsafeQueries = [
+            'leftJoin' => SelectBuilder::create()->from(Pipeline::ENTITY_TYPE)->leftJoin('teams'),
+            'subqueryWhere' => SelectBuilder::create()->from(Pipeline::ENTITY_TYPE)->where(['id=s' => $onlyTeamSub]),
+            'customHaving' => SelectBuilder::create()->from(Pipeline::ENTITY_TYPE)->having(['id!=' => null]),
+            'forShare' => SelectBuilder::create()->from(Pipeline::ENTITY_TYPE)->where(['entityType' => 'Opportunity'])->forShare(),
+        ];
+        // Also test raw customHaving via Select::fromRaw()
+        $unsafeQueries['rawCustomHaving'] = SelectBuilder::create()->clone(
+            Select::fromRaw(['from' => Pipeline::ENTITY_TYPE, 'customHaving' => '1=1'])
+        );
+
+        foreach ($unsafeQueries as $label => $unsafeBuilder) {
+            $liveRows = [
+                'p-1' => $makePipe('p-1', 1),
+                'p-2' => $makePipe('p-2', 2),
+                'p-3' => $makePipe('p-3', 3),
+            ];
+            $visibilityFindCalls = 0;
+            $visibilityForUpdateFlags = [];
+            $currentBaseQuery = $unsafeBuilder;
+
+            $svc->move($makePipe('p-3', 3), PipelineMoveService::TYPE_UP, SearchParams::create());
+
+            $this->assertSame(
+                [false],
+                $visibilityForUpdateFlags,
+                "#151 R1 Blockers: baseQuery '$label' must NOT attach forUpdate()."
+            );
+        }
     }
 }

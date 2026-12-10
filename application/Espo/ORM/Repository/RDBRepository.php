@@ -784,7 +784,10 @@ class RDBRepository implements Repository
      */
     private function ensureLoadedBeforeRemove(BaseEntity $entity, array $options): void
     {
-        if (!$this->hasAfterRemoveObservers($options)) {
+        if (
+            !$this->hasAfterRemoveObservers($options) &&
+            !$this->hasHardDeleteCascadeWithUnfetchedKey($entity)
+        ) {
             return;
         }
 
@@ -794,6 +797,54 @@ class RDBRepository implements Repository
         ) {
             $entity->ensureFullyLoaded();
         }
+    }
+
+    private function hasHardDeleteCascadeWithUnfetchedKey(BaseEntity $entity): bool
+    {
+        if ($this->hasEntityBoolDeletedAttribute($entity)) {
+            return false;
+        }
+
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->tryGetEntity($this->entityType);
+
+        if (!$entityDefs) {
+            return false;
+        }
+
+        foreach ($entityDefs->getRelationList() as $relation) {
+            if (!$relation->getParam(RelationParam::CASCADE_REMOVAL)) {
+                continue;
+            }
+
+            $foreignEntityType = $relation->tryGetForeignEntityType();
+            $foreign = $relation->tryGetForeignRelationName();
+
+            if (!$foreignEntityType || !$foreign) {
+                continue;
+            }
+
+            $foreignType = $defs
+                ->tryGetEntity($foreignEntityType)
+                ?->tryGetRelation($foreign)
+                ?->getType();
+
+            if (!$foreignType || !Util::isRelationshipEligibleForCascadeRemoval($relation->getType(), $foreignType)) {
+                continue;
+            }
+
+            $keyParam = $relation->getParam(RelationParam::KEY);
+            $defaultKey = $relation->getType() === RelationType::BELONGS_TO ?
+                $relation->getName() . 'Id' :
+                Attribute::ID;
+            $fkAttr = is_string($keyParam) && $keyParam !== '' ? $keyParam : $defaultKey;
+
+            if ($entity->hasAttribute($fkAttr) && !$entity->hasLoadedFetchedAttribute($fkAttr)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function hasUnfetchedOwnStorableAttribute(BaseEntity $entity): bool
@@ -867,10 +918,14 @@ class RDBRepository implements Repository
                 return true;
             }
 
-            $nameAttr = $relation . 'Name';
-
-            if ($entity->hasAttribute($nameAttr) && !$entity->hasLoadedFetchedAttribute($nameAttr)) {
-                return true;
+            foreach ($entity->getAttributeList() as $attribute) {
+                if (
+                    $entity->getAttributeType($attribute) === Entity::FOREIGN &&
+                    $entity->getAttributeParam($attribute, AttributeParam::RELATION) === $relation &&
+                    !$entity->hasLoadedFetchedAttribute($attribute)
+                ) {
+                    return true;
+                }
             }
         }
 

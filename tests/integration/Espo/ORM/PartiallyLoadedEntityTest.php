@@ -31,10 +31,13 @@ namespace tests\integration\Espo\ORM;
 
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Webhook\Manager as WebhookManager;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\Note;
 use Espo\Entities\OAuthAccount;
+use Espo\Entities\Webhook;
+use Espo\Entities\WebhookEventQueueItem;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
@@ -468,28 +471,61 @@ class PartiallyLoadedEntityTest extends BaseTestCase
             $ownAttrs[] = $attr;
         }
 
-        $partial = $em->getRDBRepositoryByClass(Contact::class)
-            ->select($ownAttrs)
-            ->where([Attribute::ID => $contact->getId()])
-            ->findOne();
-        $this->assertInstanceOf(BaseEntity::class, $partial);
-        $partial->setAsPartiallyLoaded();
-        $this->assertFalse($partial->hasLoadedFetchedAttribute('accountName'));
-
-        // Save non-audited BELONGS_TO FK change with NO_STREAM + SKIP_AUDITED (and KEEP_DIRTY => false so MEDIUM-1 path itself triggers pre-load).
-        $partial->set('accountId', $accNew->getId());
-        $em->saveEntity($partial, [
-            SaveOption::NO_STREAM => true,
-            SaveOption::SKIP_AUDITED => true,
-            SaveOption::KEEP_DIRTY => false,
+        // Register an active Contact.update Webhook so Hooks\Common\Webhook genuinely processes
+        // isAttributeChanged('accountName') during afterSave (eliminating false-green assertions!).
+        $webhook = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Contact.update',
+            'userId' => '1',
+            'url' => 'https://example.test/partial-load-webhook',
+            'isActive' => true,
         ]);
+        /** @var WebhookManager $webhookManager */
+        $webhookManager = $this->getContainer()->get('webhookManager');
+        $webhookManager->addEvent('Contact.update');
 
-        // Because Database::shouldEnsureFullyLoadedBeforeUpdate() preloaded before UPDATE for object:true Contact,
-        // the entity is now fully loaded (isPartiallyLoaded === false).
-        $this->assertFalse(
-            $partial->isPartiallyLoaded(),
-            'QA 05:42 MEDIUM-1: Object-scope Contact with changed BELONGS_TO accountId must preload before UPDATE even with NO_STREAM/SKIP_AUDITED.'
-        );
+        try {
+            $partial = $em->getRDBRepositoryByClass(Contact::class)
+                ->select($ownAttrs)
+                ->where([Attribute::ID => $contact->getId()])
+                ->findOne();
+            $this->assertInstanceOf(BaseEntity::class, $partial);
+            $partial->setAsPartiallyLoaded();
+            $this->assertFalse($partial->hasLoadedFetchedAttribute('accountName'));
+
+            // Save non-audited BELONGS_TO FK + foreign name change (as Record\Service::update() / RDBRelations::set() does)
+            // with NO_STREAM + SKIP_AUDITED (and KEEP_DIRTY => false so MEDIUM-1 path itself triggers pre-load).
+            $partial->set([
+                'accountId' => $accNew->getId(),
+                'accountName' => 'New Webhook Acc',
+            ]);
+            $em->saveEntity($partial, [
+                SaveOption::NO_STREAM => true,
+                SaveOption::SKIP_AUDITED => true,
+                SaveOption::KEEP_DIRTY => false,
+            ]);
+
+            // Verify the real WebhookEventQueueItem recorded 'accountName' => 'New Webhook Acc'
+            // (proving pre-update fetched accountName was 'Old Webhook Acc', NOT post-update 'New Webhook Acc').
+            $queueItem = $em->getRDBRepositoryByClass(WebhookEventQueueItem::class)
+                ->where([
+                    'event' => 'Contact.update',
+                    'targetType' => Contact::ENTITY_TYPE,
+                    'targetId' => $contact->getId(),
+                ])
+                ->order('number', 'DESC')
+                ->findOne();
+            $this->assertNotNull($queueItem, 'QA 05:42 MEDIUM-1: Contact.update WebhookEventQueueItem must be enqueued.');
+            $queueData = $queueItem->getData();
+            $this->assertSame($accNew->getId(), $queueData->accountId ?? null);
+            $this->assertSame(
+                'New Webhook Acc',
+                $queueData->accountName ?? null,
+                'QA 05:42 MEDIUM-1: Webhook payload must include accountName (proving pre-update preload prevented post-update fetched overwrite).'
+            );
+        } finally {
+            $em->removeEntity($webhook);
+            $webhookManager->removeEvent('Contact.update');
+        }
 
         // LOW-1: Subset partial remove with SKIP_HOOKS on plain Database must stay partially loaded (0 RDBLoader::load() calls!).
         $att = $em->createEntity(Attachment::ENTITY_TYPE, [
