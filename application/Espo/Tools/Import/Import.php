@@ -181,6 +181,8 @@ class Import
     private array $targetListEntityCache = [];
     /** @var array<string, bool> */
     private array $canShortCircuitForeignReadAllCache = [];
+    private bool $pendingClearAllInternalAclCache = false;
+    private bool $pendingClearAllPortalAclCache = false;
 
     public function __construct(
         private AclManager $aclManager,
@@ -421,6 +423,8 @@ class Import
         }
 
         $isFailed = false;
+        $this->pendingClearAllInternalAclCache = false;
+        $this->pendingClearAllPortalAclCache = false;
 
         $result = (object) [
             'importedIds' => [],
@@ -504,6 +508,8 @@ class Import
             $import->set('status', ImportEntity::STATUS_FAILED);
 
             $isFailed = true;
+        } finally {
+            $this->flushPendingAclCacheClears();
         }
 
         if (!$isFailed) {
@@ -2779,7 +2785,7 @@ class Import
             return false;
         }
 
-        if ($this->user->isSuperAdmin()) {
+        if ($this->user->isSuperAdmin() && $this->aclManager->checkAdmin($this->user)) {
             return true;
         }
 
@@ -2789,6 +2795,7 @@ class Import
         if ($entity->isNew()) {
             if (
                 $userLimit &&
+                $entity->isActive() &&
                 !$entity->isPortal() &&
                 !$entity->isApi() &&
                 $this->userUtil->getInternalCount() >= $userLimit
@@ -2798,6 +2805,7 @@ class Import
 
             if (
                 $portalUserLimit &&
+                $entity->isActive() &&
                 $entity->isPortal() &&
                 $this->userUtil->getPortalCount() >= $portalUserLimit
             ) {
@@ -2809,9 +2817,9 @@ class Import
 
         if (
             $userLimit &&
+            $entity->isActive() &&
             (
                 (
-                    $entity->isActive() &&
                     $entity->isAttributeChanged(User::FIELD_IS_ACTIVE) &&
                     !$entity->isPortal() &&
                     !$entity->isApi()
@@ -2831,9 +2839,9 @@ class Import
 
         if (
             $portalUserLimit &&
+            $entity->isActive() &&
             (
                 (
-                    $entity->isActive() &&
                     $entity->isAttributeChanged(User::FIELD_IS_ACTIVE) &&
                     $entity->isPortal()
                 ) ||
@@ -3057,16 +3065,22 @@ class Import
                 $entity->isAttributeChanged(User::FIELD_IS_ACTIVE);
         }
 
-        return in_array(
-            $entity->getEntityType(),
-            [
-                Role::ENTITY_TYPE,
-                PortalRole::ENTITY_TYPE,
-                Team::ENTITY_TYPE,
-                Portal::ENTITY_TYPE,
-            ],
-            true
-        );
+        if (
+            !in_array(
+                $entity->getEntityType(),
+                [
+                    Role::ENTITY_TYPE,
+                    PortalRole::ENTITY_TYPE,
+                    Team::ENTITY_TYPE,
+                    Portal::ENTITY_TYPE,
+                ],
+                true
+            )
+        ) {
+            return false;
+        }
+
+        return $isNew || $this->hasChangedAttribute($entity);
     }
 
     private function clearAclCacheAfterSave(CoreEntity $entity, bool $shouldClear, bool $wasPortalUser): void
@@ -3079,19 +3093,37 @@ class Import
             $this->aclCacheClearer->clearForUser($entity);
 
             if ($wasPortalUser && !$entity->isPortal()) {
-                $this->aclCacheClearer->clearForAllPortalUsers();
+                $this->pendingClearAllPortalAclCache = true;
+            } else if (!$wasPortalUser && $entity->isPortal()) {
+                $internalUser = clone $entity;
+                $internalUser->set(User::ATTR_TYPE, User::TYPE_REGULAR);
+
+                $this->aclCacheClearer->clearForUser($internalUser);
             }
 
             return;
         }
 
         if (in_array($entity->getEntityType(), [Role::ENTITY_TYPE, Team::ENTITY_TYPE], true)) {
-            $this->aclCacheClearer->clearForAllInternalUsers();
+            $this->pendingClearAllInternalAclCache = true;
 
             return;
         }
 
         if (in_array($entity->getEntityType(), [PortalRole::ENTITY_TYPE, Portal::ENTITY_TYPE], true)) {
+            $this->pendingClearAllPortalAclCache = true;
+        }
+    }
+
+    private function flushPendingAclCacheClears(): void
+    {
+        if ($this->pendingClearAllInternalAclCache) {
+            $this->pendingClearAllInternalAclCache = false;
+            $this->aclCacheClearer->clearForAllInternalUsers();
+        }
+
+        if ($this->pendingClearAllPortalAclCache) {
+            $this->pendingClearAllPortalAclCache = false;
             $this->aclCacheClearer->clearForAllPortalUsers();
         }
     }

@@ -56,9 +56,6 @@ class Saver implements SaverInterface
     private const string ATTR_PHONE_NUMBER_IS_OPTED_OUT = 'phoneNumberIsOptedOut';
     private const string ATTR_PHONE_NUMBER_IS_INVALID = 'phoneNumberIsInvalid';
 
-    /** @var array<string, ?User> */
-    private array $userCache = [];
-
     public function __construct(
         private EntityManager $entityManager,
         private ApplicationState $applicationState,
@@ -475,6 +472,21 @@ class Saver implements SaverInterface
 
     private function resolveUser(Params $params): ?User
     {
+        $user = $this->findActorUser($params);
+
+        if (!$user) {
+            return null;
+        }
+
+        if (!$user->isSystem() && !$user->isActive()) {
+            return null;
+        }
+
+        return $user;
+    }
+
+    private function findActorUser(Params $params): ?User
+    {
         $actorUser = $params->getOption('actorUser');
 
         if ($actorUser instanceof User) {
@@ -496,10 +508,6 @@ class Saver implements SaverInterface
                 return $this->applicationState->getUser();
             }
 
-            if (array_key_exists($actorId, $this->userCache)) {
-                return $this->userCache[$actorId];
-            }
-
             $user = $this->entityManager
                 ->getRDBRepositoryByClass(User::class)
                 ->getById($actorId);
@@ -510,8 +518,6 @@ class Saver implements SaverInterface
                     ->where(['userName' => SystemUser::NAME])
                     ->findOne();
             }
-
-            $this->userCache[$actorId] = $user;
 
             return $user;
         }
