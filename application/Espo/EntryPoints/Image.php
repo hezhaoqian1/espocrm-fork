@@ -134,10 +134,6 @@ class Image implements EntryPoint
             }
         }
 
-        if (!$this->fileStorageManager->exists($attachment)) {
-            throw new NotFoundSilent("File not found.");
-        }
-
         $fileSize = 0;
         $fileName = $attachment->getName();
 
@@ -157,6 +153,10 @@ class Image implements EntryPoint
         }
 
         if (!$toResize) {
+            if (!$this->fileStorageManager->exists($attachment)) {
+                throw new NotFoundSilent("File not found.");
+            }
+
             $stream = $this->fileStorageManager->getStream($attachment);
             $fileSize = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 
@@ -215,7 +215,7 @@ class Image implements EntryPoint
         $filePath = $this->getAttachmentRepository()->getFilePath($attachment);
 
         if (!$this->fileManager->isFile($filePath)) {
-            throw new NotFound("File not found.");
+            throw new NotFoundSilent("File not found.");
         }
 
         $fileType = $attachment->getType() ?? '';

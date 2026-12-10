@@ -203,6 +203,10 @@ class UploadUrlService
         $path = parse_url($url, PHP_URL_PATH);
         $baseName = is_string($path) ? rawurldecode(basename($path)) : '';
 
+        if ($baseName !== '' && !mb_check_encoding($baseName, 'UTF-8')) {
+            $baseName = is_string($path) ? basename($path) : '';
+        }
+
         $baseName = preg_replace('/[\x00-\x1F\x7F\/\\\\]+/', '', $baseName) ?? '';
         $baseName = trim($baseName, ". \t");
 

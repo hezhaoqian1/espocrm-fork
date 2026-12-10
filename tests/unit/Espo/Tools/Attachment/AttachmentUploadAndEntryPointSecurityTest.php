@@ -80,6 +80,7 @@ use GuzzleHttp\Psr7\Response as Psr7Response;
 use GuzzleHttp\Psr7\Utils as Psr7Utils;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\StreamInterface;
 use stdClass;
 
 use const PHP_BINARY;
@@ -160,6 +161,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
     public function testUploadChunkRequiresEditAccess(): void
     {
+        $filePath = $this->createTempFilePath('chunk-acl');
         $attachment = $this->createAttachment([
             'id' => 'att-1',
             'name' => 'doc.txt',
@@ -168,9 +170,6 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'storage' => EspoUploadDir::NAME,
             'isBeingUploaded' => true,
         ]);
-
-        $fileManager = $this->createMock(FileManager::class);
-        $fileManager->expects($this->never())->method('appendContents');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->with(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)->willReturn(true);
@@ -181,18 +180,26 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $service = $this->buildUploadService(
             attachment: $attachment,
-            filePath: $this->createTempFilePath('chunk-acl'),
+            filePath: $filePath,
             acl: $acl,
-            fileManager: $fileManager,
+            fileManager: new FileManager(),
         );
 
-        $this->expectException(Forbidden::class);
+        $thrown = false;
 
-        $service->uploadChunk('att-1', 'data:text/plain;base64,' . base64_encode('hello'));
+        try {
+            $service->uploadChunk('att-1', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (Forbidden) {
+            $thrown = true;
+        }
+
+        $this->assertTrue($thrown, 'Expected Forbidden without edit access.');
+        $this->assertFileDoesNotExist($filePath);
     }
 
     public function testUploadChunkRejectsInvalidBase64(): void
     {
+        $filePath = $this->createTempFilePath('chunk-b64');
         $attachment = $this->createAttachment([
             'id' => 'att-b64',
             'name' => 'doc.txt',
@@ -202,23 +209,28 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
-        $fileManager = $this->createMock(FileManager::class);
-        $fileManager->expects($this->never())->method('appendContents');
-
         $service = $this->buildUploadService(
             attachment: $attachment,
-            filePath: $this->createTempFilePath('chunk-b64'),
-            fileManager: $fileManager,
+            filePath: $filePath,
+            fileManager: new FileManager(),
         );
 
-        $this->expectException(BadRequest::class);
+        $thrown = false;
 
-        $service->uploadChunk('att-b64', 'data:text/plain;base64,!!!not-valid-base64!!!');
+        try {
+            $service->uploadChunk('att-b64', 'data:text/plain;base64,!!!not-valid-base64!!!');
+        } catch (BadRequest) {
+            $thrown = true;
+        }
+
+        $this->assertTrue($thrown, 'Expected BadRequest on invalid base64.');
+        $this->assertFileDoesNotExist($filePath);
     }
 
     #[DataProvider('invalidExpectedSizeProvider')]
     public function testUploadChunkRejectsMissingOrNonPositiveExpectedSize(?int $size): void
     {
+        $filePath = $this->createTempFilePath('chunk-size');
         $attachment = $this->createAttachment([
             'id' => 'att-size',
             'name' => 'doc.txt',
@@ -228,18 +240,22 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
-        $fileManager = $this->createMock(FileManager::class);
-        $fileManager->expects($this->never())->method('appendContents');
-
         $service = $this->buildUploadService(
             attachment: $attachment,
-            filePath: $this->createTempFilePath('chunk-size'),
-            fileManager: $fileManager,
+            filePath: $filePath,
+            fileManager: new FileManager(),
         );
 
-        $this->expectException(BadRequest::class);
+        $thrown = false;
 
-        $service->uploadChunk('att-size', 'data:text/plain;base64,' . base64_encode('hello'));
+        try {
+            $service->uploadChunk('att-size', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (BadRequest) {
+            $thrown = true;
+        }
+
+        $this->assertTrue($thrown, 'Expected BadRequest on missing/non-positive expected size.');
+        $this->assertFileDoesNotExist($filePath);
     }
 
     /**
@@ -1822,5 +1838,224 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $request->method('getParsedBody')->willReturn($parsedBody ?? new stdClass());
 
         return $request;
+    }
+
+    public function testServiceCopyValidatesMetadataBeforeRemoteStreamAndReadsBoundedPrefixAndMemoizesExists(): void
+    {
+        $metadata = $this->createMetadataMock([
+            'entityDefs.User.fields.avatar.type' => FieldType::IMAGE,
+            'entityDefs.User.fields.avatar.maxFileSize' => 0,
+            'app.file.extensionMimeTypeMap.png' => ['image/png'],
+            'app.image.allowedFileTypeList' => ['image/png'],
+        ]);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn(0);
+
+        $detailsObtainer = new DetailsObtainer($metadata, $config);
+        $checker = new Checker($metadata, new MimeType($metadata), $detailsObtainer);
+
+        // 1. Disallowed .mp4 in S3 targeting IMAGE field must reject via metadata BEFORE calling getStream()
+        $mp4S3 = $this->createAttachment([
+            'id' => 'att-s3-mp4',
+            'sourceId' => 'src-s3-mp4',
+            'storage' => 'CustomS3',
+            'name' => 'video.mp4',
+            'type' => 'video/mp4',
+            'size' => 80 * 1024 * 1024,
+            'isBeingUploaded' => false,
+        ]);
+        $unsaved = $this->createAttachment([]);
+        $repoMp4 = $this->createMock(AttachmentRepository::class);
+        $repoMp4->method('getNew')->willReturn($unsaved);
+        $repoMp4->expects($this->never())->method('save');
+
+        $s3Mp4Storage = $this->createMock(FileStorageManager::class);
+        $s3Mp4Storage->method('exists')->with($unsaved)->willReturn(true);
+        $s3Mp4Storage->expects($this->never())->method('getStream');
+
+        $serviceMp4 = $this->buildAttachmentService(
+            attachment: $mp4S3,
+            repository: $repoMp4,
+            checker: $checker,
+            detailsObtainer: $detailsObtainer,
+            fileStorageManager: $s3Mp4Storage,
+        );
+
+        $mp4Rejected = false;
+        try {
+            $serviceMp4->copy('att-s3-mp4', new FieldData('avatar', null, 'User'));
+        } catch (ForbiddenSilent) {
+            $mp4Rejected = true;
+        }
+        $this->assertTrue($mp4Rejected, 'Non-image S3 object must be rejected before calling getStream().');
+
+        // 2. Valid PNG in S3 with size=null must call exists() ONCE and read bounded 65536 prefix + close() (never __toString)
+        $pngS3 = $this->createAttachment([
+            'id' => 'att-s3-bounded',
+            'sourceId' => 'src-s3-bounded',
+            'storage' => 'CustomS3',
+            'name' => 'large.png',
+            'type' => 'image/png',
+            'size' => null,
+            'isBeingUploaded' => false,
+        ]);
+        $saved = $this->createAttachment([]);
+        $repoPng = $this->createMock(AttachmentRepository::class);
+        $repoPng->method('getNew')->willReturn($saved);
+        $repoPng->expects($this->once())->method('save')->with($saved);
+
+        $stream = $this->createMock(StreamInterface::class);
+        $stream->expects($this->once())->method('read')->with(65536)->willReturn($this->createValidPngBytes());
+        $stream->expects($this->once())->method('close');
+        $stream->expects($this->never())->method('__toString');
+
+        $s3PngStorage = $this->createMock(FileStorageManager::class);
+        $s3PngStorage->expects($this->once())->method('exists')->with($saved)->willReturn(true);
+        $s3PngStorage->method('getSize')->with($saved)->willReturn(1024);
+        $s3PngStorage->expects($this->once())->method('getStream')->with($saved)->willReturn($stream);
+
+        $servicePng = $this->buildAttachmentService(
+            attachment: $pngS3,
+            repository: $repoPng,
+            checker: $checker,
+            detailsObtainer: $detailsObtainer,
+            fileStorageManager: $s3PngStorage,
+        );
+
+        $copied = $servicePng->copy('att-s3-bounded', new FieldData('avatar', null, 'User'));
+        $this->assertNull($copied->get(Attachment::FIELD_CONTENTS));
+    }
+
+    public function testUploadUrlServiceHandlesInvalidUtf8PercentEncodedFilenameSafely(): void
+    {
+        $pngBytes = $this->createValidPngBytes();
+        $response = new Psr7Response(200, ['Content-Type' => 'image/png'], $pngBytes);
+
+        $service = $this->buildUploadUrlService($response);
+        $attachment = $service->uploadImage(
+            'https://example.com/caf%E9.png',
+            new FieldData('avatar', null, 'User')
+        );
+
+        $name = $attachment->getName() ?? '';
+        $this->assertTrue(
+            mb_check_encoding($name, 'UTF-8'),
+            'Normalized attachment name from non-UTF-8 percent-encoded URL must be valid UTF-8.'
+        );
+        $this->assertStringEndsWith('.png', $name);
+    }
+
+    public function testEntryPointImageServesCachedThumbWithoutRemoteExistsAndHardensSvgHeaders(): void
+    {
+        $attachment = $this->createAttachment([
+            'id' => 'ep-img-cached',
+            'sourceId' => 'src-img-cached',
+            'name' => 'avatar.png',
+            'type' => 'image/png',
+            'isBeingUploaded' => false,
+        ]);
+
+        $rdbRepo = $this->createMock(RDBRepository::class);
+        $rdbRepo->method('getById')->willReturn($attachment);
+
+        $entityManager = $this->createMock(CoreEntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($rdbRepo);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->willReturn(true);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnMap([
+            ['thumbImageCacheDisabled', false, false],
+        ]);
+
+        $metadata = $this->createMetadataMock([
+            'app.image.allowedFileTypeList' => ['image/png', 'image/svg+xml'],
+            'app.image.resizableFileTypeList' => ['image/png'],
+            'app.image.sizes' => ['small' => [128, 128]],
+        ]);
+
+        $fileManager = $this->createMock(FileManager::class);
+        $fileManager->method('isFile')->with('data/upload/thumbs/src-img-cached_small')->willReturn(true);
+        $fileManager->method('getContents')->with('data/upload/thumbs/src-img-cached_small')->willReturn('CACHED_THUMB_BYTES');
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->never())->method('exists');
+        $fileStorageManager->expects($this->never())->method('getStream');
+
+        $entryPoint = new ImageEntryPoint($fileStorageManager, $fileManager, $acl, $entityManager, $config, $metadata);
+        $response = new ResponseWrapper(new Psr7Response());
+        $entryPoint->run($this->createRequestMock(queryParams: ['id' => 'ep-img-cached', 'size' => 'small']), $response);
+
+        $this->assertSame('CACHED_THUMB_BYTES', (string) $response->getBody());
+
+        // SVG Vary: Sec-Fetch-Dest + allowlist image in EntryPoints/Image
+        $svgAttachment = $this->createAttachment([
+            'id' => 'ep-img-svg',
+            'name' => "logo\x0B.svg",
+            'type' => 'image/svg+xml',
+            'isBeingUploaded' => false,
+        ]);
+        $svgStorage = $this->createMock(FileStorageManager::class);
+        $svgStorage->method('exists')->with($svgAttachment)->willReturn(true);
+        $svgStorage->method('getStream')->with($svgAttachment)->willReturnCallback(fn () => Psr7Utils::streamFor('<svg/>'));
+
+        $svgEntryPoint = $this->buildImageEntryPoint($svgAttachment, $svgStorage);
+
+        $resObject = new ResponseWrapper(new Psr7Response());
+        $svgEntryPoint->run($this->createRequestMock(queryParams: ['id' => 'ep-img-svg'], headers: ['Sec-Fetch-Dest' => 'object']), $resObject);
+        $this->assertSame('Sec-Fetch-Dest', $resObject->getHeader('Vary'));
+        $this->assertSame('attachment;filename="logo.svg"', $resObject->getHeader('Content-Disposition'));
+
+        $resImage = new ResponseWrapper(new Psr7Response());
+        $svgEntryPoint->run($this->createRequestMock(queryParams: ['id' => 'ep-img-svg'], headers: ['Sec-Fetch-Dest' => 'image']), $resImage);
+        $this->assertSame('Sec-Fetch-Dest', $resImage->getHeader('Vary'));
+        $this->assertSame('inline;filename="logo.svg"', $resImage->getHeader('Content-Disposition'));
+    }
+
+    public function testUploadChunkCleansUpZeroByteFileWhenAttachmentCompletedOrMovedDuringRace(): void
+    {
+        $filePath = $this->createTempFilePath('chunk-moved-race');
+        $preLockAttachment = $this->createAttachment([
+            'id' => 'att-moved',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 5,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+        ]);
+        $postLockCompleted = $this->createAttachment([
+            'id' => 'att-moved',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 5,
+            'storage' => 'AwsS3',
+            'isBeingUploaded' => false,
+        ]);
+
+        $repo = $this->createMock(AttachmentRepository::class);
+        $repo->method('getFilePath')->with($preLockAttachment)->willReturn($filePath);
+        $repo->method('getById')->with('att-moved')->willReturn($postLockCompleted);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+
+        $service = $this->buildUploadService(
+            attachment: $preLockAttachment,
+            filePath: $filePath,
+            fileManager: new FileManager(),
+            entityManager: $entityManager,
+        );
+
+        $thrown = false;
+        try {
+            $service->uploadChunk('att-moved', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (Forbidden) {
+            $thrown = true;
+        }
+
+        $this->assertTrue($thrown, 'Completed/moved attachment must fail Forbidden inside lock.');
+        $this->assertFileDoesNotExist($filePath, 'Must not leave permanent 0-byte local orphan when attachment was already completed/moved to S3.');
     }
 }

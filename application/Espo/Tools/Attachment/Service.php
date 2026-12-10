@@ -41,6 +41,8 @@ use Espo\Repositories\Attachment as AttachmentRepository;
 
 class Service
 {
+    private const int IMAGE_MAGIC_BYTES_READ_LIMIT = 65536;
+
     public function __construct(
         private ServiceContainer $recordServiceContainer,
         private EntityManager $entityManager,
@@ -123,8 +125,17 @@ class Service
         $copied->set('relatedType', $data->getRelatedType());
 
         $size = $copied->getSize();
+        $existsInStorage = null;
 
-        if ($size === null && $this->fileStorageManager->exists($copied)) {
+        $checkExists = function () use ($copied, &$existsInStorage): bool {
+            if ($existsInStorage === null) {
+                $existsInStorage = $this->fileStorageManager->exists($copied);
+            }
+
+            return $existsInStorage;
+        };
+
+        if ($size === null && $checkExists()) {
             $size = $this->fileStorageManager->getSize($copied);
         }
 
@@ -135,7 +146,9 @@ class Service
         }
 
         if ($this->detailsObtainer->getFieldType($copied) === FieldType::IMAGE) {
-            if ($this->fileStorageManager->exists($copied)) {
+            $this->checker->checkTypeImage($copied);
+
+            if ($checkExists()) {
                 $storage = $copied->getStorage();
                 $isLocal = $storage === null || $storage === '' || $storage === EspoUploadDir::NAME;
                 $localPath = $isLocal ? $repository->getFilePath($copied) : null;
@@ -144,13 +157,18 @@ class Service
                     $this->checker->checkTypeImage($copied, $localPath);
                 } else {
                     $stream = $this->fileStorageManager->getStream($copied);
+
+                    try {
+                        $prefix = $stream->read(self::IMAGE_MAGIC_BYTES_READ_LIMIT);
+                    } finally {
+                        $stream->close();
+                    }
+
                     $probe = clone $copied;
-                    $probe->setContents((string) $stream);
+                    $probe->setContents($prefix);
 
                     $this->checker->checkTypeImage($probe);
                 }
-            } else {
-                $this->checker->checkType($copied);
             }
         } else {
             $this->checker->checkType($copied);

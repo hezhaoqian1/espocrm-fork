@@ -162,10 +162,10 @@ class UploadService
             $freshAttachment = $this->getAttachmentRepository()->getById($id);
 
             $stat = fstat($fileHandle);
-            $actualFileSize = is_array($stat) ? (int) $stat['size'] : 0;
+            $actualFileSize = is_array($stat) ? max(0, (int) $stat['size']) : 0;
 
             if (!$freshAttachment || !$freshAttachment->isBeingUploaded()) {
-                if (!$freshAttachment && $actualFileSize === 0) {
+                if ($actualFileSize === 0) {
                     $shouldUnlinkEmptyFile = true;
                 }
 
@@ -173,6 +173,10 @@ class UploadService
             }
 
             if ($freshAttachment->getStorage() !== EspoUploadDir::NAME) {
+                if ($actualFileSize === 0) {
+                    $shouldUnlinkEmptyFile = true;
+                }
+
                 throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
             }
 
@@ -199,6 +203,9 @@ class UploadService
             $written = fwrite($fileHandle, $contents);
 
             if ($written === false || $written !== $chunkSize) {
+                ftruncate($fileHandle, $actualFileSize);
+                fflush($fileHandle);
+
                 throw new Error("Could not write file chunk.");
             }
 
