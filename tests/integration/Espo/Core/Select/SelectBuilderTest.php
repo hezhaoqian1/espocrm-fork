@@ -1345,31 +1345,29 @@ class SelectBuilderTest extends BaseTestCase
         $defs = $this->getEntityManager()->getDefs();
 
         $taskDefs = $defs->getEntity(Task::ENTITY_TYPE);
-        $this->assertTrue($taskDefs->hasIndex('createdAt'));
-        $this->assertSame(['createdAt', 'deleted'], $taskDefs->getIndex('createdAt')->getColumnList());
-        $this->assertFalse($taskDefs->getIndex('createdAt')->isUnique());
-
-        $this->assertTrue($taskDefs->hasIndex('createdAtId'));
-        $this->assertSame(['createdAt', 'id'], $taskDefs->getIndex('createdAtId')->getColumnList());
-        $this->assertTrue($taskDefs->getIndex('createdAtId')->isUnique());
+        $this->assertFalse($taskDefs->hasIndex('createdAt'));
+        $this->assertFalse($taskDefs->hasIndex('createdAtId'));
+        $this->assertTrue($taskDefs->hasIndex('deletedCreatedAtId'));
+        $this->assertSame(['deleted', 'createdAt', 'id'], $taskDefs->getIndex('deletedCreatedAtId')->getColumnList());
+        $this->assertFalse($taskDefs->getIndex('deletedCreatedAtId')->isUnique());
 
         $contactDefs = $defs->getEntity(Contact::ENTITY_TYPE);
         $this->assertTrue($contactDefs->hasIndex('lastName'));
-        $this->assertSame(['lastName', 'deleted'], $contactDefs->getIndex('lastName')->getColumnList());
+        $this->assertSame(['deleted', 'lastName'], $contactDefs->getIndex('lastName')->getColumnList());
         $this->assertFalse($contactDefs->getIndex('lastName')->isUnique());
 
         $leadDefs = $defs->getEntity(Lead::ENTITY_TYPE);
         $this->assertTrue($leadDefs->hasIndex('lastName'));
-        $this->assertSame(['lastName', 'deleted'], $leadDefs->getIndex('lastName')->getColumnList());
+        $this->assertSame(['deleted', 'lastName'], $leadDefs->getIndex('lastName')->getColumnList());
         $this->assertFalse($leadDefs->getIndex('lastName')->isUnique());
 
         $this->assertTrue($leadDefs->hasIndex('accountName'));
-        $this->assertSame(['accountName', 'deleted'], $leadDefs->getIndex('accountName')->getColumnList());
+        $this->assertSame(['deleted', 'accountName'], $leadDefs->getIndex('accountName')->getColumnList());
         $this->assertFalse($leadDefs->getIndex('accountName')->isUnique());
 
         $opportunityDefs = $defs->getEntity(Opportunity::ENTITY_TYPE);
         $this->assertTrue($opportunityDefs->hasIndex('name'));
-        $this->assertSame(['name', 'deleted'], $opportunityDefs->getIndex('name')->getColumnList());
+        $this->assertSame(['deleted', 'name'], $opportunityDefs->getIndex('name')->getColumnList());
         $this->assertFalse($opportunityDefs->getIndex('name')->isUnique());
     }
 

@@ -71,6 +71,13 @@ class KanbanTest extends TestCase
      * @param string[] $statusList
      * @param array<string, EntityCollection<Entity>> $collectionsByStatus
      * @param array<string, int> $countsByStatus
+     * @param RecordService<Entity> $recordService
+     * @param string[] $log
+     * @param-out string[] $log
+     * @param-out ?SearchParams $capturedSearchParams
+     * @param-out ?Select $capturedBaseQuery
+     * @param array<string, Select> $capturedQueriesByStatus
+     * @param-out array<string, Select> $capturedQueriesByStatus
      */
     private function createKanban(
         array $statusList,
@@ -79,15 +86,40 @@ class KanbanTest extends TestCase
         int $overallTotal,
         ListLoadProcessor $listLoadProcessor,
         RecordService $recordService,
+        bool $expectNoCount = false,
+        array &$log = [],
+        ?SearchParams &$capturedSearchParams = null,
+        ?Select &$capturedBaseQuery = null,
+        array &$capturedQueriesByStatus = [],
     ): Kanban {
-        $baseQuery = Select::fromRaw(['from' => 'Task']);
-
         $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
         $coreSelectBuilder->method('from')->willReturnSelf();
         $coreSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
-        $coreSelectBuilder->method('withSearchParams')->willReturnSelf();
+        $coreSelectBuilder
+            ->method('withSearchParams')
+            ->willReturnCallback(
+                static function (SearchParams $params) use ($coreSelectBuilder, &$capturedSearchParams): CoreSelectBuilder {
+                    $capturedSearchParams = $params;
+
+                    return $coreSelectBuilder;
+                }
+            );
         $coreSelectBuilder->method('withAdditionalApplierClassNameList')->willReturnSelf();
-        $coreSelectBuilder->method('build')->willReturn($baseQuery);
+        $coreSelectBuilder
+            ->method('build')
+            ->willReturnCallback(
+                static function () use (&$capturedSearchParams, &$capturedBaseQuery): Select {
+                    $raw = ['from' => 'Task'];
+
+                    if ($capturedSearchParams?->getMaxSize() !== null) {
+                        $raw['limit'] = $capturedSearchParams->getMaxSize();
+                    }
+
+                    $capturedBaseQuery = Select::fromRaw($raw);
+
+                    return $capturedBaseQuery;
+                }
+            );
 
         $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
         $selectBuilderFactory->method('create')->willReturn($coreSelectBuilder);
@@ -96,23 +128,66 @@ class KanbanTest extends TestCase
         $repository
             ->method('clone')
             ->willReturnCallback(
-                function (Select $query) use ($collectionsByStatus, $countsByStatus, $overallTotal): RDBSelectBuilder {
+                function (Select $query) use (
+                    $collectionsByStatus,
+                    $countsByStatus,
+                    $overallTotal,
+                    $expectNoCount,
+                    &$log,
+                    &$capturedQueriesByStatus,
+                ): RDBSelectBuilder {
                     $where = $query->getWhere()?->getRaw() ?? [];
                     $status = $where['status'] ?? null;
 
                     $rdbSelectBuilder = $this->createMock(RDBSelectBuilder::class);
 
+                    if ($expectNoCount) {
+                        $rdbSelectBuilder->expects($this->never())->method('count');
+                    }
+
                     if (is_string($status)) {
                         $rdbSelectBuilder
                             ->method('find')
-                            ->willReturn($collectionsByStatus[$status] ?? new EntityCollection([], 'Task'));
-                        $rdbSelectBuilder
-                            ->method('count')
-                            ->willReturn($countsByStatus[$status] ?? 0);
+                            ->willReturnCallback(
+                                static function () use (
+                                    $collectionsByStatus,
+                                    $status,
+                                    $query,
+                                    &$log,
+                                    &$capturedQueriesByStatus,
+                                ): EntityCollection {
+                                    $capturedQueriesByStatus[$status] = $query;
+                                    $log[] = 'find:' . $status;
+
+                                    return $collectionsByStatus[$status] ?? new EntityCollection([], 'Task');
+                                }
+                            );
+
+                        if (!$expectNoCount) {
+                            $rdbSelectBuilder
+                                ->method('count')
+                                ->willReturnCallback(
+                                    static function () use ($countsByStatus, $status, &$log): int {
+                                        $log[] = 'count:' . $status;
+
+                                        return $countsByStatus[$status] ?? 0;
+                                    }
+                                );
+                        }
                     } else {
-                        $rdbSelectBuilder
-                            ->method('count')
-                            ->willReturn($overallTotal);
+                        $rdbSelectBuilder->expects($this->never())->method('find');
+
+                        if (!$expectNoCount) {
+                            $rdbSelectBuilder
+                                ->method('count')
+                                ->willReturnCallback(
+                                    static function () use ($overallTotal, &$log): int {
+                                        $log[] = 'count:total';
+
+                                        return $overallTotal;
+                                    }
+                                );
+                        }
                     }
 
                     return $rdbSelectBuilder;
@@ -154,6 +229,9 @@ class KanbanTest extends TestCase
         $t4 = $this->createTask('t4', 'Completed');
 
         $log = [];
+        $capturedSearchParams = null;
+        $capturedBaseQuery = null;
+        $capturedQueriesByStatus = [];
 
         $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
         $listLoadProcessor->expects($this->never())->method('process');
@@ -196,6 +274,10 @@ class KanbanTest extends TestCase
             overallTotal: 4,
             listLoadProcessor: $listLoadProcessor,
             recordService: $recordService,
+            log: $log,
+            capturedSearchParams: $capturedSearchParams,
+            capturedBaseQuery: $capturedBaseQuery,
+            capturedQueriesByStatus: $capturedQueriesByStatus,
         );
 
         $result = $kanban
@@ -204,6 +286,15 @@ class KanbanTest extends TestCase
                 'select' => ['id', 'name', 'parentId', 'parentType', 'parentName'],
             ]))
             ->getResult();
+
+        $this->assertNotNull($capturedSearchParams);
+        $this->assertNull($capturedSearchParams->getMaxSize());
+        $this->assertNotNull($capturedBaseQuery);
+        $this->assertNull($capturedBaseQuery->getLimit());
+        $this->assertSame(['Not Started', 'Started', 'Completed'], array_keys($capturedQueriesByStatus));
+        $this->assertNull($capturedQueriesByStatus['Not Started']->getLimit());
+        $this->assertNull($capturedQueriesByStatus['Started']->getLimit());
+        $this->assertNull($capturedQueriesByStatus['Completed']->getLimit());
 
         $this->assertSame(4, $result->getTotal());
         $groups = $result->getGroups();
@@ -217,11 +308,18 @@ class KanbanTest extends TestCase
 
         $this->assertSame(
             [
+                'find:Not Started',
+                'count:Not Started',
+                'find:Started',
+                'count:Started',
+                'find:Completed',
+                'count:Completed',
                 'batch:t1,t2,t3,t4',
                 'prepare:t1',
                 'prepare:t2',
                 'prepare:t3',
                 'prepare:t4',
+                'count:total',
             ],
             $log
         );
@@ -234,26 +332,44 @@ class KanbanTest extends TestCase
         $tOverflow = $this->createTask('t-overflow', 'Not Started');
         $t3 = $this->createTask('t3', 'Completed');
 
+        $select = ['id', 'name', 'parentId', 'parentType', 'parentName'];
+        $maxSize = 2;
+
+        $log = [];
         $batchedIds = [];
         $preparedIds = [];
+        $capturedSearchParams = null;
+        $capturedBaseQuery = null;
+        $capturedQueriesByStatus = [];
 
         $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
         $listLoadProcessor->expects($this->never())->method('process');
         $listLoadProcessor
             ->expects($this->once())
             ->method('processCollection')
-            ->willReturnCallback(function (iterable $entities) use (&$batchedIds): void {
+            ->willReturnCallback(function (iterable $entities, ?FieldLoaderParams $params) use (&$log, &$batchedIds, $select): void {
+                $this->assertNotNull($params);
+                $this->assertSame($select, $params->getSelect());
+
+                $ids = [];
+
                 foreach ($entities as $e) {
-                    $batchedIds[] = $e->getId();
+                    $id = $e->getId();
+                    $ids[] = $id;
+                    $batchedIds[] = $id;
                 }
+
+                $log[] = 'batch:' . implode(',', $ids);
             });
 
         $recordService = $this->createMock(RecordService::class);
         $recordService
             ->expects($this->exactly(3))
             ->method('prepareEntityForOutput')
-            ->willReturnCallback(function (Entity $entity) use (&$preparedIds): void {
-                $preparedIds[] = $entity->getId();
+            ->willReturnCallback(function (Entity $entity) use (&$log, &$preparedIds): void {
+                $id = $entity->getId();
+                $preparedIds[] = $id;
+                $log[] = 'prepare:' . $id;
             });
 
         $kanban = $this->createKanban(
@@ -266,27 +382,237 @@ class KanbanTest extends TestCase
             overallTotal: 0,
             listLoadProcessor: $listLoadProcessor,
             recordService: $recordService,
+            expectNoCount: true,
+            log: $log,
+            capturedSearchParams: $capturedSearchParams,
+            capturedBaseQuery: $capturedBaseQuery,
+            capturedQueriesByStatus: $capturedQueriesByStatus,
         );
 
         $result = $kanban
             ->setEntityType('Task')
             ->setCountDisabled(true)
-            ->setSearchParams(SearchParams::fromRaw(['maxSize' => 2]))
+            ->setSearchParams(SearchParams::fromRaw([
+                'select' => $select,
+                'maxSize' => $maxSize,
+            ]))
             ->getResult();
+
+        $this->assertNotNull($capturedSearchParams);
+        $this->assertSame($maxSize + 1, $capturedSearchParams->getMaxSize());
+        $this->assertNotNull($capturedBaseQuery);
+        $this->assertSame($maxSize + 1, $capturedBaseQuery->getLimit());
+        $this->assertSame(['Not Started', 'Completed'], array_keys($capturedQueriesByStatus));
+        $this->assertSame($maxSize + 1, $capturedQueriesByStatus['Not Started']->getLimit());
+        $this->assertSame($maxSize + 1, $capturedQueriesByStatus['Completed']->getLimit());
 
         $this->assertSame(['t1', 't2', 't3'], $batchedIds);
         $this->assertSame(['t1', 't2', 't3'], $preparedIds);
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
 
         $groups = $result->getGroups();
+        $this->assertCount(2, $groups);
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $groups[0]->collection->getTotal());
-        $this->assertCount(2, iterator_to_array($groups[0]->collection->getCollection()));
+        $group0Entities = iterator_to_array($groups[0]->collection->getCollection());
+        $this->assertCount(2, $group0Entities);
+        $this->assertSame(
+            ['t1', 't2'],
+            array_map(static fn (Entity $e): string => $e->getId(), $group0Entities)
+        );
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $groups[1]->collection->getTotal());
-        $this->assertCount(1, iterator_to_array($groups[1]->collection->getCollection()));
+        $group1Entities = iterator_to_array($groups[1]->collection->getCollection());
+        $this->assertCount(1, $group1Entities);
+        $this->assertSame(
+            ['t3'],
+            array_map(static fn (Entity $e): string => $e->getId(), $group1Entities)
+        );
+
+        $this->assertSame(
+            [
+                'find:Not Started',
+                'find:Completed',
+                'batch:t1,t2,t3',
+                'prepare:t1',
+                'prepare:t2',
+                'prepare:t3',
+            ],
+            $log,
+            'Overflow row t-overflow must be trimmed before processCollection() and prepareEntityForOutput().'
+        );
+    }
+
+    public function testCountDisabledNoOverflowReturnsTotalHasNoMore(): void
+    {
+        $t1 = $this->createTask('t1', 'Not Started');
+        $t2 = $this->createTask('t2', 'Not Started');
+        $t3 = $this->createTask('t3', 'Completed');
+
+        $select = ['id', 'name', 'parentId', 'parentType', 'parentName'];
+        $maxSize = 2;
+
+        $log = [];
+        $capturedSearchParams = null;
+        $capturedBaseQuery = null;
+        $capturedQueriesByStatus = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor
+            ->expects($this->once())
+            ->method('processCollection')
+            ->willReturnCallback(function (iterable $entities, ?FieldLoaderParams $params) use (&$log, $select): void {
+                $this->assertNotNull($params);
+                $this->assertSame($select, $params->getSelect());
+
+                $ids = [];
+
+                foreach ($entities as $e) {
+                    $ids[] = $e->getId();
+                }
+
+                $log[] = 'batch:' . implode(',', $ids);
+            });
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService
+            ->expects($this->exactly(3))
+            ->method('prepareEntityForOutput')
+            ->willReturnCallback(function (Entity $entity) use (&$log): void {
+                $log[] = 'prepare:' . $entity->getId();
+            });
+
+        $kanban = $this->createKanban(
+            statusList: ['Not Started', 'Completed'],
+            collectionsByStatus: [
+                'Not Started' => new EntityCollection([$t1, $t2], 'Task'),
+                'Completed' => new EntityCollection([$t3], 'Task'),
+            ],
+            countsByStatus: [],
+            overallTotal: 0,
+            listLoadProcessor: $listLoadProcessor,
+            recordService: $recordService,
+            expectNoCount: true,
+            log: $log,
+            capturedSearchParams: $capturedSearchParams,
+            capturedBaseQuery: $capturedBaseQuery,
+            capturedQueriesByStatus: $capturedQueriesByStatus,
+        );
+
+        $result = $kanban
+            ->setEntityType('Task')
+            ->setCountDisabled(true)
+            ->setSearchParams(SearchParams::fromRaw([
+                'select' => $select,
+                'maxSize' => $maxSize,
+            ]))
+            ->getResult();
+
+        $this->assertNotNull($capturedSearchParams);
+        $this->assertSame($maxSize + 1, $capturedSearchParams->getMaxSize());
+        $this->assertNotNull($capturedBaseQuery);
+        $this->assertSame($maxSize + 1, $capturedBaseQuery->getLimit());
+        $this->assertSame(['Not Started', 'Completed'], array_keys($capturedQueriesByStatus));
+        $this->assertSame($maxSize + 1, $capturedQueriesByStatus['Not Started']->getLimit());
+        $this->assertSame($maxSize + 1, $capturedQueriesByStatus['Completed']->getLimit());
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
+
+        $groups = $result->getGroups();
+        $this->assertCount(2, $groups);
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $groups[0]->collection->getTotal());
+        $this->assertSame(
+            ['t1', 't2'],
+            array_map(static fn (Entity $e): string => $e->getId(), iterator_to_array($groups[0]->collection->getCollection()))
+        );
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $groups[1]->collection->getTotal());
+        $this->assertSame(
+            ['t3'],
+            array_map(static fn (Entity $e): string => $e->getId(), iterator_to_array($groups[1]->collection->getCollection()))
+        );
+
+        $this->assertSame(
+            [
+                'find:Not Started',
+                'find:Completed',
+                'batch:t1,t2,t3',
+                'prepare:t1',
+                'prepare:t2',
+                'prepare:t3',
+            ],
+            $log
+        );
+    }
+
+    public function testCountDisabledWithZeroMaxSizeTrimsSingleOverflowRowBeforeProcessCollection(): void
+    {
+        $tOverflow = $this->createTask('t-overflow', 'Not Started');
+
+        $log = [];
+        $capturedSearchParams = null;
+        $capturedBaseQuery = null;
+        $capturedQueriesByStatus = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor->expects($this->never())->method('processCollection');
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->never())->method('prepareEntityForOutput');
+
+        $kanban = $this->createKanban(
+            statusList: ['Not Started', 'Completed'],
+            collectionsByStatus: [
+                'Not Started' => new EntityCollection([$tOverflow], 'Task'),
+                'Completed' => new EntityCollection([], 'Task'),
+            ],
+            countsByStatus: [],
+            overallTotal: 0,
+            listLoadProcessor: $listLoadProcessor,
+            recordService: $recordService,
+            expectNoCount: true,
+            log: $log,
+            capturedSearchParams: $capturedSearchParams,
+            capturedBaseQuery: $capturedBaseQuery,
+            capturedQueriesByStatus: $capturedQueriesByStatus,
+        );
+
+        $result = $kanban
+            ->setEntityType('Task')
+            ->setCountDisabled(true)
+            ->setSearchParams(SearchParams::fromRaw(['maxSize' => 0]))
+            ->getResult();
+
+        $this->assertNotNull($capturedSearchParams);
+        $this->assertSame(0, $capturedSearchParams->getMaxSize());
+        $this->assertNotNull($capturedBaseQuery);
+        $this->assertSame(0, $capturedBaseQuery->getLimit());
+        $this->assertSame(['Not Started', 'Completed'], array_keys($capturedQueriesByStatus));
+        $this->assertSame(0, $capturedQueriesByStatus['Not Started']->getLimit());
+        $this->assertSame(0, $capturedQueriesByStatus['Completed']->getLimit());
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+
+        $groups = $result->getGroups();
+        $this->assertCount(2, $groups);
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $groups[0]->collection->getTotal());
+        $this->assertSame([], iterator_to_array($groups[0]->collection->getCollection()));
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $groups[1]->collection->getTotal());
+        $this->assertSame([], iterator_to_array($groups[1]->collection->getCollection()));
+
+        $this->assertSame(
+            [
+                'find:Not Started',
+                'find:Completed',
+            ],
+            $log,
+            'Single overflow row for maxSize=0 must be trimmed to [] before processCollection() and prepareEntityForOutput().'
+        );
     }
 
     public function testEmptyColumnsDoNotCallProcessCollection(): void
     {
+        $log = [];
+
         $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
         $listLoadProcessor->expects($this->never())->method('process');
         $listLoadProcessor->expects($this->never())->method('processCollection');
@@ -307,6 +633,7 @@ class KanbanTest extends TestCase
             overallTotal: 0,
             listLoadProcessor: $listLoadProcessor,
             recordService: $recordService,
+            log: $log,
         );
 
         $result = $kanban
@@ -316,5 +643,15 @@ class KanbanTest extends TestCase
 
         $this->assertSame(0, $result->getTotal());
         $this->assertCount(2, $result->getGroups());
+        $this->assertSame(
+            [
+                'find:Not Started',
+                'count:Not Started',
+                'find:Completed',
+                'count:Completed',
+                'count:total',
+            ],
+            $log
+        );
     }
 }
