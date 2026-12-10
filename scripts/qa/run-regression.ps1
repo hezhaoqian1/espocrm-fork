@@ -123,9 +123,9 @@ function Get-JunitSummary {
         }
         foreach ($tsCheck in $suiteNodesToValidate) {
             $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
-            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning']"))
+            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning' or local-name()='skipped']"))
             if ($directFaults.Count -gt 0) {
-                throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s)."
+                throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning>/<skipped> element(s)."
             }
             $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
             $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
@@ -156,9 +156,9 @@ function Get-JunitSummary {
             }
         }
 
-        $orphanFaults = @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning'][not(parent::*[local-name()='testcase']) and not(parent::*[local-name()='testsuite']) and not(parent::*[local-name()='testsuites'])]"))
+        $orphanFaults = @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning' or local-name()='skipped'][not(parent::*[local-name()='testcase']) and not(parent::*[local-name()='testsuite']) and not(parent::*[local-name()='testsuites'])]"))
         if ($orphanFaults.Count -gt 0) {
-            throw "JUnit XML contains $($orphanFaults.Count) wrapper-level <error>/<failure>/<warning> element(s) outside <testcase>/<testsuite>."
+            throw "JUnit XML contains $($orphanFaults.Count) wrapper-level <error>/<failure>/<warning>/<skipped> element(s) outside <testcase>/<testsuite>."
         }
 
         $selected = $doc.SelectNodes("//*[local-name()='testcase']")

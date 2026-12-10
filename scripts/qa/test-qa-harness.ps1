@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -18763,6 +18763,286 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
 }
 catch {
     Add-HarnessTestResult -Id 'T78-AUDIT-4001' -Name 'AUDIT-4001 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T79: AUDIT-4101 Q41-01..Q41-05 (check-env PHP 8.4 leading-zero octal & +signed INI parsing, all-4 JUnit suite/wrapper <skipped> fail-closed, non-finite/negative JUnit time hardening across common.ps1/LPT/parsers, RecursiveFilterIterator + 18 PHPUnit/Composer runtime disable_functions, automated code-to-docs count parity for 93 classes / 132 runtime funcs / 79 harness checks)
+try {
+    $t79Dir = Join-Path $tmpRoot ('harness-t79-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t79Dir -Force | Out-Null
+    try {
+        $cePath79 = Join-Path $PSScriptRoot 'check-env.php'
+        $grPath79 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $rrPath79 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vrPath79 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $vcPath79 = Join-Path $PSScriptRoot 'verify-change.ps1'
+
+        $runPhp79 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            foreach ($ia in $IniArgs) { $argsList.Add('-d'); $argsList.Add($ia) }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) { $stderrLines.Add($rec.ToString()) }
+                else { $stdoutLines.Add([string]$rec) }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q41-01: Leading-zero octal INI quantities & integers (0377M=255M, 022M=18M, 01000=512, 0800M=invalid) + valid +1024M
+        $q4101Fail = [System.Collections.Generic.List[string]]::new()
+        $octProbePhp = Join-Path $t79Dir 'probe-oct.php'
+        @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+echo json_encode([
+    'oct377m' => parseIniBytes('0377M'),
+    'oct22m' => parseIniBytes('022M'),
+    'octBad' => parseIniBytes('0800M'),
+    'plus1024m' => parseIniBytes('+1024M'),
+    'plusOct377m' => parseIniBytes('+0377M'),
+    'plusNeg1' => parseIniBytes('+-1'),
+    'oct1000' => qaParseIniSignedInt('01000'),
+    'oct20' => qaParseIniSignedInt('020'),
+    'zero00' => qaParseIniUnsignedInt('00'),
+    'zero0' => qaParseIniUnsignedInt('0'),
+]);
+'@ | Set-Content -LiteralPath $octProbePhp -Encoding UTF8 -NoNewline
+        $rOct = & $runPhp79 @() $octProbePhp @($cePath79)
+        if ($rOct.ExitCode -ne 0 -or -not $rOct.JsonClean -or $null -eq $rOct.Obj) {
+            $q4101Fail.Add("oct-probe(ec=$($rOct.ExitCode))")
+        }
+        else {
+            if ([int64]$rOct.Obj.oct377m -ne 267386880) { $q4101Fail.Add("oct377m=$($rOct.Obj.oct377m)") }
+            if ([int64]$rOct.Obj.oct22m -ne 18874368) { $q4101Fail.Add("oct22m=$($rOct.Obj.oct22m)") }
+            if ($null -ne $rOct.Obj.octBad) { $q4101Fail.Add("octBad=$($rOct.Obj.octBad)") }
+            if ([int64]$rOct.Obj.plus1024m -ne 1073741824) { $q4101Fail.Add("plus1024m=$($rOct.Obj.plus1024m)") }
+            if ([int64]$rOct.Obj.plusOct377m -ne 267386880) { $q4101Fail.Add("plusOct377m=$($rOct.Obj.plusOct377m)") }
+            if ($null -ne $rOct.Obj.plusNeg1) { $q4101Fail.Add("plusNeg1=$($rOct.Obj.plusNeg1)") }
+            if ([int64]$rOct.Obj.oct1000 -ne 512) { $q4101Fail.Add("oct1000=$($rOct.Obj.oct1000)") }
+            if ([int64]$rOct.Obj.oct20 -ne 16) { $q4101Fail.Add("oct20=$($rOct.Obj.oct20)") }
+            if ([int64]$rOct.Obj.zero00 -ne 0) { $q4101Fail.Add("zero00=$($rOct.Obj.zero00)") }
+            if ([int64]$rOct.Obj.zero0 -ne 0) { $q4101Fail.Add("zero0=$($rOct.Obj.zero0)") }
+        }
+        $rOctLive = & $runPhp79 @('memory_limit=0377M', 'max_input_vars=01000', 'max_file_uploads=020', 'post_max_size=022M', 'upload_max_filesize=022M') $cePath79 @('--json')
+        $mOctChk = if ($null -ne $rOctLive.Obj) { @($rOctLive.Obj.checks | Where-Object { $_.name -eq 'PHP memory_limit' }) | Select-Object -First 1 } else { $null }
+        $pOctChk = if ($null -ne $rOctLive.Obj) { @($rOctLive.Obj.checks | Where-Object { $_.name -eq 'PHP post_max_size' }) | Select-Object -First 1 } else { $null }
+        $uOctChk = if ($null -ne $rOctLive.Obj) { @($rOctLive.Obj.checks | Where-Object { $_.name -eq 'PHP upload_max_filesize' }) | Select-Object -First 1 } else { $null }
+        $fOctChk = if ($null -ne $rOctLive.Obj) { @($rOctLive.Obj.checks | Where-Object { $_.name -like 'PHP file_uploads*' }) | Select-Object -First 1 } else { $null }
+        $sOctChk = if ($null -ne $rOctLive.Obj) { @($rOctLive.Obj.checks | Where-Object { $_.name -like 'PHP Runtime Safety INI*' }) | Select-Object -First 1 } else { $null }
+        if ($rOctLive.ExitCode -ne 1 -or $null -eq $mOctChk -or $mOctChk.status -ne 'FAIL') { $q4101Fail.Add("live:mem0377M(ec=$($rOctLive.ExitCode),st=$(if($null -ne $mOctChk){$mOctChk.status}else{'null'}))") }
+        if ($null -eq $pOctChk -or $pOctChk.status -ne 'WARN') { $q4101Fail.Add("live:post022M(st=$(if($null -ne $pOctChk){$pOctChk.status}else{'null'}))") }
+        if ($null -eq $uOctChk -or $uOctChk.status -ne 'WARN') { $q4101Fail.Add("live:upl022M(st=$(if($null -ne $uOctChk){$uOctChk.status}else{'null'}))") }
+        if ($null -eq $fOctChk -or $fOctChk.status -ne 'FAIL') { $q4101Fail.Add("live:maxFileUpl020(st=$(if($null -ne $fOctChk){$fOctChk.status}else{'null'}))") }
+        if ($null -eq $sOctChk -or $sOctChk.status -ne 'FAIL') { $q4101Fail.Add("live:maxInputVars01000(st=$(if($null -ne $sOctChk){$sOctChk.status}else{'null'}))") }
+        $rPlusMem = & $runPhp79 @('memory_limit=+1024M') $cePath79 @('--json')
+        $mPlusChk = if ($null -ne $rPlusMem.Obj) { @($rPlusMem.Obj.checks | Where-Object { $_.name -eq 'PHP memory_limit' }) | Select-Object -First 1 } else { $null }
+        if ($rPlusMem.ExitCode -ne 0 -or $null -eq $mPlusChk -or $mPlusChk.status -ne 'PASS') {
+            $q4101Fail.Add("live:plus1024M(ec=$($rPlusMem.ExitCode),st=$(if($null -ne $mPlusChk){$mPlusChk.status}else{'null'}))")
+        }
+        $q4101Ok = ($q4101Fail.Count -eq 0)
+
+        # Q41-02: All 4 JUnit XML parsers fail closed on suite-level & wrapper-level <skipped/> (plain & namespaced)
+        $q4102Fail = [System.Collections.Generic.List[string]]::new()
+        $suiteSkipXml = Join-Path $t79Dir 'suite-skip.xml'
+        $wrapSkipXml = Join-Path $t79Dir 'wrap-skip.xml'
+        $nsWrapSkipXml = Join-Path $t79Dir 'ns-wrap-skip.xml'
+        [System.IO.File]::WriteAllText($suiteSkipXml, '<testsuites tests="1" failures="0" errors="0" skipped="0"><testsuite name="S1" tests="1" failures="0" errors="0" skipped="0" time="0.1"><skipped message="suite skipped"/><testcase classname="C1" name="t1" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($wrapSkipXml, '<testsuites tests="1" failures="0" errors="0" skipped="0"><group><skipped message="wrap skipped"/></group><testsuite name="S1" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="t1" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($nsWrapSkipXml, '<testsuites xmlns="https://phpunit.de/junit" tests="1" failures="0" errors="0" skipped="0"><group><skipped message="ns wrap skipped"/></group><testsuite name="S1" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="t1" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+
+        foreach ($skCase in @(
+            @{ Tag = 'suiteSkip'; Path = $suiteSkipXml },
+            @{ Tag = 'wrapSkip'; Path = $wrapSkipXml },
+            @{ Tag = 'nsWrapSkip'; Path = $nsWrapSkipXml }
+        )) {
+            $md79s = Join-Path $t79Dir ("rep-$($skCase.Tag).md")
+            $prevN79g = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath79 -JunitFiles @($skCase.Path) -OutputPath $md79s *> $null
+            } finally { $PSNativeCommandUseErrorActionPreference = $prevN79g }
+            $mdTxt79s = if (Test-Path -LiteralPath $md79s) { Get-Content -LiteralPath $md79s -Raw -Encoding UTF8 } else { '' }
+            if ($mdTxt79s -notmatch '\|\s*Overall Status\s*\|\s*\*\*FAIL\*\*\s*\|') {
+                $q4102Fail.Add("gr:$($skCase.Tag)-passed")
+            }
+        }
+        $rrFn79 = Get-AstFunctionDefinition -ScriptPath $rrPath79 -FunctionName 'Get-JunitSummary'
+        $vrFn79 = Get-AstFunctionDefinition -ScriptPath $vrPath79 -FunctionName 'Parse-QaJunitFile'
+        $vcFn79 = Get-AstFunctionDefinition -ScriptPath $vcPath79 -FunctionName 'Parse-VcJunitXml'
+        foreach ($pSpec79 in @(
+            @{ Tag = 'rr'; Fn = $rrFn79; Call = { param($p) Get-JunitSummary -JunitFile $p } },
+            @{ Tag = 'vr'; Fn = $vrFn79; Call = { param($p) Parse-QaJunitFile -JunitFile $p } },
+            @{ Tag = 'vc'; Fn = $vcFn79; Call = { param($p) Parse-VcJunitXml -Path $p } }
+        )) {
+            if ($null -eq $pSpec79.Fn) { $q4102Fail.Add("$($pSpec79.Tag):missing-fn"); continue }
+            $ev79 = & {
+                Invoke-Expression $pSpec79.Fn.Extent.Text
+                $rS = & $pSpec79.Call $suiteSkipXml
+                $rW = & $pSpec79.Call $wrapSkipXml
+                $rN = & $pSpec79.Call $nsWrapSkipXml
+                return [PSCustomObject]@{
+                    SuiteRej = [bool]$rS.ParseError
+                    WrapRej  = [bool]$rW.ParseError
+                    NsRej    = [bool]$rN.ParseError
+                }
+            }
+            if (-not $ev79.SuiteRej) { $q4102Fail.Add("$($pSpec79.Tag):suiteSkip-passed") }
+            if (-not $ev79.WrapRej) { $q4102Fail.Add("$($pSpec79.Tag):wrapSkip-passed") }
+            if (-not $ev79.NsRej) { $q4102Fail.Add("$($pSpec79.Tag):nsWrapSkip-passed") }
+        }
+        $q4102Ok = ($q4102Fail.Count -eq 0)
+
+        # Q41-03: Non-finite & negative JUnit time (NaN, Infinity, -Infinity, -5) sanitized in LPT and rejected fail-closed in JUnit validators
+        $q4103Fail = [System.Collections.Generic.List[string]]::new()
+        $badTimeXml = Join-Path $t79Dir 'bad-time.xml'
+        $negTimeXml = Join-Path $t79Dir 'neg-time.xml'
+        $tFileA = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\T79A.php'
+        $tFileB = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\T79B.php'
+        $tFileC = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\T79C.php'
+        $tFileD = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\T79D.php'
+        [System.IO.File]::WriteAllText($badTimeXml, "<testsuites tests=`"4`" failures=`"0`" errors=`"0`"><testsuite name=`"S`" tests=`"4`" failures=`"0`" errors=`"0`" time=`"Infinity`"><testcase classname=`"A`" file=`"$tFileA`" name=`"tA`" time=`"Infinity`"/><testcase classname=`"B`" file=`"$tFileB`" name=`"tB`" time=`"NaN`"/><testcase classname=`"C`" file=`"$tFileC`" name=`"tC`" time=`"10.0`"/><testcase classname=`"D`" file=`"$tFileD`" name=`"tD`" time=`"10.0`"/></testsuite></testsuites>", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($negTimeXml, "<testsuites tests=`"1`" failures=`"0`" errors=`"0`"><testsuite name=`"S`" tests=`"1`" failures=`"0`" errors=`"0`" time=`"-5.0`"><testcase classname=`"A`" file=`"$tFileA`" name=`"tA`" time=`"-5.0`"/></testsuite></testsuites>", [System.Text.UTF8Encoding]::new($false))
+
+        $timings79 = Get-QaJunitFileTimings -JunitFiles @($badTimeXml) -RepoRoot $repoRoot
+        foreach ($tv in $timings79.Timings.Values) {
+            if (-not [double]::IsFinite([double]$tv) -or [double]$tv -lt 0.0) { $q4103Fail.Add("timings-nonfinite:$tv") }
+        }
+        $directInfMap = @{
+            'tests/integration/Espo/QaRegression/T79A.php' = [double]::PositiveInfinity
+            'tests/integration/Espo/QaRegression/T79B.php' = [double]::NaN
+            'tests/integration/Espo/QaRegression/T79C.php' = 10.0
+            'tests/integration/Espo/QaRegression/T79D.php' = 10.0
+        }
+        $lpt79 = Split-QaTestFilesLpt -TestFiles @($tFileA, $tFileB, $tFileC, $tFileD) -RepoRoot $repoRoot -ShardCount 2 -TimingMap $directInfMap
+        if (-not [double]::IsFinite([double]$lpt79.TotalPredictedSeconds) -or -not [double]::IsFinite([double]$lpt79.ImbalancePercent) -or $lpt79.Shards[0].FileCount -ne 2 -or $lpt79.Shards[1].FileCount -ne 2) {
+            $q4103Fail.Add("lpt-inf(tot=$($lpt79.TotalPredictedSeconds),imb=$($lpt79.ImbalancePercent),s0=$($lpt79.Shards[0].FileCount),s1=$($lpt79.Shards[1].FileCount))")
+        }
+        foreach ($pSpec79t in @(
+            @{ Tag = 'vr'; Fn = $vrFn79; Call = { param($p) Parse-QaJunitFile -JunitFile $p } },
+            @{ Tag = 'vc'; Fn = $vcFn79; Call = { param($p) Parse-VcJunitXml -Path $p } }
+        )) {
+            if ($null -eq $pSpec79t.Fn) { $q4103Fail.Add("$($pSpec79t.Tag):missing-fn"); continue }
+            $ev79t = & {
+                Invoke-Expression $pSpec79t.Fn.Extent.Text
+                $rInf = & $pSpec79t.Call $badTimeXml
+                $rNeg = & $pSpec79t.Call $negTimeXml
+                return [PSCustomObject]@{
+                    InfRej = ([bool]$rInf.ParseError -and [double]::IsFinite([double]$rInf.DurationSec) -and [double]$rInf.DurationSec -ge 0.0)
+                    NegRej = ([bool]$rNeg.ParseError -and [double]::IsFinite([double]$rNeg.DurationSec) -and [double]$rNeg.DurationSec -ge 0.0)
+                }
+            }
+            if (-not $ev79t.InfRej) { $q4103Fail.Add("$($pSpec79t.Tag):infTime-passed") }
+            if (-not $ev79t.NegRej) { $q4103Fail.Add("$($pSpec79t.Tag):negTime-passed") }
+        }
+        foreach ($grTimeCase in @(@{ Tag = 'inf'; Path = $badTimeXml }, @{ Tag = 'neg'; Path = $negTimeXml })) {
+            $md79t = Join-Path $t79Dir ("rep-time-$($grTimeCase.Tag).md")
+            $prevN79t = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath79 -JunitFiles @($grTimeCase.Path) -OutputPath $md79t *> $null
+            } finally { $PSNativeCommandUseErrorActionPreference = $prevN79t }
+            $mdTxt79t = if (Test-Path -LiteralPath $md79t) { Get-Content -LiteralPath $md79t -Raw -Encoding UTF8 } else { '' }
+            if ($mdTxt79t -notmatch '\|\s*Overall Status\s*\|\s*\*\*FAIL\*\*\s*\|') {
+                $q4103Fail.Add("gr:$($grTimeCase.Tag)Time-passed")
+            }
+        }
+        $q4103Ok = ($q4103Fail.Count -eq 0)
+
+        # Q41-04: check-env.php enforces RecursiveFilterIterator + 18 PHPUnit/Composer runtime functions
+        $q4104Fail = [System.Collections.Generic.List[string]]::new()
+        $rRfi = & $runPhp79 @('disable_classes=RecursiveFilterIterator') $cePath79 @('--json')
+        $hitRfi = if ($null -ne $rRfi.Obj) {
+            @($rRfi.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and [string]$_.value -like '*RecursiveFilterIterator*' }).Count -ge 1
+        } else { $false }
+        if ($rRfi.ExitCode -ne 1 -or -not $rRfi.JsonClean -or $rRfi.Stderr -ne '' -or $null -eq $rRfi.Obj -or [bool]$rRfi.Obj.ok -or -not $hitRfi) {
+            $q4104Fail.Add("dc:RecursiveFilterIterator(ec=$($rRfi.ExitCode),clean=$($rRfi.JsonClean),hit=$hitRfi)")
+        }
+        $dfFuncs79 = @(
+            'glob', 'memory_get_usage', 'memory_get_peak_usage', 'class_alias', 'class_implements',
+            'property_exists', 'call_user_func', 'error_reporting', 'libxml_clear_errors', 'libxml_get_errors',
+            'stream_select', 'stream_set_blocking', 'fseek', 'fflush', 'ftruncate',
+            'register_shutdown_function', 'error_get_last', 'vsprintf'
+        )
+        foreach ($fn79 in $dfFuncs79) {
+            $r = & $runPhp79 @("disable_functions=$fn79") $cePath79 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($fn79) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q4104Fail.Add("df:$fn79(ec=$($r.ExitCode),clean=$($r.JsonClean),hit=$hit)")
+            }
+        }
+        $rPass79 = & $runPhp79 @() $cePath79 @('--json')
+        $cap79 = if ($null -ne $rPass79.Obj) { @($rPass79.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass79.ExitCode -ne 0 -or -not $rPass79.JsonClean -or $null -eq $cap79 -or $cap79.status -ne 'PASS') {
+            $q4104Fail.Add("default-pass(ec=$($rPass79.ExitCode))")
+        }
+        else {
+            if ([string]$cap79.value -notlike '*RecursiveFilterIterator*') { $q4104Fail.Add('val:RecursiveFilterIterator') }
+            if ([string]$cap79.required -notlike '*RecursiveFilterIterator*') { $q4104Fail.Add('req:RecursiveFilterIterator') }
+            foreach ($fn79 in $dfFuncs79) {
+                if ([string]$cap79.value -notmatch ('\b' + [regex]::Escape($fn79) + '\b')) { $q4104Fail.Add("val:$fn79") }
+                if ([string]$cap79.required -notmatch ('\b' + [regex]::Escape($fn79) + '\b')) { $q4104Fail.Add("req:$fn79") }
+            }
+        }
+        $q4104Ok = ($q4104Fail.Count -eq 0)
+
+        # Q41-05: Automated code-to-docs count parity (exact runtime-func & core-class counts from check-env.php match docs/QA.md & docs/WINDOWS.md verbatim)
+        $q4105Fail = [System.Collections.Generic.List[string]]::new()
+        $ceSrc79 = Get-Content -LiteralPath $cePath79 -Raw -Encoding UTF8
+        $rtBlock79 = [regex]::Match($ceSrc79, '\$requiredCoreRuntimeFuncs\s*=\s*\[(?<body>[^\]]+)\];')
+        $actualRtCount79 = if ($rtBlock79.Success) { ([regex]::Matches($rtBlock79.Groups['body'].Value, "'[A-Za-z0-9_]+'")).Count } else { 0 }
+        $clsMatch79 = if ($null -ne $cap79) { [regex]::Match([string]$cap79.value, 'classes\((?<list>[^)]+)\)') } else { $null }
+        $actualClsCount79 = if ($null -ne $clsMatch79 -and $clsMatch79.Success) {
+            @($clsMatch79.Groups['list'].Value -split '/' | Where-Object { $_ -ne '' -and $_ -ne 'FILEINFO_MIME_TYPE' }).Count
+        } else { 0 }
+        $qaDoc79 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc79 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($actualRtCount79 -lt 132) { $q4105Fail.Add("code-rt-cnt=$actualRtCount79") }
+        if ($actualClsCount79 -lt 93) { $q4105Fail.Add("code-cls-cnt=$actualClsCount79") }
+        if ($qaDoc79 -notmatch ("$actualRtCount79\s*项")) { $q4105Fail.Add("qa-missing-rt-$actualRtCount79") }
+        if ($winDoc79 -notmatch ("$actualRtCount79\s*项")) { $q4105Fail.Add("win-missing-rt-$actualRtCount79") }
+        if ($qaDoc79 -match '104\s*项' -or $winDoc79 -match '104\s*项') { $q4105Fail.Add('stale-104-in-docs') }
+        if ($qaDoc79 -notmatch ("$actualClsCount79\s*项") -or $qaDoc79 -match '92\s*项') { $q4105Fail.Add("qa-cls-mismatch-$actualClsCount79") }
+        if ($winDoc79 -notmatch ("$actualClsCount79\s*项核心类") -or $winDoc79 -match '92\s*项核心类') { $q4105Fail.Add("win-cls-mismatch-$actualClsCount79") }
+        if ($qaDoc79 -notmatch '(?:79|[8-9][0-9])\s*项\s*`?T1\.\.T(?:79|[8-9][0-9])`?' -or $qaDoc79 -match '78\s*项\s*`?T1\.\.T78`?') { $q4105Fail.Add('qa-harness-cnt-mismatch') }
+        if ($qaDoc79 -notmatch '\bRecursiveFilterIterator\b' -or $winDoc79 -notmatch '\bRecursiveFilterIterator\b') { $q4105Fail.Add('missing-RecursiveFilterIterator-doc') }
+        if ($qaDoc79 -notmatch '\bstream_select\b' -or $winDoc79 -notmatch '\bstream_select\b') { $q4105Fail.Add('missing-stream_select-doc') }
+        $q4105Ok = ($q4105Fail.Count -eq 0)
+
+        $ok79 = $q4101Ok -and $q4102Ok -and $q4103Ok -and $q4104Ok -and $q4105Ok
+        Add-HarnessTestResult `
+            -Id 'T79-AUDIT-4101' `
+            -Name 'AUDIT-4101 Q41-01..Q41-05 (PHP 8.4 leading-zero octal & +signed INI parsing, all-4 JUnit suite/wrapper <skipped> fail-closed, non-finite/negative JUnit time hardening, RecursiveFilterIterator + 18 runtime funcs, automated code-to-docs parity 93/132/79)' `
+            -Passed $ok79 `
+            -Detail "q4101=$q4101Ok([$($q4101Fail -join ';')]), q4102=$q4102Ok([$($q4102Fail -join ';')]), q4103=$q4103Ok([$($q4103Fail -join ';')]), q4104=$q4104Ok([$($q4104Fail -join ';')]), q4105=$q4105Ok([$($q4105Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t79Dir) { Remove-QaDirectorySafe -Path $t79Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T79-AUDIT-4101' -Name 'AUDIT-4101 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

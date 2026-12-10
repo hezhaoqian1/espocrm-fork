@@ -2930,15 +2930,21 @@ function Get-QaJunitFileTimings {
             foreach ($tc in $tcNodes) {
                 $tcTime = 0.0
                 if ($tc.Attributes['time']) {
-                    [double]::TryParse(
-                        [string]$tc.Attributes['time'].Value,
-                        [System.Globalization.NumberStyles]::Float,
-                        [System.Globalization.CultureInfo]::InvariantCulture,
-                        [ref]$tcTime
-                    ) | Out-Null
-                }
-                if ($tcTime -lt 0.0) {
-                    $tcTime = 0.0
+                    $rawTcTime = ([string]$tc.Attributes['time'].Value).Trim()
+                    $parsedTcTime = 0.0
+                    if (
+                        [double]::TryParse(
+                            $rawTcTime,
+                            [System.Globalization.NumberStyles]::Float,
+                            [System.Globalization.CultureInfo]::InvariantCulture,
+                            [ref]$parsedTcTime
+                        ) -and [double]::IsFinite($parsedTcTime) -and $parsedTcTime -ge 0.0
+                    ) {
+                        $tcTime = $parsedTcTime
+                    }
+                    elseif ($rawTcTime -ne '') {
+                        $warnings.Add("Ignored non-finite or negative testcase time='$rawTcTime' in '$jf'.")
+                    }
                 }
 
                 $relKey = ''
@@ -3039,7 +3045,7 @@ function Split-QaTestFilesLpt {
     foreach ($filePath in @($TestFiles)) {
         if ([string]::IsNullOrWhiteSpace($filePath)) { continue }
         $relKey = ConvertTo-QaRelativePathKey -FilePath $filePath -RepoRoot $RepoRoot
-        if ($null -ne $TimingMap -and $TimingMap.ContainsKey($relKey) -and [double]$TimingMap[$relKey] -gt 0.0) {
+        if ($null -ne $TimingMap -and $TimingMap.ContainsKey($relKey) -and [double]::IsFinite([double]$TimingMap[$relKey]) -and [double]$TimingMap[$relKey] -gt 0.0) {
             $weight = [double]$TimingMap[$relKey]
             $source = 'baseline'
             $baselineMatchedCount++

@@ -101,7 +101,9 @@ function Add-TestCasesFromNode {
         [System.Xml.XmlNode]$SuiteNode,
         [string]$SuiteLabel,
         [System.Collections.Generic.List[object]]$CaseBucket,
-        [System.Xml.XmlNode[]]$ExplicitCaseNodes = $null
+        [System.Xml.XmlNode[]]$ExplicitCaseNodes = $null,
+        [System.Collections.Generic.List[string]]$ErrorBucket = $null,
+        [string]$SourceLabel = ''
     )
 
     $tcNodes = if ($null -ne $ExplicitCaseNodes) {
@@ -118,12 +120,23 @@ function Add-TestCasesFromNode {
 
         $tcTime = 0.0
         if ($tc.Attributes['time']) {
-            [double]::TryParse(
-                [string]$tc.Attributes['time'].Value,
-                [System.Globalization.NumberStyles]::Float,
-                [System.Globalization.CultureInfo]::InvariantCulture,
-                [ref]$tcTime
-            ) | Out-Null
+            $rawTcTime = ([string]$tc.Attributes['time'].Value).Trim()
+            if ($rawTcTime -ne '') {
+                $parsedTcTime = 0.0
+                if (
+                    [double]::TryParse(
+                        $rawTcTime,
+                        [System.Globalization.NumberStyles]::Float,
+                        [System.Globalization.CultureInfo]::InvariantCulture,
+                        [ref]$parsedTcTime
+                    ) -and [double]::IsFinite($parsedTcTime) -and $parsedTcTime -ge 0.0
+                ) {
+                    $tcTime = $parsedTcTime
+                }
+                elseif ($null -ne $ErrorBucket) {
+                    $ErrorBucket.Add("JUnit XML '$SourceLabel' testcase '$tcName' has invalid non-finite or negative time='$rawTcTime' attribute.")
+                }
+            }
         }
 
         $failureNodes = @($tc.SelectNodes("*[local-name()='failure']"))
@@ -265,9 +278,9 @@ foreach ($junitFile in @($JunitFiles)) {
         }
         foreach ($tsCheck in $suiteNodesToValidate) {
             $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
-            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning']"))
+            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning' or local-name()='skipped']"))
             if ($directFaults.Count -gt 0) {
-                $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s).")
+                $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning>/<skipped> element(s).")
             }
             $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
             $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
@@ -299,9 +312,9 @@ foreach ($junitFile in @($JunitFiles)) {
             }
         }
 
-        $orphanFaults = @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning'][not(parent::*[local-name()='testcase']) and not(parent::*[local-name()='testsuite']) and not(parent::*[local-name()='testsuites'])]"))
+        $orphanFaults = @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning' or local-name()='skipped'][not(parent::*[local-name()='testcase']) and not(parent::*[local-name()='testsuite']) and not(parent::*[local-name()='testsuites'])]"))
         if ($orphanFaults.Count -gt 0) {
-            $parseErrors.Add("JUnit XML '$junitFile' contains $($orphanFaults.Count) wrapper-level <error>/<failure>/<warning> element(s) outside <testcase>/<testsuite>.")
+            $parseErrors.Add("JUnit XML '$junitFile' contains $($orphanFaults.Count) wrapper-level <error>/<failure>/<warning>/<skipped> element(s) outside <testcase>/<testsuite>.")
         }
 
         $fileLabel = [System.IO.Path]::GetFileNameWithoutExtension($junitFile)
@@ -360,7 +373,7 @@ foreach ($junitFile in @($JunitFiles)) {
             }
 
             $bucket = [System.Collections.Generic.List[object]]::new()
-            Add-TestCasesFromNode -SuiteNode $tsNode -SuiteLabel $suiteName -CaseBucket $bucket
+            Add-TestCasesFromNode -SuiteNode $tsNode -SuiteLabel $suiteName -CaseBucket $bucket -ErrorBucket $parseErrors -SourceLabel $junitFile
 
             foreach ($item in $bucket) {
                 $allCases.Add($item)
@@ -375,12 +388,23 @@ foreach ($junitFile in @($JunitFiles)) {
 
             $suiteTime = 0.0
             if ($tsNode.Attributes['time']) {
-                [double]::TryParse(
-                    [string]$tsNode.Attributes['time'].Value,
-                    [System.Globalization.NumberStyles]::Float,
-                    [System.Globalization.CultureInfo]::InvariantCulture,
-                    [ref]$suiteTime
-                ) | Out-Null
+                $rawSuiteTime = ([string]$tsNode.Attributes['time'].Value).Trim()
+                if ($rawSuiteTime -ne '') {
+                    $parsedSuiteTime = 0.0
+                    if (
+                        [double]::TryParse(
+                            $rawSuiteTime,
+                            [System.Globalization.NumberStyles]::Float,
+                            [System.Globalization.CultureInfo]::InvariantCulture,
+                            [ref]$parsedSuiteTime
+                        ) -and [double]::IsFinite($parsedSuiteTime) -and $parsedSuiteTime -ge 0.0
+                    ) {
+                        $suiteTime = $parsedSuiteTime
+                    }
+                    else {
+                        $parseErrors.Add("JUnit XML '$junitFile' suite '$suiteName' has invalid non-finite or negative time='$rawSuiteTime' attribute.")
+                    }
+                }
             }
             if ($suiteTime -le 0.0 -and $total -gt 0) {
                 $suiteTime = ($bucket | Measure-Object -Property Time -Sum).Sum
@@ -403,7 +427,7 @@ foreach ($junitFile in @($JunitFiles)) {
         if ($directRootCases.Count -gt 0) {
             $directSuiteName = if ($topSuites.Count -gt 0) { "$fileLabel (direct testcases)" } else { $fileLabel }
             $directBucket = [System.Collections.Generic.List[object]]::new()
-            Add-TestCasesFromNode -SuiteNode $doc.DocumentElement -SuiteLabel $directSuiteName -CaseBucket $directBucket -ExplicitCaseNodes $directRootCases
+            Add-TestCasesFromNode -SuiteNode $doc.DocumentElement -SuiteLabel $directSuiteName -CaseBucket $directBucket -ExplicitCaseNodes $directRootCases -ErrorBucket $parseErrors -SourceLabel $junitFile
             foreach ($item in $directBucket) {
                 $allCases.Add($item)
             }
