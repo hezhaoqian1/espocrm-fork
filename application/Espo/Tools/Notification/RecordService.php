@@ -34,6 +34,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -43,6 +44,10 @@ use Espo\Entities\Note;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
@@ -54,14 +59,18 @@ use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Union;
 use Espo\ORM\Query\UnionBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Stream\NoteAccessControl;
 use Espo\Tools\User\PreferencesProvider;
 use PDO;
+use stdClass;
 use UnexpectedValueException;
 
 class RecordService
 {
+    private const int BATCH_SIZE = 1000;
+    private const string OWNER_ID_ALIAS = '__ownerId';
     private const string COLUMN_GROUP_TYPE = 'groupType';
     private const string COLUMN_GROUP_UNREAD_COUNT = 'groupedUnreadCount';
 
@@ -99,7 +108,9 @@ class RecordService
      */
     public function get(User $user, SearchParams $searchParams, ?string $beforeNumber = null): RecordCollection
     {
-        $queryBuilder = $this->isGroupingEnabled($user) ?
+        $isGroupingEnabled = $this->isGroupingEnabled($user);
+
+        $queryBuilder = $isGroupingEnabled ?
             $this->prepareGroupingQueryBuilder($user, $searchParams, beforeNumber: $beforeNumber) :
             $this->prepareQueryBuilder($user, $searchParams, beforeNumber: $beforeNumber);
 
@@ -127,10 +138,13 @@ class RecordService
 
         $collection = $this->prepareCollection($collection, $user);
 
-        $groupedCountMap = $this->getActionGroupedCountMap($collection, $user->getId());
+        $groupedCountMap = !$isGroupingEnabled ?
+            $this->getActionGroupedCountMap($collection, $user->getId()) :
+            [];
 
         $ids = [];
         $actionIds = [];
+        $groupedEntities = [];
 
         foreach ($collection as $i => $entity) {
             if ($i === $limit) {
@@ -143,19 +157,25 @@ class RecordService
 
             $groupedCount = null;
 
-            if ($this->isGroupingEnabled($user) && $entity->getGroupType()) {
+            if ($isGroupingEnabled && $entity->getGroupType()) {
                 $groupedCount = -1;
 
-                $entity->loadParentNameField(Notification::FIELD_RELATED_PARENT);
+                $groupedEntities[] = $entity;
             }
 
-            if ($entity->getActionId() && $this->isActionGroupingEnabled() && !$this->isGroupingEnabled($user)) {
+            if ($entity->getActionId() && $this->isActionGroupingEnabled() && !$isGroupingEnabled) {
                 $actionIds[] = $entity->getActionId();
 
                 $groupedCount = $groupedCountMap[$entity->getActionId()] ?? 0;
             }
 
             $entity->setGroupedCount($groupedCount);
+        }
+
+        if ($groupedEntities !== []) {
+            $this->loadParentNamesBatch([
+                [Notification::FIELD_RELATED_PARENT, $groupedEntities],
+            ]);
         }
 
         $collection = new EntityCollection([...$collection], Notification::ENTITY_TYPE);
@@ -171,28 +191,160 @@ class RecordService
      */
     public function prepareCollection(Collection $collection, User $user): EntityCollection
     {
-        if (!$collection instanceof EntityCollection) {
-            $collection = new EntityCollection([...$collection], Notification::ENTITY_TYPE);
+        $entities = [...$collection];
+
+        if ($entities === []) {
+            /** @var EntityCollection<Notification> */
+            return new EntityCollection([], Notification::ENTITY_TYPE);
         }
 
-        $limit = count($collection);
+        /** @var array<int, string> $noteIdByIndex */
+        $noteIdByIndex = [];
+        /** @var array<string, string> $noteIdMap */
+        $noteIdMap = [];
+        /** @var array<string, int> $noteRefCounts */
+        $noteRefCounts = [];
 
-        foreach ($collection as $i => $entity) {
-            if ($i === $limit) {
-                break;
+        foreach ($entities as $index => $entity) {
+            $this->prepareSetFields($entity);
+
+            $noteId = $this->getNoteId($entity);
+
+            if (!$noteId) {
+                continue;
             }
 
-            $this->prepareListItem(
-                entity: $entity,
-                index: $i,
-                collection: $collection,
-                count: $limit,
-                user: $user,
-            );
+            if (
+                !in_array(
+                    $entity->getType(),
+                    [
+                        Notification::TYPE_NOTE,
+                        Notification::TYPE_MENTION_IN_POST,
+                        Notification::TYPE_USER_REACTION,
+                    ],
+                    true,
+                )
+            ) {
+                continue;
+            }
+
+            $noteIdByIndex[$index] = $noteId;
+            $noteIdMap[$noteId] = $noteId;
+            $noteRefCounts[$noteId] = ($noteRefCounts[$noteId] ?? 0) + 1;
+        }
+
+        $noteMap = $this->loadNotesByIds($noteIdMap);
+
+        /** @var Notification[] $keptEntities */
+        $keptEntities = [];
+        /** @var array<int, array{Notification, Note}> $preparedNoteItems */
+        $preparedNoteItems = [];
+        /** @var Note[] $noteParentEntities */
+        $noteParentEntities = [];
+        /** @var Note[] $noteRelatedEntities */
+        $noteRelatedEntities = [];
+        /** @var Notification[] $reactionRelatedParentEntities */
+        $reactionRelatedParentEntities = [];
+        /** @var Note[] $attachmentNotes */
+        $attachmentNotes = [];
+        /** @var Note[] $usersNotes */
+        $usersNotes = [];
+        /** @var Note[] $teamsNotes */
+        $teamsNotes = [];
+        /** @var Note[] $portalsNotes */
+        $portalsNotes = [];
+
+        foreach ($entities as $index => $entity) {
+            if (!isset($noteIdByIndex[$index])) {
+                $keptEntities[] = $entity;
+
+                continue;
+            }
+
+            $noteId = $noteIdByIndex[$index];
+
+            if (!isset($noteMap[$noteId])) {
+                $this->entityManager->removeEntity($entity);
+
+                continue;
+            }
+
+            $note = $noteRefCounts[$noteId] > 1
+                ? clone $noteMap[$noteId]
+                : $noteMap[$noteId];
+
+            $this->noteAccessControl->apply($note, $user);
+
+            $keptEntities[] = $entity;
+            $preparedNoteItems[] = [$entity, $note];
+
+            $isUserReaction = $entity->getType() === Notification::TYPE_USER_REACTION;
+
+            $parentId = $note->getParentId();
+            $parentType = $note->getParentType();
+
+            if ($parentId && $parentType) {
+                if (!$isUserReaction) {
+                    $noteParentEntities[] = $note;
+                }
+            } elseif (!$note->isGlobal()) {
+                $targetType = $note->getTargetType();
+
+                if (!$targetType || $targetType === Note::TARGET_USERS) {
+                    $usersNotes[] = $note;
+                }
+
+                if ($targetType !== Note::TARGET_USERS) {
+                    if (!$targetType || $targetType === Note::TARGET_TEAMS) {
+                        $teamsNotes[] = $note;
+                    } elseif ($targetType === Note::TARGET_PORTALS) {
+                        $portalsNotes[] = $note;
+                    }
+                }
+            }
+
+            $relatedId = $note->getRelatedId();
+            $relatedType = $note->getRelatedType();
+
+            if ($relatedId && $relatedType && !$isUserReaction) {
+                $noteRelatedEntities[] = $note;
+            }
+
+            if (!$isUserReaction) {
+                $attachmentNotes[] = $note;
+            } else {
+                $reactionRelatedParentEntities[] = $entity;
+            }
+        }
+
+        $this->loadParentNamesBatch([
+            [Field::PARENT, $noteParentEntities],
+            [Note::FIELD_RELATED, $noteRelatedEntities],
+            [Notification::FIELD_RELATED_PARENT, $reactionRelatedParentEntities],
+        ]);
+
+        if ($attachmentNotes !== []) {
+            $this->loadNoteLinkMultipleBatch($attachmentNotes, Note::FIELD_ATTACHMENTS);
+        }
+
+        if ($usersNotes !== []) {
+            $this->loadNoteLinkMultipleBatch($usersNotes, Note::LINK_USERS);
+        }
+
+        if ($teamsNotes !== []) {
+            $this->loadNoteLinkMultipleBatch($teamsNotes, Field::TEAMS);
+        }
+
+        if ($portalsNotes !== []) {
+            $this->loadNoteLinkMultipleBatch($portalsNotes, Note::LINK_PORTALS);
+        }
+
+        foreach ($preparedNoteItems as [$entity, $note]) {
+            $entity->set('noteData', $note->getValueMap());
         }
 
         /** @var EntityCollection<Notification> */
-        return new EntityCollection([...$collection], Notification::ENTITY_TYPE);
+        return new EntityCollection($keptEntities, Notification::ENTITY_TYPE);
     }
 
     /**
@@ -223,56 +375,653 @@ class RecordService
     }
 
     /**
-     * @param EntityCollection<Notification> $collection
+     * @param array<string, string> $noteIdMap
+     * @return array<string, Note>
      */
-    private function prepareListItem(
-        Notification $entity,
-        int $index,
-        EntityCollection $collection,
-        ?int &$count,
-        User $user
-    ): void {
-
-        $this->prepareSetFields($entity);
-
-        $noteId = $this->getNoteId($entity);
-
-        if (!$noteId) {
-            return;
+    private function loadNotesByIds(array $noteIdMap): array
+    {
+        if ($noteIdMap === []) {
+            return [];
         }
 
-        if (
-            !in_array($entity->getType(), [
-                Notification::TYPE_NOTE,
-                Notification::TYPE_MENTION_IN_POST,
-                Notification::TYPE_USER_REACTION,
-            ])
-        ) {
-            return;
+        /** @var array<string, Note> $noteMap */
+        $noteMap = [];
+
+        $noteRepository = $this->entityManager->getRDBRepositoryByClass(Note::class);
+
+        foreach (array_chunk(array_values($noteIdMap), self::BATCH_SIZE) as $chunk) {
+            $notes = $noteRepository
+                ->where([Attribute::ID => $chunk])
+                ->find();
+
+            foreach ($notes as $note) {
+                $noteMap[(string) $note->getId()] = $note;
+            }
         }
 
-        $note = $this->entityManager->getRDBRepositoryByClass(Note::class)->getById($noteId);
+        return $noteMap;
+    }
 
-        if (!$note) {
-            unset($collection[$index]);
+    /**
+     * @param array<int, array{string, CoreEntity[]}> $fieldEntityGroups
+     */
+    private function loadParentNamesBatch(array $fieldEntityGroups): void
+    {
+        $defs = $this->entityManager->getDefs();
 
-            if ($count !== null) {
-                $count--;
+        /** @var array<int, array{CoreEntity, string, string, string, string, bool}> $pending */
+        $pending = [];
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+        /** @var array<int, array{CoreEntity, string}> $fallbackItems */
+        $fallbackItems = [];
+
+        foreach ($fieldEntityGroups as [$field, $entities]) {
+            if ($entities === []) {
+                continue;
             }
 
-            $this->entityManager->removeEntity($entity);
+            $idAttribute = $field . 'Id';
+            $typeAttribute = $field . 'Type';
+            $nameAttribute = $field . 'Name';
+
+            foreach ($entities as $entity) {
+                if (!$entity->hasLinkParentField($field)) {
+                    $fallbackItems[] = [$entity, $field];
+
+                    continue;
+                }
+
+                $parentId = $entity->get($idAttribute);
+                $parentType = $entity->get($typeAttribute);
+                $toSetFetched = !$entity->isNew() &&
+                    !$entity->isAttributeChanged($idAttribute) &&
+                    !$entity->isAttributeChanged($typeAttribute);
+
+                if (!$parentId || !$parentType) {
+                    $entity->set($nameAttribute, null);
+
+                    if ($toSetFetched) {
+                        $entity->setFetched($nameAttribute, null);
+                    }
+
+                    continue;
+                }
+
+                if ((!is_string($parentId) && !is_int($parentId)) || !is_string($parentType)) {
+                    continue;
+                }
+
+                if (!$this->entityManager->hasRepository($parentType)) {
+                    continue;
+                }
+
+                if (!$defs->hasEntity($parentType)) {
+                    $fallbackItems[] = [$entity, $field];
+
+                    continue;
+                }
+
+                $entityDefs = $defs->getEntity($parentType);
+
+                if (
+                    !$entityDefs->hasAttribute(Attribute::ID) ||
+                    !$entityDefs->hasAttribute(Field::NAME)
+                ) {
+                    $fallbackItems[] = [$entity, $field];
+
+                    continue;
+                }
+
+                $parentIdStr = (string) $parentId;
+                $pending[] = [$entity, $field, $nameAttribute, $parentType, $parentIdStr, $toSetFetched];
+                $idsByType[$parentType][$parentIdStr] = $parentIdStr;
+            }
+        }
+
+        /** @var array<string, array<string, mixed>> $nameMap */
+        $nameMap = [];
+        /** @var array<string, true> $nonRdbTypes */
+        $nonRdbTypes = [];
+
+        foreach ($idsByType as $parentType => $idMap) {
+            $repository = $this->entityManager->getRepository($parentType);
+
+            if (!$repository instanceof RDBRepository) {
+                $nonRdbTypes[$parentType] = true;
+
+                continue;
+            }
+
+            $nameAttr = $defs->getEntity($parentType)->getAttribute(Field::NAME);
+            $canSelectNameOnly =
+                !$nameAttr->isNotStorable() ||
+                $nameAttr->getType() === Entity::FOREIGN ||
+                (bool) $nameAttr->getParam('select');
+
+            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                $collection = (
+                    $canSelectNameOnly
+                        ? $repository->select([Attribute::ID, Field::NAME])->where([Attribute::ID => $chunk])
+                        : $repository->where([Attribute::ID => $chunk])
+                )->find();
+
+                foreach ($collection as $foreignEntity) {
+                    $nameMap[$parentType][(string) $foreignEntity->getId()] = $foreignEntity->get(Field::NAME);
+                }
+            }
+        }
+
+        foreach ($fallbackItems as [$entity, $field]) {
+            $entity->loadParentNameField($field);
+        }
+
+        foreach ($pending as [$entity, $field, $nameAttribute, $parentType, $parentIdStr, $toSetFetched]) {
+            if (isset($nonRdbTypes[$parentType])) {
+                $entity->loadParentNameField($field);
+
+                continue;
+            }
+
+            $entityName = $nameMap[$parentType][$parentIdStr] ?? null;
+
+            $entity->set($nameAttribute, $entityName);
+
+            if ($toSetFetched) {
+                $entity->setFetched($nameAttribute, $entityName);
+            }
+        }
+    }
+
+    /**
+     * @param Note[] $notes
+     */
+    private function loadNoteLinkMultipleBatch(array $notes, string $field): void
+    {
+        if ($notes === []) {
+            return;
+        }
+
+        $ormDefs = $this->entityManager->getDefs();
+
+        if (!$ormDefs->hasEntity(Note::ENTITY_TYPE)) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
 
             return;
         }
 
-        $this->noteAccessControl->apply($note, $user);
-        $this->loadNoteFields($note, $entity);
+        $noteDefs = $ormDefs->getEntity(Note::ENTITY_TYPE);
 
-        $entity->set('noteData', $note->getValueMap());
+        if (!$noteDefs->hasRelation($field)) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
 
-        if ($entity->getType() === Notification::TYPE_USER_REACTION) {
-            $entity->loadParentNameField(Notification::FIELD_RELATED_PARENT);
+            return;
         }
+
+        $rawColumns = $noteDefs->tryGetField($field)?->getParam('columns');
+
+        if (is_array($rawColumns) && $rawColumns !== []) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+            return;
+        }
+
+        $relationDefs = $noteDefs->getRelation($field);
+        $relType = $relationDefs->getType();
+        $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+
+        if (
+            !$foreignEntityType ||
+            !$ormDefs->hasEntity($foreignEntityType) ||
+            !in_array($relType, [Entity::MANY_MANY, Entity::HAS_MANY, Entity::HAS_CHILDREN], true)
+        ) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+            return;
+        }
+
+        $foreignEntityDefs = $ormDefs->getEntity($foreignEntityType);
+
+        if (
+            !$foreignEntityDefs->hasAttribute(Attribute::ID) ||
+            !$foreignEntityDefs->hasAttribute(Field::NAME) ||
+            $this->isPhpComputedAttribute($foreignEntityDefs, Field::NAME)
+        ) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+            return;
+        }
+
+        $hasType = $noteDefs->hasAttribute($field . 'Types');
+
+        if (
+            $hasType &&
+            (
+                !$foreignEntityDefs->hasAttribute('type') ||
+                $this->isPhpComputedAttribute($foreignEntityDefs, 'type')
+            )
+        ) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+            return;
+        }
+
+        $middleName = null;
+        $relationConditions = $relationDefs->getParam(RelationParam::CONDITIONS);
+
+        if ($relType === Entity::MANY_MANY) {
+            $rawMiddleName = $relationDefs->getParam(RelationParam::RELATION_NAME);
+
+            if (!is_string($rawMiddleName) || $rawMiddleName === '') {
+                $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+                return;
+            }
+
+            if (is_array($relationConditions) && $relationConditions !== []) {
+                $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+                return;
+            }
+
+            $foreign = $relationDefs->tryGetForeignRelationName();
+
+            if ($foreign !== null && $foreignEntityDefs->hasRelation($foreign)) {
+                $colAttrMap = $foreignEntityDefs->getRelation($foreign)->getParam('columnAttributeMap');
+
+                if (is_array($colAttrMap) && $colAttrMap !== []) {
+                    $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+                    return;
+                }
+            }
+
+            $middleName = $rawMiddleName;
+        }
+
+        $key = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
+
+        /** @var array<string, string> $ownerKeyMap */
+        $ownerKeyMap = [];
+
+        foreach ($notes as $note) {
+            if (!$note->hasLinkMultipleField($field)) {
+                $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+                return;
+            }
+
+            $ownerKey = $note->get($key);
+
+            if ((!is_string($ownerKey) && !is_int($ownerKey)) || $ownerKey === '') {
+                continue;
+            }
+
+            $ownerKeyStr = (string) $ownerKey;
+            $ownerKeyMap[$ownerKeyStr] = $ownerKeyStr;
+        }
+
+        if ($ownerKeyMap === []) {
+            foreach ($notes as $note) {
+                $note->setLinkMultipleFieldData(
+                    $field,
+                    [],
+                    (object) [],
+                    $hasType ? (object) [] : null,
+                );
+            }
+
+            return;
+        }
+
+        $orderParams = $this->getRelationOrderParams($noteDefs, $relationDefs, $foreignEntityDefs, $field);
+        $orderBy = $orderParams['orderBy'] ?? null;
+        $order = $orderParams['order'] ?? null;
+
+        if ($this->hasRelationAliasOrder($orderBy)) {
+            $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+            return;
+        }
+
+        $selectAttributes = [Attribute::ID, Field::NAME];
+
+        if ($hasType) {
+            $selectAttributes[] = 'type';
+        }
+
+        if (is_string($orderBy)) {
+            if ($this->isPhpComputedAttribute($foreignEntityDefs, $orderBy)) {
+                $this->fallbackLoadNoteLinkMultiple($notes, $field);
+
+                return;
+            }
+
+            if (
+                !in_array($orderBy, $selectAttributes, true) &&
+                !str_contains($orderBy, '.') &&
+                $foreignEntityDefs->hasAttribute($orderBy)
+            ) {
+                $selectAttributes[] = $orderBy;
+            }
+        }
+
+        $fromAlias = lcfirst($foreignEntityType);
+        $middleAlias = $middleName !== null ? lcfirst($middleName) : '';
+
+        if ($middleName !== null && $middleAlias === $fromAlias) {
+            $middleAlias .= 'Middle';
+        }
+
+        $foreignKey = $this->resolveForeignKey($relationDefs, $relType, $foreignEntityDefs);
+        $foreignType = $this->resolveForeignType($relationDefs);
+        $nearKey = $relationDefs->hasMidKey() ? $relationDefs->getMidKey() : lcfirst(Note::ENTITY_TYPE) . 'Id';
+        $distantKey = $relationDefs->hasForeignMidKey()
+            ? $relationDefs->getForeignMidKey()
+            : lcfirst($foreignEntityType) . 'Id';
+
+        /** @var array<int, Selection|string> $selectItems */
+        $selectItems = [];
+
+        foreach ($selectAttributes as $attr) {
+            $selectItems[] = $attr;
+        }
+
+        $selectItems[] = $relType === Entity::MANY_MANY
+            ? Selection::create(Expr::column($middleAlias . '.' . $nearKey), self::OWNER_ID_ALIAS)
+            : Selection::create(Expr::column($foreignKey), self::OWNER_ID_ALIAS);
+
+        $foreignPrototype = $this->entityManager->getEntityFactory()->create($foreignEntityType);
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        /**
+         * @var array<string, array{
+         *     ids: string[],
+         *     names: stdClass,
+         *     types: stdClass,
+         * }> $groupedRows
+         */
+        $groupedRows = [];
+
+        foreach (array_chunk(array_values($ownerKeyMap), self::BATCH_SIZE) as $chunk) {
+            $selectBuilder = $queryBuilder
+                ->select()
+                ->from($foreignEntityType, $fromAlias)
+                ->select($selectItems);
+
+            if ($relType === Entity::MANY_MANY) {
+                $selectBuilder->join(
+                    ucfirst((string) $middleName),
+                    $middleAlias,
+                    [
+                        $distantKey . ':' => $foreignKey,
+                        $nearKey => $chunk,
+                        Attribute::DELETED => false,
+                    ],
+                );
+            } else {
+                $selectBuilder->where([$foreignKey => $chunk]);
+
+                if ($relType === Entity::HAS_CHILDREN) {
+                    $selectBuilder->where([$foreignType => Note::ENTITY_TYPE]);
+                }
+
+                if (is_array($relationConditions) && $relationConditions !== []) {
+                    $selectBuilder->where($relationConditions);
+                }
+            }
+
+            if ($orderBy !== null && $orderBy !== []) {
+                /** @var string|non-empty-array<int, string[]> $orderByParam */
+                $orderByParam = $orderBy;
+                $selectBuilder->order($orderByParam, $order);
+            }
+
+            $sth = $queryExecutor->execute($selectBuilder->build());
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                $rawOwnerId = $row[self::OWNER_ID_ALIAS] ?? null;
+                $rawId = $row[Attribute::ID] ?? null;
+
+                if (
+                    (!is_string($rawOwnerId) && !is_int($rawOwnerId)) ||
+                    (!is_string($rawId) && !is_int($rawId))
+                ) {
+                    continue;
+                }
+
+                $ownerId = (string) $rawOwnerId;
+                $id = (string) $rawId;
+
+                unset($row[self::OWNER_ID_ALIAS]);
+                $row[Attribute::ID] = $id;
+
+                $rowEntity = clone $foreignPrototype;
+                $rowEntity->setMultiple($row);
+                $rowEntity->setAsFetched();
+
+                if (!isset($groupedRows[$ownerId])) {
+                    $groupedRows[$ownerId] = [
+                        'ids' => [],
+                        'names' => (object) [],
+                        'types' => (object) [],
+                    ];
+                }
+
+                $groupedRows[$ownerId]['ids'][] = $id;
+                $groupedRows[$ownerId]['names']->$id = $rowEntity->get(Field::NAME);
+
+                if ($hasType) {
+                    $groupedRows[$ownerId]['types']->$id = $rowEntity->get('type');
+                }
+            }
+        }
+
+        foreach ($notes as $note) {
+            $ownerKey = $note->get($key);
+            $ownerKeyStr = (is_string($ownerKey) || is_int($ownerKey)) && $ownerKey !== ''
+                ? (string) $ownerKey
+                : null;
+            $data = $ownerKeyStr !== null ? ($groupedRows[$ownerKeyStr] ?? null) : null;
+
+            $ids = $data['ids'] ?? [];
+            $names = $data !== null ? clone $data['names'] : (object) [];
+            $types = $hasType ? ($data !== null ? clone $data['types'] : (object) []) : null;
+
+            $note->setLinkMultipleFieldData($field, $ids, $names, $types);
+        }
+    }
+
+    /**
+     * @param Note[] $notes
+     */
+    private function fallbackLoadNoteLinkMultiple(array $notes, string $field): void
+    {
+        foreach ($notes as $note) {
+            $note->loadLinkMultipleField($field);
+        }
+    }
+
+    private function isPhpComputedAttribute(EntityDefs $entityDefs, string $attribute): bool
+    {
+        if (!$entityDefs->hasAttribute($attribute)) {
+            return false;
+        }
+
+        $attrDefs = $entityDefs->getAttribute($attribute);
+
+        return
+            $attrDefs->isNotStorable() &&
+            $attrDefs->getType() !== Entity::FOREIGN &&
+            !$attrDefs->getParam('select');
+    }
+
+    /**
+     * @return ?array{
+     *     orderBy: string|array<mixed>,
+     *     order: (Order::ASC|Order::DESC)|null,
+     * }
+     */
+    private function getRelationOrderParams(
+        EntityDefs $entityDefs,
+        RelationDefs $relationDefs,
+        EntityDefs $foreignEntityDefs,
+        string $field,
+    ): ?array {
+        $idsAttribute = $field . 'Ids';
+
+        if ($entityDefs->hasAttribute($idsAttribute)) {
+            $idsAttrDefs = $entityDefs->getAttribute($idsAttribute);
+            $attrOrderBy = $idsAttrDefs->getParam('orderBy');
+
+            if ((is_string($attrOrderBy) && $attrOrderBy !== '') || (is_array($attrOrderBy) && $attrOrderBy !== [])) {
+                return [
+                    'orderBy' => $attrOrderBy,
+                    'order' => $this->normalizeOrderDirection($idsAttrDefs->getParam('orderDirection')) ?? Order::ASC,
+                ];
+            }
+        }
+
+        $relOrderBy = $relationDefs->getParam('orderBy');
+
+        if ((is_string($relOrderBy) && $relOrderBy !== '') || (is_array($relOrderBy) && $relOrderBy !== [])) {
+            return [
+                'orderBy' => $relOrderBy,
+                'order' => $this->normalizeOrderDirection($relationDefs->getParam('order')) ?? Order::ASC,
+            ];
+        }
+
+        $collectionDefs = $foreignEntityDefs->getParam('collection');
+
+        if (!is_array($collectionDefs)) {
+            return null;
+        }
+
+        $colOrderBy = $collectionDefs['orderBy'] ?? null;
+        $colOrder = $collectionDefs['order'] ?? Order::ASC;
+
+        if (!is_string($colOrderBy) || $colOrderBy === '' || !$foreignEntityDefs->hasAttribute($colOrderBy)) {
+            return null;
+        }
+
+        return [
+            'orderBy' => $colOrderBy,
+            'order' => $this->normalizeOrderDirection($colOrder) ?? Order::ASC,
+        ];
+    }
+
+    /**
+     * @param string|array<mixed>|null $orderBy
+     */
+    private function hasRelationAliasOrder(string|array|null $orderBy): bool
+    {
+        if (is_string($orderBy)) {
+            return str_contains($orderBy, '@relation.');
+        }
+
+        if (!is_array($orderBy)) {
+            return false;
+        }
+
+        foreach ($orderBy as $item) {
+            if (is_string($item) && str_contains($item, '@relation.')) {
+                return true;
+            }
+
+            if (is_array($item) && isset($item[0])) {
+                $expr = $item[0] instanceof Expr ? $item[0]->getValue() : $item[0];
+
+                if (is_string($expr) && str_contains($expr, '@relation.')) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return (Order::ASC|Order::DESC)|null
+     */
+    private function normalizeOrderDirection(mixed $direction): ?string
+    {
+        if (is_bool($direction)) {
+            return $direction ? Order::DESC : Order::ASC;
+        }
+
+        if (!is_string($direction) || $direction === '') {
+            return null;
+        }
+
+        return strtoupper($direction) === Order::DESC ? Order::DESC : Order::ASC;
+    }
+
+    private function resolveForeignKey(
+        RelationDefs $relationDefs,
+        string $relType,
+        EntityDefs $foreignEntityDefs,
+    ): string {
+        if ($relType === Entity::MANY_MANY) {
+            $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : '';
+
+            return $foreignKey !== '' ? $foreignKey : Attribute::ID;
+        }
+
+        if ($relType === Entity::HAS_CHILDREN) {
+            if ($relationDefs->hasForeignKey() && $relationDefs->getForeignKey() !== '') {
+                return $relationDefs->getForeignKey();
+            }
+
+            if ($relationDefs->hasForeignRelationName() && $relationDefs->getForeignRelationName() !== '') {
+                return $relationDefs->getForeignRelationName() . 'Id';
+            }
+
+            return 'parentId';
+        }
+
+        $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : '';
+
+        if ($foreignKey !== '') {
+            return $foreignKey;
+        }
+
+        if ($relationDefs->hasForeignRelationName()) {
+            $foreignRelName = $relationDefs->getForeignRelationName();
+
+            if ($foreignRelName !== '') {
+                if (
+                    $foreignEntityDefs->hasRelation($foreignRelName) &&
+                    $foreignEntityDefs->getRelation($foreignRelName)->getType() === Entity::BELONGS_TO &&
+                    $foreignEntityDefs->getRelation($foreignRelName)->hasKey()
+                ) {
+                    $inverseKey = $foreignEntityDefs->getRelation($foreignRelName)->getKey();
+
+                    if ($inverseKey !== '') {
+                        return $inverseKey;
+                    }
+                }
+
+                return $foreignRelName . 'Id';
+            }
+        }
+
+        return lcfirst(Note::ENTITY_TYPE) . 'Id';
+    }
+
+    private function resolveForeignType(RelationDefs $relationDefs): string
+    {
+        $foreignType = $relationDefs->getParam('foreignType');
+
+        if (is_string($foreignType) && $foreignType !== '') {
+            return $foreignType;
+        }
+
+        if ($relationDefs->hasForeignRelationName() && $relationDefs->getForeignRelationName() !== '') {
+            return $relationDefs->getForeignRelationName() . 'Type';
+        }
+
+        return 'parentType';
     }
 
     /**
@@ -371,43 +1120,6 @@ class RecordService
         return $noteId;
     }
 
-    private function loadNoteFields(Note $note, Notification $notification): void
-    {
-        $parentId = $note->getParentId();
-        $parentType = $note->getParentType();
-
-        if ($parentId && $parentType) {
-            if ($notification->getType() !== Notification::TYPE_USER_REACTION) {
-                $note->loadParentNameField(Field::PARENT);
-            }
-        } else if (!$note->isGlobal()) {
-            $targetType = $note->getTargetType();
-
-            if (!$targetType || $targetType === Note::TARGET_USERS) {
-                $note->loadLinkMultipleField('users');
-            }
-
-            if ($targetType !== Note::TARGET_USERS) {
-                if (!$targetType || $targetType === Note::TARGET_TEAMS) {
-                    $note->loadLinkMultipleField(Field::TEAMS);
-                } else if ($targetType === Note::TARGET_PORTALS) {
-                    $note->loadLinkMultipleField('portals');
-                }
-            }
-        }
-
-        $relatedId = $note->getRelatedId();
-        $relatedType = $note->getRelatedType();
-
-        if ($relatedId && $relatedType && $notification->getType() !== Notification::TYPE_USER_REACTION) {
-            $note->loadParentNameField(Note::FIELD_RELATED);
-        }
-
-        if ($notification->getType() !== Notification::TYPE_USER_REACTION) {
-            $note->loadLinkMultipleField('attachments');
-        }
-    }
-
     private function getActionIdWhere(string $userId): WhereItem
     {
         return Cond::or(
@@ -449,37 +1161,47 @@ class RecordService
             return [];
         }
 
-        $groupedCountMap = [];
+        /** @var array<string, string> $actionIdMap */
+        $actionIdMap = [];
 
-        $actionIds = [];
+        foreach ($collection as $notification) {
+            $actionId = $notification->getActionId();
 
-        foreach ($collection as $note) {
-            if ($note->getActionId()) {
-                $actionIds[] = $note->getActionId();
+            if ($actionId) {
+                $actionIdMap[$actionId] = $actionId;
             }
         }
 
-        $countsQuery = SelectBuilder::create()
-            ->from(Notification::ENTITY_TYPE)
-            ->select(Expr::count(Expr::column(Attribute::ID)), 'count')
-            ->select(Expr::column(Notification::ATTR_ACTION_ID))
-            ->where([
-                Notification::ATTR_ACTION_ID => $actionIds,
-                Notification::ATTR_USER_ID => $userId,
-            ])
-            ->group(Expr::column(Notification::ATTR_ACTION_ID))
-            ->build();
+        if ($actionIdMap === []) {
+            return [];
+        }
 
-        $rows = $this->entityManager->getQueryExecutor()->execute($countsQuery)->fetchAll();
+        /** @var array<string, int> $groupedCountMap */
+        $groupedCountMap = [];
 
-        foreach ($rows as $row) {
-            $actionId = $row[Notification::ATTR_ACTION_ID] ?? null;
+        foreach (array_chunk(array_values($actionIdMap), self::BATCH_SIZE) as $chunk) {
+            $countsQuery = SelectBuilder::create()
+                ->from(Notification::ENTITY_TYPE)
+                ->select(Expr::count(Expr::column(Attribute::ID)), 'count')
+                ->select(Expr::column(Notification::ATTR_ACTION_ID))
+                ->where([
+                    Notification::ATTR_ACTION_ID => $chunk,
+                    Notification::ATTR_USER_ID => $userId,
+                ])
+                ->group(Expr::column(Notification::ATTR_ACTION_ID))
+                ->build();
 
-            if (!is_string($actionId)) {
-                continue;
+            $rows = $this->entityManager->getQueryExecutor()->execute($countsQuery)->fetchAll();
+
+            foreach ($rows as $row) {
+                $actionId = $row[Notification::ATTR_ACTION_ID] ?? null;
+
+                if (!is_string($actionId)) {
+                    continue;
+                }
+
+                $groupedCountMap[$actionId] = (int) ($row['count'] ?? 0);
             }
-
-            $groupedCountMap[$actionId] = $row['count'] ?? 0;
         }
 
         return $groupedCountMap;

@@ -1,0 +1,1976 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\Tools\Notification;
+
+use Espo\Core\Acl;
+use Espo\Core\Field\Link;
+use Espo\Core\Field\LinkParent;
+use Espo\Core\Name\Field;
+use Espo\Core\ORM\Defs\AttributeParam;
+use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\Helper as OrmHelper;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\Attachment;
+use Espo\Entities\Note;
+use Espo\Entities\Notification;
+use Espo\Entities\Portal;
+use Espo\Entities\Preferences;
+use Espo\Entities\Team;
+use Espo\Entities\User;
+use Espo\ORM\CollectionFactory;
+use Espo\ORM\Defs as OrmDefs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\EntityFactory;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Metadata as OrmMetadata;
+use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Query;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\Union;
+use Espo\ORM\Query\Update;
+use Espo\ORM\QueryBuilder;
+use Espo\ORM\QueryComposer\MysqlQueryComposer;
+use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
+use Espo\ORM\Repository\RDBRelationSelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\Repository\Repository;
+use Espo\ORM\Type\AttributeType;
+use Espo\ORM\Type\RelationType;
+use Espo\ORM\Value\ValueAccessor;
+use Espo\ORM\Value\ValueAccessorFactory;
+use Espo\Tools\Notification\RecordService;
+use Espo\Tools\Stream\NoteAccessControl;
+use Espo\Tools\User\PreferencesProvider;
+use PDO;
+use PDOStatement;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use stdClass;
+
+class RecordServiceTest extends TestCase
+{
+    /** @var array<string, array<string, mixed>> */
+    private array $rawDefsMap = [];
+    /** @var array<string, EntityDefs> */
+    private array $defsMap = [];
+    /** @var EntityManager&MockObject */
+    private EntityManager $entityManager;
+    /** @var OrmDefs&MockObject */
+    private OrmDefs $ormDefs;
+    /** @var QueryExecutor&MockObject */
+    private QueryExecutor $queryExecutor;
+    /** @var EntityFactory&MockObject */
+    private EntityFactory $entityFactory;
+    /** @var Acl&MockObject */
+    private Acl $acl;
+    /** @var Metadata&MockObject */
+    private Metadata $metadata;
+    /** @var NoteAccessControl&MockObject */
+    private NoteAccessControl $noteAccessControl;
+    /** @var SelectBuilderFactory&MockObject */
+    private SelectBuilderFactory $selectBuilderFactory;
+    /** @var Config&MockObject */
+    private Config $config;
+    /** @var PreferencesProvider&MockObject */
+    private PreferencesProvider $preferencesProvider;
+    private RecordService $service;
+
+    protected function setUp(): void
+    {
+        $this->rawDefsMap = [
+            Notification::ENTITY_TYPE => [
+                'fields' => [
+                    'related' => ['type' => FieldType::LINK_PARENT],
+                    'relatedParent' => ['type' => FieldType::LINK_PARENT],
+                ],
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'number' => ['type' => AttributeType::INT],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                    'read' => ['type' => AttributeType::BOOL],
+                    'userId' => ['type' => AttributeType::FOREIGN_ID],
+                    'actionId' => ['type' => AttributeType::VARCHAR],
+                    'data' => ['type' => AttributeType::JSON_OBJECT],
+                    'noteData' => ['type' => AttributeType::JSON_OBJECT, 'notStorable' => true],
+                    'message' => ['type' => AttributeType::TEXT],
+                    'createdAt' => ['type' => AttributeType::DATETIME],
+                    'createdById' => ['type' => AttributeType::FOREIGN_ID],
+                    'createdByName' => ['type' => AttributeType::FOREIGN, 'notStorable' => true],
+                    'relatedId' => ['type' => AttributeType::FOREIGN_ID],
+                    'relatedType' => ['type' => AttributeType::FOREIGN_TYPE],
+                    'relatedName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'relatedParentId' => ['type' => AttributeType::FOREIGN_ID],
+                    'relatedParentType' => ['type' => AttributeType::FOREIGN_TYPE],
+                    'relatedParentName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'groupType' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'groupedCount' => ['type' => AttributeType::INT, 'notStorable' => true],
+                    'groupedUnreadCount' => ['type' => AttributeType::INT, 'notStorable' => true],
+                    'isFeatured' => ['type' => AttributeType::BOOL],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'createdBy' => ['type' => RelationType::BELONGS_TO, 'entity' => User::ENTITY_TYPE],
+                    'related' => ['type' => RelationType::BELONGS_TO_PARENT],
+                    'relatedParent' => ['type' => RelationType::BELONGS_TO_PARENT],
+                ],
+            ],
+            Note::ENTITY_TYPE => [
+                'fields' => [
+                    'parent' => ['type' => FieldType::LINK_PARENT],
+                    'related' => ['type' => FieldType::LINK_PARENT],
+                    'attachments' => ['type' => FieldType::ATTACHMENT_MULTIPLE],
+                    'users' => ['type' => FieldType::LINK_MULTIPLE],
+                    'teams' => ['type' => FieldType::LINK_MULTIPLE],
+                    'portals' => ['type' => FieldType::LINK_MULTIPLE],
+                ],
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                    'post' => ['type' => AttributeType::TEXT],
+                    'data' => ['type' => AttributeType::JSON_OBJECT],
+                    'targetType' => ['type' => AttributeType::VARCHAR],
+                    'isGlobal' => ['type' => AttributeType::BOOL],
+                    'parentId' => ['type' => AttributeType::FOREIGN_ID],
+                    'parentType' => ['type' => AttributeType::FOREIGN_TYPE],
+                    'parentName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'relatedId' => ['type' => AttributeType::FOREIGN_ID],
+                    'relatedType' => ['type' => AttributeType::FOREIGN_TYPE],
+                    'relatedName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'attachmentsIds' => [
+                        'type' => AttributeType::JSON_ARRAY,
+                        'notStorable' => true,
+                        AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                        'orderBy' => [
+                            [Field::CREATED_AT, Order::ASC],
+                            [Field::NAME, Order::ASC],
+                        ],
+                    ],
+                    'attachmentsNames' => [
+                        'type' => AttributeType::JSON_OBJECT,
+                        'notStorable' => true,
+                    ],
+                    'attachmentsTypes' => [
+                        'type' => AttributeType::JSON_OBJECT,
+                        'notStorable' => true,
+                    ],
+                    'usersIds' => [
+                        'type' => AttributeType::JSON_ARRAY,
+                        'notStorable' => true,
+                        AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                    ],
+                    'usersNames' => [
+                        'type' => AttributeType::JSON_OBJECT,
+                        'notStorable' => true,
+                    ],
+                    'teamsIds' => [
+                        'type' => AttributeType::JSON_ARRAY,
+                        'notStorable' => true,
+                        AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                    ],
+                    'teamsNames' => [
+                        'type' => AttributeType::JSON_OBJECT,
+                        'notStorable' => true,
+                    ],
+                    'portalsIds' => [
+                        'type' => AttributeType::JSON_ARRAY,
+                        'notStorable' => true,
+                        AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                    ],
+                    'portalsNames' => [
+                        'type' => AttributeType::JSON_OBJECT,
+                        'notStorable' => true,
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'parent' => ['type' => RelationType::BELONGS_TO_PARENT],
+                    'related' => ['type' => RelationType::BELONGS_TO_PARENT],
+                    'attachments' => [
+                        'type' => RelationType::HAS_CHILDREN,
+                        'entity' => Attachment::ENTITY_TYPE,
+                        'foreignKey' => 'parentId',
+                        'foreignType' => 'parentType',
+                        'foreign' => 'parent',
+                        'conditions' => [
+                            'OR' => [
+                                ['field' => null],
+                                ['field' => 'attachments'],
+                            ],
+                        ],
+                    ],
+                    'users' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => User::ENTITY_TYPE,
+                        'relationName' => 'noteUser',
+                        'key' => 'id',
+                        'foreignKey' => 'id',
+                        'midKeys' => ['noteId', 'userId'],
+                        'foreign' => 'notes',
+                    ],
+                    'teams' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => Team::ENTITY_TYPE,
+                        'relationName' => 'noteTeam',
+                        'key' => 'id',
+                        'foreignKey' => 'id',
+                        'midKeys' => ['noteId', 'teamId'],
+                        'foreign' => 'notes',
+                    ],
+                    'portals' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => Portal::ENTITY_TYPE,
+                        'relationName' => 'notePortal',
+                        'key' => 'id',
+                        'foreignKey' => 'id',
+                        'midKeys' => ['noteId', 'portalId'],
+                        'foreign' => 'notes',
+                    ],
+                ],
+            ],
+            Attachment::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                    'field' => ['type' => AttributeType::VARCHAR],
+                    'parentId' => ['type' => AttributeType::FOREIGN_ID],
+                    'parentType' => ['type' => AttributeType::FOREIGN_TYPE],
+                    'createdAt' => ['type' => AttributeType::DATETIME],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'parent' => ['type' => RelationType::BELONGS_TO_PARENT],
+                ],
+                'collection' => [
+                    'orderBy' => 'createdAt',
+                    'order' => 'desc',
+                ],
+            ],
+            User::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'userName' => ['type' => AttributeType::VARCHAR],
+                    'firstName' => ['type' => AttributeType::VARCHAR],
+                    'lastName' => ['type' => AttributeType::VARCHAR],
+                    'name' => [
+                        'type' => AttributeType::VARCHAR,
+                        'notStorable' => true,
+                        'select' => [
+                            'select' => "NULLIF:(TRIM:(CONCAT:(IFNULL:(firstName, ''), ' ', IFNULL:(lastName, ''))), '')",
+                        ],
+                        'dependeeAttributeList' => ['userName'],
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'notes' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => Note::ENTITY_TYPE,
+                        'relationName' => 'noteUser',
+                        'foreign' => 'users',
+                    ],
+                ],
+                'collection' => [
+                    'orderBy' => 'userName',
+                    'order' => 'asc',
+                ],
+            ],
+            Team::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'notes' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => Note::ENTITY_TYPE,
+                        'relationName' => 'noteTeam',
+                        'foreign' => 'teams',
+                    ],
+                ],
+                'collection' => [
+                    'orderBy' => 'name',
+                    'order' => 'asc',
+                ],
+            ],
+            Portal::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'notes' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => Note::ENTITY_TYPE,
+                        'relationName' => 'notePortal',
+                        'foreign' => 'portals',
+                    ],
+                ],
+                'collection' => [
+                    'orderBy' => 'name',
+                    'order' => 'asc',
+                ],
+            ],
+            'Account' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'Case' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'Lead' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'PhpComputedParent' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'code' => ['type' => AttributeType::VARCHAR],
+                    'name' => [
+                        'type' => AttributeType::VARCHAR,
+                        'notStorable' => true,
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'NamelessParent' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'NonRdbParent' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'NoteUser' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'noteId' => ['type' => AttributeType::FOREIGN_ID],
+                    'userId' => ['type' => AttributeType::FOREIGN_ID],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'NoteTeam' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'noteId' => ['type' => AttributeType::FOREIGN_ID],
+                    'teamId' => ['type' => AttributeType::FOREIGN_ID],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'NotePortal' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'noteId' => ['type' => AttributeType::FOREIGN_ID],
+                    'portalId' => ['type' => AttributeType::FOREIGN_ID],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+        ];
+
+        $this->rebuildDefs();
+
+        $this->ormDefs = $this->createMock(OrmDefs::class);
+        $this->ormDefs
+            ->method('hasEntity')
+            ->willReturnCallback(fn (string $type): bool => isset($this->defsMap[$type]));
+        $this->ormDefs
+            ->method('getEntity')
+            ->willReturnCallback(fn (string $type): EntityDefs => $this->defsMap[$type]);
+
+        $this->queryExecutor = $this->createMock(QueryExecutor::class);
+        $this->entityFactory = $this->createMock(EntityFactory::class);
+        $this->entityFactory
+            ->method('create')
+            ->willReturnCallback(fn (string $entityType): CoreEntity => $this->createPrototypeEntity($entityType));
+
+        $this->entityManager = $this->createMock(EntityManager::class);
+        $this->entityManager->method('getDefs')->willReturn($this->ormDefs);
+        $this->entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $this->entityManager->method('getQueryExecutor')->willReturn($this->queryExecutor);
+        $this->entityManager->method('getEntityFactory')->willReturn($this->entityFactory);
+
+        $this->acl = $this->createMock(Acl::class);
+        $this->metadata = $this->createMock(Metadata::class);
+        $this->metadata->method('get')->willReturn([]);
+        $this->noteAccessControl = $this->createMock(NoteAccessControl::class);
+        $this->selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $this->config = $this->createMock(Config::class);
+        $this->preferencesProvider = $this->createMock(PreferencesProvider::class);
+
+        $this->service = new RecordService(
+            $this->entityManager,
+            $this->acl,
+            $this->metadata,
+            $this->noteAccessControl,
+            $this->selectBuilderFactory,
+            $this->config,
+            $this->preferencesProvider,
+        );
+    }
+
+    private function rebuildDefs(): void
+    {
+        $this->defsMap = [];
+
+        foreach ($this->rawDefsMap as $type => $raw) {
+            $this->defsMap[$type] = EntityDefs::fromRaw($raw, $type);
+        }
+    }
+
+    private function createPrototypeEntity(string $entityType): CoreEntity
+    {
+        $defs = $this->rawDefsMap[$entityType] ?? ['attributes' => ['id' => ['type' => AttributeType::ID]]];
+
+        return match ($entityType) {
+            User::ENTITY_TYPE => new User(
+                User::ENTITY_TYPE,
+                $defs,
+                $this->entityManager,
+                $this->createMock(OrmHelper::class),
+            ),
+            Team::ENTITY_TYPE => new Team(Team::ENTITY_TYPE, $defs, $this->entityManager),
+            Portal::ENTITY_TYPE => new Portal(Portal::ENTITY_TYPE, $defs, $this->entityManager),
+            Attachment::ENTITY_TYPE => new Attachment(Attachment::ENTITY_TYPE, $defs, $this->entityManager),
+            Note::ENTITY_TYPE => new Note(Note::ENTITY_TYPE, $defs, $this->entityManager),
+            Notification::ENTITY_TYPE => new Notification(
+                Notification::ENTITY_TYPE,
+                $defs,
+                $this->entityManager,
+                $this->createNotificationValueAccessorFactory(),
+            ),
+            default => new CoreEntity($entityType, $defs, $this->entityManager),
+        };
+    }
+
+    private function createNotificationValueAccessorFactory(): ValueAccessorFactory
+    {
+        $factory = $this->createMock(ValueAccessorFactory::class);
+        $factory
+            ->method('create')
+            ->willReturnCallback(function (Entity $entity): ValueAccessor {
+                $accessor = $this->createMock(ValueAccessor::class);
+                $accessor
+                    ->method('get')
+                    ->willReturnCallback(static function (string $field) use ($entity): mixed {
+                        if ($field === 'related') {
+                            $id = $entity->get('relatedId');
+                            $type = $entity->get('relatedType');
+
+                            if (!is_string($id) || !is_string($type) || $id === '' || $type === '') {
+                                return null;
+                            }
+
+                            $name = $entity->get('relatedName');
+                            $linkParent = LinkParent::create($type, $id);
+
+                            return is_string($name) ? $linkParent->withName($name) : $linkParent;
+                        }
+
+                        if ($field === 'relatedParent') {
+                            $id = $entity->get('relatedParentId');
+                            $type = $entity->get('relatedParentType');
+
+                            if (!is_string($id) || !is_string($type) || $id === '' || $type === '') {
+                                return null;
+                            }
+
+                            $name = $entity->get('relatedParentName');
+                            $linkParent = LinkParent::create($type, $id);
+
+                            return is_string($name) ? $linkParent->withName($name) : $linkParent;
+                        }
+
+                        if ($field === 'createdBy') {
+                            $id = $entity->get('createdById');
+
+                            if (!is_string($id) || $id === '') {
+                                return null;
+                            }
+
+                            $name = $entity->get('createdByName');
+
+                            return Link::create($id, is_string($name) ? $name : null);
+                        }
+
+                        return null;
+                    });
+
+                return $accessor;
+            });
+
+        return $factory;
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function createNotification(string $id, array $values = []): Notification
+    {
+        $entity = new Notification(
+            Notification::ENTITY_TYPE,
+            $this->rawDefsMap[Notification::ENTITY_TYPE],
+            $this->entityManager,
+            $this->createNotificationValueAccessorFactory(),
+        );
+        $entity->set('id', $id);
+        $entity->setMultiple($values);
+        $entity->setAsNotNew();
+        $entity->setAsFetched();
+
+        return $entity;
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function createNote(string $id, array $values = []): Note
+    {
+        $note = new Note(
+            Note::ENTITY_TYPE,
+            $this->rawDefsMap[Note::ENTITY_TYPE],
+            $this->entityManager,
+        );
+        $note->set('id', $id);
+        $note->setMultiple($values);
+        $note->setAsNotNew();
+        $note->setAsFetched();
+
+        return $note;
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function createGenericEntity(string $entityType, string $id, array $values = []): CoreEntity
+    {
+        $entity = $this->createPrototypeEntity($entityType);
+        $entity->set('id', $id);
+        $entity->setMultiple($values);
+        $entity->setAsNotNew();
+        $entity->setAsFetched();
+
+        return $entity;
+    }
+
+    private function createUser(string $id = 'user1'): User
+    {
+        $user = new User(
+            User::ENTITY_TYPE,
+            $this->rawDefsMap[User::ENTITY_TYPE],
+            $this->entityManager,
+            $this->createMock(OrmHelper::class),
+        );
+        $user->set('id', $id);
+        $user->set('userName', $id);
+        $user->setAsNotNew();
+        $user->setAsFetched();
+
+        return $user;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     * @return PDOStatement<mixed>&MockObject
+     */
+    private function createStatementFromRows(array $rows): PDOStatement
+    {
+        $index = 0;
+
+        /** @var PDOStatement<mixed>&MockObject $sth */
+        $sth = $this->createMock(PDOStatement::class);
+        $sth->method('fetch')
+            ->willReturnCallback(static function () use ($rows, &$index): array|false {
+                if (!isset($rows[$index])) {
+                    return false;
+                }
+
+                return $rows[$index++];
+            });
+        $sth->method('fetchAll')->willReturn($rows);
+
+        return $sth;
+    }
+
+    /**
+     * @param array<string, CoreEntity> $recordsById
+     * @param array<string, mixed> $stats
+     * @param-out array{findCalls: int, getByIdCalls: int, selectArgs: array<int, mixed>, whereIdBatches: array<int, string[]>} $stats
+     * @return RDBRepository<CoreEntity>&MockObject
+     */
+    private function createRecordRepository(string $entityType, array $recordsById, array &$stats): RDBRepository
+    {
+        $stats = [
+            'findCalls' => 0,
+            'getByIdCalls' => 0,
+            'selectArgs' => [],
+            'whereIdBatches' => [],
+        ];
+
+        /** @var RDBRepository<CoreEntity>&MockObject $repo */
+        $repo = $this->createMock(RDBRepository::class);
+
+        $repo->method('getById')
+            ->willReturnCallback(static function (string $id) use ($recordsById, &$stats): ?CoreEntity {
+                $stats['getByIdCalls']++;
+
+                return $recordsById[$id] ?? null;
+            });
+
+        $createBuilder = function (?array $initialSelect = null, ?array $initialWhere = null) use (
+            $entityType,
+            $recordsById,
+            &$stats
+        ): RDBSelectBuilder {
+            $selected = $initialSelect;
+            $whereIds = [];
+
+            if (is_array($initialWhere) && array_key_exists(Attribute::ID, $initialWhere)) {
+                $rawIds = $initialWhere[Attribute::ID];
+                $whereIds = is_array($rawIds) ? $rawIds : [$rawIds];
+            }
+
+            /** @var RDBSelectBuilder<CoreEntity>&MockObject $builder */
+            $builder = $this->createMock(RDBSelectBuilder::class);
+
+            $builder->method('select')
+                ->willReturnCallback(static function (mixed $arg) use (&$selected, $builder): RDBSelectBuilder {
+                    $selected = is_array($arg) ? $arg : [$arg];
+
+                    return $builder;
+                });
+
+            $builder->method('where')
+                ->willReturnCallback(static function (mixed $clause) use (&$whereIds, $builder): RDBSelectBuilder {
+                    if (is_array($clause) && array_key_exists(Attribute::ID, $clause)) {
+                        $rawIds = $clause[Attribute::ID];
+                        $whereIds = is_array($rawIds) ? $rawIds : [$rawIds];
+                    }
+
+                    return $builder;
+                });
+
+            $builder->method('sth')->willReturnSelf();
+
+            $builder->method('find')
+                ->willReturnCallback(static function () use (
+                    $entityType,
+                    $recordsById,
+                    &$selected,
+                    &$whereIds,
+                    &$stats
+                ): EntityCollection {
+                    $stats['findCalls']++;
+                    $stats['selectArgs'][] = $selected;
+                    $stats['whereIdBatches'][] = array_values(array_map('strval', $whereIds));
+
+                    $matched = [];
+
+                    foreach ($whereIds as $id) {
+                        $idStr = (string) $id;
+
+                        if (isset($recordsById[$idStr])) {
+                            $matched[] = $recordsById[$idStr];
+                        }
+                    }
+
+                    return new EntityCollection($matched, $entityType);
+                });
+
+            $builder->method('findOne')
+                ->willReturnCallback(static function () use ($recordsById, &$selected, &$whereIds, &$stats): ?CoreEntity {
+                    $stats['findCalls']++;
+                    $stats['selectArgs'][] = $selected;
+                    $stats['whereIdBatches'][] = array_values(array_map('strval', $whereIds));
+
+                    foreach ($whereIds as $id) {
+                        $idStr = (string) $id;
+
+                        if (isset($recordsById[$idStr])) {
+                            return $recordsById[$idStr];
+                        }
+                    }
+
+                    return null;
+                });
+
+            return $builder;
+        };
+
+        $repo->method('select')
+            ->willReturnCallback(static function (mixed $arg) use ($createBuilder): RDBSelectBuilder {
+                return $createBuilder(is_array($arg) ? $arg : [$arg], null);
+            });
+
+        $repo->method('where')
+            ->willReturnCallback(static function (mixed $clause) use ($createBuilder): RDBSelectBuilder {
+                return $createBuilder(null, is_array($clause) ? $clause : null);
+            });
+
+        return $repo;
+    }
+
+    private function assertCompilesForMysqlAndPostgres(Select $query): void
+    {
+        $dataProvider = $this->createMock(MetadataDataProvider::class);
+        $dataProvider->method('get')->willReturn($this->rawDefsMap);
+        $ormMetadata = new OrmMetadata($dataProvider);
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('quote')
+            ->willReturnCallback(static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'");
+
+        $mysqlComposer = new MysqlQueryComposer($pdo, $this->entityFactory, $ormMetadata);
+        $pgComposer = new PostgresqlQueryComposer($pdo, $this->entityFactory, $ormMetadata);
+
+        $mysqlSql = $mysqlComposer->compose($query);
+        $pgSql = $pgComposer->compose($query);
+
+        $this->assertNotSame('', $mysqlSql);
+        $this->assertNotSame('', $pgSql);
+    }
+
+    public function testPrepareCollectionBatchLoadsTwentyNotificationsInConstantQueries(): void
+    {
+        $user = $this->createUser('u-viewer');
+
+        $notesById = [];
+        $accountsById = [];
+        $casesById = [];
+        $notifications = [];
+
+        // 12 TYPE_NOTE notifications: accounts, cases, related accounts, attachments (0..2 each).
+        for ($i = 1; $i <= 12; $i++) {
+            $accId = 'acc-' . $i;
+            $accountsById[$accId] = $this->createGenericEntity('Account', $accId, ['name' => 'Account ' . $i]);
+
+            $parentType = $i <= 8 ? 'Account' : 'Case';
+            $parentId = $i <= 8 ? $accId : 'case-' . $i;
+
+            if ($parentType === 'Case') {
+                $casesById[$parentId] = $this->createGenericEntity('Case', $parentId, ['name' => 'Case ' . $i]);
+            }
+
+            $relatedId = $i % 3 === 0 ? 'acc-rel-' . $i : null;
+
+            if ($relatedId !== null) {
+                $accountsById[$relatedId] = $this->createGenericEntity('Account', $relatedId, [
+                    'name' => 'Related Account ' . $i,
+                ]);
+            }
+
+            $noteId = 'note-' . $i;
+            $notesById[$noteId] = $this->createNote($noteId, [
+                'type' => Note::TYPE_POST,
+                'post' => 'Post #' . $i,
+                'parentType' => $parentType,
+                'parentId' => $parentId,
+                'relatedType' => $relatedId !== null ? 'Account' : null,
+                'relatedId' => $relatedId,
+            ]);
+
+            $notifValues = [
+                'type' => Notification::TYPE_NOTE,
+            ];
+
+            if ($i % 2 === 0) {
+                $notifValues['relatedType'] = Note::ENTITY_TYPE;
+                $notifValues['relatedId'] = $noteId;
+            } else {
+                $notifValues['data'] = (object) ['noteId' => $noteId];
+            }
+
+            $notifications[] = $this->createNotification('notif-' . $i, $notifValues);
+        }
+
+        // 4 TYPE_MENTION_IN_POST parentless non-global notes covering users, teams, portals, and null targetType.
+        $notesById['note-13'] = $this->createNote('note-13', [
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_USERS,
+        ]);
+        $notesById['note-14'] = $this->createNote('note-14', [
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_TEAMS,
+        ]);
+        $notesById['note-15'] = $this->createNote('note-15', [
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_PORTALS,
+        ]);
+        $notesById['note-16'] = $this->createNote('note-16', [
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => null,
+        ]);
+
+        for ($i = 13; $i <= 16; $i++) {
+            $notifications[] = $this->createNotification('notif-' . $i, [
+                'type' => Notification::TYPE_MENTION_IN_POST,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => 'note-' . $i,
+            ]);
+        }
+
+        // 3 TYPE_USER_REACTION notifications (should load notification.relatedParentName, NOT note parentName/attachments).
+        for ($i = 17; $i <= 19; $i++) {
+            $accId = 'acc-react-' . $i;
+            $accountsById[$accId] = $this->createGenericEntity('Account', $accId, ['name' => 'React Account ' . $i]);
+
+            $noteId = 'note-' . $i;
+            $notesById[$noteId] = $this->createNote($noteId, [
+                'type' => Note::TYPE_POST,
+                'parentType' => 'Account',
+                'parentId' => $accId,
+                'relatedType' => 'Account',
+                'relatedId' => $accId,
+            ]);
+
+            $notifications[] = $this->createNotification('notif-' . $i, [
+                'type' => Notification::TYPE_USER_REACTION,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $noteId,
+                'relatedParentType' => 'Account',
+                'relatedParentId' => $accId,
+            ]);
+        }
+
+        // 1 non-note TYPE_ASSIGN notification with data->relatedName & data->createdByName.
+        $notifications[] = $this->createNotification('notif-20', [
+            'type' => Notification::TYPE_ASSIGN,
+            'relatedType' => 'Account',
+            'relatedId' => 'acc-1',
+            'createdById' => 'u-creator',
+            'data' => (object) [
+                'relatedName' => 'Assigned Account',
+                'createdByName' => 'Alice Creator',
+            ],
+        ]);
+
+        $noteStats = [];
+        $accountStats = [];
+        $caseStats = [];
+
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, $notesById, $noteStats);
+        $accountRepo = $this->createRecordRepository('Account', $accountsById, $accountStats);
+        $caseRepo = $this->createRecordRepository('Case', $casesById, $caseStats);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Note::class)
+            ->willReturn($noteRepo);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(static fn (string $type): bool => in_array($type, ['Account', 'Case'], true));
+
+        $this->entityManager
+            ->method('getRepository')
+            ->willReturnCallback(static fn (string $type): RDBRepository => match ($type) {
+                'Account' => $accountRepo,
+                'Case' => $caseRepo,
+                default => throw new \RuntimeException("Unexpected repository $type"),
+            });
+
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $this->assertCompilesForMysqlAndPostgres($query);
+
+                $from = $query->getFrom();
+                $executedQueries[$from] = ($executedQueries[$from] ?? 0) + 1;
+
+                if ($from === Attachment::ENTITY_TYPE) {
+                    return $this->createStatementFromRows([
+                        [
+                            'id' => 'att-1',
+                            'name' => 'alpha.pdf',
+                            'type' => 'application/pdf',
+                            '__ownerId' => 'note-1',
+                        ],
+                        [
+                            'id' => 'att-2',
+                            'name' => 'beta.png',
+                            'type' => 'image/png',
+                            '__ownerId' => 'note-1',
+                        ],
+                        [
+                            'id' => 'att-3',
+                            'name' => 'gamma.txt',
+                            'type' => 'text/plain',
+                            '__ownerId' => 'note-13',
+                        ],
+                    ]);
+                }
+
+                if ($from === User::ENTITY_TYPE) {
+                    return $this->createStatementFromRows([
+                        [
+                            'id' => 'u-1',
+                            'name' => 'John Doe',
+                            'userName' => 'jdoe',
+                            '__ownerId' => 'note-13',
+                        ],
+                        [
+                            'id' => 'u-2',
+                            'name' => null,
+                            'userName' => 'fallback_user',
+                            '__ownerId' => 'note-16',
+                        ],
+                    ]);
+                }
+
+                if ($from === Team::ENTITY_TYPE) {
+                    return $this->createStatementFromRows([
+                        [
+                            'id' => 't-1',
+                            'name' => 'Sales Team',
+                            '__ownerId' => 'note-14',
+                        ],
+                        [
+                            'id' => 't-2',
+                            'name' => 'Support Team',
+                            '__ownerId' => 'note-16',
+                        ],
+                    ]);
+                }
+
+                if ($from === Portal::ENTITY_TYPE) {
+                    return $this->createStatementFromRows([
+                        [
+                            'id' => 'p-1',
+                            'name' => 'Customer Portal',
+                            '__ownerId' => 'note-15',
+                        ],
+                    ]);
+                }
+
+                throw new \RuntimeException("Unexpected query from $from");
+            });
+
+        $this->noteAccessControl
+            ->expects($this->exactly(19))
+            ->method('apply');
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection($notifications, Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $this->assertCount(20, $result);
+
+        // Constant O(1) query counts (not 3 + 3N..4N!).
+        $this->assertSame(0, $noteStats['getByIdCalls'], 'Notes must be batch-loaded, not via getById N+1');
+        $this->assertSame(1, $noteStats['findCalls'], 'All 19 notes must load in 1 batch query');
+        $this->assertSame(1, $accountStats['findCalls'], 'All Account parent/related/reaction names must load in 1 batch query');
+        $this->assertSame(1, $caseStats['findCalls'], 'All Case parent names must load in 1 batch query');
+        $this->assertSame([Attribute::ID, Field::NAME], $accountStats['selectArgs'][0]);
+        $this->assertSame([Attribute::ID, Field::NAME], $caseStats['selectArgs'][0]);
+
+        $this->assertSame(
+            [
+                Attachment::ENTITY_TYPE => 1,
+                User::ENTITY_TYPE => 1,
+                Team::ENTITY_TYPE => 1,
+                Portal::ENTITY_TYPE => 1,
+            ],
+            $executedQueries,
+            'Attachments, users, teams, and portals must each execute at most 1 batch query',
+        );
+
+        // Verify functional parity on note-1 (attachments + parentName + fetched flags).
+        $items = [...$result];
+        $notif1 = $items[0];
+        /** @var stdClass $noteData1 */
+        $noteData1 = $notif1->get('noteData');
+        $this->assertSame('Account 1', $noteData1->parentName);
+        $this->assertSame(['att-1', 'att-2'], $noteData1->attachmentsIds);
+        $this->assertSame('alpha.pdf', $noteData1->attachmentsNames->{'att-1'});
+        $this->assertSame('beta.png', $noteData1->attachmentsNames->{'att-2'});
+        $this->assertSame('application/pdf', $noteData1->attachmentsTypes->{'att-1'});
+        $this->assertSame('image/png', $noteData1->attachmentsTypes->{'att-2'});
+        $this->assertSame('Account 1', $notesById['note-1']->getFetched('parentName'));
+        $this->assertSame(['att-1', 'att-2'], $notesById['note-1']->getFetched('attachmentsIds'));
+
+        // Verify note-2 (0 attachments gets empty array/objects).
+        $notif2 = $items[1];
+        /** @var stdClass $noteData2 */
+        $noteData2 = $notif2->get('noteData');
+        $this->assertSame([], $noteData2->attachmentsIds);
+        $this->assertEquals((object) [], $noteData2->attachmentsNames);
+        $this->assertEquals((object) [], $noteData2->attachmentsTypes);
+
+        // Verify note-3 (relatedName populated).
+        $notif3 = $items[2];
+        /** @var stdClass $noteData3 */
+        $noteData3 = $notif3->get('noteData');
+        $this->assertSame('Related Account 3', $noteData3->relatedName);
+
+        // Verify note-9 (Case parentName populated).
+        $notif9 = $items[8];
+        /** @var stdClass $noteData9 */
+        $noteData9 = $notif9->get('noteData');
+        $this->assertSame('Case 9', $noteData9->parentName);
+
+        // Verify parentless target links (users, teams, portals, and targetType=null -> users+teams + userName fallback).
+        /** @var stdClass $noteData13 */
+        $noteData13 = $items[12]->get('noteData');
+        $this->assertSame(['u-1'], $noteData13->usersIds);
+        $this->assertSame('John Doe', $noteData13->usersNames->{'u-1'});
+        $this->assertSame(['att-3'], $noteData13->attachmentsIds);
+
+        /** @var stdClass $noteData14 */
+        $noteData14 = $items[13]->get('noteData');
+        $this->assertSame(['t-1'], $noteData14->teamsIds);
+        $this->assertSame('Sales Team', $noteData14->teamsNames->{'t-1'});
+
+        /** @var stdClass $noteData15 */
+        $noteData15 = $items[14]->get('noteData');
+        $this->assertSame(['p-1'], $noteData15->portalsIds);
+        $this->assertSame('Customer Portal', $noteData15->portalsNames->{'p-1'});
+
+        /** @var stdClass $noteData16 */
+        $noteData16 = $items[15]->get('noteData');
+        $this->assertSame(['u-2'], $noteData16->usersIds);
+        $this->assertSame('fallback_user', $noteData16->usersNames->{'u-2'});
+        $this->assertSame(['t-2'], $noteData16->teamsIds);
+        $this->assertSame('Support Team', $noteData16->teamsNames->{'t-2'});
+
+        // Verify TYPE_USER_REACTION loads notification.relatedParentName, skips note parentName/relatedName/attachments.
+        $notif17 = $items[16];
+        $this->assertSame('React Account 17', $notif17->get('relatedParentName'));
+        $this->assertSame('React Account 17', $notif17->getFetched('relatedParentName'));
+        /** @var stdClass $noteData17 */
+        $noteData17 = $notif17->get('noteData');
+        $this->assertObjectNotHasProperty('parentName', $noteData17);
+        $this->assertObjectNotHasProperty('relatedName', $noteData17);
+        $this->assertObjectNotHasProperty('attachmentsIds', $noteData17);
+
+        // Verify non-note notification set fields via prepareSetFields.
+        $notif20 = $items[19];
+        $this->assertSame('Assigned Account', $notif20->get('relatedName'));
+        $this->assertSame('Alice Creator', $notif20->get('createdByName'));
+        $this->assertNull($notif20->get('noteData'));
+    }
+
+    public function testPrepareCollectionRemovesMissingNoteNotificationsAndPreservesRemaining(): void
+    {
+        $user = $this->createUser();
+
+        $note2 = $this->createNote('note-2', [
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-2',
+        ]);
+        $note4 = $this->createNote('note-4', [
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-4',
+        ]);
+
+        $notifMissing1 = $this->createNotification('notif-1', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-missing-1',
+        ]);
+        $notifValid2 = $this->createNotification('notif-2', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-2',
+        ]);
+        $notifMissing3 = $this->createNotification('notif-3', [
+            'type' => Notification::TYPE_MENTION_IN_POST,
+            'data' => (object) ['noteId' => 'note-missing-3'],
+        ]);
+        $notifValid4 = $this->createNotification('notif-4', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-4',
+        ]);
+
+        $noteStats = [];
+        $accountStats = [];
+
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-2' => $note2, 'note-4' => $note4], $noteStats);
+        $accountRepo = $this->createRecordRepository(
+            'Account',
+            [
+                'acc-2' => $this->createGenericEntity('Account', 'acc-2', ['name' => 'Acc 2']),
+                'acc-4' => $this->createGenericEntity('Account', 'acc-4', ['name' => 'Acc 4']),
+            ],
+            $accountStats,
+        );
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->queryExecutor->method('execute')->willReturn($this->createStatementFromRows([]));
+
+        $removedIds = [];
+        $this->entityManager
+            ->expects($this->exactly(2))
+            ->method('removeEntity')
+            ->willReturnCallback(static function (Entity $entity) use (&$removedIds): void {
+                $removedIds[] = $entity->getId();
+            });
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection([$notifMissing1, $notifValid2, $notifMissing3, $notifValid4], Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $items = [...$result];
+
+        $this->assertSame(['notif-1', 'notif-3'], $removedIds);
+        $this->assertCount(2, $items);
+        $this->assertSame('notif-2', $items[0]->getId());
+        $this->assertSame('notif-4', $items[1]->getId());
+        $this->assertSame('Acc 2', $items[0]->get('noteData')->parentName);
+        $this->assertSame('Acc 4', $items[1]->get('noteData')->parentName);
+        $this->assertSame(1, $noteStats['findCalls']);
+    }
+
+    public function testPrepareCollectionIsolatesSharedNoteAcrossNotificationTypes(): void
+    {
+        $user = $this->createUser();
+
+        $sharedNote = $this->createNote('note-shared', [
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-1',
+        ]);
+
+        $notifReaction = $this->createNotification('notif-react', [
+            'type' => Notification::TYPE_USER_REACTION,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-shared',
+            'relatedParentType' => 'Account',
+            'relatedParentId' => 'acc-1',
+        ]);
+        $notifNote = $this->createNotification('notif-note', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-shared',
+        ]);
+
+        $noteStats = [];
+        $accountStats = [];
+
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-shared' => $sharedNote], $noteStats);
+        $accountRepo = $this->createRecordRepository(
+            'Account',
+            ['acc-1' => $this->createGenericEntity('Account', 'acc-1', ['name' => 'Shared Acc'])],
+            $accountStats,
+        );
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturn($this->createStatementFromRows([
+                [
+                    'id' => 'att-1',
+                    'name' => 'doc.pdf',
+                    'type' => 'application/pdf',
+                    '__ownerId' => 'note-shared',
+                ],
+            ]));
+
+        $this->noteAccessControl->expects($this->exactly(2))->method('apply');
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection([$notifReaction, $notifNote], Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $items = [...$result];
+
+        $this->assertSame(1, $noteStats['findCalls']);
+        $this->assertSame(['note-shared'], $noteStats['whereIdBatches'][0]);
+        $this->assertSame(1, $accountStats['findCalls']);
+
+        /** @var stdClass $reactionNoteData */
+        $reactionNoteData = $items[0]->get('noteData');
+        $this->assertSame('Shared Acc', $items[0]->get('relatedParentName'));
+        $this->assertObjectNotHasProperty('parentName', $reactionNoteData);
+        $this->assertObjectNotHasProperty('attachmentsIds', $reactionNoteData);
+
+        /** @var stdClass $noteData */
+        $noteData = $items[1]->get('noteData');
+        $this->assertSame('Shared Acc', $noteData->parentName);
+        $this->assertSame(['att-1'], $noteData->attachmentsIds);
+    }
+
+    public function testPrepareCollectionParentNameSqlSelectabilityAndFallbacks(): void
+    {
+        $user = $this->createUser();
+
+        // 1. Storable name + deleted parent (overwrites stale parentName with null).
+        $noteStorable = $this->createNote('note-1', [
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-deleted',
+            'parentName' => 'Stale Name',
+        ]);
+        // 2. Non-storable with SQL select param (User): uses ->select(['id', 'name']).
+        $noteSelectParam = $this->createNote('note-2', [
+            'type' => Note::TYPE_POST,
+            'parentType' => User::ENTITY_TYPE,
+            'parentId' => 'u-parent',
+        ]);
+        // 3. PHP-computed non-storable name (no select param, not foreign): omits ->select(...).
+        $notePhpComputed = $this->createNote('note-3', [
+            'type' => Note::TYPE_POST,
+            'parentType' => 'PhpComputedParent',
+            'parentId' => 'php-1',
+        ]);
+        // 4. Nameless entity: falls back to loadParentNameField.
+        $noteNameless = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadParentNameField'])
+            ->getMock();
+        $noteNameless->setMultiple([
+            'id' => 'note-4',
+            'type' => Note::TYPE_POST,
+            'parentType' => 'NamelessParent',
+            'parentId' => 'nl-1',
+        ]);
+        $noteNameless->setAsNotNew();
+        $noteNameless->setAsFetched();
+        $noteNameless->expects($this->once())->method('loadParentNameField')->with(Field::PARENT);
+
+        // 5. Non-RDB repository: falls back to loadParentNameField.
+        $noteNonRdb = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadParentNameField'])
+            ->getMock();
+        $noteNonRdb->setMultiple([
+            'id' => 'note-5',
+            'type' => Note::TYPE_POST,
+            'parentType' => 'NonRdbParent',
+            'parentId' => 'nr-1',
+        ]);
+        $noteNonRdb->setAsNotNew();
+        $noteNonRdb->setAsFetched();
+        $noteNonRdb->expects($this->once())->method('loadParentNameField')->with(Field::PARENT);
+
+        // 6. Missing from ORM defs: falls back to loadParentNameField.
+        $noteMissingDefs = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadParentNameField'])
+            ->getMock();
+        $noteMissingDefs->setMultiple([
+            'id' => 'note-6',
+            'type' => Note::TYPE_POST,
+            'parentType' => 'UnknownDefsParent',
+            'parentId' => 'uk-1',
+        ]);
+        $noteMissingDefs->setAsNotNew();
+        $noteMissingDefs->setAsFetched();
+        $noteMissingDefs->expects($this->once())->method('loadParentNameField')->with(Field::PARENT);
+
+        $phpComputedEntity = new class ('PhpComputedParent', $this->rawDefsMap['PhpComputedParent'], $this->entityManager) extends CoreEntity {
+            protected function _getName(): string
+            {
+                return 'Computed:' . (string) $this->get('code');
+            }
+        };
+        $phpComputedEntity->setMultiple(['id' => 'php-1', 'code' => 'XYZ']);
+        $phpComputedEntity->setAsNotNew();
+        $phpComputedEntity->setAsFetched();
+
+        $userParent = $this->createGenericEntity(User::ENTITY_TYPE, 'u-parent', [
+            'name' => null,
+            'userName' => 'u_parent_login',
+        ]);
+
+        $noteStats = [];
+        $accountStats = [];
+        $userStats = [];
+        $phpStats = [];
+
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, [
+            'note-1' => $noteStorable,
+            'note-2' => $noteSelectParam,
+            'note-3' => $notePhpComputed,
+            'note-4' => $noteNameless,
+            'note-5' => $noteNonRdb,
+            'note-6' => $noteMissingDefs,
+        ], $noteStats);
+        $accountRepo = $this->createRecordRepository('Account', [], $accountStats);
+        $userRepo = $this->createRecordRepository(User::ENTITY_TYPE, ['u-parent' => $userParent], $userStats);
+        $phpRepo = $this->createRecordRepository('PhpComputedParent', ['php-1' => $phpComputedEntity], $phpStats);
+        $nonRdbRepo = $this->createMock(Repository::class);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')
+            ->willReturnCallback(static fn (string $type): Repository => match ($type) {
+                'Account' => $accountRepo,
+                User::ENTITY_TYPE => $userRepo,
+                'PhpComputedParent' => $phpRepo,
+                'NonRdbParent' => $nonRdbRepo,
+                default => throw new \RuntimeException("Unexpected repository $type"),
+            });
+        $this->queryExecutor->method('execute')->willReturn($this->createStatementFromRows([]));
+
+        $notifications = [];
+        for ($i = 1; $i <= 6; $i++) {
+            $notifications[] = $this->createNotification('notif-' . $i, [
+                'type' => Notification::TYPE_NOTE,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => 'note-' . $i,
+            ]);
+        }
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection($notifications, Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $items = [...$result];
+
+        // Deleted parent -> overwritten to null (and fetched null).
+        $this->assertNull($items[0]->get('noteData')->parentName);
+        $this->assertNull($noteStorable->getFetched('parentName'));
+
+        // User (has select param) -> select(['id', 'name']) used.
+        $this->assertSame([Attribute::ID, Field::NAME], $userStats['selectArgs'][0]);
+        $this->assertSame('u_parent_login', $items[1]->get('noteData')->parentName);
+
+        // PhpComputedParent (non-storable, no select param) -> full select (null selectArgs).
+        $this->assertNull($phpStats['selectArgs'][0]);
+        $this->assertSame('Computed:XYZ', $items[2]->get('noteData')->parentName);
+    }
+
+    public function testPrepareCollectionDoesNotQueryMiddleTablesWhenNoParentlessNotes(): void
+    {
+        $user = $this->createUser();
+        $notesById = [];
+        $accountsById = [];
+        $notifications = [];
+
+        for ($i = 1; $i <= 10; $i++) {
+            $noteId = 'note-' . $i;
+            $isGlobal = $i === 10;
+
+            if (!$isGlobal) {
+                $accountsById['acc-' . $i] = $this->createGenericEntity('Account', 'acc-' . $i, ['name' => 'A' . $i]);
+            }
+
+            $notesById[$noteId] = $this->createNote($noteId, [
+                'type' => Note::TYPE_POST,
+                'isGlobal' => $isGlobal,
+                'parentType' => $isGlobal ? null : 'Account',
+                'parentId' => $isGlobal ? null : 'acc-' . $i,
+            ]);
+            $notifications[] = $this->createNotification('notif-' . $i, [
+                'type' => Notification::TYPE_NOTE,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $noteId,
+            ]);
+        }
+
+        $noteStats = [];
+        $accountStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, $notesById, $noteStats);
+        $accountRepo = $this->createRecordRepository('Account', $accountsById, $accountStats);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+
+        $executedFroms = [];
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedFroms): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedFroms[] = $query->getFrom();
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $this->service->prepareCollection(new EntityCollection($notifications, Notification::ENTITY_TYPE), $user);
+
+        // Only Attachment queried — zero queries to User/Team/Portal!
+        $this->assertSame([Attachment::ENTITY_TYPE], $executedFroms);
+    }
+
+    public function testPrepareCollectionChunksOver1000NoteAndParentIds(): void
+    {
+        $user = $this->createUser();
+        $notesById = [];
+        $accountsById = [];
+        $notifications = [];
+
+        for ($i = 1; $i <= 1005; $i++) {
+            $noteId = 'n-' . $i;
+            $accId = 'a-' . $i;
+
+            $accountsById[$accId] = $this->createGenericEntity('Account', $accId, ['name' => 'Account ' . $i]);
+            $notesById[$noteId] = $this->createNote($noteId, [
+                'type' => Note::TYPE_POST,
+                'parentType' => 'Account',
+                'parentId' => $accId,
+            ]);
+            $notifications[] = $this->createNotification('notif-' . $i, [
+                'type' => Notification::TYPE_NOTE,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $noteId,
+            ]);
+        }
+
+        $noteStats = [];
+        $accountStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, $notesById, $noteStats);
+        $accountRepo = $this->createRecordRepository('Account', $accountsById, $accountStats);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+
+        $attachmentQueryCount = 0;
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$attachmentQueryCount): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $this->assertSame(Attachment::ENTITY_TYPE, $query->getFrom());
+                $attachmentQueryCount++;
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection($notifications, Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $items = [...$result];
+
+        $this->assertCount(1005, $items);
+        $this->assertSame(2, $noteStats['findCalls']);
+        $this->assertCount(1000, $noteStats['whereIdBatches'][0]);
+        $this->assertCount(5, $noteStats['whereIdBatches'][1]);
+        $this->assertSame(2, $accountStats['findCalls']);
+        $this->assertCount(1000, $accountStats['whereIdBatches'][0]);
+        $this->assertCount(5, $accountStats['whereIdBatches'][1]);
+        $this->assertSame(2, $attachmentQueryCount);
+        $this->assertSame('Account 1', $items[0]->get('noteData')->parentName);
+        $this->assertSame('Account 1005', $items[1004]->get('noteData')->parentName);
+    }
+
+    public function testPrepareCollectionPreservesNoteAccessControlOrderBeforeLoadingFields(): void
+    {
+        $user = $this->createUser();
+
+        $note = $this->createNote('note-1', [
+            'type' => Note::TYPE_UPDATE,
+            'parentType' => 'Account',
+            'parentId' => 'acc-1',
+            'data' => (object) ['fields' => ['secretField']],
+        ]);
+        $notif = $this->createNotification('notif-1', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-1',
+        ]);
+
+        $events = [];
+
+        $this->noteAccessControl
+            ->expects($this->once())
+            ->method('apply')
+            ->willReturnCallback(function (Note $appliedNote, User $appliedUser) use (&$events, $user): void {
+                $this->assertSame($user, $appliedUser);
+                // Must run BEFORE parentName and attachments are loaded.
+                $this->assertFalse($appliedNote->has('parentName'));
+                $this->assertFalse($appliedNote->has('attachmentsIds'));
+                $appliedNote->setData((object) ['fields' => []]);
+                $events[] = 'acl';
+            });
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-1' => $note], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountBuilder = $this->createMock(RDBSelectBuilder::class);
+        $accountBuilder->method('where')->willReturnSelf();
+        $accountBuilder->method('sth')->willReturnSelf();
+        $accountBuilder->method('find')->willReturnCallback(function () use (&$events): EntityCollection {
+            $events[] = 'parent';
+
+            return new EntityCollection(
+                [$this->createGenericEntity('Account', 'acc-1', ['name' => 'Acc 1'])],
+                'Account',
+            );
+        });
+        $accountRepo->method('select')->willReturn($accountBuilder);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function () use (&$events): PDOStatement {
+                $events[] = 'attachments';
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $result = $this->service->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $user);
+
+        $items = [...$result];
+
+        $this->assertSame('acl', $events[0]);
+        $this->assertContains('parent', $events);
+        $this->assertContains('attachments', $events);
+        $this->assertSame([], $items[0]->get('noteData')->data->fields);
+    }
+
+    public function testPrepareCollectionCustomLinkMultipleMetadataFallsBackPerNote(): void
+    {
+        // Add custom columns metadata to Note.users so batch loader falls back cleanly per note.
+        $this->rawDefsMap[Note::ENTITY_TYPE]['fields']['users']['columns'] = ['role' => 'userName'];
+        $this->rebuildDefs();
+
+        $user = $this->createUser();
+
+        $note = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadLinkMultipleField'])
+            ->getMock();
+        $note->setMultiple([
+            'id' => 'note-custom',
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_USERS,
+        ]);
+        $note->setAsNotNew();
+        $note->setAsFetched();
+        $note->expects($this->once())->method('loadLinkMultipleField')->with('users');
+
+        $notif = $this->createNotification('notif-custom', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-custom',
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-custom' => $note], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        $executedFroms = [];
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedFroms): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedFroms[] = $query->getFrom();
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $this->service->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $user);
+
+        // Attachments still batched; User not batch-queried because Note.users fell back.
+        $this->assertSame([Attachment::ENTITY_TYPE], $executedFroms);
+    }
+
+    public function testGetSkipsActionGroupedCountQueryWhenNoActionIds(): void
+    {
+        $user = $this->createUser('u-1');
+
+        $this->preferencesProvider->method('tryGet')->willReturn(null);
+        $this->config->method('get')->with('notificationGrouping')->willReturn(true);
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')->willReturn(SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        $notif1 = $this->createNotification('n1', ['type' => Notification::TYPE_ASSIGN, 'actionId' => null]);
+        $notif2 = $this->createNotification('n2', ['type' => Notification::TYPE_ASSIGN, 'actionId' => null]);
+
+        $notifSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $notifSelectBuilder->method('find')->willReturn(new EntityCollection([$notif1, $notif2], Notification::ENTITY_TYPE));
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo->method('clone')->willReturn($notifSelectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Notification::class)
+            ->willReturn($notifRepo);
+
+        $executedQueryClasses = [];
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueryClasses): PDOStatement {
+                $executedQueryClasses[] = $query::class;
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $result = $this->service->get($user, SearchParams::create()->withMaxSize(10));
+
+        $this->assertCount(2, $result->getCollection());
+        // Only markAsRead UPDATE should be executed — ZERO SELECT COUNT(...) GROUP BY actionId queries!
+        $this->assertSame([Update::class], $executedQueryClasses);
+    }
+
+    public function testGetBatchLoadsRelatedParentNameForGroupedItemsInConstantQueries(): void
+    {
+        $user = $this->createUser('u-grouped');
+
+        $prefs = $this->createMock(Preferences::class);
+        $prefs->method('get')->with('notificationGrouping')->willReturn(true);
+        $this->preferencesProvider->method('tryGet')->with('u-grouped')->willReturn($prefs);
+        $this->config->method('get')->with('notificationGrouping')->willReturn(true);
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')
+            ->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        // 21 union rows (maxSize=20 -> 21st overflow row must NOT be loaded!):
+        // - 10 Record groups on Account (1 deleted)
+        // - 9 Record groups on Case
+        // - 1 EmailReceived group (null relatedParentId/Type)
+        // - 1 overflow Record group on Lead (index 20 === limit -> must NOT trigger Lead query!)
+        $unionRows = [];
+        $accountsById = [];
+        $casesById = [];
+
+        for ($i = 1; $i <= 10; $i++) {
+            $accId = 'acc-' . $i;
+            if ($i < 10) {
+                $accountsById[$accId] = $this->createGenericEntity('Account', $accId, ['name' => 'Grouped Account ' . $i]);
+            }
+
+            $unionRows[] = [
+                'id' => 'Record_Account_' . $accId,
+                'groupType' => Notification::GROUP_TYPE_RECORD,
+                'relatedParentType' => 'Account',
+                'relatedParentId' => $accId,
+                'number' => 100 - $i,
+                'read' => false,
+                'groupedUnreadCount' => 3,
+                'actionId' => null,
+                'type' => null,
+            ];
+        }
+
+        for ($i = 1; $i <= 9; $i++) {
+            $caseId = 'case-' . $i;
+            $casesById[$caseId] = $this->createGenericEntity('Case', $caseId, ['name' => 'Grouped Case ' . $i]);
+
+            $unionRows[] = [
+                'id' => 'Record_Case_' . $caseId,
+                'groupType' => Notification::GROUP_TYPE_RECORD,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => $caseId,
+                'number' => 50 - $i,
+                'read' => false,
+                'groupedUnreadCount' => 2,
+                'actionId' => null,
+                'type' => null,
+            ];
+        }
+
+        $unionRows[] = [
+            'id' => 'EmailReceived_',
+            'groupType' => Notification::GROUP_TYPE_EMAIL_RECEIVED,
+            'relatedParentType' => null,
+            'relatedParentId' => null,
+            'number' => 10,
+            'read' => false,
+            'groupedUnreadCount' => 5,
+            'actionId' => null,
+            'type' => null,
+        ];
+
+        // 21st overflow item on Lead (index 20 === limit).
+        $unionRows[] = [
+            'id' => 'Record_Lead_lead-overflow',
+            'groupType' => Notification::GROUP_TYPE_RECORD,
+            'relatedParentType' => 'Lead',
+            'relatedParentId' => 'lead-overflow',
+            'number' => 1,
+            'read' => false,
+            'groupedUnreadCount' => 1,
+            'actionId' => null,
+            'type' => null,
+        ];
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory
+            ->method('create')
+            ->with(Notification::ENTITY_TYPE)
+            ->willReturnCallback(static fn (): EntityCollection => new EntityCollection([], Notification::ENTITY_TYPE));
+        $this->entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo
+            ->method('getNew')
+            ->willReturnCallback(fn (): Notification => new Notification(
+                Notification::ENTITY_TYPE,
+                $this->rawDefsMap[Notification::ENTITY_TYPE],
+                $this->entityManager,
+                $this->createNotificationValueAccessorFactory(),
+            ));
+
+        $accountStats = [];
+        $caseStats = [];
+        $accountRepo = $this->createRecordRepository('Account', $accountsById, $accountStats);
+        $caseRepo = $this->createRecordRepository('Case', $casesById, $caseStats);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Notification::class)
+            ->willReturn($notifRepo);
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(static fn (string $type): bool => in_array($type, ['Account', 'Case', 'Lead'], true));
+        $this->entityManager
+            ->method('getRepository')
+            ->willReturnCallback(static fn (string $type): RDBRepository => match ($type) {
+                'Account' => $accountRepo,
+                'Case' => $caseRepo,
+                default => throw new \RuntimeException("Repository $type must not be queried"),
+            });
+        // Prevent fallback per-entity getRDBRepository calls from succeeding silently.
+        $this->entityManager
+            ->expects($this->never())
+            ->method('getRDBRepository');
+
+        $unionExecuted = 0;
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$unionExecuted, $unionRows): PDOStatement {
+                if ($query instanceof Union) {
+                    $unionExecuted++;
+
+                    return $this->createStatementFromRows($unionRows);
+                }
+
+                throw new \RuntimeException('Unexpected extra query: ' . $query::class);
+            });
+
+        $recordCollection = $this->service->get($user, SearchParams::create()->withMaxSize(20));
+        $items = [...$recordCollection->getCollection()];
+
+        $this->assertSame(1, $unionExecuted);
+        $this->assertSame(1, $accountStats['findCalls'], '10 grouped Account items must load in 1 batch query');
+        $this->assertSame(1, $caseStats['findCalls'], '9 grouped Case items must load in 1 batch query');
+        $this->assertCount(20, $items);
+
+        // Verify Account items (1..9 found, 10 deleted -> null).
+        $this->assertSame('Grouped Account 1', $items[0]->get('relatedParentName'));
+        $this->assertSame('Grouped Account 9', $items[8]->get('relatedParentName'));
+        $this->assertNull($items[9]->get('relatedParentName'));
+        $this->assertSame(-1, $items[0]->get('groupedCount'));
+
+        // Verify Case items.
+        $this->assertSame('Grouped Case 1', $items[10]->get('relatedParentName'));
+        $this->assertSame('Grouped Case 9', $items[18]->get('relatedParentName'));
+
+        // Verify EmailReceived group (null relatedParentName).
+        $this->assertNull($items[19]->get('relatedParentName'));
+        $this->assertSame(-1, $items[19]->get('groupedCount'));
+    }
+
+    public function testPrepareCollectionEmptyCollectionIsNoOp(): void
+    {
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $this->entityManager->expects($this->never())->method('getRepository');
+        $this->queryExecutor->expects($this->never())->method('execute');
+        $this->noteAccessControl->expects($this->never())->method('apply');
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection([], Notification::ENTITY_TYPE),
+            $this->createUser(),
+        );
+
+        $this->assertCount(0, $result);
+    }
+
+    public function testGetActionGroupedCountMapPopulatesCountsInSingleBatch(): void
+    {
+        $user = $this->createUser('u-act');
+
+        $this->preferencesProvider->method('tryGet')->willReturn(null);
+        $this->config->method('get')->with('notificationGrouping')->willReturn(true);
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')->willReturn(SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        $notif1 = $this->createNotification('n1', ['type' => Notification::TYPE_ASSIGN, 'actionId' => 'act-1']);
+        $notif2 = $this->createNotification('n2', ['type' => Notification::TYPE_ASSIGN, 'actionId' => 'act-2']);
+        $notif3 = $this->createNotification('n3', ['type' => Notification::TYPE_ASSIGN, 'actionId' => 'act-1']);
+
+        $notifSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $notifSelectBuilder->method('find')->willReturn(
+            new EntityCollection([$notif1, $notif2, $notif3], Notification::ENTITY_TYPE),
+        );
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo->method('clone')->willReturn($notifSelectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Notification::class)
+            ->willReturn($notifRepo);
+
+        $countQueries = 0;
+        $updateQueries = 0;
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$countQueries, &$updateQueries): PDOStatement {
+                if ($query instanceof Select) {
+                    $this->assertCompilesForMysqlAndPostgres($query);
+                    $countQueries++;
+
+                    return $this->createStatementFromRows([
+                        ['actionId' => 'act-1', 'count' => '4'],
+                        ['actionId' => 'act-2', 'count' => 2],
+                    ]);
+                }
+
+                if ($query instanceof Update) {
+                    $updateQueries++;
+
+                    return $this->createStatementFromRows([]);
+                }
+
+                throw new \RuntimeException('Unexpected query: ' . $query::class);
+            });
+
+        $recordCollection = $this->service->get($user, SearchParams::create()->withMaxSize(10));
+        $items = [...$recordCollection->getCollection()];
+
+        $this->assertSame(1, $countQueries);
+        $this->assertSame(1, $updateQueries);
+        $this->assertSame(4, $items[0]->get('groupedCount'));
+        $this->assertSame(2, $items[1]->get('groupedCount'));
+        $this->assertSame(4, $items[2]->get('groupedCount'));
+    }
+
+    public function testPrepareCollectionAttachmentQueryFiltersAndOrdersCorrectly(): void
+    {
+        $user = $this->createUser();
+        $note = $this->createNote('note-1', ['type' => Note::TYPE_POST, 'isGlobal' => true]);
+        $notif = $this->createNotification('notif-1', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-1',
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-1' => $note], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        $capturedQuery = null;
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $this->assertCompilesForMysqlAndPostgres($query);
+                $capturedQuery = $query;
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $this->service->prepareCollection(new EntityCollection([$notif], Notification::ENTITY_TYPE), $user);
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        $raw = $capturedQuery->getRaw();
+        $this->assertSame(Attachment::ENTITY_TYPE, $capturedQuery->getFrom());
+        $this->assertSame(
+            [
+                [Field::CREATED_AT, Order::ASC],
+                [Field::NAME, Order::ASC],
+            ],
+            $raw['orderBy'],
+        );
+        $this->assertEquals(
+            [
+                'parentId' => ['note-1'],
+                'parentType' => Note::ENTITY_TYPE,
+                'OR' => [
+                    ['field' => null],
+                    ['field' => 'attachments'],
+                ],
+            ],
+            $raw['whereClause'],
+        );
+    }
+}
