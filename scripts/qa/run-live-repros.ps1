@@ -85,7 +85,12 @@ $knownBugIds = @(
     'BUG-50-dashboard-template-scoped-admin-acl-bypass',
     'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow',
     'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass',
-    'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil'
+    'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil',
+    'BUG-54-record-tree-acl-move-and-children-link-bypass',
+    'BUG-55-order-applier-and-email-string-field-read-acl-bypass',
+    'BUG-56-email-textfilter-and-foreign-field-read-acl-bypass',
+    'BUG-57-merge-portaluser-file-optedout-and-notes-stream-residuals',
+    'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()

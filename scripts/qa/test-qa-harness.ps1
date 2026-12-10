@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -19340,6 +19340,87 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'script' =
 }
 catch {
     Add-HarnessTestResult -Id 'T80-AUDIT-4201' -Name 'AUDIT-4201 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T81: COMMIT-C BUG-54..58 live-repro radar (53 -> 58) wiring, zero-fallback impact mapping, sweep hygiene & bd5acc02bb docs/WINDOWS.md sync
+try {
+    $t81Fail = [System.Collections.Generic.List[string]]::new()
+    $vlbPath81 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+    $vcPath81  = Join-Path $PSScriptRoot 'verify-change.ps1'
+    $rlrPath81 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+    $vlbSrc81  = Get-Content -LiteralPath $vlbPath81 -Raw -Encoding UTF8
+    $vcSrc81   = Get-Content -LiteralPath $vcPath81  -Raw -Encoding UTF8
+    $rlrSrc81  = Get-Content -LiteralPath $rlrPath81 -Raw -Encoding UTF8
+
+    $newBugs81 = @(
+        @{ Const = 'BUG_54_ID'; Id = 'BUG-54-record-tree-acl-move-and-children-link-bypass'; Fn = 'runBug54RecordTreeAclMoveAndChildrenLinkBypass'; Files = @('application/Espo/Services/RecordTree.php', 'application/Espo/Tools/CategoryTree/MoveService.php', 'application/Espo/Tools/CategoryTree/Move/LoopReferenceChecker.php', 'application/Espo/Modules/Crm/Resources/metadata/entityDefs/KnowledgeBaseCategory.json') },
+        @{ Const = 'BUG_55_ID'; Id = 'BUG-55-order-applier-and-email-string-field-read-acl-bypass'; Fn = 'runBug55OrderApplierAndEmailStringFieldReadAclBypass'; Files = @('application/Espo/Core/Select/Order/Applier.php', 'application/Espo/Core/Select/Order/MetadataProvider.php', 'application/Espo/Core/Acl/Map/DataBuilder.php') },
+        @{ Const = 'BUG_56_ID'; Id = 'BUG-56-email-textfilter-and-foreign-field-read-acl-bypass'; Fn = 'runBug56EmailTextFilterAndForeignFieldReadAclBypass'; Files = @('application/Espo/Classes/Select/Email/TextFilter.php', 'application/Espo/Classes/Select/Email/Where/ItemConverters/EmailAddressEquals.php', 'application/Espo/Core/Select/Where/Checker.php', 'application/Espo/Resources/metadata/fields/phone.json') },
+        @{ Const = 'BUG_57_ID'; Id = 'BUG-57-merge-portaluser-file-optedout-and-notes-stream-residuals'; Fn = 'runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals'; Files = @('application/Espo/Core/Action/Actions/Merge/Merger.php', 'application/Espo/Core/Record/Access/LinkCheck.php') },
+        @{ Const = 'BUG_58_ID'; Id = 'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss'; Fn = 'runBug58ArrayValueNumericStringCoercionAndTruncationLoss'; Files = @('application/Espo/Repositories/ArrayValue.php', 'application/Espo/Core/FieldProcessing/MultiEnum/Saver.php') }
+    )
+    $vcMapFn81 = Get-AstFunctionDefinition -ScriptPath $vcPath81 -FunctionName 'Resolve-VcImpactMapping'
+    if ($null -eq $vcMapFn81) {
+        $t81Fail.Add('missing-Resolve-VcImpactMapping')
+    }
+    else {
+        $mapEval81 = & {
+            Invoke-Expression $vcMapFn81.Extent.Text
+            $out81 = [System.Collections.Generic.List[string]]::new()
+            foreach ($b81 in $newBugs81) {
+                foreach ($f81 in $b81.Files) {
+                    $m81 = Resolve-VcImpactMapping -ChangedAppFiles @($f81) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                    if (@($m81.AutoDetectedBugIds) -notcontains $b81.Id) {
+                        $out81.Add("no-autodetect:$($b81.Const):$f81")
+                    }
+                    if (@($m81.Files).Count -eq 0) {
+                        $out81.Add("no-tests:$($b81.Const):$f81")
+                    }
+                    $usedFb = @($m81.MappingReasons | Where-Object { $_.Reason -match 'Safety fallback' }).Count -gt 0
+                    if ($usedFb) {
+                        $out81.Add("fallback:$($b81.Const):$f81")
+                    }
+                }
+            }
+            return @($out81)
+        }
+        foreach ($mf81 in $mapEval81) { $t81Fail.Add($mf81) }
+    }
+
+    foreach ($b81 in $newBugs81) {
+        if ($vlbSrc81 -notmatch ("const\s+" + [regex]::Escape($b81.Const) + "\s*=\s*'" + [regex]::Escape($b81.Id) + "'")) { $t81Fail.Add("vlb-const:$($b81.Const)") }
+        if ($vlbSrc81 -notmatch ("function\s+" + [regex]::Escape($b81.Fn) + "\s*\(")) { $t81Fail.Add("vlb-fn:$($b81.Const)") }
+        if ($vcSrc81 -notmatch ("'" + [regex]::Escape($b81.Id) + "'")) { $t81Fail.Add("vc-known:$($b81.Const)") }
+        if ($rlrSrc81 -notmatch ("'" + [regex]::Escape($b81.Id) + "'")) { $t81Fail.Add("rlr-known:$($b81.Const)") }
+    }
+
+    $allIdsM81 = [regex]::Match($vlbSrc81, 'const\s+ALL_BUG_IDS\s*=\s*\[(?<body>[^\]]+)\];')
+    $allIdsCnt81 = if ($allIdsM81.Success) { ([regex]::Matches($allIdsM81.Groups['body'].Value, '\bBUG_\d+_ID\b')).Count } else { 0 }
+    if ($allIdsCnt81 -lt 58) { $t81Fail.Add("all-bug-ids-cnt=$allIdsCnt81") }
+
+    $sweepOk81 = ($vlbSrc81 -match 'DocumentFolder::ENTITY_TYPE') -and ($vlbSrc81 -match 'KnowledgeBaseCategory::ENTITY_TYPE') `
+        -and ($vlbSrc81 -match 'EmailFilter::ENTITY_TYPE') -and ($vlbSrc81 -match '\$entityType === EmailFilter::ENTITY_TYPE && \$defs->hasEntity\(ArrayValue::ENTITY_TYPE\)')
+    if (-not $sweepOk81) { $t81Fail.Add('sweep-hygiene-missing') }
+
+    $qaDoc81  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+    $winDoc81 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+    $docs81Ok = ($qaDoc81 -match '58\s*项实测') -and ($qaDoc81 -notmatch '53\s*项实测') `
+        -and ($qaDoc81 -match 'BUG-01\.\.58') -and ($qaDoc81 -notmatch 'BUG-01\.\.53') `
+        -and ($qaDoc81 -match 'BUG-54\.\.58') `
+        -and ($qaDoc81 -match '(?:8[1-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[1-9]|9[0-9])`?') -and ($qaDoc81 -notmatch '80\s*项\s*`?T1\.\.T80`?') `
+        -and ($winDoc81 -match 'bd5acc02bb') -and ($winDoc81 -match '4c113efbf8') -and ($winDoc81 -match '518\.62s') `
+        -and ($winDoc81 -match 'webhookManager') -and ($winDoc81 -match 'DataCacheAccess') -and ($winDoc81 -match 'ForEach-Object -Parallel')
+    if (-not $docs81Ok) { $t81Fail.Add('docs81-mismatch') }
+
+    $ok81 = ($t81Fail.Count -eq 0)
+    Add-HarnessTestResult `
+        -Id 'T81-COMMIT-C' `
+        -Name 'COMMIT-C BUG-54..58 live-repro radar (53 -> 58) parity, zero-fallback impact mapping, sweep hygiene & bd5acc02bb docs/WINDOWS.md sync' `
+        -Passed $ok81 `
+        -Detail "allIds=$allIdsCnt81, sweep=$sweepOk81, docs81=$docs81Ok, fails=[$($t81Fail -join ';')]"
+}
+catch {
+    Add-HarnessTestResult -Id 'T81-COMMIT-C' -Name 'COMMIT-C regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

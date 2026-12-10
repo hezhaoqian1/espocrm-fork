@@ -71,6 +71,7 @@ use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\ErrorSilent as EspoErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Date;
 use Espo\Core\Field\DateTime;
@@ -133,6 +134,7 @@ use Espo\Core\Webhook\Sender as WebhookSender;
 use Espo\Core\WebSocket\Sender as WebSocketSender;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
 use Espo\Entities\ActionHistoryRecord;
+use Espo\Entities\ArrayValue;
 use Espo\Entities\Attachment;
 use Espo\Entities\AuthLogRecord;
 use Espo\Entities\AuthToken;
@@ -143,6 +145,7 @@ use Espo\Entities\DashboardTemplate;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\EmailFilter;
 use Espo\Entities\EmailTemplate;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\ExternalAccount;
@@ -184,6 +187,8 @@ use Espo\Modules\Crm\Entities\CampaignLogRecord;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Document;
+use Espo\Modules\Crm\Entities\DocumentFolder;
+use Espo\Modules\Crm\Entities\KnowledgeBaseCategory;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Modules\Crm\Entities\MassEmail;
@@ -213,11 +218,15 @@ use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Repositories\UserData as UserDataRepository;
 use Espo\Services\Integration as IntegrationService;
+use Espo\Services\RecordTree as RecordTreeService;
 use Espo\Services\User as UserService;
 use Espo\Tools\Attachment\FieldData as AttachmentFieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadService as AttachmentUploadService;
 use Espo\Tools\Attachment\UploadUrlService;
+use Espo\Tools\CategoryTree\Move\MoveParams as CategoryTreeMoveParams;
+use Espo\Tools\CategoryTree\MoveService as CategoryTreeMoveService;
+use Espo\Tools\CategoryTree\Record\ReadTreeParams;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
@@ -353,6 +362,11 @@ const BUG_50_ID = 'BUG-50-dashboard-template-scoped-admin-acl-bypass';
 const BUG_51_ID = 'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow';
 const BUG_52_ID = 'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass';
 const BUG_53_ID = 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil';
+const BUG_54_ID = 'BUG-54-record-tree-acl-move-and-children-link-bypass';
+const BUG_55_ID = 'BUG-55-order-applier-and-email-string-field-read-acl-bypass';
+const BUG_56_ID = 'BUG-56-email-textfilter-and-foreign-field-read-acl-bypass';
+const BUG_57_ID = 'BUG-57-merge-portaluser-file-optedout-and-notes-stream-residuals';
+const BUG_58_ID = 'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -408,6 +422,11 @@ const ALL_BUG_IDS = [
     BUG_51_ID,
     BUG_52_ID,
     BUG_53_ID,
+    BUG_54_ID,
+    BUG_55_ID,
+    BUG_56_ID,
+    BUG_57_ID,
+    BUG_58_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -558,6 +577,20 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Modules/Crm/Tools/Lead/ConvertService.php:85-121,570-624; '
         . 'application/Espo/Tools/Import/Import.php:94-120,427,560-566; '
         . 'application/Espo/Tools/Import/Jobs/RunIdle.php:51-79',
+    BUG_54_ID => 'application/Espo/Services/RecordTree.php:83-244,379-386; '
+        . 'application/Espo/Tools/CategoryTree/MoveService.php:61-218; '
+        . 'application/Espo/Tools/CategoryTree/Move/LoopReferenceChecker.php:45-68; '
+        . 'application/Espo/Modules/Crm/Resources/metadata/entityDefs/KnowledgeBaseCategory.json:78-82',
+    BUG_55_ID => 'application/Espo/Core/Select/Order/Applier.php:63-113,150-223; '
+        . 'application/Espo/Core/Select/Order/MetadataProvider.php:40-85; '
+        . 'application/Espo/Core/Acl/Map/DataBuilder.php:117-144',
+    BUG_56_ID => 'application/Espo/Classes/Select/Email/TextFilter.php:56-112; '
+        . 'application/Espo/Classes/Select/Email/Where/ItemConverters/EmailAddressEquals.php:50-82; '
+        . 'application/Espo/Core/Select/Where/Checker.php:184-222; '
+        . 'application/Espo/Resources/metadata/fields/phone.json:36-43',
+    BUG_57_ID => 'application/Espo/Core/Action/Actions/Merge/Merger.php:250-282,618-642,685-700,1181-1226; '
+        . 'application/Espo/Core/Record/Access/LinkCheck.php:768-773,884-935',
+    BUG_58_ID => 'application/Espo/Repositories/ArrayValue.php:49-179',
 ];
 
 /**
@@ -1349,6 +1382,8 @@ function reproSweepableDomainEntityTypes(): array
         Contact::ENTITY_TYPE,
         Account::ENTITY_TYPE,
         Document::ENTITY_TYPE,
+        DocumentFolder::ENTITY_TYPE,
+        KnowledgeBaseCategory::ENTITY_TYPE,
         EmailQueueItem::ENTITY_TYPE,
         MassEmail::ENTITY_TYPE,
         CampaignLogRecord::ENTITY_TYPE,
@@ -1364,6 +1399,7 @@ function reproSweepableDomainEntityTypes(): array
         EmailAccount::ENTITY_TYPE,
         InboundEmail::ENTITY_TYPE,
         GroupEmailFolder::ENTITY_TYPE,
+        EmailFilter::ENTITY_TYPE,
         EmailTemplate::ENTITY_TYPE,
         Template::ENTITY_TYPE,
         DashboardTemplate::ENTITY_TYPE,
@@ -1542,7 +1578,7 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
 
     // Phase 1: Remove newly created CRM/domain/tool entities (active rows via ORM removeEntity).
     foreach (reproSweepableDomainEntityTypes() as $entityType) {
-        $steps[] = static function () use ($em, $fileStorage, $entityType, $getNewIds, $deleteByAttr): void {
+        $steps[] = static function () use ($em, $defs, $fileStorage, $entityType, $getNewIds, $deleteByAttr): void {
             $newIds = $getNewIds($entityType);
             if ($newIds === []) {
                 return;
@@ -1606,6 +1642,18 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 if ($loaded !== null && !$loaded->isNew()) {
                     $em->removeEntity($loaded);
                 }
+            }
+
+            if ($entityType === EmailFilter::ENTITY_TYPE && $defs->hasEntity(ArrayValue::ENTITY_TYPE)) {
+                $delAv = $em->getQueryBuilder()
+                    ->delete()
+                    ->from(ArrayValue::ENTITY_TYPE)
+                    ->where([
+                        'entityType' => EmailFilter::ENTITY_TYPE,
+                        'entityId' => $newIds,
+                    ])
+                    ->build();
+                $em->getQueryExecutor()->execute($delAv);
             }
         };
     }
@@ -22625,6 +22673,2825 @@ function runBug53DuplicateCheckAclBypassAndReadNoExfil(
     ];
 }
 
+/**
+ * BUG-54: RecordTree field ACL leak, CategoryTree\MoveService self-loop/sibling-order/field-ACL bypass,
+ * and direct KnowledgeBaseCategory RecordTree::link(..., 'children', ...) 2-node DB cycle bypass.
+ *
+ *   - V1 (`DocumentFolder.name` read=no): `RecordTree::getTree()` and `getCategoryData()` leak forbidden
+ *     `name` and `parentName`/`upperName` on unfixed 10.1.4; fixed omits/nulls them while returning nodes.
+ *   - V2 (`CategoryTree\MoveService::move()`):
+ *       - V2a: `TYPE_INTO` self-loop (`id === referenceId`) persists `parentId === id` on 10.1.4 -> `Forbidden` on fixed.
+ *       - V2b: Cross-team `KnowledgeBaseCategory` `TYPE_AFTER` silently tampers uneditable Team B sibling `order` (`2 -> 3`) -> `Forbidden` on fixed.
+ *       - V2c: Role `KnowledgeBaseCategory.order` `edit=no` still reorders via `TYPE_BEFORE` -> `Forbidden` on fixed.
+ *   - V3 (`KnowledgeBaseCategory` `RecordTree::link($childId, 'children', $parentId)`):
+ *       - Unfixed 10.1.4 creates a real 2-node DB cycle (`parent -> child -> parent`); fixed throws `Forbidden`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug54RecordTreeAclMoveAndChildrenLinkBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_54_ID];
+    $password = 'Bug54Pass123!';
+    $userNoNameLogin = 'repro_bug54_no_name';
+    $userAuthTreeLogin = 'repro_bug54_auth_tree';
+    $userEditorALogin = 'repro_bug54_editor_a';
+    $userNoOrderEditLogin = 'repro_bug54_no_order_edit';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    /** @var list<string> $createdFolderIds */
+    $createdFolderIds = [];
+    /** @var list<string> $createdKbIds */
+    $createdKbIds = [];
+    /** @var list<string> $createdUserIds */
+    $createdUserIds = [];
+    /** @var list<string> $createdTeamIds */
+    $createdTeamIds = [];
+
+    try {
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Bug54TeamA']);
+        $teamAId = $teamA->getId();
+        $createdTeamIds[] = $teamAId;
+
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Bug54TeamB']);
+        $teamBId = $teamB->getId();
+        $createdTeamIds[] = $teamBId;
+
+        // V1 users: grant Document.create=yes so RecordTree::checkFilterOnlyNotEmpty() returns false.
+        $userNoName = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoNameLogin,
+            $password,
+            [
+                DocumentFolder::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Document::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    DocumentFolder::ENTITY_TYPE => (object) [
+                        'name' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $userNoName->set('teamsIds', [$teamAId]);
+        $em->saveEntity($userNoName);
+        $createdUserIds[] = $userNoName->getId();
+
+        $userAuthTree = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userAuthTreeLogin,
+            $password,
+            [
+                DocumentFolder::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Document::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        );
+        $userAuthTree->set('teamsIds', [$teamAId]);
+        $em->saveEntity($userAuthTree);
+        $createdUserIds[] = $userAuthTree->getId();
+
+        // V2 & V3 users: Team A editor and Team A editor with KnowledgeBaseCategory.order edit=no.
+        $userEditorA = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userEditorALogin,
+            $password,
+            [
+                KnowledgeBaseCategory::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        );
+        $userEditorA->set('teamsIds', [$teamAId]);
+        $em->saveEntity($userEditorA);
+        $createdUserIds[] = $userEditorA->getId();
+
+        $userNoOrderEdit = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoOrderEditLogin,
+            $password,
+            [
+                KnowledgeBaseCategory::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    KnowledgeBaseCategory::ENTITY_TYPE => (object) [
+                        'order' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_YES,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $userNoOrderEdit->set('teamsIds', [$teamAId]);
+        $em->saveEntity($userNoOrderEdit);
+        $createdUserIds[] = $userNoOrderEdit->getId();
+
+        // V1 fixtures: DocumentFolder parent -> child in Team A.
+        $secretParentFolderName = 'Bug54SecretParentFolder';
+        $secretChildFolderName = 'Bug54SecretChildFolder';
+
+        $parentFolderA = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => $secretParentFolderName,
+            'teamsIds' => [$teamAId],
+        ]);
+        $parentFolderAId = $parentFolderA->getId();
+        $createdFolderIds[] = $parentFolderAId;
+
+        $childFolderA = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => $secretChildFolderName,
+            'parentId' => $parentFolderAId,
+            'teamsIds' => [$teamAId],
+        ]);
+        $childFolderAId = $childFolderA->getId();
+        $createdFolderIds[] = $childFolderAId;
+
+        // V2a fixture: self-loop target in Team A.
+        $kbSelf = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbSelf',
+            'order' => 1,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbSelfId = $kbSelf->getId();
+        $createdKbIds[] = $kbSelfId;
+
+        // V2b fixtures: shared parent with Team A ref (1), Team B uneditable victim (2), Team A mover (3).
+        $kbSharedParent = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbSharedParent',
+            'teamsIds' => [$teamAId, $teamBId],
+        ]);
+        $kbSharedParentId = $kbSharedParent->getId();
+        $createdKbIds[] = $kbSharedParentId;
+
+        $kbRefA = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbRefA',
+            'parentId' => $kbSharedParentId,
+            'order' => 1,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbRefAId = $kbRefA->getId();
+        $createdKbIds[] = $kbRefAId;
+
+        $kbVictimB = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbVictimB',
+            'parentId' => $kbSharedParentId,
+            'order' => 2,
+            'teamsIds' => [$teamBId],
+        ]);
+        $kbVictimBId = $kbVictimB->getId();
+        $createdKbIds[] = $kbVictimBId;
+
+        $kbMoverA = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbMoverA',
+            'parentId' => $kbSharedParentId,
+            'order' => 3,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbMoverAId = $kbMoverA->getId();
+        $createdKbIds[] = $kbMoverAId;
+
+        // V2 positive control fixtures: all Team A siblings.
+        $kbPosParent = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbPosParent',
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbPosParentId = $kbPosParent->getId();
+        $createdKbIds[] = $kbPosParentId;
+
+        $kbPos1 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbPos1',
+            'parentId' => $kbPosParentId,
+            'order' => 1,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbPos1Id = $kbPos1->getId();
+        $createdKbIds[] = $kbPos1Id;
+
+        $kbPos2 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbPos2',
+            'parentId' => $kbPosParentId,
+            'order' => 2,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbPos2Id = $kbPos2->getId();
+        $createdKbIds[] = $kbPos2Id;
+
+        // V2c fixtures: Team A siblings tested under order edit=no role.
+        $kbAclParent = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbAclParent',
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbAclParentId = $kbAclParent->getId();
+        $createdKbIds[] = $kbAclParentId;
+
+        $kbAcl1 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbAcl1',
+            'parentId' => $kbAclParentId,
+            'order' => 1,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbAcl1Id = $kbAcl1->getId();
+        $createdKbIds[] = $kbAcl1Id;
+
+        $kbAcl2 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbAcl2',
+            'parentId' => $kbAclParentId,
+            'order' => 2,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbAcl2Id = $kbAcl2->getId();
+        $createdKbIds[] = $kbAcl2Id;
+
+        // V3 fixtures: parent -> child for children-link cycle + positive control reparent via update().
+        $kbCycleParent = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbCycleParent',
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbCycleParentId = $kbCycleParent->getId();
+        $createdKbIds[] = $kbCycleParentId;
+
+        $kbCycleChild = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbCycleChild',
+            'parentId' => $kbCycleParentId,
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbCycleChildId = $kbCycleChild->getId();
+        $createdKbIds[] = $kbCycleChildId;
+
+        $kbReparentTarget = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbReparentTarget',
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbReparentTargetId = $kbReparentTarget->getId();
+        $createdKbIds[] = $kbReparentTargetId;
+
+        $kbReparentLeaf = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            'name' => 'Bug54KbReparentLeaf',
+            'teamsIds' => [$teamAId],
+        ]);
+        $kbReparentLeafId = $kbReparentLeaf->getId();
+        $createdKbIds[] = $kbReparentLeafId;
+
+        $noNameApp = reproBootAuthenticatedApp($applicationParams, $userNoNameLogin, $password);
+        $authTreeApp = reproBootAuthenticatedApp($applicationParams, $userAuthTreeLogin, $password);
+        $editorAApp = reproBootAuthenticatedApp($applicationParams, $userEditorALogin, $password);
+        $noOrderEditApp = reproBootAuthenticatedApp($applicationParams, $userNoOrderEditLogin, $password);
+
+        /** @var Acl $noNameAcl */
+        $noNameAcl = $noNameApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $editorAAcl */
+        $editorAAcl = $editorAApp->getContainer()->getByClass(Acl::class);
+
+        $aclSanityOk = $noNameAcl->checkEntityRead($parentFolderA)
+            && $noNameAcl->checkEntityRead($childFolderA)
+            && in_array('name', $noNameAcl->getScopeForbiddenFieldList(DocumentFolder::ENTITY_TYPE), true)
+            && $editorAAcl->checkEntityEdit($kbSelf)
+            && $editorAAcl->checkEntityEdit($kbRefA)
+            && $editorAAcl->checkEntityEdit($kbMoverA)
+            && !$editorAAcl->checkEntityRead($kbVictimB)
+            && !$editorAAcl->checkEntityEdit($kbVictimB)
+            && $editorAAcl->checkEntityEdit($kbCycleParent)
+            && $editorAAcl->checkEntityEdit($kbCycleChild);
+
+        /**
+         * Inspect a getTree() result for our parentFolderA -> childFolderA pair.
+         *
+         * @param RecordTreeService<Entity> $folderSvc
+         * @return array{
+         *   foundParent: bool,
+         *   foundChild: bool,
+         *   parentNameVal: mixed,
+         *   childNameVal: mixed,
+         *   childParentNameVal: mixed
+         * }
+         */
+        $inspectFolderTree = static function (
+            RecordTreeService $folderSvc,
+        ) use ($parentFolderAId, $childFolderAId): array {
+            $collection = $folderSvc->getTree(new ReadTreeParams(maxDepth: 2));
+            $foundParent = false;
+            $foundChild = false;
+            $parentNameVal = null;
+            $childNameVal = null;
+            $childParentNameVal = null;
+
+            if ($collection !== null) {
+                foreach ($collection as $node) {
+                    if ($node->getId() !== $parentFolderAId) {
+                        continue;
+                    }
+                    $foundParent = true;
+                    $parentNameVal = $node->get('name');
+                    $rawChildren = $node->get('childList');
+                    if (is_array($rawChildren)) {
+                        foreach ($rawChildren as $childItem) {
+                            if (!$childItem instanceof \stdClass) {
+                                continue;
+                            }
+                            if (($childItem->id ?? null) !== $childFolderAId) {
+                                continue;
+                            }
+                            $foundChild = true;
+                            $childNameVal = $childItem->name ?? null;
+                            $childParentNameVal = $childItem->parentName ?? null;
+                        }
+                    }
+                }
+            }
+
+            return [
+                'foundParent' => $foundParent,
+                'foundChild' => $foundChild,
+                'parentNameVal' => $parentNameVal,
+                'childNameVal' => $childNameVal,
+                'childParentNameVal' => $childParentNameVal,
+            ];
+        };
+
+        /** @var ServiceContainer $authTreeSc */
+        $authTreeSc = $authTreeApp->getContainer()->getByClass(ServiceContainer::class);
+        $authFolderSvc = $authTreeSc->get(DocumentFolder::ENTITY_TYPE);
+        if (!$authFolderSvc instanceof RecordTreeService) {
+            throw new RuntimeException('BUG-54: expected RecordTreeService for auth DocumentFolder.');
+        }
+
+        /** @var ServiceContainer $noNameSc */
+        $noNameSc = $noNameApp->getContainer()->getByClass(ServiceContainer::class);
+        $noNameFolderSvc = $noNameSc->get(DocumentFolder::ENTITY_TYPE);
+        if (!$noNameFolderSvc instanceof RecordTreeService) {
+            throw new RuntimeException('BUG-54: expected RecordTreeService for restricted DocumentFolder.');
+        }
+
+        // V1 positive control: authorized reader sees folder names & parentName/upperName.
+        $v1CtrlTree = $inspectFolderTree($authFolderSvc);
+        $v1CtrlCat = $authFolderSvc->getCategoryData($childFolderAId);
+        $v1PosCtrlOk = $v1CtrlTree['foundParent']
+            && $v1CtrlTree['foundChild']
+            && $v1CtrlTree['parentNameVal'] === $secretParentFolderName
+            && $v1CtrlTree['childNameVal'] === $secretChildFolderName
+            && $v1CtrlTree['childParentNameVal'] === $secretParentFolderName
+            && $v1CtrlCat !== null
+            && ($v1CtrlCat->name ?? null) === $secretChildFolderName
+            && ($v1CtrlCat->upperName ?? null) === $secretParentFolderName;
+
+        // V1 attack: DocumentFolder.name read=no must NOT leak name or parentName/upperName.
+        $v1AtkTree = $inspectFolderTree($noNameFolderSvc);
+        $v1AtkCat = $noNameFolderSvc->getCategoryData($childFolderAId);
+        $v1TreeHasNodes = $v1AtkTree['foundParent'] && $v1AtkTree['foundChild'];
+        $v1CatHasIds = $v1AtkCat !== null
+            && ($v1AtkCat->id ?? null) === $childFolderAId
+            && ($v1AtkCat->upperId ?? null) === $parentFolderAId;
+        $v1TreeLeakedName = $v1AtkTree['parentNameVal'] === $secretParentFolderName
+            || $v1AtkTree['childNameVal'] === $secretChildFolderName;
+        $v1TreeLeakedParentName = $v1AtkTree['childParentNameVal'] === $secretParentFolderName;
+        $v1CatLeakedName = $v1AtkCat !== null && ($v1AtkCat->name ?? null) === $secretChildFolderName;
+        $v1CatLeakedUpperName = $v1AtkCat !== null && ($v1AtkCat->upperName ?? null) === $secretParentFolderName;
+        $v1ValidOutcome = $v1TreeHasNodes && $v1CatHasIds;
+        $v1Bypassed = $v1TreeLeakedName || $v1TreeLeakedParentName || $v1CatLeakedName || $v1CatLeakedUpperName;
+
+        // V2: MoveService positive control + V2a (self-loop), V2b (cross-team sibling tamper), V2c (order edit=no).
+        $editorMoveSvc = $editorAApp->getInjectableFactory()->create(CategoryTreeMoveService::class);
+        $noOrderMoveSvc = $noOrderEditApp->getInjectableFactory()->create(CategoryTreeMoveService::class);
+
+        $kbPos2Reload = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbPos2Id);
+        if ($kbPos2Reload === null) {
+            throw new RuntimeException('BUG-54: kbPos2 not found.');
+        }
+        $editorMoveSvc->move($kbPos2Reload, new CategoryTreeMoveParams(CategoryTreeMoveParams::TYPE_BEFORE, $kbPos1Id));
+        $kbPos1After = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbPos1Id);
+        $kbPos2After = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbPos2Id);
+        $v2PosCtrlOk = $kbPos2After !== null
+            && $kbPos1After !== null
+            && $kbPos2After->get('order') === 1
+            && $kbPos1After->get('order') === 2;
+
+        // V2a: self-loop TYPE_INTO (id === referenceId).
+        $kbSelfReload = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbSelfId);
+        if ($kbSelfReload === null) {
+            throw new RuntimeException('BUG-54: kbSelf not found.');
+        }
+        $v2aThrewForbidden = false;
+        try {
+            $editorMoveSvc->move($kbSelfReload, new CategoryTreeMoveParams(CategoryTreeMoveParams::TYPE_INTO, $kbSelfId));
+        } catch (Forbidden) {
+            $v2aThrewForbidden = true;
+        }
+        $kbSelfAfter = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbSelfId);
+        $v2aSelfParentPersisted = $kbSelfAfter !== null && $kbSelfAfter->get('parentId') === $kbSelfId;
+        $v2aValidOutcome = ($v2aThrewForbidden && !$v2aSelfParentPersisted)
+            || (!$v2aThrewForbidden && $v2aSelfParentPersisted);
+        $v2aBypassed = !$v2aThrewForbidden || $v2aSelfParentPersisted;
+
+        // V2b: cross-team sibling order tampering via TYPE_AFTER.
+        $kbMoverAReload = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbMoverAId);
+        if ($kbMoverAReload === null) {
+            throw new RuntimeException('BUG-54: kbMoverA not found.');
+        }
+        $v2bThrewForbidden = false;
+        try {
+            $editorMoveSvc->move($kbMoverAReload, new CategoryTreeMoveParams(CategoryTreeMoveParams::TYPE_AFTER, $kbRefAId));
+        } catch (Forbidden) {
+            $v2bThrewForbidden = true;
+        }
+        $kbVictimBAfter = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbVictimBId);
+        $v2bVictimOrderAfter = $kbVictimBAfter?->get('order');
+        $v2bVictimTampered = $v2bVictimOrderAfter !== 2;
+        $v2bValidOutcome = ($v2bThrewForbidden && !$v2bVictimTampered)
+            || (!$v2bThrewForbidden && $v2bVictimTampered);
+        $v2bBypassed = !$v2bThrewForbidden || $v2bVictimTampered;
+
+        // V2c: role order edit=no via TYPE_BEFORE.
+        $kbAcl2Reload = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbAcl2Id);
+        if ($kbAcl2Reload === null) {
+            throw new RuntimeException('BUG-54: kbAcl2 not found.');
+        }
+        $v2cThrewForbidden = false;
+        try {
+            $noOrderMoveSvc->move($kbAcl2Reload, new CategoryTreeMoveParams(CategoryTreeMoveParams::TYPE_BEFORE, $kbAcl1Id));
+        } catch (Forbidden) {
+            $v2cThrewForbidden = true;
+        }
+        $kbAcl2After = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbAcl2Id);
+        $v2cOrderAfter = $kbAcl2After?->get('order');
+        $v2cOrderTampered = $v2cOrderAfter !== 2;
+        $v2cValidOutcome = ($v2cThrewForbidden && !$v2cOrderTampered)
+            || (!$v2cThrewForbidden && $v2cOrderTampered);
+        $v2cBypassed = !$v2cThrewForbidden || $v2cOrderTampered;
+
+        // V3: positive control (legitimate reparent via update()) + direct link($childId, 'children', $parentId) cycle.
+        /** @var ServiceContainer $editorASc */
+        $editorASc = $editorAApp->getContainer()->getByClass(ServiceContainer::class);
+        $editorKbSvc = $editorASc->get(KnowledgeBaseCategory::ENTITY_TYPE);
+        if (!$editorKbSvc instanceof RecordTreeService) {
+            throw new RuntimeException('BUG-54: expected RecordTreeService for KnowledgeBaseCategory.');
+        }
+
+        $editorKbSvc->update($kbReparentLeafId, (object) ['parentId' => $kbReparentTargetId], UpdateParams::create());
+        $kbReparentLeafAfter = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbReparentLeafId);
+        $v3PosCtrlOk = $kbReparentLeafAfter !== null && $kbReparentLeafAfter->get('parentId') === $kbReparentTargetId;
+
+        $v3ThrewForbidden = false;
+        try {
+            $editorKbSvc->link($kbCycleChildId, 'children', $kbCycleParentId);
+        } catch (Forbidden) {
+            $v3ThrewForbidden = true;
+        }
+        $kbCycleParentAfter = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbCycleParentId);
+        $kbCycleChildAfter = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbCycleChildId);
+        $v3CycleCreated = $kbCycleParentAfter !== null
+            && $kbCycleChildAfter !== null
+            && $kbCycleParentAfter->get('parentId') === $kbCycleChildId
+            && $kbCycleChildAfter->get('parentId') === $kbCycleParentId;
+        $v3ValidOutcome = ($v3ThrewForbidden && !$v3CycleCreated)
+            || (!$v3ThrewForbidden && $v3CycleCreated);
+        $v3Bypassed = !$v3ThrewForbidden || $v3CycleCreated;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $createdKbIds): void {
+                if ($createdKbIds === []) {
+                    return;
+                }
+                // Break self-loops / 2-node cycles before removing CategoryTree entities & path rows.
+                $em->getQueryExecutor()->execute(
+                    $em->getQueryBuilder()
+                        ->update()
+                        ->in(KnowledgeBaseCategory::ENTITY_TYPE)
+                        ->set(['parentId' => null])
+                        ->where(['id' => $createdKbIds])
+                        ->build()
+                );
+                $em->getQueryExecutor()->execute(
+                    $em->getQueryBuilder()
+                        ->delete()
+                        ->from('KnowledgeBaseCategoryPath')
+                        ->where([
+                            'OR' => [
+                                'ascendorId' => $createdKbIds,
+                                'descendorId' => $createdKbIds,
+                            ],
+                        ])
+                        ->build()
+                );
+                foreach ($createdKbIds as $kbId) {
+                    $kb = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kbId);
+                    if ($kb !== null) {
+                        $em->removeEntity($kb);
+                    }
+                }
+            },
+            static function () use ($em, $createdFolderIds): void {
+                if ($createdFolderIds === []) {
+                    return;
+                }
+                $em->getQueryExecutor()->execute(
+                    $em->getQueryBuilder()
+                        ->update()
+                        ->in(DocumentFolder::ENTITY_TYPE)
+                        ->set(['parentId' => null])
+                        ->where(['id' => $createdFolderIds])
+                        ->build()
+                );
+                $em->getQueryExecutor()->execute(
+                    $em->getQueryBuilder()
+                        ->delete()
+                        ->from('DocumentFolderPath')
+                        ->where([
+                            'OR' => [
+                                'ascendorId' => $createdFolderIds,
+                                'descendorId' => $createdFolderIds,
+                            ],
+                        ])
+                        ->build()
+                );
+                foreach ($createdFolderIds as $folderId) {
+                    $folder = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($folderId);
+                    if ($folder !== null) {
+                        $em->removeEntity($folder);
+                    }
+                }
+            },
+            static function () use ($em, $createdUserIds): void {
+                foreach ($createdUserIds as $uid) {
+                    $u = $em->getRDBRepositoryByClass(User::class)->getById($uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $createdTeamIds): void {
+                foreach ($createdTeamIds as $tid) {
+                    $t = $em->getRDBRepositoryByClass(Team::class)->getById($tid);
+                    if ($t !== null) {
+                        $em->removeEntity($t);
+                    }
+                }
+            },
+        );
+    }
+
+    $controlsOk = $aclSanityOk
+        && $v1PosCtrlOk
+        && $v1ValidOutcome
+        && $v2PosCtrlOk
+        && $v2aValidOutcome
+        && $v2bValidOutcome
+        && $v2cValidOutcome
+        && $v3PosCtrlOk
+        && $v3ValidOutcome;
+
+    $anyBypassed = $v1Bypassed || $v2aBypassed || $v2bBypassed || $v2cBypassed || $v3Bypassed;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBypassed) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_54_ID,
+        'status' => $status,
+        'expected' => 'Authorized DocumentFolder tree/category reads and same-team MoveService/update reparenting succeed; '
+            . 'DocumentFolder.name read=no redacts name and parentName/upperName in getTree() & getCategoryData() (V1); '
+            . 'MoveService::move() rejects self-loop TYPE_INTO (V2a), cross-team sibling order tampering via TYPE_AFTER (V2b), '
+            . 'and order edit=no reordering (V2c) with Forbidden; direct KnowledgeBaseCategory RecordTree::link(..., "children", ...) '
+            . 'throws Forbidden without creating a 2-node DB cycle (V3).',
+        'actual' => sprintf(
+            'ctrls(acl=%s,v1=%s,v2=%s,v3=%s); '
+            . 'V1=%s(treeName=%s,treeParentName=%s,catName=%s,catUpperName=%s); '
+            . 'V2a_self=%s(forb=%s,selfParent=%s); '
+            . 'V2b_sibling=%s(forb=%s,victimOrder=%s); '
+            . 'V2c_orderAcl=%s(forb=%s,orderAfter=%s); '
+            . 'V3_childrenLink=%s(forb=%s,cycle=%s).',
+            $aclSanityOk ? 'YES' : 'NO',
+            $v1PosCtrlOk ? 'YES' : 'NO',
+            $v2PosCtrlOk ? 'YES' : 'NO',
+            $v3PosCtrlOk ? 'YES' : 'NO',
+            $v1Bypassed ? 'REPRO' : 'BLOCKED',
+            $v1TreeLeakedName ? 'Y' : 'N',
+            $v1TreeLeakedParentName ? 'Y' : 'N',
+            $v1CatLeakedName ? 'Y' : 'N',
+            $v1CatLeakedUpperName ? 'Y' : 'N',
+            $v2aBypassed ? 'REPRO' : 'BLOCKED',
+            $v2aThrewForbidden ? 'Y' : 'N',
+            $v2aSelfParentPersisted ? 'Y' : 'N',
+            $v2bBypassed ? 'REPRO' : 'BLOCKED',
+            $v2bThrewForbidden ? 'Y' : 'N',
+            is_scalar($v2bVictimOrderAfter) ? (string) $v2bVictimOrderAfter : 'null',
+            $v2cBypassed ? 'REPRO' : 'BLOCKED',
+            $v2cThrewForbidden ? 'Y' : 'N',
+            is_scalar($v2cOrderAfter) ? (string) $v2cOrderAfter : 'null',
+            $v3Bypassed ? 'REPRO' : 'BLOCKED',
+            $v3ThrewForbidden ? 'Y' : 'N',
+            $v3CycleCreated ? 'Y' : 'N',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'v1PosCtrlOk' => $v1PosCtrlOk,
+            'v1' => [
+                'treeHasNodes' => $v1TreeHasNodes,
+                'catHasIds' => $v1CatHasIds,
+                'treeLeakedName' => $v1TreeLeakedName,
+                'treeLeakedParentName' => $v1TreeLeakedParentName,
+                'catLeakedName' => $v1CatLeakedName,
+                'catLeakedUpperName' => $v1CatLeakedUpperName,
+                'bypassed' => $v1Bypassed,
+            ],
+            'v2PosCtrlOk' => $v2PosCtrlOk,
+            'v2aSelfLoop' => [
+                'forbidden' => $v2aThrewForbidden,
+                'selfParentPersisted' => $v2aSelfParentPersisted,
+                'bypassed' => $v2aBypassed,
+            ],
+            'v2bCrossTeamSibling' => [
+                'forbidden' => $v2bThrewForbidden,
+                'victimOrderAfter' => $v2bVictimOrderAfter,
+                'victimTampered' => $v2bVictimTampered,
+                'bypassed' => $v2bBypassed,
+            ],
+            'v2cOrderEditAcl' => [
+                'forbidden' => $v2cThrewForbidden,
+                'orderAfter' => $v2cOrderAfter,
+                'orderTampered' => $v2cOrderTampered,
+                'bypassed' => $v2cBypassed,
+            ],
+            'v3PosCtrlOk' => $v3PosCtrlOk,
+            'v3ChildrenLinkCycle' => [
+                'forbidden' => $v3ThrewForbidden,
+                'cycleCreated' => $v3CycleCreated,
+                'bypassed' => $v3Bypassed,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-55: Core\Select\Order\Applier READ ACL bypass on FOREIGN/LINK/PERSON_NAME orderBy fields
+ * and missing Email.from/replyTo -> fromString/replyToString ACL propagation in Acl\Map\DataBuilder.
+ *
+ *   - V1 (`Order\Applier` via `SelectBuilder::withStrictAccessControl()` + `SearchParams::withOrderBy()`):
+ *       - V1a1: `Contact` with `Account` `read=no`, `orderBy='accountType'` (`FOREIGN`) -> sorts without `Forbidden`.
+ *       - V1a2: `Contact` with `Account.type` `read=no`, `orderBy='accountType'` (`FOREIGN`) -> sorts without `Forbidden`.
+ *       - V1b: `Contact` with `Account.name` `read=no`, `orderBy='account'` (`LINK` -> `accountName`) -> sorts without `Forbidden`.
+ *       - V1c: `Contact` with `firstName` `read=no` (`name` `read=yes`), `orderBy='name'` (`PERSON_NAME`) -> sorts by `first_name`.
+ *   - V2 (`Acl\Map\DataBuilder` Email dependent field propagation):
+ *       - `Email.from` `read=no` & `Email.replyTo` `read=no`: `where` on `fromString` (`contains`) and
+ *         `replyToString` (`contains`) return the secret Email on 10.1.4 & 3cdbb0cace; fixed throws `Forbidden`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug55OrderApplierAndEmailStringFieldReadAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_55_ID];
+    $password = 'Bug55Pass123!';
+    $userAuthLogin = 'repro_bug55_auth';
+    $userNoAcctScopeLogin = 'repro_bug55_no_acct_scope';
+    $userNoAcctTypeLogin = 'repro_bug55_no_acct_type';
+    $userNoAcctNameLogin = 'repro_bug55_no_acct_name';
+    $userNoFirstNameLogin = 'repro_bug55_no_firstname';
+    $userNoEmailFromReplyLogin = 'repro_bug55_no_email_from_reply';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    /** @var list<string> $createdAccountIds */
+    $createdAccountIds = [];
+    /** @var list<string> $createdContactIds */
+    $createdContactIds = [];
+    /** @var list<string> $createdEmailIds */
+    $createdEmailIds = [];
+    /** @var list<string> $createdUserIds */
+    $createdUserIds = [];
+
+    try {
+        $userAuth = reproCreateRegularUserWithRole($setupApp, $userAuthLogin, $password, [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Email::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $createdUserIds[] = $userAuth->getId();
+
+        $userNoAcctScope = reproCreateRegularUserWithRole($setupApp, $userNoAcctScopeLogin, $password, [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_NO,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $createdUserIds[] = $userNoAcctScope->getId();
+
+        $userNoAcctType = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoAcctTypeLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Account::ENTITY_TYPE => (object) [
+                        'type' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoAcctType->getId();
+
+        $userNoAcctName = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoAcctNameLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Account::ENTITY_TYPE => (object) [
+                        'name' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoAcctName->getId();
+
+        $userNoFirstName = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoFirstNameLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Contact::ENTITY_TYPE => (object) [
+                        'firstName' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoFirstName->getId();
+
+        $userNoEmailFromReply = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoEmailFromReplyLogin,
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Email::ENTITY_TYPE => (object) [
+                        'from' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                        'replyTo' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoEmailFromReply->getId();
+
+        // Fixtures: deterministic ASC (Alpha/Customer/AaronB55) < DESC (Zulu/Partner/ZeldaB55) ordering.
+        $acctAlpha = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Bug55 Alpha Account',
+            'type' => 'Customer',
+        ]);
+        $acctAlphaId = $acctAlpha->getId();
+        $createdAccountIds[] = $acctAlphaId;
+
+        $acctZulu = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Bug55 Zulu Account',
+            'type' => 'Partner',
+        ]);
+        $acctZuluId = $acctZulu->getId();
+        $createdAccountIds[] = $acctZuluId;
+
+        $contactAlpha = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'AaronB55',
+            'lastName' => 'Bug55SameLast',
+            'accountId' => $acctAlphaId,
+        ]);
+        $contactAlphaId = $contactAlpha->getId();
+        $createdContactIds[] = $contactAlphaId;
+
+        $contactZulu = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'ZeldaB55',
+            'lastName' => 'Bug55SameLast',
+            'accountId' => $acctZuluId,
+        ]);
+        $contactZuluId = $contactZulu->getId();
+        $createdContactIds[] = $contactZuluId;
+
+        $secretFromAddr = 'bug55-secret-from@example.test';
+        $secretReplyToAddr = 'bug55-secret-replyto@example.test';
+        $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Bug55 Secret Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => $secretFromAddr,
+            'fromString' => 'Bug55 Secret Sender <' . $secretFromAddr . '>',
+            'replyTo' => $secretReplyToAddr,
+            'replyToString' => 'Bug55 Secret Reply <' . $secretReplyToAddr . '>',
+            'to' => 'bug55-public-to@example.test',
+            'dateSent' => '2026-06-01 12:00:00',
+        ]);
+        $secretEmailId = $secretEmail->getId();
+        $createdEmailIds[] = $secretEmailId;
+
+        $authApp = reproBootAuthenticatedApp($applicationParams, $userAuthLogin, $password);
+        $noAcctScopeApp = reproBootAuthenticatedApp($applicationParams, $userNoAcctScopeLogin, $password);
+        $noAcctTypeApp = reproBootAuthenticatedApp($applicationParams, $userNoAcctTypeLogin, $password);
+        $noAcctNameApp = reproBootAuthenticatedApp($applicationParams, $userNoAcctNameLogin, $password);
+        $noFirstNameApp = reproBootAuthenticatedApp($applicationParams, $userNoFirstNameLogin, $password);
+        $noEmailApp = reproBootAuthenticatedApp($applicationParams, $userNoEmailFromReplyLogin, $password);
+
+        /** @var Acl $noAcctScopeAcl */
+        $noAcctScopeAcl = $noAcctScopeApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noAcctTypeAcl */
+        $noAcctTypeAcl = $noAcctTypeApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noAcctNameAcl */
+        $noAcctNameAcl = $noAcctNameApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noFirstNameAcl */
+        $noFirstNameAcl = $noFirstNameApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noEmailAcl */
+        $noEmailAcl = $noEmailApp->getContainer()->getByClass(Acl::class);
+
+        $aclSanityOk = !$noAcctScopeAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ)
+            && in_array('type', $noAcctTypeAcl->getScopeForbiddenFieldList(Account::ENTITY_TYPE), true)
+            && in_array('name', $noAcctNameAcl->getScopeForbiddenFieldList(Account::ENTITY_TYPE), true)
+            && in_array('firstName', $noFirstNameAcl->getScopeForbiddenFieldList(Contact::ENTITY_TYPE), true)
+            && !in_array('name', $noFirstNameAcl->getScopeForbiddenFieldList(Contact::ENTITY_TYPE), true)
+            && in_array('from', $noEmailAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE), true)
+            && in_array('replyTo', $noEmailAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE), true);
+
+        /**
+         * @param SearchParams::ORDER_ASC|SearchParams::ORDER_DESC $order
+         * @return array{forbidden: bool, ids: list<string>}
+         */
+        $runContactOrder = static function (Application $app, string $orderBy, string $order): array {
+            $sbf = $app->getInjectableFactory()->create(SelectBuilderFactory::class);
+            /** @var EntityManager $appEm */
+            $appEm = $app->getContainer()->getByClass(EntityManager::class);
+
+            $searchParams = SearchParams::create()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => WhereItemType::EQUALS,
+                    'attribute' => 'lastName',
+                    'value' => 'Bug55SameLast',
+                ]))
+                ->withOrderBy($orderBy)
+                ->withOrder($order === SearchParams::ORDER_DESC ? SearchParams::ORDER_DESC : SearchParams::ORDER_ASC);
+
+            $forbidden = false;
+            $ids = [];
+            try {
+                $query = $sbf->create()
+                    ->from(Contact::ENTITY_TYPE)
+                    ->withStrictAccessControl()
+                    ->withSearchParams($searchParams)
+                    ->build();
+                foreach ($appEm->getRDBRepositoryByClass(Contact::class)->clone($query)->find() as $item) {
+                    $ids[] = $item->getId();
+                }
+            } catch (Forbidden) {
+                $forbidden = true;
+            }
+
+            return ['forbidden' => $forbidden, 'ids' => $ids];
+        };
+
+        /**
+         * @return array{
+         *   ascForbidden: bool,
+         *   descForbidden: bool,
+         *   ascSorted: bool,
+         *   descSorted: bool,
+         *   validOutcome: bool,
+         *   bypassed: bool
+         * }
+         */
+        $probeOrderPair = static function (Application $app, string $orderBy) use (
+            $runContactOrder,
+            $contactAlphaId,
+            $contactZuluId,
+        ): array {
+            $asc = $runContactOrder($app, $orderBy, SearchParams::ORDER_ASC);
+            $desc = $runContactOrder($app, $orderBy, SearchParams::ORDER_DESC);
+            $ascSorted = !$asc['forbidden'] && $asc['ids'] === [$contactAlphaId, $contactZuluId];
+            $descSorted = !$desc['forbidden'] && $desc['ids'] === [$contactZuluId, $contactAlphaId];
+            $bothForbidden = $asc['forbidden'] && $desc['forbidden'];
+            $bothLeaked = $ascSorted && $descSorted;
+
+            return [
+                'ascForbidden' => $asc['forbidden'],
+                'descForbidden' => $desc['forbidden'],
+                'ascSorted' => $ascSorted,
+                'descSorted' => $descSorted,
+                'validOutcome' => $bothForbidden || $bothLeaked,
+                'bypassed' => !$bothForbidden,
+            ];
+        };
+
+        /**
+         * @return array{forbidden: bool, ids: list<string>, matchedSecret: bool}
+         */
+        $runEmailContains = static function (Application $app, string $attribute, string $value) use ($secretEmailId): array {
+            $sbf = $app->getInjectableFactory()->create(SelectBuilderFactory::class);
+            /** @var EntityManager $appEm */
+            $appEm = $app->getContainer()->getByClass(EntityManager::class);
+
+            $searchParams = SearchParams::create()->withWhere(WhereItem::fromRaw([
+                'type' => WhereItemType::CONTAINS,
+                'attribute' => $attribute,
+                'value' => $value,
+            ]));
+
+            $forbidden = false;
+            $ids = [];
+            try {
+                $query = $sbf->create()
+                    ->from(Email::ENTITY_TYPE)
+                    ->withStrictAccessControl()
+                    ->withSearchParams($searchParams)
+                    ->build();
+                foreach ($appEm->getRDBRepositoryByClass(Email::class)->clone($query)->find() as $item) {
+                    $ids[] = $item->getId();
+                }
+            } catch (Forbidden) {
+                $forbidden = true;
+            }
+
+            return [
+                'forbidden' => $forbidden,
+                'ids' => $ids,
+                'matchedSecret' => in_array($secretEmailId, $ids, true),
+            ];
+        };
+
+        // Positive controls: authorized orderBy and readable field filters MUST work on all versions.
+        $pcOrderAcctType = $runContactOrder($authApp, 'accountType', SearchParams::ORDER_ASC);
+        $pcOrderAcct = $runContactOrder($authApp, 'account', SearchParams::ORDER_ASC);
+        $pcOrderName = $runContactOrder($authApp, 'name', SearchParams::ORDER_ASC);
+        $pcOrderLastName = $runContactOrder($noFirstNameApp, 'lastName', SearchParams::ORDER_ASC);
+        $pcOrderReadableAcct = $runContactOrder($noAcctTypeApp, 'account', SearchParams::ORDER_ASC);
+        $pcEmailAuthFrom = $runEmailContains($authApp, 'fromString', $secretFromAddr);
+        $pcEmailAuthReply = $runEmailContains($authApp, 'replyToString', $secretReplyToAddr);
+        $pcEmailRestrictedSubject = $runEmailContains($noEmailApp, 'name', 'Bug55 Secret Email');
+
+        $posCtrlOk = !$pcOrderAcctType['forbidden']
+            && $pcOrderAcctType['ids'] === [$contactAlphaId, $contactZuluId]
+            && !$pcOrderAcct['forbidden']
+            && $pcOrderAcct['ids'] === [$contactAlphaId, $contactZuluId]
+            && !$pcOrderName['forbidden']
+            && $pcOrderName['ids'] === [$contactAlphaId, $contactZuluId]
+            && !$pcOrderLastName['forbidden']
+            && count($pcOrderLastName['ids']) === 2
+            && !$pcOrderReadableAcct['forbidden']
+            && $pcOrderReadableAcct['ids'] === [$contactAlphaId, $contactZuluId]
+            && !$pcEmailAuthFrom['forbidden']
+            && $pcEmailAuthFrom['matchedSecret']
+            && !$pcEmailAuthReply['forbidden']
+            && $pcEmailAuthReply['matchedSecret']
+            && !$pcEmailRestrictedSubject['forbidden']
+            && $pcEmailRestrictedSubject['matchedSecret'];
+
+        // V1 attacks: Order\Applier FOREIGN, LINK (*Name), and PERSON_NAME (firstName).
+        $v1aScope = $probeOrderPair($noAcctScopeApp, 'accountType');
+        $v1aField = $probeOrderPair($noAcctTypeApp, 'accountType');
+        $v1bLink = $probeOrderPair($noAcctNameApp, 'account');
+        $v1cPersonName = $probeOrderPair($noFirstNameApp, 'name');
+
+        // V2 attacks: Email.from/replyTo read=no -> where fromString/replyToString contains.
+        $v2aFrom = $runEmailContains($noEmailApp, 'fromString', $secretFromAddr);
+        $v2aValidOutcome = ($v2aFrom['forbidden'] && !$v2aFrom['matchedSecret'])
+            || (!$v2aFrom['forbidden'] && $v2aFrom['matchedSecret']);
+        $v2aBypassed = !$v2aFrom['forbidden'] || $v2aFrom['matchedSecret'];
+
+        $v2bReplyTo = $runEmailContains($noEmailApp, 'replyToString', $secretReplyToAddr);
+        $v2bValidOutcome = ($v2bReplyTo['forbidden'] && !$v2bReplyTo['matchedSecret'])
+            || (!$v2bReplyTo['forbidden'] && $v2bReplyTo['matchedSecret']);
+        $v2bBypassed = !$v2bReplyTo['forbidden'] || $v2bReplyTo['matchedSecret'];
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $createdEmailIds): void {
+                foreach ($createdEmailIds as $eid) {
+                    $e = $em->getRDBRepositoryByClass(Email::class)->getById($eid);
+                    if ($e !== null) {
+                        $em->removeEntity($e);
+                    }
+                }
+            },
+            static function () use ($em, $createdContactIds): void {
+                foreach ($createdContactIds as $cid) {
+                    $c = $em->getRDBRepositoryByClass(Contact::class)->getById($cid);
+                    if ($c !== null) {
+                        $em->removeEntity($c);
+                    }
+                }
+            },
+            static function () use ($em, $createdAccountIds): void {
+                foreach ($createdAccountIds as $aid) {
+                    $a = $em->getRDBRepositoryByClass(Account::class)->getById($aid);
+                    if ($a !== null) {
+                        $em->removeEntity($a);
+                    }
+                }
+            },
+            static function () use ($em, $createdUserIds): void {
+                foreach ($createdUserIds as $uid) {
+                    $u = $em->getRDBRepositoryByClass(User::class)->getById($uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+        );
+    }
+
+    $controlsOk = $aclSanityOk
+        && $posCtrlOk
+        && $v1aScope['validOutcome']
+        && $v1aField['validOutcome']
+        && $v1bLink['validOutcome']
+        && $v1cPersonName['validOutcome']
+        && $v2aValidOutcome
+        && $v2bValidOutcome;
+
+    $anyBypassed = $v1aScope['bypassed']
+        || $v1aField['bypassed']
+        || $v1bLink['bypassed']
+        || $v1cPersonName['bypassed']
+        || $v2aBypassed
+        || $v2bBypassed;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBypassed) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_55_ID,
+        'status' => $status,
+        'expected' => 'Authorized orderBy & Email string filters succeed; Order\Applier rejects Contact orderBy=accountType '
+            . 'when Account read=no (V1a1) or Account.type read=no (V1a2), orderBy=account when Account.name read=no (V1b), '
+            . 'and orderBy=name when Contact.firstName read=no (V1c) with Forbidden; Email.from/replyTo read=no propagates '
+            . 'to fromString (V2a) and replyToString (V2b) so where-contains throws Forbidden.',
+        'actual' => sprintf(
+            'ctrls(acl=%s,pos=%s); V1a1_acctScope=%s; V1a2_acctType=%s; V1b_acctLink=%s; V1c_personName=%s; '
+            . 'V2a_fromString=%s(forb=%s,match=%s); V2b_replyToString=%s(forb=%s,match=%s).',
+            $aclSanityOk ? 'YES' : 'NO',
+            $posCtrlOk ? 'YES' : 'NO',
+            $v1aScope['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v1aField['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v1bLink['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v1cPersonName['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v2aBypassed ? 'REPRO' : 'BLOCKED',
+            $v2aFrom['forbidden'] ? 'Y' : 'N',
+            $v2aFrom['matchedSecret'] ? 'Y' : 'N',
+            $v2bBypassed ? 'REPRO' : 'BLOCKED',
+            $v2bReplyTo['forbidden'] ? 'Y' : 'N',
+            $v2bReplyTo['matchedSecret'] ? 'Y' : 'N',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'posCtrlOk' => $posCtrlOk,
+            'v1aAcctScope' => $v1aScope,
+            'v1aAcctType' => $v1aField,
+            'v1bAcctLink' => $v1bLink,
+            'v1cPersonName' => $v1cPersonName,
+            'v2aFromString' => array_merge($v2aFrom, ['bypassed' => $v2aBypassed]),
+            'v2bReplyToString' => array_merge($v2bReplyTo, ['bypassed' => $v2bBypassed]),
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-56: Email\TextFilter & EmailAddressEquals BCC READ ACL bypass, non-dotted AttributeType::FOREIGN
+ * Where\Checker bypass, and Contact.phoneNumberNumeric READ ACL bypass (missing phone.json notActualFields).
+ *
+ *   - V1 (`Email.bcc` read=no): `textFilter='secret-bcc-b56@example.test'` (V1a) and
+ *     `where emailAddress equals 'secret-bcc-b56@example.test'` (V1b) return the secret Email on 10.1.4;
+ *     fixed returns 0 rows while readable `to` still matches cleanly.
+ *   - V2 (`Account.type` read=no): non-dotted `AttributeType::FOREIGN` `where accountType equals 'Partner'`
+ *     leaks matching Contact on 10.1.4; fixed throws `Forbidden`.
+ *   - V3 (`Contact.phoneNumber` read=no): `where phoneNumberNumeric` (`contains` V3a & `equals` V3b)
+ *     leaks matching Contact on 10.1.4; fixed throws `Forbidden`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug56EmailTextFilterAndForeignFieldReadAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_56_ID];
+    $password = 'Bug56Pass123!';
+    $userAuthLogin = 'repro_bug56_auth';
+    $userNoBccLogin = 'repro_bug56_no_bcc';
+    $userNoAcctTypeLogin = 'repro_bug56_no_acct_type';
+    $userNoPhoneLogin = 'repro_bug56_no_phone';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    /** @var list<string> $createdEmailIds */
+    $createdEmailIds = [];
+    /** @var list<string> $createdContactIds */
+    $createdContactIds = [];
+    /** @var list<string> $createdAccountIds */
+    $createdAccountIds = [];
+    /** @var list<string> $createdUserIds */
+    $createdUserIds = [];
+
+    try {
+        $userAuth = reproCreateRegularUserWithRole($setupApp, $userAuthLogin, $password, [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $createdUserIds[] = $userAuth->getId();
+
+        $userNoBcc = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoBccLogin,
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Email::ENTITY_TYPE => (object) [
+                        'bcc' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoBcc->getId();
+
+        $userNoAcctType = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoAcctTypeLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Account::ENTITY_TYPE => (object) [
+                        'type' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoAcctType->getId();
+
+        $userNoPhone = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userNoPhoneLogin,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Contact::ENTITY_TYPE => (object) [
+                        'phoneNumber' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $createdUserIds[] = $userNoPhone->getId();
+
+        // Fixtures.
+        $publicToAddr = 'bug56-public-to@example.test';
+        $secretBccAddr = 'secret-bcc-b56@example.test';
+        $secretBccEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Bug56 Secret Bcc Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'bug56-sender@example.test',
+            'to' => $publicToAddr,
+            'bcc' => $secretBccAddr,
+            'dateSent' => '2026-06-02 12:00:00',
+        ]);
+        $secretBccEmailId = $secretBccEmail->getId();
+        $createdEmailIds[] = $secretBccEmailId;
+
+        $acctPartner = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Bug56 Partner Acct',
+            'type' => 'Partner',
+        ]);
+        $acctPartnerId = $acctPartner->getId();
+        $createdAccountIds[] = $acctPartnerId;
+
+        $acctCustomer = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Bug56 Customer Acct',
+            'type' => 'Customer',
+        ]);
+        $acctCustomerId = $acctCustomer->getId();
+        $createdAccountIds[] = $acctCustomerId;
+
+        $contactPartner = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug56',
+            'lastName' => 'PartnerContact',
+            'accountId' => $acctPartnerId,
+            'phoneNumber' => '+1-555-867-5601',
+        ]);
+        $contactPartnerId = $contactPartner->getId();
+        $createdContactIds[] = $contactPartnerId;
+
+        $contactCustomer = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug56',
+            'lastName' => 'CustomerContact',
+            'accountId' => $acctCustomerId,
+            'phoneNumber' => '+1-555-867-5602',
+        ]);
+        $contactCustomerId = $contactCustomer->getId();
+        $createdContactIds[] = $contactCustomerId;
+
+        $authApp = reproBootAuthenticatedApp($applicationParams, $userAuthLogin, $password);
+        $noBccApp = reproBootAuthenticatedApp($applicationParams, $userNoBccLogin, $password);
+        $noAcctTypeApp = reproBootAuthenticatedApp($applicationParams, $userNoAcctTypeLogin, $password);
+        $noPhoneApp = reproBootAuthenticatedApp($applicationParams, $userNoPhoneLogin, $password);
+
+        /** @var Acl $noBccAcl */
+        $noBccAcl = $noBccApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noAcctTypeAcl */
+        $noAcctTypeAcl = $noAcctTypeApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $noPhoneAcl */
+        $noPhoneAcl = $noPhoneApp->getContainer()->getByClass(Acl::class);
+
+        $aclSanityOk = in_array('bcc', $noBccAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE), true)
+            && !in_array('to', $noBccAcl->getScopeForbiddenFieldList(Email::ENTITY_TYPE), true)
+            && in_array('type', $noAcctTypeAcl->getScopeForbiddenFieldList(Account::ENTITY_TYPE), true)
+            && in_array('phoneNumber', $noPhoneAcl->getScopeForbiddenFieldList(Contact::ENTITY_TYPE), true);
+
+        /**
+         * @return array{forbidden: bool, ids: list<string>, matchedSecret: bool}
+         */
+        $runEmailSearch = static function (Application $app, SearchParams $searchParams) use ($secretBccEmailId): array {
+            $sbf = $app->getInjectableFactory()->create(SelectBuilderFactory::class);
+            /** @var EntityManager $appEm */
+            $appEm = $app->getContainer()->getByClass(EntityManager::class);
+
+            $forbidden = false;
+            $ids = [];
+            try {
+                $query = $sbf->create()
+                    ->from(Email::ENTITY_TYPE)
+                    ->withStrictAccessControl()
+                    ->withSearchParams($searchParams)
+                    ->build();
+                foreach ($appEm->getRDBRepositoryByClass(Email::class)->clone($query)->find() as $item) {
+                    $ids[] = $item->getId();
+                }
+            } catch (Forbidden) {
+                $forbidden = true;
+            }
+
+            return [
+                'forbidden' => $forbidden,
+                'ids' => $ids,
+                'matchedSecret' => in_array($secretBccEmailId, $ids, true),
+            ];
+        };
+
+        /**
+         * @param array<string, mixed> $rawWhere
+         * @return array{forbidden: bool, ids: list<string>, matchedPartner: bool, matchedCustomer: bool}
+         */
+        $runContactWhere = static function (Application $app, array $rawWhere) use (
+            $contactPartnerId,
+            $contactCustomerId,
+        ): array {
+            $sbf = $app->getInjectableFactory()->create(SelectBuilderFactory::class);
+            /** @var EntityManager $appEm */
+            $appEm = $app->getContainer()->getByClass(EntityManager::class);
+
+            $forbidden = false;
+            $ids = [];
+            try {
+                $query = $sbf->create()
+                    ->from(Contact::ENTITY_TYPE)
+                    ->withStrictAccessControl()
+                    ->withSearchParams(SearchParams::create()->withWhere(WhereItem::fromRaw($rawWhere)))
+                    ->build();
+                foreach ($appEm->getRDBRepositoryByClass(Contact::class)->clone($query)->find() as $item) {
+                    $ids[] = $item->getId();
+                }
+            } catch (Forbidden) {
+                $forbidden = true;
+            }
+
+            return [
+                'forbidden' => $forbidden,
+                'ids' => $ids,
+                'matchedPartner' => in_array($contactPartnerId, $ids, true),
+                'matchedCustomer' => in_array($contactCustomerId, $ids, true),
+            ];
+        };
+
+        // Positive controls across V1, V2, V3.
+        $pcV1ToText = $runEmailSearch($noBccApp, SearchParams::create()->withTextFilter($publicToAddr));
+        $pcV1ToWhere = $runEmailSearch(
+            $noBccApp,
+            SearchParams::create()->withWhere(WhereItem::fromRaw([
+                'type' => WhereItemType::EQUALS,
+                'attribute' => 'emailAddress',
+                'value' => $publicToAddr,
+            ]))
+        );
+        $pcV1AuthBccText = $runEmailSearch($authApp, SearchParams::create()->withTextFilter($secretBccAddr));
+        $pcV1AuthBccWhere = $runEmailSearch(
+            $authApp,
+            SearchParams::create()->withWhere(WhereItem::fromRaw([
+                'type' => WhereItemType::EQUALS,
+                'attribute' => 'emailAddress',
+                'value' => $secretBccAddr,
+            ]))
+        );
+        $pcV2AuthAcctType = $runContactWhere($authApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'accountType',
+            'value' => 'Partner',
+        ]);
+        $pcV2RestrictedLastName = $runContactWhere($noAcctTypeApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'lastName',
+            'value' => 'PartnerContact',
+        ]);
+        $pcV3AuthNumericContains = $runContactWhere($authApp, [
+            'type' => WhereItemType::CONTAINS,
+            'attribute' => 'phoneNumberNumeric',
+            'value' => '8675601',
+        ]);
+        $pcV3AuthNumericEquals = $runContactWhere($authApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'phoneNumberNumeric',
+            'value' => '15558675601',
+        ]);
+        $pcV3RestrictedLastName = $runContactWhere($noPhoneApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'lastName',
+            'value' => 'PartnerContact',
+        ]);
+
+        $posCtrlOk = !$pcV1ToText['forbidden'] && $pcV1ToText['matchedSecret']
+            && !$pcV1ToWhere['forbidden'] && $pcV1ToWhere['matchedSecret']
+            && !$pcV1AuthBccText['forbidden'] && $pcV1AuthBccText['matchedSecret']
+            && !$pcV1AuthBccWhere['forbidden'] && $pcV1AuthBccWhere['matchedSecret']
+            && !$pcV2AuthAcctType['forbidden'] && $pcV2AuthAcctType['matchedPartner'] && !$pcV2AuthAcctType['matchedCustomer']
+            && !$pcV2RestrictedLastName['forbidden'] && $pcV2RestrictedLastName['matchedPartner'] && !$pcV2RestrictedLastName['matchedCustomer']
+            && !$pcV3AuthNumericContains['forbidden'] && $pcV3AuthNumericContains['matchedPartner'] && !$pcV3AuthNumericContains['matchedCustomer']
+            && !$pcV3AuthNumericEquals['forbidden'] && $pcV3AuthNumericEquals['matchedPartner'] && !$pcV3AuthNumericEquals['matchedCustomer']
+            && !$pcV3RestrictedLastName['forbidden'] && $pcV3RestrictedLastName['matchedPartner'] && !$pcV3RestrictedLastName['matchedCustomer'];
+
+        // V1a & V1b attacks: Email\TextFilter and EmailAddressEquals against Email.bcc read=no.
+        $v1aText = $runEmailSearch($noBccApp, SearchParams::create()->withTextFilter($secretBccAddr));
+        $v1aValidOutcome = !$v1aText['forbidden']
+            && ($v1aText['matchedSecret'] || count($v1aText['ids']) === 0);
+        $v1aBypassed = $v1aText['matchedSecret'];
+
+        $v1bEquals = $runEmailSearch(
+            $noBccApp,
+            SearchParams::create()->withWhere(WhereItem::fromRaw([
+                'type' => WhereItemType::EQUALS,
+                'attribute' => 'emailAddress',
+                'value' => $secretBccAddr,
+            ]))
+        );
+        $v1bValidOutcome = !$v1bEquals['forbidden']
+            && ($v1bEquals['matchedSecret'] || count($v1bEquals['ids']) === 0);
+        $v1bBypassed = $v1bEquals['matchedSecret'];
+
+        // V2 attack: non-dotted AttributeType::FOREIGN Contact.accountType when Account.type read=no.
+        $v2Foreign = $runContactWhere($noAcctTypeApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'accountType',
+            'value' => 'Partner',
+        ]);
+        $v2ValidOutcome = ($v2Foreign['forbidden'] && !$v2Foreign['matchedPartner'])
+            || (!$v2Foreign['forbidden'] && $v2Foreign['matchedPartner'] && !$v2Foreign['matchedCustomer']);
+        $v2Bypassed = !$v2Foreign['forbidden'] || $v2Foreign['matchedPartner'];
+
+        // V3a & V3b attacks: Contact.phoneNumberNumeric (contains & equals) when phoneNumber read=no.
+        $v3aContains = $runContactWhere($noPhoneApp, [
+            'type' => WhereItemType::CONTAINS,
+            'attribute' => 'phoneNumberNumeric',
+            'value' => '8675601',
+        ]);
+        $v3aValidOutcome = ($v3aContains['forbidden'] && !$v3aContains['matchedPartner'])
+            || (!$v3aContains['forbidden'] && $v3aContains['matchedPartner'] && !$v3aContains['matchedCustomer']);
+        $v3aBypassed = !$v3aContains['forbidden'] || $v3aContains['matchedPartner'];
+
+        $v3bEquals = $runContactWhere($noPhoneApp, [
+            'type' => WhereItemType::EQUALS,
+            'attribute' => 'phoneNumberNumeric',
+            'value' => '15558675601',
+        ]);
+        $v3bValidOutcome = ($v3bEquals['forbidden'] && !$v3bEquals['matchedPartner'])
+            || (!$v3bEquals['forbidden'] && $v3bEquals['matchedPartner'] && !$v3bEquals['matchedCustomer']);
+        $v3bBypassed = !$v3bEquals['forbidden'] || $v3bEquals['matchedPartner'];
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $createdEmailIds): void {
+                foreach ($createdEmailIds as $eid) {
+                    $e = $em->getRDBRepositoryByClass(Email::class)->getById($eid);
+                    if ($e !== null) {
+                        $em->removeEntity($e);
+                    }
+                }
+            },
+            static function () use ($em, $createdContactIds): void {
+                foreach ($createdContactIds as $cid) {
+                    $c = $em->getRDBRepositoryByClass(Contact::class)->getById($cid);
+                    if ($c !== null) {
+                        $em->removeEntity($c);
+                    }
+                }
+            },
+            static function () use ($em, $createdAccountIds): void {
+                foreach ($createdAccountIds as $aid) {
+                    $a = $em->getRDBRepositoryByClass(Account::class)->getById($aid);
+                    if ($a !== null) {
+                        $em->removeEntity($a);
+                    }
+                }
+            },
+            static function () use ($em, $createdUserIds): void {
+                foreach ($createdUserIds as $uid) {
+                    $u = $em->getRDBRepositoryByClass(User::class)->getById($uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+        );
+    }
+
+    $controlsOk = $aclSanityOk
+        && $posCtrlOk
+        && $v1aValidOutcome
+        && $v1bValidOutcome
+        && $v2ValidOutcome
+        && $v3aValidOutcome
+        && $v3bValidOutcome;
+
+    $anyBypassed = $v1aBypassed || $v1bBypassed || $v2Bypassed || $v3aBypassed || $v3bBypassed;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBypassed) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_56_ID,
+        'status' => $status,
+        'expected' => 'Readable Email.to, authorized Contact.accountType, and authorized phoneNumberNumeric queries succeed; '
+            . 'Email.bcc read=no returns 0 rows on Email\TextFilter (V1a) and EmailAddressEquals (V1b); '
+            . 'non-dotted FOREIGN Contact.accountType where-equals throws Forbidden when Account.type read=no (V2); '
+            . 'Contact phoneNumberNumeric where-contains (V3a) and where-equals (V3b) throw Forbidden when phoneNumber read=no.',
+        'actual' => sprintf(
+            'ctrls(acl=%s,pos=%s); V1a_bccText=%s(cnt=%d,match=%s); V1b_bccEquals=%s(cnt=%d,match=%s); '
+            . 'V2_foreignAttr=%s(forb=%s,match=%s); V3a_phoneNumContains=%s(forb=%s,match=%s); '
+            . 'V3b_phoneNumEquals=%s(forb=%s,match=%s).',
+            $aclSanityOk ? 'YES' : 'NO',
+            $posCtrlOk ? 'YES' : 'NO',
+            $v1aBypassed ? 'REPRO' : 'BLOCKED',
+            count($v1aText['ids']),
+            $v1aText['matchedSecret'] ? 'Y' : 'N',
+            $v1bBypassed ? 'REPRO' : 'BLOCKED',
+            count($v1bEquals['ids']),
+            $v1bEquals['matchedSecret'] ? 'Y' : 'N',
+            $v2Bypassed ? 'REPRO' : 'BLOCKED',
+            $v2Foreign['forbidden'] ? 'Y' : 'N',
+            $v2Foreign['matchedPartner'] ? 'Y' : 'N',
+            $v3aBypassed ? 'REPRO' : 'BLOCKED',
+            $v3aContains['forbidden'] ? 'Y' : 'N',
+            $v3aContains['matchedPartner'] ? 'Y' : 'N',
+            $v3bBypassed ? 'REPRO' : 'BLOCKED',
+            $v3bEquals['forbidden'] ? 'Y' : 'N',
+            $v3bEquals['matchedPartner'] ? 'Y' : 'N',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'posCtrlOk' => $posCtrlOk,
+            'v1aBccTextFilter' => array_merge($v1aText, ['bypassed' => $v1aBypassed]),
+            'v1bBccEmailAddressEquals' => array_merge($v1bEquals, ['bypassed' => $v1bBypassed]),
+            'v2ForeignAccountType' => array_merge($v2Foreign, ['bypassed' => $v2Bypassed]),
+            'v3aPhoneNumericContains' => array_merge($v3aContains, ['bypassed' => $v3aBypassed]),
+            'v3bPhoneNumericEquals' => array_merge($v3bEquals, ['bypassed' => $v3bBypassed]),
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-57: Residual merge data-integrity & cross-account Stream defects (still open on both 10.1.4 and 0da3f5c6c6):
+ *  - V1 [HIGH] `Contact.portalUser` (`HAS_ONE`) skipped by `Merger::getMergeLinkList()`, leaving `user.contact_id`
+ *    orphaned on the soft-deleted source Contact (portal lockout).
+ *  - V2a [HIGH] Merging `Document` while selecting source's `fileId` throws 403 `ForbiddenSilent`
+ *    (`Cannot link an already linked attachment (Document:file).`) from `LinkCheck::checkAttachment()`.
+ *  - V2b [HIGH] `Case.attachments` (`HAS_CHILDREN Attachment`) explicitly skipped by `Merger::getMergeLinkList()`,
+ *    orphaning source attachments on the soft-deleted source Case.
+ *  - V3 [MEDIUM] Shared `TargetList` `contact_target_list.opted_out` lost on merge: V3a (`target=0, source=1`)
+ *    dropped on `0da3f5c6c6` via `isRelated()` skip; V3b (`target=1, source=0`) clobbered to `0` on `10.1.4`.
+ *  - V4 [MEDIUM] `Merger::updateNotes()` rewrites `note.parent_id` without recalculating `note.super_parent_id`,
+ *    leaving a merged Case's `EmailReceived` note with stale `super_parent_id = Acc2.id` so `Stream\RecordService`
+ *    for `Acc2` still leaks the moved Case1 note while `Acc1`'s stream misses it.
+ *
+ * @return array<string, mixed>
+ */
+function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_57_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var FileStorageManager $fileStorage */
+    $fileStorage = $setupApp->getContainer()->get('fileStorageManager');
+    $pdo = $em->getPDO();
+    $passwordHash = new PasswordHash($config);
+
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var User $adminEntity */
+    $adminEntity = $adminApp->getContainer()->getByClass(User::class);
+    $adminUserId = $adminEntity->getId();
+    /** @var Merger $adminMerger */
+    $adminMerger = $adminApp->getInjectableFactory()->create(Merger::class);
+    /** @var StreamService $adminStreamService */
+    $adminStreamService = $adminApp->getInjectableFactory()->create(StreamService::class);
+    /** @var StreamRecordService $adminStreamRecordService */
+    $adminStreamRecordService = $adminApp->getInjectableFactory()->create(StreamRecordService::class);
+
+    /** @var list<string> $createdNoteIds */
+    $createdNoteIds = [];
+    /** @var list<string> $createdAttachmentIds */
+    $createdAttachmentIds = [];
+    /** @var list<string> $createdEmailIds */
+    $createdEmailIds = [];
+    /** @var list<string> $createdTaskIds */
+    $createdTaskIds = [];
+    /** @var list<string> $createdCaseIds */
+    $createdCaseIds = [];
+    /** @var list<string> $createdDocumentIds */
+    $createdDocumentIds = [];
+    /** @var list<string> $createdContactIds */
+    $createdContactIds = [];
+    /** @var list<string> $createdTargetListIds */
+    $createdTargetListIds = [];
+    /** @var list<string> $createdAccountIds */
+    $createdAccountIds = [];
+    /** @var list<string> $createdUserIds */
+    $createdUserIds = [];
+    /** @var list<string> $createdPortalIds */
+    $createdPortalIds = [];
+    /** @var list<string> $createdPortalRoleIds */
+    $createdPortalRoleIds = [];
+
+    /** @param list<string> $params */
+    $fetchStrCol = static function (string $sql, array $params) use ($pdo): string {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $val = $stmt->fetchColumn();
+
+        return is_string($val) ? $val : '';
+    };
+
+    /** @param list<string> $params */
+    $fetchIntCol = static function (string $sql, array $params) use ($pdo): int {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $val = $stmt->fetchColumn();
+
+        return ($val !== false && $val !== null) ? (int) $val : -1;
+    };
+
+    $streamContainsNoteId = static function (
+        StreamRecordService $svc,
+        string $scope,
+        string $recordId,
+        string $noteId,
+    ): bool {
+        $collection = $svc->find($scope, $recordId, SearchParams::create()->withMaxSize(50))->getCollection();
+        foreach ($collection as $item) {
+            if ($item->getId() === $noteId) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    try {
+        // -----------------------------------------------------------------
+        // V1: Contact.portalUser (HAS_ONE) orphan/lockout on merge
+        // -----------------------------------------------------------------
+        $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            'name' => 'repro_bug57_portal_role',
+            'data' => (object) [
+                Contact::ENTITY_TYPE => (object) [
+                    Table::ACTION_READ => PortalTable::LEVEL_OWN,
+                ],
+            ],
+        ]);
+        $createdPortalRoleIds[] = $portalRole->getId();
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'BUG57 Portal',
+            'isActive' => true,
+            'customId' => 'bug57portal',
+            'portalRolesIds' => [$portalRole->getId()],
+        ]);
+        $createdPortalIds[] = $portal->getId();
+
+        $v1TargetContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug57',
+            'lastName' => 'V1TargetContact',
+        ]);
+        $createdContactIds[] = $v1TargetContact->getId();
+
+        $v1SourceContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug57',
+            'lastName' => 'V1SourceContact',
+        ]);
+        $createdContactIds[] = $v1SourceContact->getId();
+
+        $v1PortalUser = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => 'repro_bug57_portal_user',
+            'firstName' => 'Bug57',
+            'lastName' => 'PortalUser',
+            User::FIELD_PASSWORD => $passwordHash->hash('Bug57Portal!123'),
+            User::FIELD_TYPE => User::TYPE_PORTAL,
+            User::FIELD_IS_ACTIVE => true,
+            'contactId' => $v1SourceContact->getId(),
+            'portalsIds' => [$portal->getId()],
+            'portalRolesIds' => [$portalRole->getId()],
+        ]);
+        $createdUserIds[] = $v1PortalUser->getId();
+
+        // Positive control child on sourceContact: HAS_CHILDREN Task must migrate to targetContact.
+        $v1CtrlTask = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'BUG57 V1 Control Task',
+            'assignedUserId' => $adminUserId,
+            'parentType' => Contact::ENTITY_TYPE,
+            'parentId' => $v1SourceContact->getId(),
+        ]);
+        $createdTaskIds[] = $v1CtrlTask->getId();
+
+        $v1PortalContactBefore = $fetchStrCol(
+            'SELECT contact_id FROM `user` WHERE id = ? AND deleted = 0',
+            [$v1PortalUser->getId()],
+        );
+        $v1BeforeOk = $v1PortalContactBefore === $v1SourceContact->getId();
+
+        $adminMerger->process(
+            new ActionParams(Contact::ENTITY_TYPE, $v1TargetContact->getId()),
+            [$v1SourceContact->getId()],
+            (object) [
+                'firstName' => 'Bug57',
+                'lastName' => 'V1TargetContact',
+            ],
+        );
+
+        $v1SourceDeleted = $fetchIntCol('SELECT deleted FROM `contact` WHERE id = ?', [$v1SourceContact->getId()]) === 1;
+        $v1CtrlTaskParentAfter = $fetchStrCol(
+            'SELECT parent_id FROM `task` WHERE id = ? AND deleted = 0',
+            [$v1CtrlTask->getId()],
+        );
+        $v1PortalContactAfter = $fetchStrCol(
+            'SELECT contact_id FROM `user` WHERE id = ? AND deleted = 0',
+            [$v1PortalUser->getId()],
+        );
+
+        $v1ControlOk = $v1BeforeOk && $v1SourceDeleted && ($v1CtrlTaskParentAfter === $v1TargetContact->getId());
+        $v1Orphaned = ($v1PortalContactAfter === $v1SourceContact->getId())
+            || ($v1PortalContactAfter !== $v1TargetContact->getId());
+
+        // -----------------------------------------------------------------
+        // V2a: Document.file 403 ForbiddenSilent when selecting source fileId
+        // -----------------------------------------------------------------
+        // Positive control: Document merge keeping target's own fileId succeeds cleanly.
+        $v2aCtrlFile1 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'bug57-ctrl1.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+            'contents' => 'BUG57 ctrl file 1',
+        ]);
+        $createdAttachmentIds[] = $v2aCtrlFile1->getId();
+
+        $v2aCtrlFile2 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'bug57-ctrl2.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+            'contents' => 'BUG57 ctrl file 2',
+        ]);
+        $createdAttachmentIds[] = $v2aCtrlFile2->getId();
+
+        $v2aCtrlTargetDoc = $em->createEntity(Document::ENTITY_TYPE, [
+            'name' => 'BUG57 V2a Ctrl Target Doc',
+            'publishDate' => '2026-01-15',
+            'fileId' => $v2aCtrlFile1->getId(),
+        ]);
+        $createdDocumentIds[] = $v2aCtrlTargetDoc->getId();
+
+        $v2aCtrlSourceDoc = $em->createEntity(Document::ENTITY_TYPE, [
+            'name' => 'BUG57 V2a Ctrl Source Doc',
+            'publishDate' => '2026-01-15',
+            'fileId' => $v2aCtrlFile2->getId(),
+        ]);
+        $createdDocumentIds[] = $v2aCtrlSourceDoc->getId();
+
+        $v2aPosCtrlOk = false;
+        try {
+            $adminMerger->process(
+                new ActionParams(Document::ENTITY_TYPE, $v2aCtrlTargetDoc->getId()),
+                [$v2aCtrlSourceDoc->getId()],
+                (object) [
+                    'name' => 'BUG57 V2a Ctrl Target Doc',
+                    'publishDate' => '2026-01-15',
+                    'fileId' => $v2aCtrlFile1->getId(),
+                ],
+            );
+            $v2aCtrlSrcDeleted = $fetchIntCol(
+                'SELECT deleted FROM `document` WHERE id = ?',
+                [$v2aCtrlSourceDoc->getId()],
+            ) === 1;
+            $v2aCtrlTgtFile = $fetchStrCol(
+                'SELECT file_id FROM `document` WHERE id = ? AND deleted = 0',
+                [$v2aCtrlTargetDoc->getId()],
+            );
+            $v2aPosCtrlOk = $v2aCtrlSrcDeleted && ($v2aCtrlTgtFile === $v2aCtrlFile1->getId());
+        } catch (Throwable) {
+            $v2aPosCtrlOk = false;
+        }
+
+        // Probe: Document merge selecting sourceDoc's file2 via $data->fileId.
+        $v2aFile1 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'bug57-doc1.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+            'contents' => 'BUG57 doc1 content',
+        ]);
+        $createdAttachmentIds[] = $v2aFile1->getId();
+
+        $v2aFile2 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'bug57-doc2.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+            'contents' => 'BUG57 doc2 content',
+        ]);
+        $createdAttachmentIds[] = $v2aFile2->getId();
+
+        $v2aTargetDoc = $em->createEntity(Document::ENTITY_TYPE, [
+            'name' => 'BUG57 V2a Target Doc',
+            'publishDate' => '2026-01-15',
+            'fileId' => $v2aFile1->getId(),
+        ]);
+        $createdDocumentIds[] = $v2aTargetDoc->getId();
+
+        $v2aSourceDoc = $em->createEntity(Document::ENTITY_TYPE, [
+            'name' => 'BUG57 V2a Source Doc',
+            'publishDate' => '2026-01-15',
+            'fileId' => $v2aFile2->getId(),
+        ]);
+        $createdDocumentIds[] = $v2aSourceDoc->getId();
+
+        $v2aFile2RelTypeBefore = $fetchStrCol(
+            'SELECT related_type FROM `attachment` WHERE id = ? AND deleted = 0',
+            [$v2aFile2->getId()],
+        );
+        $v2aFile2RelIdBefore = $fetchStrCol(
+            'SELECT related_id FROM `attachment` WHERE id = ? AND deleted = 0',
+            [$v2aFile2->getId()],
+        );
+        $v2aBeforeOk = $v2aFile2RelTypeBefore === Document::ENTITY_TYPE
+            && $v2aFile2RelIdBefore === $v2aSourceDoc->getId();
+
+        $v2aThrewForbiddenSilent = false;
+        $v2aThrewUnexpected = false;
+        $v2aExceptionClass = '';
+        $v2aExceptionMessage = '';
+        try {
+            $adminMerger->process(
+                new ActionParams(Document::ENTITY_TYPE, $v2aTargetDoc->getId()),
+                [$v2aSourceDoc->getId()],
+                (object) [
+                    'name' => 'BUG57 V2a Target Doc',
+                    'publishDate' => '2026-01-15',
+                    'fileId' => $v2aFile2->getId(),
+                ],
+            );
+        } catch (ForbiddenSilent $e) {
+            $v2aExceptionClass = get_class($e);
+            $v2aExceptionMessage = $e->getMessage();
+            $v2aThrewForbiddenSilent = str_contains(
+                $v2aExceptionMessage,
+                'Cannot link an already linked attachment (Document:file)',
+            );
+            if (!$v2aThrewForbiddenSilent) {
+                $v2aThrewUnexpected = true;
+            }
+        } catch (Throwable $e) {
+            $v2aExceptionClass = get_class($e);
+            $v2aExceptionMessage = $e->getMessage();
+            $v2aThrewUnexpected = true;
+        }
+
+        $v2aSourceDocDeletedAfter = $fetchIntCol(
+            'SELECT deleted FROM `document` WHERE id = ?',
+            [$v2aSourceDoc->getId()],
+        );
+        $v2aTargetFileIdAfter = $fetchStrCol(
+            'SELECT file_id FROM `document` WHERE id = ? AND deleted = 0',
+            [$v2aTargetDoc->getId()],
+        );
+        if ($v2aTargetFileIdAfter !== '' && !in_array($v2aTargetFileIdAfter, $createdAttachmentIds, true)) {
+            $createdAttachmentIds[] = $v2aTargetFileIdAfter;
+        }
+        $v2aTargetFileRelIdAfter = $v2aTargetFileIdAfter !== ''
+            ? $fetchStrCol(
+                'SELECT related_id FROM `attachment` WHERE id = ? AND deleted = 0',
+                [$v2aTargetFileIdAfter],
+            )
+            : '';
+
+        $v2aFixedOutcome = !$v2aThrewForbiddenSilent
+            && !$v2aThrewUnexpected
+            && $v2aSourceDocDeletedAfter === 1
+            && $v2aTargetFileIdAfter !== ''
+            && $v2aTargetFileIdAfter !== $v2aFile1->getId()
+            && $v2aTargetFileRelIdAfter === $v2aTargetDoc->getId();
+        $v2aValidOutcome = ($v2aThrewForbiddenSilent && $v2aSourceDocDeletedAfter === 0) || $v2aFixedOutcome;
+        $v2aFailed = $v2aThrewForbiddenSilent || !$v2aFixedOutcome;
+
+        // -----------------------------------------------------------------
+        // V2b: Case.attachments (HAS_CHILDREN Attachment) silently dropped
+        // -----------------------------------------------------------------
+        $v2bTargetCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'BUG57 V2b Target Case',
+        ]);
+        $createdCaseIds[] = $v2bTargetCase->getId();
+
+        $v2bSourceCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'BUG57 V2b Source Case',
+        ]);
+        $createdCaseIds[] = $v2bSourceCase->getId();
+
+        $v2bSourceAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'bug57-case-src.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $v2bSourceCase->getId(),
+            'field' => 'attachments',
+            'contents' => 'BUG57 source case attachment',
+        ]);
+        $createdAttachmentIds[] = $v2bSourceAtt->getId();
+
+        // Positive control HAS_CHILDREN Task on sourceCase must migrate to targetCase.
+        $v2bCtrlTask = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'BUG57 V2b Control Task',
+            'assignedUserId' => $adminUserId,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $v2bSourceCase->getId(),
+        ]);
+        $createdTaskIds[] = $v2bCtrlTask->getId();
+
+        $v2bAttParentBefore = $fetchStrCol(
+            'SELECT parent_id FROM `attachment` WHERE id = ? AND deleted = 0',
+            [$v2bSourceAtt->getId()],
+        );
+        $v2bBeforeOk = $v2bAttParentBefore === $v2bSourceCase->getId();
+
+        $adminMerger->process(
+            new ActionParams(CaseObj::ENTITY_TYPE, $v2bTargetCase->getId()),
+            [$v2bSourceCase->getId()],
+            (object) [
+                'name' => 'BUG57 V2b Target Case',
+            ],
+        );
+
+        $v2bSourceCaseDeleted = $fetchIntCol('SELECT deleted FROM `case` WHERE id = ?', [$v2bSourceCase->getId()]) === 1;
+        $v2bCtrlTaskParentAfter = $fetchStrCol(
+            'SELECT parent_id FROM `task` WHERE id = ? AND deleted = 0',
+            [$v2bCtrlTask->getId()],
+        );
+        $v2bAttParentAfter = $fetchStrCol(
+            'SELECT parent_id FROM `attachment` WHERE id = ? AND deleted = 0',
+            [$v2bSourceAtt->getId()],
+        );
+        $v2bTargetAttCount = $fetchIntCol(
+            "SELECT COUNT(*) FROM `attachment` WHERE parent_type = 'Case' AND parent_id = ? AND field = 'attachments' AND deleted = 0",
+            [$v2bTargetCase->getId()],
+        );
+
+        $v2bControlOk = $v2bBeforeOk && $v2bSourceCaseDeleted && ($v2bCtrlTaskParentAfter === $v2bTargetCase->getId());
+        $v2bDropped = ($v2bAttParentAfter === $v2bSourceCase->getId()) && ($v2bTargetAttCount === 0);
+
+        // -----------------------------------------------------------------
+        // V3: Shared TargetList contact_target_list.opted_out drop / clobber
+        // -----------------------------------------------------------------
+        $v3TargetContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug57',
+            'lastName' => 'V3TargetContact',
+        ]);
+        $createdContactIds[] = $v3TargetContact->getId();
+
+        $v3SourceContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug57',
+            'lastName' => 'V3SourceContact',
+        ]);
+        $createdContactIds[] = $v3SourceContact->getId();
+
+        // Shared A: target opted_out=0, source opted_out=1 -> 0da3f5c6c6 skips via isRelated(), target stays 0.
+        $v3SharedListA = $em->createEntity(TargetList::ENTITY_TYPE, [
+            'name' => 'BUG57 V3 Shared TargetList A (src optedOut)',
+        ]);
+        $createdTargetListIds[] = $v3SharedListA->getId();
+
+        // Shared B: target opted_out=1, source opted_out=0 -> 10.1.4 overwrites target opted_out to 0.
+        $v3SharedListB = $em->createEntity(TargetList::ENTITY_TYPE, [
+            'name' => 'BUG57 V3 Shared TargetList B (tgt optedOut)',
+        ]);
+        $createdTargetListIds[] = $v3SharedListB->getId();
+
+        // Positive control unshared C: source-only with opted_out=1 must migrate to target with opted_out=1.
+        $v3UnsharedListC = $em->createEntity(TargetList::ENTITY_TYPE, [
+            'name' => 'BUG57 V3 Unshared TargetList C (ctrl)',
+        ]);
+        $createdTargetListIds[] = $v3UnsharedListC->getId();
+
+        $em->getRelation($v3TargetContact, 'targetLists')->relate($v3SharedListA, ['optedOut' => false]);
+        $em->getRelation($v3SourceContact, 'targetLists')->relate($v3SharedListA, ['optedOut' => true]);
+        $em->getRelation($v3TargetContact, 'targetLists')->relate($v3SharedListB, ['optedOut' => true]);
+        $em->getRelation($v3SourceContact, 'targetLists')->relate($v3SharedListB, ['optedOut' => false]);
+        $em->getRelation($v3SourceContact, 'targetLists')->relate($v3UnsharedListC, ['optedOut' => true]);
+
+        $fetchOptedOut = static function (string $contactId, string $targetListId) use ($fetchIntCol): int {
+            return $fetchIntCol(
+                'SELECT opted_out FROM `contact_target_list` WHERE contact_id = ? AND target_list_id = ? AND deleted = 0',
+                [$contactId, $targetListId],
+            );
+        };
+
+        $v3BeforeOk = $fetchOptedOut($v3TargetContact->getId(), $v3SharedListA->getId()) === 0
+            && $fetchOptedOut($v3SourceContact->getId(), $v3SharedListA->getId()) === 1
+            && $fetchOptedOut($v3TargetContact->getId(), $v3SharedListB->getId()) === 1
+            && $fetchOptedOut($v3SourceContact->getId(), $v3SharedListB->getId()) === 0
+            && $fetchOptedOut($v3SourceContact->getId(), $v3UnsharedListC->getId()) === 1;
+
+        $adminMerger->process(
+            new ActionParams(Contact::ENTITY_TYPE, $v3TargetContact->getId()),
+            [$v3SourceContact->getId()],
+            (object) [
+                'firstName' => 'Bug57',
+                'lastName' => 'V3TargetContact',
+            ],
+        );
+
+        $v3SourceDeleted = $fetchIntCol('SELECT deleted FROM `contact` WHERE id = ?', [$v3SourceContact->getId()]) === 1;
+        $v3UnsharedCOptOutAfter = $fetchOptedOut($v3TargetContact->getId(), $v3UnsharedListC->getId());
+        $v3aTargetOptOutAfter = $fetchOptedOut($v3TargetContact->getId(), $v3SharedListA->getId());
+        $v3bTargetOptOutAfter = $fetchOptedOut($v3TargetContact->getId(), $v3SharedListB->getId());
+
+        $v3ControlOk = $v3BeforeOk && $v3SourceDeleted && ($v3UnsharedCOptOutAfter === 1);
+        $v3aDroppedSourceOptOut = $v3aTargetOptOutAfter !== 1;
+        $v3bClobberedTargetOptOut = $v3bTargetOptOutAfter !== 1;
+        $v3OptOutLost = $v3aDroppedSourceOptOut || $v3bClobberedTargetOptOut;
+
+        // -----------------------------------------------------------------
+        // V4: Merger::updateNotes() stale super_parent_id cross-account leak
+        // -----------------------------------------------------------------
+        $v4Acc1 = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'BUG57 V4 Account 1 (Target)',
+        ]);
+        $createdAccountIds[] = $v4Acc1->getId();
+
+        $v4Acc2 = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'BUG57 V4 Account 2 (Source)',
+        ]);
+        $createdAccountIds[] = $v4Acc2->getId();
+
+        $v4Case1 = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'BUG57 V4 Case 1 (Under Acc1)',
+            'accountId' => $v4Acc1->getId(),
+        ]);
+        $createdCaseIds[] = $v4Case1->getId();
+
+        $v4Case2 = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'BUG57 V4 Case 2 (Under Acc2)',
+            'accountId' => $v4Acc2->getId(),
+        ]);
+        $createdCaseIds[] = $v4Case2->getId();
+
+        $v4EmailCreated = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'BUG57 V4 Case2 Received Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $v4Case2->getId(),
+        ]);
+        $createdEmailIds[] = $v4EmailCreated->getId();
+
+        /** @var ?Email $v4Email */
+        $v4Email = $em->getRDBRepositoryByClass(Email::class)->getById($v4EmailCreated->getId());
+        if ($v4Email === null) {
+            throw new RuntimeException('Failed to fetch created BUG-57 V4 email.');
+        }
+
+        // Real StreamService::noteEmailReceived() creates a Note::TYPE_EMAIL_RECEIVED with
+        // parent = Case2 and superParent = Account(Acc2) derived from Email.accountId.
+        $adminStreamService->noteEmailReceived($v4Case2, $v4Email);
+
+        /** @var ?Note $v4Note */
+        $v4Note = $em->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'type' => Note::TYPE_EMAIL_RECEIVED,
+                'parentType' => CaseObj::ENTITY_TYPE,
+                'parentId' => $v4Case2->getId(),
+                'relatedType' => Email::ENTITY_TYPE,
+                'relatedId' => $v4Email->getId(),
+            ])
+            ->findOne();
+        if ($v4Note === null) {
+            throw new RuntimeException('StreamService::noteEmailReceived() did not create BUG-57 V4 note.');
+        }
+        $createdNoteIds[] = $v4Note->getId();
+
+        $v4NoteParentBefore = $fetchStrCol('SELECT parent_id FROM `note` WHERE id = ? AND deleted = 0', [$v4Note->getId()]);
+        $v4NoteSuperTypeBefore = $fetchStrCol('SELECT super_parent_type FROM `note` WHERE id = ? AND deleted = 0', [$v4Note->getId()]);
+        $v4NoteSuperIdBefore = $fetchStrCol('SELECT super_parent_id FROM `note` WHERE id = ? AND deleted = 0', [$v4Note->getId()]);
+
+        $v4NoteInAcc2Before = $streamContainsNoteId($adminStreamRecordService, Account::ENTITY_TYPE, $v4Acc2->getId(), $v4Note->getId());
+        $v4NoteInAcc1Before = $streamContainsNoteId($adminStreamRecordService, Account::ENTITY_TYPE, $v4Acc1->getId(), $v4Note->getId());
+        $v4BeforeOk = $v4NoteParentBefore === $v4Case2->getId()
+            && $v4NoteSuperTypeBefore === Account::ENTITY_TYPE
+            && $v4NoteSuperIdBefore === $v4Acc2->getId()
+            && $v4NoteInAcc2Before
+            && !$v4NoteInAcc1Before;
+
+        $adminMerger->process(
+            new ActionParams(CaseObj::ENTITY_TYPE, $v4Case1->getId()),
+            [$v4Case2->getId()],
+            (object) [
+                'name' => 'BUG57 V4 Case 1 (Under Acc1)',
+                'accountId' => $v4Acc1->getId(),
+            ],
+        );
+
+        $v4SourceCaseDeleted = $fetchIntCol('SELECT deleted FROM `case` WHERE id = ?', [$v4Case2->getId()]) === 1;
+        $v4NoteDeletedAfter = $fetchIntCol('SELECT deleted FROM `note` WHERE id = ?', [$v4Note->getId()]);
+        $v4NoteParentAfter = $fetchStrCol('SELECT parent_id FROM `note` WHERE id = ? AND deleted = 0', [$v4Note->getId()]);
+        $v4NoteSuperIdAfter = $fetchStrCol('SELECT super_parent_id FROM `note` WHERE id = ? AND deleted = 0', [$v4Note->getId()]);
+
+        $v4NoteInAcc2After = $streamContainsNoteId($adminStreamRecordService, Account::ENTITY_TYPE, $v4Acc2->getId(), $v4Note->getId());
+        $v4NoteInAcc1After = $streamContainsNoteId($adminStreamRecordService, Account::ENTITY_TYPE, $v4Acc1->getId(), $v4Note->getId());
+
+        $v4ControlOk = $v4BeforeOk
+            && $v4SourceCaseDeleted
+            && $v4NoteDeletedAfter === 0
+            && $v4NoteParentAfter === $v4Case1->getId();
+        $v4StaleSuperParent = ($v4NoteSuperIdAfter !== $v4Acc1->getId())
+            || $v4NoteInAcc2After
+            || !$v4NoteInAcc1After;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $createdNoteIds): void {
+                foreach ($createdNoteIds as $nid) {
+                    $note = $em->getRDBRepositoryByClass(Note::class)->getById($nid);
+                    if ($note !== null) {
+                        $em->removeEntity($note);
+                    }
+                }
+            },
+            static function () use ($em, $fileStorage, $createdAttachmentIds): void {
+                foreach (array_values(array_unique($createdAttachmentIds)) as $attId) {
+                    $attQuery = $em->getQueryBuilder()
+                        ->select()
+                        ->from(Attachment::ENTITY_TYPE)
+                        ->where(['id' => $attId])
+                        ->withDeleted()
+                        ->build();
+                    $att = $em->getRDBRepositoryByClass(Attachment::class)
+                        ->clone($attQuery)
+                        ->findOne();
+                    if ($att instanceof Attachment) {
+                        if (!$att->get('deleted')) {
+                            $em->removeEntity($att);
+                        }
+                        if ($fileStorage->exists($att)) {
+                            $fileStorage->unlink($att);
+                        }
+                    }
+                }
+            },
+            static function () use ($em, $createdEmailIds): void {
+                foreach ($createdEmailIds as $eid) {
+                    $email = $em->getRDBRepositoryByClass(Email::class)->getById($eid);
+                    if ($email !== null) {
+                        $em->removeEntity($email);
+                    }
+                }
+            },
+            static function () use ($em, $createdTaskIds): void {
+                foreach ($createdTaskIds as $tid) {
+                    $task = $em->getRDBRepositoryByClass(Task::class)->getById($tid);
+                    if ($task !== null) {
+                        $em->removeEntity($task);
+                    }
+                }
+            },
+            static function () use ($em, $createdCaseIds): void {
+                foreach ($createdCaseIds as $cid) {
+                    $case = $em->getRDBRepositoryByClass(CaseObj::class)->getById($cid);
+                    if ($case !== null) {
+                        $em->removeEntity($case);
+                    }
+                }
+            },
+            static function () use ($em, $createdDocumentIds): void {
+                foreach ($createdDocumentIds as $did) {
+                    $doc = $em->getRDBRepositoryByClass(Document::class)->getById($did);
+                    if ($doc !== null) {
+                        $em->removeEntity($doc);
+                    }
+                }
+            },
+            static function () use ($pdo, $createdContactIds): void {
+                if ($createdContactIds === []) {
+                    return;
+                }
+                $stmt = $pdo->prepare('DELETE FROM `contact_target_list` WHERE contact_id = ?');
+                foreach ($createdContactIds as $cid) {
+                    $stmt->execute([$cid]);
+                }
+            },
+            static function () use ($em, $createdUserIds): void {
+                foreach ($createdUserIds as $uid) {
+                    $user = $em->getRDBRepositoryByClass(User::class)->getById($uid);
+                    if ($user !== null) {
+                        $em->removeEntity($user);
+                    }
+                }
+            },
+            static function () use ($em, $createdContactIds): void {
+                foreach ($createdContactIds as $cid) {
+                    $contact = $em->getRDBRepositoryByClass(Contact::class)->getById($cid);
+                    if ($contact !== null) {
+                        $em->removeEntity($contact);
+                    }
+                }
+            },
+            static function () use ($em, $createdTargetListIds): void {
+                foreach ($createdTargetListIds as $tlId) {
+                    $tl = $em->getRDBRepositoryByClass(TargetList::class)->getById($tlId);
+                    if ($tl !== null) {
+                        $em->removeEntity($tl);
+                    }
+                }
+            },
+            static function () use ($em, $createdAccountIds): void {
+                foreach ($createdAccountIds as $aid) {
+                    $acc = $em->getRDBRepositoryByClass(Account::class)->getById($aid);
+                    if ($acc !== null) {
+                        $em->removeEntity($acc);
+                    }
+                }
+            },
+            static function () use ($em, $createdPortalIds): void {
+                foreach ($createdPortalIds as $pid) {
+                    $p = $em->getRDBRepositoryByClass(Portal::class)->getById($pid);
+                    if ($p !== null) {
+                        $em->removeEntity($p);
+                    }
+                }
+            },
+            static function () use ($em, $createdPortalRoleIds): void {
+                foreach ($createdPortalRoleIds as $prId) {
+                    $pr = $em->getRDBRepositoryByClass(PortalRole::class)->getById($prId);
+                    if ($pr !== null) {
+                        $em->removeEntity($pr);
+                    }
+                }
+            },
+        );
+    }
+
+    $controlsOk = $v1ControlOk
+        && $v2aPosCtrlOk
+        && $v2aBeforeOk
+        && $v2aValidOutcome
+        && $v2bControlOk
+        && $v3ControlOk
+        && $v4ControlOk;
+
+    $anyReproduced = $v1Orphaned
+        || $v2aFailed
+        || $v2bDropped
+        || $v3OptOutLost
+        || $v4StaleSuperParent;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyReproduced) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_57_ID,
+        'status' => $status,
+        'expected' => 'Merge re-points Contact.portalUser HAS_ONE (V1), transfers Document.file when selecting source fileId '
+            . 'without 403 ForbiddenSilent (V2a), migrates Case.attachments HAS_CHILDREN (V2b), monotonically preserves '
+            . 'contact_target_list.opted_out=1 across shared TargetLists in both directions (V3), and recalculates '
+            . 'note.super_parent_id so target Account stream receives the moved Case note without leaking on source Account (V4).',
+        'actual' => sprintf(
+            'ctrls(v1=%s,v2aPos=%s,v2aPre=%s,v2aValid=%s,v2b=%s,v3=%s,v4=%s); '
+            . 'V1_portalUser=%s(contactId=%s); V2a_docFile=%s(forbSilent=%s,ex=%s); '
+            . 'V2b_caseAtt=%s(parentAfter=%s,tgtAtts=%d); '
+            . 'V3_optOut=%s(sharedA=%d,sharedB=%d,ctrlC=%d); '
+            . 'V4_superParent=%s(superAfter=%s,inAcc2=%s,inAcc1=%s).',
+            $v1ControlOk ? 'YES' : 'NO',
+            $v2aPosCtrlOk ? 'YES' : 'NO',
+            $v2aBeforeOk ? 'YES' : 'NO',
+            $v2aValidOutcome ? 'YES' : 'NO',
+            $v2bControlOk ? 'YES' : 'NO',
+            $v3ControlOk ? 'YES' : 'NO',
+            $v4ControlOk ? 'YES' : 'NO',
+            $v1Orphaned ? 'REPRO' : 'FIXED',
+            $v1PortalContactAfter,
+            $v2aFailed ? 'REPRO' : 'FIXED',
+            $v2aThrewForbiddenSilent ? 'Y' : 'N',
+            $v2aExceptionClass !== '' ? $v2aExceptionClass : 'none',
+            $v2bDropped ? 'REPRO' : 'FIXED',
+            $v2bAttParentAfter,
+            $v2bTargetAttCount,
+            $v3OptOutLost ? 'REPRO' : 'FIXED',
+            $v3aTargetOptOutAfter,
+            $v3bTargetOptOutAfter,
+            $v3UnsharedCOptOutAfter,
+            $v4StaleSuperParent ? 'REPRO' : 'FIXED',
+            $v4NoteSuperIdAfter,
+            $v4NoteInAcc2After ? 'Y' : 'N',
+            $v4NoteInAcc1After ? 'Y' : 'N',
+        ),
+        'evidence' => [
+            'v1' => [
+                'controlOk' => $v1ControlOk,
+                'sourceContactId' => $v1SourceContact->getId(),
+                'targetContactId' => $v1TargetContact->getId(),
+                'portalUserContactBefore' => $v1PortalContactBefore,
+                'portalUserContactAfter' => $v1PortalContactAfter,
+                'ctrlTaskParentAfter' => $v1CtrlTaskParentAfter,
+                'orphaned' => $v1Orphaned,
+            ],
+            'v2a' => [
+                'posCtrlOk' => $v2aPosCtrlOk,
+                'beforeOk' => $v2aBeforeOk,
+                'threwForbiddenSilent' => $v2aThrewForbiddenSilent,
+                'exceptionClass' => $v2aExceptionClass,
+                'exceptionMessage' => $v2aExceptionMessage,
+                'sourceDocDeletedAfter' => $v2aSourceDocDeletedAfter,
+                'targetFileIdAfter' => $v2aTargetFileIdAfter,
+                'targetFileRelIdAfter' => $v2aTargetFileRelIdAfter,
+                'validOutcome' => $v2aValidOutcome,
+                'failed' => $v2aFailed,
+            ],
+            'v2b' => [
+                'controlOk' => $v2bControlOk,
+                'sourceCaseId' => $v2bSourceCase->getId(),
+                'targetCaseId' => $v2bTargetCase->getId(),
+                'attParentAfter' => $v2bAttParentAfter,
+                'targetAttCount' => $v2bTargetAttCount,
+                'dropped' => $v2bDropped,
+            ],
+            'v3' => [
+                'controlOk' => $v3ControlOk,
+                'sharedAOptOutAfter' => $v3aTargetOptOutAfter,
+                'sharedBOptOutAfter' => $v3bTargetOptOutAfter,
+                'unsharedCtrlCOptOutAfter' => $v3UnsharedCOptOutAfter,
+                'v3aDroppedSourceOptOut' => $v3aDroppedSourceOptOut,
+                'v3bClobberedTargetOptOut' => $v3bClobberedTargetOptOut,
+                'optOutLost' => $v3OptOutLost,
+            ],
+            'v4' => [
+                'controlOk' => $v4ControlOk,
+                'acc1Id' => $v4Acc1->getId(),
+                'acc2Id' => $v4Acc2->getId(),
+                'case1Id' => $v4Case1->getId(),
+                'case2Id' => $v4Case2->getId(),
+                'noteParentAfter' => $v4NoteParentAfter,
+                'noteSuperParentBefore' => $v4NoteSuperIdBefore,
+                'noteSuperParentAfter' => $v4NoteSuperIdAfter,
+                'inAcc2Before' => $v4NoteInAcc2Before,
+                'inAcc1Before' => $v4NoteInAcc1Before,
+                'inAcc2After' => $v4NoteInAcc2After,
+                'inAcc1After' => $v4NoteInAcc1After,
+                'staleSuperParent' => $v4StaleSuperParent,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-58: `Repositories\ArrayValue::storeEntityAttribute()` loose numeric-string comparison and
+ * post-truncation diff desync (R20-F4, fixed in `30f937a5de`):
+ *  - V1a: Updating `EmailFilter.bodyContains` `['01', '1e2', 'alpha']` -> `['1', '100', 'alpha']` fails via
+ *    PHP loose `in_array()` (`'01' == '1'`, `'1e2' == '100'`), retaining stale `'01'`/`'1e2'` in `array_value`
+ *    and breaking `ARRAY_ANY_OF` searches for `'1'` and `'100'`.
+ *  - V1b: Updating `['01', '1e2', 'alpha']` -> `['01', '1', '1e2', '100', 'alpha']` silently drops `'1'` and `'100'`.
+ *  - V1c: Updating `['01', '1', '1e2', '100', 'alpha']` -> `['1', '100', 'alpha']` fails to prune `'01'` and `'1e2'`.
+ *  - V2a: Creating two >100-char strings sharing the same 100-char prefix (`$prefix.'X'`, `$prefix.'Y'`) deduplicates
+ *    before truncating to 100 chars, inserting 2 duplicate `$prefix` rows into `array_value` instead of 1.
+ *  - V2b: Updating `[$prefix.'Z']` -> `[$prefix.'W']` (same 100-char truncated prefix) fails pre-truncation diff,
+ *    spuriously deleting and re-inserting the `array_value` row (`id` churn).
+ *  - V2c: Creating `[1, '1', 'beta']` runs `array_unique()` (SORT_STRING) before `is_string()`, discarding `'1'`
+ *    in favor of `int 1` and then skipping `int 1`, silently losing `'1'`.
+ *
+ * Expected verdicts: REPRODUCED on `10.1.4`, FIXED on `0da3f5c6c6` (`#106` `30f937a5de`), 0 errors on both.
+ *
+ * @return array<string, mixed>
+ */
+function runBug58ArrayValueNumericStringCoercionAndTruncationLoss(Application $setupApp): array
+{
+    $sourceFile = BUG_SOURCE_FILES[BUG_58_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var SelectBuilderFactory $selectBuilderFactory */
+    $selectBuilderFactory = $setupApp->getInjectableFactory()->create(SelectBuilderFactory::class);
+    $pdo = $em->getPDO();
+
+    /** @var list<string> $createdFilterIds */
+    $createdFilterIds = [];
+
+    /**
+     * @return list<string>
+     */
+    $fetchArrayValues = static function (string $filterId) use ($pdo): array {
+        $stmt = $pdo->prepare(
+            'SELECT `value` FROM `array_value` WHERE entity_type = :et AND entity_id = :id AND attribute = :attr AND deleted = 0'
+        );
+        $stmt->execute([
+            ':et' => EmailFilter::ENTITY_TYPE,
+            ':id' => $filterId,
+            ':attr' => 'bodyContains',
+        ]);
+        $raw = $stmt->fetchAll(\PDO::FETCH_COLUMN, 0);
+        $values = [];
+        foreach ($raw as $item) {
+            if (is_string($item) || is_int($item)) {
+                $values[] = (string) $item;
+            }
+        }
+        sort($values, SORT_STRING);
+
+        return $values;
+    };
+
+    /**
+     * @return list<array{id: string, value: string}>
+     */
+    $fetchArrayValueRows = static function (string $filterId) use ($pdo): array {
+        $stmt = $pdo->prepare(
+            'SELECT `id`, `value` FROM `array_value` WHERE entity_type = :et AND entity_id = :id AND attribute = :attr AND deleted = 0 ORDER BY `id` ASC'
+        );
+        $stmt->execute([
+            ':et' => EmailFilter::ENTITY_TYPE,
+            ':id' => $filterId,
+            ':attr' => 'bodyContains',
+        ]);
+        $rawRows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
+        $rows = [];
+        foreach ($rawRows as $row) {
+            if (is_array($row)) {
+                $id = $row['id'] ?? null;
+                $val = $row['value'] ?? null;
+                $rows[] = [
+                    'id' => is_string($id) ? $id : '',
+                    'value' => is_string($val) ? $val : '',
+                ];
+            }
+        }
+
+        return $rows;
+    };
+
+    /**
+     * @param list<string> $needles
+     */
+    $matchesArrayAnyOf = static function (string $filterId, array $needles) use ($selectBuilderFactory, $em): bool {
+        $where = WhereItem::fromRaw([
+            'type' => WhereItemType::AND,
+            'value' => [
+                [
+                    'type' => WhereItemType::IN,
+                    'attribute' => 'id',
+                    'value' => [$filterId],
+                ],
+                [
+                    'type' => WhereItemType::ARRAY_ANY_OF,
+                    'attribute' => 'bodyContains',
+                    'value' => $needles,
+                ],
+            ],
+        ]);
+        $query = $selectBuilderFactory->create()
+            ->from(EmailFilter::ENTITY_TYPE)
+            ->withSearchParams(SearchParams::create()->withWhere($where))
+            ->build();
+        $repo = $em->getRDBRepository(EmailFilter::ENTITY_TYPE);
+        foreach ($repo->clone($query)->find() as $row) {
+            if ($row->getId() === $filterId) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    try {
+        // Positive control: standard non-numeric array persistence, update diff, and ARRAY_ANY_OF query.
+        $fCtrl = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 Positive Control',
+            'bodyContains' => ['alpha-ctrl', 'beta-ctrl'],
+        ]);
+        $createdFilterIds[] = $fCtrl->getId();
+        $ctrlBefore = $fetchArrayValues($fCtrl->getId());
+
+        $fCtrl->set('bodyContains', ['beta-ctrl', 'gamma-ctrl']);
+        $em->saveEntity($fCtrl);
+        $ctrlAfter = $fetchArrayValues($fCtrl->getId());
+        $ctrlMatchesGamma = $matchesArrayAnyOf($fCtrl->getId(), ['gamma-ctrl']);
+        $ctrlMatchesAlpha = $matchesArrayAnyOf($fCtrl->getId(), ['alpha-ctrl']);
+        $ctrlOk = ($ctrlBefore === ['alpha-ctrl', 'beta-ctrl'])
+            && ($ctrlAfter === ['beta-ctrl', 'gamma-ctrl'])
+            && $ctrlMatchesGamma
+            && !$ctrlMatchesAlpha;
+
+        // V1a: Replace ['01', '1e2', 'alpha'] -> ['1', '100', 'alpha'].
+        $fV1a = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 V1a Numeric Replace',
+            'bodyContains' => ['01', '1e2', 'alpha'],
+        ]);
+        $createdFilterIds[] = $fV1a->getId();
+        $v1aBefore = $fetchArrayValues($fV1a->getId());
+        $v1aBeforeOk = $v1aBefore === ['01', '1e2', 'alpha'];
+
+        $fV1a->set('bodyContains', ['1', '100', 'alpha']);
+        $em->saveEntity($fV1a);
+        $v1aAfter = $fetchArrayValues($fV1a->getId());
+        $v1aQueryOne = $matchesArrayAnyOf($fV1a->getId(), ['1']);
+        $v1aQueryHundred = $matchesArrayAnyOf($fV1a->getId(), ['100']);
+        $v1aQueryZeroOne = $matchesArrayAnyOf($fV1a->getId(), ['01']);
+        $v1aCorrupted = ($v1aAfter !== ['1', '100', 'alpha'])
+            || !$v1aQueryOne
+            || !$v1aQueryHundred
+            || $v1aQueryZeroOne;
+
+        // V1b: Add distinct numeric strings alongside existing: ['01', '1e2', 'alpha'] -> ['01', '1', '1e2', '100', 'alpha'].
+        $fV1b = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 V1b Numeric Coexist',
+            'bodyContains' => ['01', '1e2', 'alpha'],
+        ]);
+        $createdFilterIds[] = $fV1b->getId();
+        $v1bBefore = $fetchArrayValues($fV1b->getId());
+        $v1bBeforeOk = $v1bBefore === ['01', '1e2', 'alpha'];
+
+        $fV1b->set('bodyContains', ['01', '1', '1e2', '100', 'alpha']);
+        $em->saveEntity($fV1b);
+        $v1bAfter = $fetchArrayValues($fV1b->getId());
+        $v1bDropped = $v1bAfter !== ['01', '1', '100', '1e2', 'alpha'];
+
+        // V1c: Create full set ['01', '1', '1e2', '100', 'alpha'] -> prune to ['1', '100', 'alpha'].
+        $fV1c = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 V1c Numeric Prune',
+            'bodyContains' => ['01', '1', '1e2', '100', 'alpha'],
+        ]);
+        $createdFilterIds[] = $fV1c->getId();
+        $v1cBefore = $fetchArrayValues($fV1c->getId());
+        $v1cBeforeOk = $v1cBefore === ['01', '1', '100', '1e2', 'alpha'];
+
+        $fV1c->set('bodyContains', ['1', '100', 'alpha']);
+        $em->saveEntity($fV1c);
+        $v1cAfter = $fetchArrayValues($fV1c->getId());
+        $v1cRetainedStale = $v1cAfter !== ['1', '100', 'alpha'];
+
+        // V2a: Two >100-char strings sharing 100-char prefix must deduplicate AFTER truncation (1 row, not 2).
+        $prefix = str_repeat('a', 100);
+        $fV2a = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 V2a Shared Prefix Dup',
+            'bodyContains' => [$prefix . 'X', $prefix . 'Y'],
+        ]);
+        $createdFilterIds[] = $fV2a->getId();
+        $v2aAfter = $fetchArrayValues($fV2a->getId());
+        $v2aDupRows = $v2aAfter !== [$prefix];
+
+        // V2b: Updating [$prefix.'Z'] -> [$prefix.'W'] (same 100-char prefix) must keep existing row ID (0 churn).
+        $fV2b = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 V2b Truncation Churn',
+            'bodyContains' => [$prefix . 'Z'],
+        ]);
+        $createdFilterIds[] = $fV2b->getId();
+        $v2bRowsBefore = $fetchArrayValueRows($fV2b->getId());
+        $v2bIdBefore = (count($v2bRowsBefore) === 1 && $v2bRowsBefore[0]['value'] === $prefix)
+            ? $v2bRowsBefore[0]['id']
+            : '';
+        $v2bBeforeOk = $v2bIdBefore !== '';
+
+        $fV2b->set('bodyContains', [$prefix . 'W']);
+        $em->saveEntity($fV2b);
+        $v2bRowsAfter = $fetchArrayValueRows($fV2b->getId());
+        $v2bIdAfter = (count($v2bRowsAfter) === 1 && $v2bRowsAfter[0]['value'] === $prefix)
+            ? $v2bRowsAfter[0]['id']
+            : '';
+        $v2bRowChurned = ($v2bIdAfter === '') || ($v2bIdAfter !== $v2bIdBefore);
+
+        // V2c: Mixed non-string + string [1, '1', 'beta'] must not drop '1' via pre-filter array_unique().
+        $fV2c = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            'name' => 'BUG58 V2c Mixed NonString Drop',
+            'bodyContains' => [1, '1', 'beta'],
+        ]);
+        $createdFilterIds[] = $fV2c->getId();
+        $v2cAfter = $fetchArrayValues($fV2c->getId());
+        $v2cDroppedString = $v2cAfter !== ['1', 'beta'];
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($pdo, $createdFilterIds): void {
+                if ($createdFilterIds === []) {
+                    return;
+                }
+                $stmtDelAv = $pdo->prepare(
+                    'DELETE FROM `array_value` WHERE entity_type = :et AND entity_id = :id'
+                );
+                foreach ($createdFilterIds as $fid) {
+                    $stmtDelAv->execute([
+                        ':et' => EmailFilter::ENTITY_TYPE,
+                        ':id' => $fid,
+                    ]);
+                }
+            },
+            static function () use ($em, $createdFilterIds): void {
+                foreach ($createdFilterIds as $fid) {
+                    $filter = $em->getRDBRepositoryByClass(EmailFilter::class)->getById($fid);
+                    if ($filter !== null) {
+                        $em->removeEntity($filter);
+                    }
+                }
+            },
+        );
+    }
+
+    $controlsOk = $ctrlOk && $v1aBeforeOk && $v1bBeforeOk && $v1cBeforeOk && $v2bBeforeOk;
+    $anyBug = $v1aCorrupted || $v1bDropped || $v1cRetainedStale || $v2aDupRows || $v2bRowChurned || $v2cDroppedString;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBug) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_58_ID,
+        'status' => $status,
+        'expected' => 'ArrayValue::storeEntityAttribute() preserves exact distinct numeric strings across replace/add/prune '
+            . '(V1a/V1b/V1c) with accurate ARRAY_ANY_OF queries, deduplicates overlong shared-prefix strings after 100-char '
+            . 'truncation (V2a), avoids delete+re-insert row churn on truncated-equal updates (V2b), and filters non-strings '
+            . 'before deduplication so "1" is not dropped alongside int 1 (V2c).',
+        'actual' => sprintf(
+            'ctrls(pos=%s,v1aPre=%s,v1bPre=%s,v1cPre=%s,v2bPre=%s); '
+            . 'V1a_replace=%s(rows=[%s],q1=%s,q100=%s,q01=%s); '
+            . 'V1b_coexist=%s(cnt=%d); V1c_prune=%s(cnt=%d); '
+            . 'V2a_truncDup=%s(cnt=%d); V2b_truncChurn=%s(sameId=%s); V2c_mixedIntStr=%s(rows=[%s]).',
+            $ctrlOk ? 'YES' : 'NO',
+            $v1aBeforeOk ? 'YES' : 'NO',
+            $v1bBeforeOk ? 'YES' : 'NO',
+            $v1cBeforeOk ? 'YES' : 'NO',
+            $v2bBeforeOk ? 'YES' : 'NO',
+            $v1aCorrupted ? 'REPRO' : 'FIXED',
+            implode(',', $v1aAfter),
+            $v1aQueryOne ? 'Y' : 'N',
+            $v1aQueryHundred ? 'Y' : 'N',
+            $v1aQueryZeroOne ? 'Y' : 'N',
+            $v1bDropped ? 'REPRO' : 'FIXED',
+            count($v1bAfter),
+            $v1cRetainedStale ? 'REPRO' : 'FIXED',
+            count($v1cAfter),
+            $v2aDupRows ? 'REPRO' : 'FIXED',
+            count($v2aAfter),
+            $v2bRowChurned ? 'REPRO' : 'FIXED',
+            ($v2bIdAfter !== '' && $v2bIdAfter === $v2bIdBefore) ? 'Y' : 'N',
+            $v2cDroppedString ? 'REPRO' : 'FIXED',
+            implode(',', $v2cAfter),
+        ),
+        'evidence' => [
+            'ctrlOk' => $ctrlOk,
+            'v1a' => [
+                'beforeOk' => $v1aBeforeOk,
+                'after' => $v1aAfter,
+                'queryMatchesOne' => $v1aQueryOne,
+                'queryMatchesHundred' => $v1aQueryHundred,
+                'queryMatchesZeroOne' => $v1aQueryZeroOne,
+                'corrupted' => $v1aCorrupted,
+            ],
+            'v1b' => [
+                'beforeOk' => $v1bBeforeOk,
+                'after' => $v1bAfter,
+                'dropped' => $v1bDropped,
+            ],
+            'v1c' => [
+                'beforeOk' => $v1cBeforeOk,
+                'after' => $v1cAfter,
+                'retainedStale' => $v1cRetainedStale,
+            ],
+            'v2a' => [
+                'rowCount' => count($v2aAfter),
+                'dupRows' => $v2aDupRows,
+            ],
+            'v2b' => [
+                'beforeOk' => $v2bBeforeOk,
+                'idBefore' => $v2bIdBefore,
+                'idAfter' => $v2bIdAfter,
+                'rowChurned' => $v2bRowChurned,
+            ],
+            'v2c' => [
+                'after' => $v2cAfter,
+                'droppedString' => $v2cDroppedString,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -23156,6 +26023,25 @@ try {
             $setupApp,
             $applicationParams,
         ),
+        BUG_54_ID => static fn (): array => runBug54RecordTreeAclMoveAndChildrenLinkBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_55_ID => static fn (): array => runBug55OrderApplierAndEmailStringFieldReadAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_56_ID => static fn (): array => runBug56EmailTextFilterAndForeignFieldReadAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_57_ID => static fn (): array => runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_58_ID => static fn (): array => runBug58ArrayValueNumericStringCoercionAndTruncationLoss($setupApp),
     ];
 
     $results = [];
