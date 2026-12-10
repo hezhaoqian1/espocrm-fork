@@ -319,10 +319,12 @@ class Service implements Crud,
     }
 
     /**
-     * @param Entity $entity
+     * @param iterable<Entity> $collection
      */
-    private function loadListAdditionalFields(Entity $entity, ?SearchParams $searchParams = null): void
-    {
+    private function loadListAdditionalFieldsForCollection(
+        iterable $collection,
+        ?SearchParams $searchParams = null,
+    ): void {
         $params = new FieldLoaderParams();
 
         if ($searchParams && $searchParams->getSelect()) {
@@ -331,7 +333,7 @@ class Service implements Crud,
 
         $loadProcessor = $this->getListLoadProcessor();
 
-        $loadProcessor->process($entity, $params);
+        $loadProcessor->processCollection($collection, $params);
     }
 
     /**
@@ -882,8 +884,9 @@ class Service implements Crud,
             ->clone($query)
             ->find();
 
+        $this->loadListAdditionalFieldsForCollection($collection, $preparedSearchParams);
+
         foreach ($collection as $entity) {
-            $this->loadListAdditionalFields($entity, $preparedSearchParams);
             $this->prepareEntityForOutput($entity);
         }
 
@@ -1064,9 +1067,9 @@ class Service implements Crud,
             ->clone($query)
             ->find();
 
-        foreach ($collection as $itemEntity) {
-            $this->loadListAdditionalFields($itemEntity, $preparedSearchParams);
+        $this->loadListAdditionalFieldsForCollection($collection, $preparedSearchParams);
 
+        foreach ($collection as $itemEntity) {
             $recordService->prepareEntityForOutput($itemEntity);
         }
 

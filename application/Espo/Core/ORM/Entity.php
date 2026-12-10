@@ -77,6 +77,20 @@ class Entity extends BaseEntity
     }
 
     /**
+     * Whether an attribute is loaded without triggering partial-load refetch.
+     *
+     * @internal
+     */
+    public function hasLoadedAttribute(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return isset($this->id);
+        }
+
+        return !$this->isPartiallyLoaded() || $this->hasInContainer($attribute);
+    }
+
+    /**
      * Load a parent-name field.
      */
     public function loadParentNameField(string $field): void
@@ -295,6 +309,26 @@ class Entity extends BaseEntity
             }
         }
 
+        $this->setLinkMultipleFieldData(
+            $field,
+            $ids,
+            $names,
+            $hasType ? $types : null,
+            $columns ? $columnsData : null,
+        );
+    }
+
+    /**
+     * @param string[] $ids
+     * @internal
+     */
+    public function setLinkMultipleFieldData(
+        string $field,
+        array $ids,
+        stdClass $names,
+        ?stdClass $types = null,
+        ?stdClass $columnsData = null,
+    ): void {
         $idsAttribute = $field . 'Ids';
         $namesAttribute = $field . 'Names';
         $typesAttribute = $field . 'Types';
@@ -310,15 +344,15 @@ class Entity extends BaseEntity
             $this->setFetched($namesAttribute, $names);
         }
 
-        if ($hasType) {
-            $this->set($typesAttribute, $types);
+        if ($types !== null && $this->hasAttribute($typesAttribute)) {
+            $this->setInContainerNotWritten($typesAttribute, $types);
 
             if ($toSetFetched) {
                 $this->setFetched($typesAttribute, $types);
             }
         }
 
-        if ($columns) {
+        if ($columnsData !== null) {
             $this->setInContainerNotWritten($columnsAttribute, $columnsData);
 
             if ($toSetFetched) {

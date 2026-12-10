@@ -29,24 +29,32 @@
 
 namespace Espo\Core\FieldProcessing\LinkParent;
 
-use Espo\Core\ORM\Type\FieldType;
-use Espo\ORM\Entity;
-use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\FieldProcessing\BatchLoader;
 use Espo\Core\FieldProcessing\Loader as LoaderInterface;
 use Espo\Core\FieldProcessing\Loader\Params;
-
+use Espo\Core\Name\Field;
+use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\ORM\Defs as OrmDefs;
+use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 
 /**
  * @implements LoaderInterface<Entity>
+ * @implements BatchLoader<Entity>
  */
-class Loader implements LoaderInterface
+class Loader implements LoaderInterface, BatchLoader
 {
+    private const int BATCH_SIZE = 1000;
+
     /** @var array<string, string[]> */
     private array $fieldListCacheMap = [];
 
-    public function __construct(private OrmDefs $ormDefs)
-    {}
+    public function __construct(
+        private OrmDefs $ormDefs,
+        private EntityManager $entityManager,
+    ) {}
 
     public function process(Entity $entity, Params $params): void
     {
@@ -63,6 +71,134 @@ class Loader implements LoaderInterface
         }
     }
 
+    /**
+     * @param Entity[] $entityList
+     */
+    public function processBatch(array $entityList, Params $params): void
+    {
+        if ($entityList === []) {
+            return;
+        }
+
+        /** @var array<string, CoreEntity[]> $grouped */
+        $grouped = [];
+
+        foreach ($entityList as $entity) {
+            if (!$entity instanceof CoreEntity) {
+                continue;
+            }
+
+            $grouped[$entity->getEntityType()][] = $entity;
+        }
+
+        foreach ($grouped as $entityType => $entities) {
+            foreach ($this->getFieldList($entityType) as $field) {
+                if (!$this->shouldLoadField($field, $params)) {
+                    continue;
+                }
+
+                $this->processFieldBatch($entities, $field);
+            }
+        }
+    }
+
+    /**
+     * @param CoreEntity[] $entities
+     */
+    private function processFieldBatch(array $entities, string $field): void
+    {
+        $idAttribute = $field . 'Id';
+        $typeAttribute = $field . 'Type';
+        $nameAttribute = $field . 'Name';
+
+        /** @var array<int, array{CoreEntity, string, string, bool}> $pending */
+        $pending = [];
+
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        foreach ($entities as $entity) {
+            if (!$entity->hasLinkParentField($field)) {
+                continue;
+            }
+
+            if (
+                !$entity->hasLoadedAttribute($idAttribute) ||
+                !$entity->hasLoadedAttribute($typeAttribute)
+            ) {
+                continue;
+            }
+
+            $parentId = $entity->get($idAttribute);
+            $parentType = $entity->get($typeAttribute);
+
+            $toSetFetched = !$entity->isNew() && !$entity->isAttributeChanged($idAttribute);
+
+            if (!$parentId || !$parentType) {
+                $entity->set($nameAttribute, null);
+
+                if ($toSetFetched) {
+                    $entity->setFetched($nameAttribute, null);
+                }
+
+                continue;
+            }
+
+            if (
+                (!is_string($parentId) && !is_int($parentId)) ||
+                !is_string($parentType) ||
+                !$this->entityManager->hasRepository($parentType)
+            ) {
+                continue;
+            }
+
+            $parentIdStr = (string) $parentId;
+
+            $pending[] = [$entity, $parentType, $parentIdStr, $toSetFetched];
+            $idsByType[$parentType][$parentIdStr] = $parentIdStr;
+        }
+
+        if ($pending === []) {
+            return;
+        }
+
+        /** @var array<string, array<string, mixed>> $nameMap */
+        $nameMap = [];
+
+        foreach ($idsByType as $parentType => $idMap) {
+            if (
+                !$this->ormDefs->hasEntity($parentType) ||
+                !$this->ormDefs->getEntity($parentType)->hasAttribute(Field::NAME)
+            ) {
+                continue;
+            }
+
+            $repository = $this->entityManager->getRDBRepository($parentType);
+
+            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                $collection = $repository
+                    ->select([Attribute::ID, Field::NAME])
+                    ->where([Attribute::ID => $chunk])
+                    ->sth()
+                    ->find();
+
+                foreach ($collection as $foreignEntity) {
+                    $nameMap[$parentType][$foreignEntity->getId()] = $foreignEntity->get(Field::NAME);
+                }
+            }
+        }
+
+        foreach ($pending as [$entity, $parentType, $parentId, $toSetFetched]) {
+            $entityName = $nameMap[$parentType][$parentId] ?? null;
+
+            $entity->set($nameAttribute, $entityName);
+
+            if ($toSetFetched) {
+                $entity->setFetched($nameAttribute, $entityName);
+            }
+        }
+    }
+
     private function shouldLoadField(string $field, Params $params): bool
     {
         if (!$params->hasSelect() || $params->hasInSelect('*')) {
@@ -71,8 +207,10 @@ class Loader implements LoaderInterface
 
         return
             $params->hasInSelect($field . 'Name') ||
-            $params->hasInSelect($field . 'Id') ||
-            $params->hasInSelect($field . 'Type');
+            (
+                $params->hasInSelect($field . 'Id') &&
+                $params->hasInSelect($field . 'Type')
+            );
     }
 
     /**
