@@ -227,77 +227,147 @@ class RecordService
 
         $onlyTeamEntityTypeList = $this->helper->getOnlyTeamEntityTypeList($this->user);
         $onlyOwnEntityTypeList = $this->helper->getOnlyOwnEntityTypeList($this->user);
+        $onlyTeamParentEntityTypeList = $this->helper->getOnlyTeamEntityTypeList($this->user, true);
+        $onlyOwnParentEntityTypeList = $this->helper->getOnlyOwnEntityTypeList($this->user, true);
 
         if (
-            !count($onlyTeamEntityTypeList) &&
-            !count($onlyOwnEntityTypeList)
+            $onlyTeamEntityTypeList === [] &&
+            $onlyOwnEntityTypeList === [] &&
+            $onlyTeamParentEntityTypeList === [] &&
+            $onlyOwnParentEntityTypeList === []
         ) {
             return;
         }
+
+        $restrictedRelatedList = array_values(array_unique(array_merge(
+            $onlyTeamEntityTypeList,
+            $onlyOwnEntityTypeList,
+        )));
+
+        $restrictedParentList = array_values(array_unique(array_merge(
+            $onlyTeamParentEntityTypeList,
+            $onlyOwnParentEntityTypeList,
+        )));
+
+        $relatedParentGuard = $restrictedParentList !== [] ? [
+            'OR' => [
+                [
+                    'parentType=' => $scope,
+                    'parentId=' => $id,
+                ],
+                [
+                    'parentType!=' => $restrictedParentList,
+                ],
+            ],
+        ] : null;
 
         $builder
             ->distinct()
             ->leftJoin(Field::TEAMS)
             ->leftJoin('users');
 
-        $where[] = [
-            'OR' => [
+        $allRelatedBranch = [
+            'relatedId!=' => null,
+        ];
+
+        if ($restrictedRelatedList !== []) {
+            $allRelatedBranch['relatedType!='] = $restrictedRelatedList;
+        }
+
+        if ($relatedParentGuard !== null) {
+            $allRelatedBranch[] = $relatedParentGuard;
+        }
+
+        $allSuperParentBranch = [
+            'relatedId=' => null,
+            'superParentId' => $id,
+            'superParentType' => $scope,
+            'parentId!=' => null,
+        ];
+
+        if ($restrictedParentList !== []) {
+            $allSuperParentBranch['parentType!='] = $restrictedParentList;
+        }
+
+        $accessOr = [
+            [
                 'OR' => [
-                    [
-                        'relatedId!=' => null,
-                        'relatedType!=' => array_merge(
-                            $onlyTeamEntityTypeList,
-                            $onlyOwnEntityTypeList,
-                        ),
-                    ],
-                    [
-                        'relatedId=' => null,
-                        'superParentId' => $id,
-                        'superParentType' => $scope,
-                        'parentId!=' => null,
-                        'parentType!=' => array_merge(
-                            $onlyTeamEntityTypeList,
-                            $onlyOwnEntityTypeList,
-                        ),
-                    ],
+                    $allRelatedBranch,
+                    $allSuperParentBranch,
                     [
                         'relatedId=' => null,
                         'parentType=' => $scope,
                         'parentId=' => $id,
-                    ]
+                    ],
                 ],
+            ],
+        ];
+
+        if ($onlyTeamEntityTypeList !== [] || $onlyTeamParentEntityTypeList !== []) {
+            $teamOr = [];
+
+            if ($onlyTeamEntityTypeList !== []) {
+                $teamRelated = [
+                    'relatedId!=' => null,
+                    'relatedType=' => $onlyTeamEntityTypeList,
+                ];
+
+                if ($relatedParentGuard !== null) {
+                    $teamRelated[] = $relatedParentGuard;
+                }
+
+                $teamOr[] = $teamRelated;
+            }
+
+            if ($onlyTeamParentEntityTypeList !== []) {
+                $teamOr[] = [
+                    'relatedId=' => null,
+                    'parentType=' => $onlyTeamParentEntityTypeList,
+                ];
+            }
+
+            $accessOr[] = [
+                'OR' => $teamOr,
                 [
                     'OR' => [
-                        [
-                            'relatedId!=' => null,
-                            'relatedType=' => $onlyTeamEntityTypeList,
-                        ],
-                        [
-                            'relatedId=' => null,
-                            'parentType=' => $onlyTeamEntityTypeList,
-                        ]
+                        'teamsMiddle.teamId' => $this->user->getTeamIdList(),
+                        'usersMiddle.userId' => $this->user->getId(),
                     ],
-                    [
-                        'OR' => [
-                            'teamsMiddle.teamId' => $this->user->getTeamIdList(),
-                            'usersMiddle.userId' => $this->user->getId(),
-                        ]
-                    ]
                 ],
-                [
-                    'OR' => [
-                        [
-                            'relatedId!=' => null,
-                            'relatedType=' => $onlyOwnEntityTypeList,
-                        ],
-                        [
-                            'relatedId=' => null,
-                            'parentType=' => $onlyOwnEntityTypeList,
-                        ]
-                    ],
-                    'usersMiddle.userId' => $this->user->getId(),
-                ]
-            ]
+            ];
+        }
+
+        if ($onlyOwnEntityTypeList !== [] || $onlyOwnParentEntityTypeList !== []) {
+            $ownOr = [];
+
+            if ($onlyOwnEntityTypeList !== []) {
+                $ownRelated = [
+                    'relatedId!=' => null,
+                    'relatedType=' => $onlyOwnEntityTypeList,
+                ];
+
+                if ($relatedParentGuard !== null) {
+                    $ownRelated[] = $relatedParentGuard;
+                }
+
+                $ownOr[] = $ownRelated;
+            }
+
+            if ($onlyOwnParentEntityTypeList !== []) {
+                $ownOr[] = [
+                    'relatedId=' => null,
+                    'parentType=' => $onlyOwnParentEntityTypeList,
+                ];
+            }
+
+            $accessOr[] = [
+                'OR' => $ownOr,
+                'usersMiddle.userId' => $this->user->getId(),
+            ];
+        }
+
+        $where[] = [
+            'OR' => $accessOr,
         ];
     }
 

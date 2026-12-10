@@ -358,38 +358,72 @@ class QueryHelper implements Di\AclAware
 
         $onlyTeamEntityTypeList = $this->helper->getOnlyTeamEntityTypeList($user);
         $onlyOwnEntityTypeList = $this->helper->getOnlyOwnEntityTypeList($user);
+        $onlyTeamParentEntityTypeList = $super ? $this->helper->getOnlyTeamEntityTypeList($user, true) : [];
+        $onlyOwnParentEntityTypeList = $super ? $this->helper->getOnlyOwnEntityTypeList($user, true) : [];
+
+        $restrictedRelatedList = array_values(array_unique(array_merge(
+            $onlyTeamEntityTypeList,
+            $onlyOwnEntityTypeList,
+        )));
+
+        $restrictedParentList = array_values(array_unique(array_merge(
+            $onlyTeamParentEntityTypeList,
+            $onlyOwnParentEntityTypeList,
+        )));
 
         $allBuilder = clone $baseBuilder;
 
-        $orWhere = [
-            [
-                'relatedId!=' => null,
-                'relatedType!=' => array_merge($onlyTeamEntityTypeList, $onlyOwnEntityTypeList),
-            ],
+        $allRelatedBranch = [
+            'relatedId!=' => null,
         ];
 
-        $orWhere[] = $super ?
-            [
-                'relatedId=' => null,
-                'parentType!=' => array_merge($onlyTeamEntityTypeList, $onlyOwnEntityTypeList),
-            ] :
-            ['relatedId=' => null];
+        if ($restrictedRelatedList !== []) {
+            $allRelatedBranch['relatedType!='] = $restrictedRelatedList;
+        }
 
-        $allBuilder->where(['OR' => $orWhere]);
+        if ($super && $restrictedParentList !== []) {
+            $allRelatedBranch['parentType!='] = $restrictedParentList;
+        }
+
+        $allNoRelatedBranch = [
+            'relatedId=' => null,
+        ];
+
+        if ($super && $restrictedParentList !== []) {
+            $allNoRelatedBranch['parentType!='] = $restrictedParentList;
+        }
+
+        $allBuilder->where([
+            'OR' => [
+                $allRelatedBranch,
+                $allNoRelatedBranch,
+            ],
+        ]);
 
         $queryList[] = $allBuilder->build();
 
-        if ($onlyTeamEntityTypeList !== []) {
+        if ($onlyTeamEntityTypeList !== [] || ($super && $onlyTeamParentEntityTypeList !== [])) {
             $teamBuilder = clone $baseBuilder;
 
-            $orWhere = [
-                ['relatedType=' => $onlyTeamEntityTypeList],
-            ];
+            $orWhere = [];
 
-            if ($super) {
+            if ($onlyTeamEntityTypeList !== []) {
+                $teamRelated = [
+                    'relatedId!=' => null,
+                    'relatedType=' => $onlyTeamEntityTypeList,
+                ];
+
+                if ($super && $restrictedParentList !== []) {
+                    $teamRelated['parentType!='] = $restrictedParentList;
+                }
+
+                $orWhere[] = $teamRelated;
+            }
+
+            if ($super && $onlyTeamParentEntityTypeList !== []) {
                 $orWhere[] = [
                     'relatedId=' => null,
-                    'parentType=' => $onlyTeamEntityTypeList,
+                    'parentType=' => $onlyTeamParentEntityTypeList,
                 ];
             }
 
@@ -420,17 +454,28 @@ class QueryHelper implements Di\AclAware
             $queryList[] = $teamBuilder->build();
         }
 
-        if ($onlyOwnEntityTypeList !== []) {
+        if ($onlyOwnEntityTypeList !== [] || ($super && $onlyOwnParentEntityTypeList !== [])) {
             $ownBuilder = clone $baseBuilder;
 
-            $orWhere = [
-                ['relatedType=' => $onlyOwnEntityTypeList],
-            ];
+            $orWhere = [];
 
-            if ($super) {
+            if ($onlyOwnEntityTypeList !== []) {
+                $ownRelated = [
+                    'relatedId!=' => null,
+                    'relatedType=' => $onlyOwnEntityTypeList,
+                ];
+
+                if ($super && $restrictedParentList !== []) {
+                    $ownRelated['parentType!='] = $restrictedParentList;
+                }
+
+                $orWhere[] = $ownRelated;
+            }
+
+            if ($super && $onlyOwnParentEntityTypeList !== []) {
                 $orWhere[] = [
                     'relatedId=' => null,
-                    'parentType=' => $onlyOwnEntityTypeList,
+                    'parentType=' => $onlyOwnParentEntityTypeList,
                 ];
             }
 

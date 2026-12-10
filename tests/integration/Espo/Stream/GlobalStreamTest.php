@@ -32,6 +32,7 @@ namespace tests\integration\Espo\Stream;
 use Espo\Core\Acl\Table;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Role;
 use Espo\Entities\Team;
@@ -297,6 +298,37 @@ class GlobalStreamTest extends BaseTestCase
         $this->assertNotContains($taskOtherNote->getId(), $ids, 'Own related, no user match.');
 
         $this->assertNotContains($otherOpportunityCaseNote->getId(), $ids, 'Not accessible parent.');
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testForbiddenRelatedScopeAndEmailNotesExcludedWithoutPoisoningParent(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $this->createRecordSilently(Account::ENTITY_TYPE, ['name' => 'Global Account']);
+        $lead = $this->createRecordSilently(Lead::ENTITY_TYPE, ['lastName' => 'Confidential Lead']);
+        $email = $this->createRecordSilently(Email::ENTITY_TYPE, ['name' => 'Confidential Email']);
+
+        // Lead has READ=no and Email has READ=no in setUp().
+        $leadNote = $this->createRelatedNote($account, $lead, [], []);
+
+        $emailNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailNote
+            ->setType(Note::TYPE_EMAIL_RECEIVED)
+            ->setParent($account)
+            ->setRelated($email)
+            ->setData((object) ['emailId' => $email->getId(), 'emailName' => 'Confidential Email']);
+        $em->saveEntity($emailNote);
+
+        $validPost = $this->createPost($account);
+
+        $ids = $this->findIds();
+
+        $this->assertContains($validPost->getId(), $ids, 'Valid parent post must remain visible.');
+        $this->assertNotContains($leadNote->getId(), $ids, 'GlobalStream must hide notes whose relatedType has READ=no.');
+        $this->assertNotContains($emailNote->getId(), $ids, 'GlobalStream must hide EmailReceived notes when Email has READ=no.');
     }
 
     /**

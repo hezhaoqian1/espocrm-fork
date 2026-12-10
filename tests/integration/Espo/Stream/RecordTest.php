@@ -42,6 +42,7 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Tools\Stream\RecordService;
 use Espo\Tools\Stream\UserRecordService;
@@ -467,5 +468,109 @@ class RecordTest extends BaseTestCase
         $emailBodyFilter = SearchParams::create()->withTextFilter('UltraSecretSalaryPayload999');
         $bodyMatches = $recordService->find(Account::ENTITY_TYPE, $account->getId(), $emailBodyFilter)->getCollection();
         $this->assertCount(0, $bodyMatches, 'textFilter must exclude EmailReceived/EmailSent notes when Email READ < LEVEL_ALL.');
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSuperParentStreamEnforcesChildActionStreamOwnAndRelatedIdParentGuard(): void
+    {
+        $em = $this->getEntityManager();
+
+        $viewer = $this->createUser('super_parent_viewer', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $owner = $this->createUser('super_parent_other_owner', []);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Mega Corp'], [SaveOption::SILENT => true]);
+
+        $otherCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Private Executive Case',
+            'accountId' => $account->getId(),
+            'assignedUserId' => $owner->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Viewer Own Case',
+            'accountId' => $account->getId(),
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $meeting = $em->createEntity(Meeting::ENTITY_TYPE, ['name' => 'Public Meeting'], [SaveOption::SILENT => true]);
+
+        // 1. Private Case POST note (relatedId=null, superParent=Account, assigned to other owner) -> MUST be hidden!
+        $otherCasePost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $otherCasePost->set([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $otherCase->getId(),
+            'superParentType' => Account::ENTITY_TYPE,
+            'superParentId' => $account->getId(),
+            'post' => 'Private case comment',
+            'usersIds' => [$owner->getId()],
+        ]);
+        $em->saveEntity($otherCasePost);
+
+        // 2. Own Case POST note (relatedId=null, superParent=Account, assigned to viewer) -> MUST stay visible!
+        $ownCasePost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $ownCasePost->set([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $ownCase->getId(),
+            'superParentType' => Account::ENTITY_TYPE,
+            'superParentId' => $account->getId(),
+            'post' => 'Viewer own case comment',
+            'usersIds' => [$viewer->getId()],
+        ]);
+        $em->saveEntity($ownCasePost);
+
+        // 3. Private Case CreateRelated Meeting note (relatedId!=null, Meeting READ=all) -> MUST be hidden!
+        $otherCaseMeetingNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $otherCaseMeetingNote->set([
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $otherCase->getId(),
+            'superParentType' => Account::ENTITY_TYPE,
+            'superParentId' => $account->getId(),
+            'relatedType' => Meeting::ENTITY_TYPE,
+            'relatedId' => $meeting->getId(),
+        ]);
+        $em->saveEntity($otherCaseMeetingNote);
+
+        // 4. Direct Account CreateRelated Meeting note (parentType=Account, relatedId!=null) -> MUST stay visible!
+        $directAccountMeetingNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $directAccountMeetingNote->set([
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Meeting::ENTITY_TYPE,
+            'relatedId' => $meeting->getId(),
+        ]);
+        $em->saveEntity($directAccountMeetingNote);
+
+        $this->authenticate('super_parent_viewer');
+        $service = $this->getInjectableFactory()->create(RecordService::class);
+
+        $notes = $service->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::create())->getCollection();
+        $ids = array_map(static fn (Note $n): string => $n->getId(), [...$notes]);
+
+        $this->assertContains($ownCasePost->getId(), $ids, 'Viewer own Case super-parent post must remain visible.');
+        $this->assertContains($directAccountMeetingNote->getId(), $ids, 'Direct Account related Meeting note must remain visible.');
+        $this->assertNotContains($otherCasePost->getId(), $ids, 'Other owner Case super-parent post must be hidden when Case STREAM=own.');
+        $this->assertNotContains($otherCaseMeetingNote->getId(), $ids, 'Other owner Case related Meeting note must not bypass Case STREAM=own on super-parent Account stream.');
     }
 }
