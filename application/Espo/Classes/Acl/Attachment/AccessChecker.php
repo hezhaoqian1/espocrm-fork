@@ -88,6 +88,20 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedType = $entity->getRelatedType();
         $relatedId = $entity->getRelatedId();
 
+        if ($parentType === Note::ENTITY_TYPE && !$parentId && $relatedId) {
+            if (!$this->isCreatedByUser($user, $entity) || !$relatedType) {
+                return false;
+            }
+
+            $related = $this->findEntityById($relatedType, $relatedId);
+
+            if (!$related) {
+                return false;
+            }
+
+            return $this->checkNoteTargetStreamAccess($user, $related);
+        }
+
         if ($parentId) {
             if (!$parentType) {
                 return false;
@@ -155,6 +169,10 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
+        if ($entity->isBeingUploaded() && !$this->isCreatedByUser($user, $entity)) {
+            return false;
+        }
+
         $parent = null;
 
         $parentType = $entity->getParentType();
@@ -162,6 +180,30 @@ class AccessChecker implements AccessEntityCREDChecker
 
         $relatedType = $entity->getRelatedType();
         $relatedId = $entity->getRelatedId();
+
+        if ($parentType === Note::ENTITY_TYPE && !$parentId) {
+            if (!$this->isCreatedByUser($user, $entity)) {
+                return false;
+            }
+
+            if (!$relatedId) {
+                return $isDelete
+                    ? $this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)
+                    : $this->defaultAccessChecker->checkEntityEdit($user, $entity, $data);
+            }
+
+            if (!$relatedType) {
+                return false;
+            }
+
+            $related = $this->findEntityById($relatedType, $relatedId);
+
+            if (!$related) {
+                return false;
+            }
+
+            return $this->checkNoteTargetStreamAccess($user, $related);
+        }
 
         if ($parentId) {
             if (!$parentType) {
@@ -278,6 +320,32 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         return false;
+    }
+
+    private function checkNoteTargetStreamAccess(User $user, Entity $target): bool
+    {
+        if (!$this->aclManager->checkEntity($user, $target)) {
+            return false;
+        }
+
+        if ($this->streamService->checkIsEnabled($target->getEntityType())) {
+            try {
+                return $this->aclManager->checkEntityStream($user, $target);
+            } catch (NotImplemented) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isCreatedByUser(User $user, Attachment $entity): bool
+    {
+        $createdById = $entity->get('createdById');
+
+        return is_string($createdById) &&
+            $createdById !== '' &&
+            $createdById === $user->getId();
     }
 
     private function findEntityById(string $entityType, string $id): ?Entity

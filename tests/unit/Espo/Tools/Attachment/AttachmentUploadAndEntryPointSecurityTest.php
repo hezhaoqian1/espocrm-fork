@@ -58,11 +58,15 @@ use Espo\Core\Utils\File\MimeType;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\Security\UrlCheck;
 use Espo\Entities\Attachment;
+use Espo\Entities\User;
 use Espo\EntryPoints\Attachment as AttachmentEntryPoint;
 use Espo\EntryPoints\Download as DownloadEntryPoint;
 use Espo\EntryPoints\Image as ImageEntryPoint;
+use Espo\Hooks\Attachment\RemoveFile;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\AccessChecker;
 use Espo\Tools\Attachment\Api\GetFile;
@@ -1512,11 +1516,15 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
                 'relatedType' => ['type' => 'varchar'],
                 'relatedId' => ['type' => 'foreignId'],
                 'isBeingUploaded' => ['type' => 'bool', 'default' => false],
+                'createdById' => ['type' => 'foreignId'],
             ],
             'relations' => [],
         ];
 
         $entity = new Attachment(Attachment::ENTITY_TYPE, $defs);
+        if (!array_key_exists('createdById', $values)) {
+            $values['createdById'] = 'uploader-default';
+        }
         $entity->set($values);
 
         return $entity;
@@ -1598,6 +1606,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ?DetailsObtainer $detailsObtainer = null,
         ?Checker $checker = null,
         ?EntityManager $entityManager = null,
+        ?User $user = null,
     ): UploadService {
         $scheduler = $this->createMock(JobScheduler::class);
         $scheduler->method('setClassName')->willReturnSelf();
@@ -1637,6 +1646,12 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $checker ??= $this->createMock(Checker::class);
 
+        if ($user === null) {
+            $user = $this->createMock(User::class);
+            $user->method('getId')->willReturn('uploader-default');
+            $user->method('isEffectiveAdmin')->willReturn(false);
+        }
+
         return new UploadService(
             $schedulerFactory,
             $serviceContainer,
@@ -1644,7 +1659,8 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $entityManager,
             $fileManager,
             $detailsObtainer,
-            $checker
+            $checker,
+            $user,
         );
     }
 
@@ -2379,5 +2395,103 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $this->createRequestMock(queryParams: ['id' => 'att-happy-io']),
             new ResponseWrapper(new Psr7Response()),
         );
+    }
+
+    public function testUploadChunkBlocksCrossUserHijackEvenWhenAclEditIsTrueAndAllowsCreatorOrAdmin(): void
+    {
+        $filePath = $this->createTempFilePath('chunk-hijack');
+        $payload = 'secret-bytes';
+
+        $attachment = $this->createAttachment([
+            'id' => 'att-hijack',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => strlen($payload),
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+            'createdById' => 'user-a',
+        ]);
+
+        // User B is NOT the uploader (even though ACL checkEntity(ACTION_EDIT) returns true via team edit!).
+        $attacker = $this->createMock(User::class);
+        $attacker->method('getId')->willReturn('user-b');
+        $attacker->method('isEffectiveAdmin')->willReturn(false);
+
+        $permissiveAcl = $this->createMock(Acl::class);
+        $permissiveAcl->method('checkScope')->willReturn(true);
+        $permissiveAcl->method('checkEntity')->willReturn(true);
+
+        $attackerService = $this->buildUploadService(
+            attachment: $attachment,
+            filePath: $filePath,
+            acl: $permissiveAcl,
+            fileManager: new FileManager(),
+            user: $attacker,
+        );
+
+        $blocked = false;
+        try {
+            $attackerService->uploadChunk('att-hijack', 'data:text/plain;base64,' . base64_encode($payload));
+        } catch (Forbidden) {
+            $blocked = true;
+        }
+
+        $this->assertTrue($blocked, 'Non-creator colleague must be blocked from injecting chunks into another user upload.');
+        $this->assertFileDoesNotExist($filePath);
+        $this->assertFileDoesNotExist($filePath . '.lock');
+
+        // Effective admin CAN upload chunks even when createdById differs.
+        $admin = $this->createMock(User::class);
+        $admin->method('getId')->willReturn('admin-1');
+        $admin->method('isEffectiveAdmin')->willReturn(true);
+
+        $adminService = $this->buildUploadService(
+            attachment: $attachment,
+            filePath: $filePath,
+            acl: $permissiveAcl,
+            fileManager: new FileManager(),
+            user: $admin,
+        );
+
+        $adminService->uploadChunk('att-hijack', 'data:text/plain;base64,' . base64_encode($payload));
+        $this->assertSame($payload, file_get_contents($filePath));
+    }
+
+    public function testRemoveFileHookCleansUpOrphanUploadLockSidecar(): void
+    {
+        $filePath = $this->createTempFilePath('abandoned-upload');
+        $lockPath = $filePath . '.lock';
+        file_put_contents($lockPath, '');
+
+        $attachment = $this->createAttachment([
+            'id' => 'att-abandoned',
+            'sourceId' => 'att-abandoned',
+            'name' => 'big.bin',
+            'type' => 'application/octet-stream',
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+        ]);
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('count')->willReturn(0);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('where')->willReturn($selectBuilder);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+
+        $storage = $this->createMock(FileStorageManager::class);
+        $storage->method('exists')->with($attachment)->willReturn(false);
+        $storage->method('getLocalFilePath')->with($attachment)->willReturn($filePath);
+
+        $metadata = $this->createMetadataMock([
+            'app.image.resizableFileTypeList' => [],
+        ]);
+
+        $hook = new RemoveFile($metadata, $em, new FileManager(), $storage);
+        $hook->afterRemove($attachment, RemoveOptions::fromAssoc([]));
+
+        $this->assertFileDoesNotExist($lockPath, 'Removing an abandoned upload attachment must clean up its .lock sidecar.');
     }
 }

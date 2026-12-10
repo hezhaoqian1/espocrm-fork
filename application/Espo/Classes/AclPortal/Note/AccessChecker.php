@@ -42,6 +42,7 @@ use Espo\Core\Utils\Config;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\Query\SelectBuilder;
 
 use DateTime;
 use Exception;
@@ -158,10 +159,19 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if ($entity->getTargetType() === Note::TARGET_PORTALS) {
+            $notePortalIdList = $entity->getLinkMultipleIdList(Note::LINK_PORTALS);
             $portalId = $user->getPortalId();
 
-            return $this->hasValue($portalId) &&
-                in_array($portalId, $entity->getLinkMultipleIdList(Note::LINK_PORTALS), true);
+            if ($this->hasValue($portalId)) {
+                return in_array($portalId, $notePortalIdList, true);
+            }
+
+            $intersect = array_intersect(
+                $notePortalIdList,
+                $user->getLinkMultipleIdList(User::LINK_PORTALS)
+            );
+
+            return count($intersect) > 0;
         }
 
         return false;
@@ -372,6 +382,20 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         $related = $entity->getRelated();
+
+        if ($related === null) {
+            /** @var string $relatedId */
+            $query = SelectBuilder::create()
+                ->from($relatedType)
+                ->where(['id' => $relatedId])
+                ->withDeleted()
+                ->build();
+
+            $related = $this->entityManager
+                ->getRDBRepository($relatedType)
+                ->clone($query)
+                ->findOne();
+        }
 
         if ($related !== null) {
             return $this->aclManager->tryCheck($user, $related, Table::ACTION_READ);

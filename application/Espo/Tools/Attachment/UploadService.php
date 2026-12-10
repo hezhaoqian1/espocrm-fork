@@ -42,6 +42,7 @@ use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Entities\Attachment;
+use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Jobs\MoveToStorage;
@@ -57,6 +58,7 @@ class UploadService
     private FileManager $fileManager;
     private DetailsObtainer $detailsObtainer;
     private Checker $checker;
+    private User $user;
 
     public function __construct(
         JobSchedulerFactory $jobSchedulerFactory,
@@ -65,7 +67,8 @@ class UploadService
         EntityManager $entityManager,
         FileManager $fileManager,
         DetailsObtainer $detailsObtainer,
-        Checker $checker
+        Checker $checker,
+        User $user
     ) {
         $this->jobSchedulerFactory = $jobSchedulerFactory;
         $this->recordServiceContainer = $recordServiceContainer;
@@ -74,6 +77,7 @@ class UploadService
         $this->fileManager = $fileManager;
         $this->detailsObtainer = $detailsObtainer;
         $this->checker = $checker;
+        $this->user = $user;
     }
 
     /**
@@ -97,6 +101,10 @@ class UploadService
 
         if (!$attachment) {
             throw new NotFound();
+        }
+
+        if (!$this->isUploaderOrAdmin($attachment)) {
+            throw new Forbidden("No edit access to attachment.");
         }
 
         if (!$this->acl->checkEntity($attachment, Table::ACTION_EDIT)) {
@@ -165,6 +173,10 @@ class UploadService
                 $shouldRemoveLockFile = true;
 
                 throw new Forbidden("Attachment is not being-uploaded.");
+            }
+
+            if (!$this->isUploaderOrAdmin($freshAttachment)) {
+                throw new Forbidden("No edit access to attachment.");
             }
 
             if ($freshAttachment->getStorage() !== EspoUploadDir::NAME) {
@@ -339,6 +351,21 @@ class UploadService
         if ($shouldRemove && DIRECTORY_SEPARATOR === '\\') {
             @unlink($lockPath);
         }
+    }
+
+    private function isUploaderOrAdmin(Attachment $attachment): bool
+    {
+        if ($this->user->isEffectiveAdmin()) {
+            return true;
+        }
+
+        $createdById = $attachment->get('createdById');
+
+        if (!is_string($createdById) || $createdById === '') {
+            return false;
+        }
+
+        return $createdById === $this->user->getId();
     }
 
     private function getAttachmentRepository(): AttachmentRepository

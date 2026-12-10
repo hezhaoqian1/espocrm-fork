@@ -296,6 +296,105 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($this->checker->checkEntityDelete($user, $attachment, $this->scopeData));
     }
 
+    public function testPendingNoteAttachmentAllowsCreatorWithStreamOnlyAccessAndBlocksCrossUserInProgressHijack(): void
+    {
+        $creatorRegular = $this->createUserMock('user-a');
+        $otherRegular = $this->createUserMock('user-b');
+        $creatorPortal = $this->createUserMock('portal-a');
+        $case = $this->createEntityMock('Case', 'case-1');
+
+        $pendingNoteAttRegular = $this->createAttachmentMock(
+            parentType: Note::ENTITY_TYPE,
+            parentId: null,
+            relatedType: 'Case',
+            relatedId: 'case-1',
+            field: 'attachments',
+            isBeingUploaded: true,
+            createdById: 'user-a',
+        );
+        $pendingNoteAttPortal = $this->createAttachmentMock(
+            parentType: Note::ENTITY_TYPE,
+            parentId: null,
+            relatedType: 'Case',
+            relatedId: 'case-1',
+            field: 'attachments',
+            isBeingUploaded: true,
+            createdById: 'portal-a',
+        );
+        $inProgressCaseAtt = $this->createAttachmentMock(
+            parentType: 'Case',
+            parentId: 'case-1',
+            field: 'file',
+            isBeingUploaded: true,
+            createdById: 'user-a',
+        );
+
+        $this->entityManager->method('getEntityById')
+            ->willReturnCallback(fn (string $type, string $id): ?Entity => $type === 'Case' && $id === 'case-1' ? $case : null);
+        $this->streamService->method('checkIsEnabled')->with('Case')->willReturn(true);
+
+        // Regular user-a has read+stream on Case, NO edit on Case, NO Case.attachments field edit.
+        // Regular user-b has FULL edit on Case (team colleague) but is NOT the creator.
+        $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkEntity')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $e === $case);
+        $this->aclManager->method('checkEntityStream')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $e === $case);
+        $this->aclManager->method('checkEntityEdit')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $otherRegular && $e === $case);
+        $this->aclManager->method('checkField')->willReturn(false);
+
+        // 1. Regular creator with read+stream (edit=no, Case.attachments=no) MUST be allowed to read/edit/delete pending Note attachment.
+        $this->assertTrue($this->checker->checkEntityRead($creatorRegular, $pendingNoteAttRegular, $this->scopeData));
+        $this->assertTrue($this->checker->checkEntityEdit($creatorRegular, $pendingNoteAttRegular, $this->scopeData));
+        $this->assertTrue($this->checker->checkEntityDelete($creatorRegular, $pendingNoteAttRegular, $this->scopeData));
+
+        // 2. Different colleague user-b (even with Case edit=true) MUST be blocked from hijacking user-a's in-progress upload!
+        $this->assertFalse($this->checker->checkEntityEdit($otherRegular, $pendingNoteAttRegular, $this->scopeData));
+        $this->assertFalse($this->checker->checkEntityEdit($otherRegular, $inProgressCaseAtt, $this->scopeData));
+        $this->assertFalse($this->checker->checkEntityDelete($otherRegular, $inProgressCaseAtt, $this->scopeData));
+
+        // 3. Portal creator with Case read+stream (edit=no, Case.attachments=no) MUST be allowed to read/edit/delete pending Note attachment.
+        $this->portalAclManager->method('checkEntity')->with($creatorPortal, $case)->willReturn(true);
+        $this->portalAclManager->method('checkEntityStream')->with($creatorPortal, $case)->willReturn(true);
+        $this->portalAclManager->method('checkEntityEdit')->willReturn(false);
+        $this->portalAclManager->method('checkField')->willReturn(false);
+
+        $this->assertTrue($this->portalChecker->checkEntityRead($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+        $this->assertTrue($this->portalChecker->checkEntityEdit($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+        $this->assertTrue($this->portalChecker->checkEntityDelete($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+
+        // 4. Portal non-creator MUST be blocked from editing/deleting another user's in-progress upload.
+        $otherPortal = $this->createUserMock('portal-b');
+        $this->assertFalse($this->portalChecker->checkEntityEdit($otherPortal, $pendingNoteAttPortal, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityEdit($otherPortal, $inProgressCaseAtt, $this->scopeData));
+    }
+
+    public function testPendingNoteAttachmentDeniedWhenCreatorLacksStreamAccessToRelatedCase(): void
+    {
+        $creatorPortal = $this->createUserMock('portal-a');
+        $case = $this->createEntityMock('Case', 'case-1');
+        $pendingNoteAttPortal = $this->createAttachmentMock(
+            parentType: Note::ENTITY_TYPE,
+            parentId: null,
+            relatedType: 'Case',
+            relatedId: 'case-1',
+            field: 'attachments',
+            isBeingUploaded: true,
+            createdById: 'portal-a',
+        );
+
+        $this->entityManager->method('getEntityById')->with('Case', 'case-1')->willReturn($case);
+        $this->streamService->method('checkIsEnabled')->with('Case')->willReturn(true);
+
+        $this->portalAclManager->method('checkEntity')->with($creatorPortal, $case)->willReturn(true);
+        $this->portalAclManager->method('checkEntityStream')->with($creatorPortal, $case)->willReturn(false);
+
+        $this->assertFalse($this->portalChecker->checkEntityRead($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityEdit($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityDelete($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+    }
+
     // -------------------------------------------------------------------------
     // Internal AccessChecker: Note Parent
     // -------------------------------------------------------------------------

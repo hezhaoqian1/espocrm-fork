@@ -61,6 +61,7 @@ use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Stream\Api\DeleteFollowers;
@@ -2296,6 +2297,128 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         ));
     }
 
+    public function testPortalNoteAccessCheckerTargetPortalsFallsBackToUserPortalsWhenRuntimePortalIdIsNull(): void
+    {
+        // Background/notification context: $user->getPortalId() is null, but user belongs to ['portal-b'].
+        $portalUser = $this->createUserMock('portal-user-1', isPortal: true, portalId: null, portalIdList: ['portal-b']);
+
+        $matchingNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            targetType: Note::TARGET_PORTALS,
+            createdById: 'admin-1',
+            linkMultipleIds: [Note::LINK_PORTALS => ['portal-b']],
+        );
+        $otherPortalNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            targetType: Note::TARGET_PORTALS,
+            createdById: 'admin-1',
+            linkMultipleIds: [Note::LINK_PORTALS => ['portal-a']],
+        );
+
+        $defaultChecker = $this->createMock(PortalDefaultAccessChecker::class);
+        $aclManager = $this->createMock(PortalAclManager::class);
+        $em = $this->createMock(EntityManager::class);
+
+        $checker = $this->createPortalChecker($defaultChecker, $aclManager, $em);
+
+        $this->assertTrue($checker->checkEntityRead($portalUser, $matchingNote, ScopeData::fromRaw(true)));
+        $this->assertFalse($checker->checkEntityRead($portalUser, $otherPortalNote, ScopeData::fromRaw(true)));
+    }
+
+    public function testNoteAccessCheckerSoftDeletedRelatedEvaluatesAclViaWithDeletedBeforeCheckReadAll(): void
+    {
+        $regularUser = $this->createUserMock('user-1');
+        $portalUser = $this->createUserMock('portal-1', isPortal: true, portalId: 'p-1');
+
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $softDeletedEmail = $this->createEntityMock(Email::ENTITY_TYPE, 'email-del-1');
+        $forbiddenSoftDeletedEmail = $this->createEntityMock(Email::ENTITY_TYPE, 'email-del-secret');
+
+        $noteAllowedSoftDeleted = $this->createNoteMock(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            parent: $account,
+            relatedType: Email::ENTITY_TYPE,
+            relatedId: 'email-del-1',
+            related: null, // getRelated() returns null for soft-deleted rows!
+        );
+        $noteForbiddenSoftDeleted = $this->createNoteMock(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            parent: $account,
+            relatedType: Email::ENTITY_TYPE,
+            relatedId: 'email-del-secret',
+            related: null,
+        );
+        $noteHardDeleted = $this->createNoteMock(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            parent: $account,
+            relatedType: Email::ENTITY_TYPE,
+            relatedId: 'email-hard-gone',
+            related: null,
+        );
+
+        $lookupSoftDeleted = static fn (string $id): ?Entity => match ($id) {
+            'email-del-1' => $softDeletedEmail,
+            'email-del-secret' => $forbiddenSoftDeletedEmail,
+            default => null,
+        };
+
+        $makeEmailRepo = function () use ($lookupSoftDeleted): RDBRepository {
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('clone')->willReturnCallback(function (Select $query) use ($lookupSoftDeleted): RDBSelectBuilder {
+                $raw = $query->getRaw();
+                $this->assertTrue($raw['withDeleted'] ?? false, 'Soft-deleted lookup must set withDeleted=true.');
+                $id = $raw['whereClause']['id'] ?? null;
+
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('findOne')->willReturn(is_string($id) ? $lookupSoftDeleted($id) : null);
+
+                return $builder;
+            });
+
+            return $repo;
+        };
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRDBRepository')->with(Email::ENTITY_TYPE)->willReturnCallback($makeEmailRepo);
+
+        // Internal user with Email: read=own (checkReadAll === false), owns email-del-1, does NOT own email-del-secret.
+        $internalAcl = $this->createMock(AclManager::class);
+        $internalAcl->method('checkEntityRead')->with($regularUser, $account)->willReturn(true);
+        $internalAcl->method('checkEntityStream')->with($regularUser, $account)->willReturn(true);
+        $internalAcl->method('checkReadAll')->with($regularUser, Email::ENTITY_TYPE)->willReturn(false);
+        $internalAcl->method('tryCheck')->willReturnCallback(
+            static fn (User $u, Entity $e, ?string $action): bool => $e === $softDeletedEmail && $action === Table::ACTION_READ
+        );
+
+        $internalChecker = $this->createInternalChecker($this->createMock(DefaultAccessChecker::class), $internalAcl, $em);
+
+        $this->assertTrue($internalChecker->checkEntityRead($regularUser, $noteAllowedSoftDeleted, ScopeData::fromRaw(true)));
+        $this->assertFalse($internalChecker->checkEntityRead($regularUser, $noteForbiddenSoftDeleted, ScopeData::fromRaw(true)));
+        $this->assertFalse($internalChecker->checkEntityRead($regularUser, $noteHardDeleted, ScopeData::fromRaw(true)));
+
+        // Portal user with Email: read=account (checkReadAll === false), owns email-del-1.
+        $portalAcl = $this->createMock(PortalAclManager::class);
+        $portalAcl->method('checkEntityRead')->with($portalUser, $account)->willReturn(true);
+        $portalAcl->method('checkEntityStream')->with($portalUser, $account)->willReturn(true);
+        $portalAcl->method('checkReadAll')->with($portalUser, Email::ENTITY_TYPE)->willReturn(false);
+        $portalAcl->method('tryCheck')->willReturnCallback(
+            static fn (User $u, Entity $e, ?string $action): bool => $e === $softDeletedEmail && $action === Table::ACTION_READ
+        );
+
+        $portalChecker = $this->createPortalChecker($this->createMock(PortalDefaultAccessChecker::class), $portalAcl, $em);
+
+        $this->assertTrue($portalChecker->checkEntityRead($portalUser, $noteAllowedSoftDeleted, ScopeData::fromRaw(true)));
+        $this->assertFalse($portalChecker->checkEntityRead($portalUser, $noteForbiddenSoftDeleted, ScopeData::fromRaw(true)));
+        $this->assertFalse($portalChecker->checkEntityRead($portalUser, $noteHardDeleted, ScopeData::fromRaw(true)));
+    }
+
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
@@ -2333,6 +2456,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
     /**
      * @param string[] $teamIdList
+     * @param string[] $portalIdList
      * @return User&MockObject
      */
     private function createUserMock(
@@ -2341,6 +2465,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         bool $isEffectiveAdmin = false,
         ?string $portalId = null,
         array $teamIdList = [],
+        array $portalIdList = [],
     ): User {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn($id);
@@ -2348,6 +2473,9 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $user->method('isEffectiveAdmin')->willReturn($isEffectiveAdmin);
         $user->method('getPortalId')->willReturn($portalId);
         $user->method('getTeamIdList')->willReturn($teamIdList);
+        $user->method('getLinkMultipleIdList')->willReturnCallback(
+            static fn (string $link): array => $link === User::LINK_PORTALS ? $portalIdList : []
+        );
 
         return $user;
     }

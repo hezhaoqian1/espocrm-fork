@@ -30,6 +30,7 @@
 namespace Espo\Hooks\Attachment;
 
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\Metadata;
@@ -37,6 +38,7 @@ use Espo\Entities\Attachment;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Throwable;
 
 /**
  * @implements AfterRemove<Attachment>
@@ -73,7 +75,27 @@ class RemoveFile implements AfterRemove
             $this->fileStorageManager->unlink($entity);
         }
 
+        $this->removeUploadLockFile($entity);
         $this->removeThumbs($entity);
+    }
+
+    private function removeUploadLockFile(Attachment $entity): void
+    {
+        if ($entity->getStorage() !== EspoUploadDir::NAME) {
+            return;
+        }
+
+        try {
+            $filePath = $this->fileStorageManager->getLocalFilePath($entity);
+        } catch (Throwable) {
+            return;
+        }
+
+        $lockPath = $filePath . '.lock';
+
+        if ($this->fileManager->isFile($lockPath)) {
+            @unlink($lockPath);
+        }
     }
 
     private function removeThumbs(Attachment $entity): void
