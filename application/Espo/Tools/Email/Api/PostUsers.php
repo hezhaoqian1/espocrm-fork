@@ -45,13 +45,14 @@ use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use RuntimeException;
 
 /**
  * @noinspection PhpUnused
  */
 class PostUsers implements Action
 {
+    public const int MAX_BATCH_SIZE = 100;
+
     public function __construct(
         private EntityProvider $entityProvider,
         private Acl $acl,
@@ -60,30 +61,64 @@ class PostUsers implements Action
         private User $user,
     ) {}
 
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function process(Request $request): Response
     {
-        $id = $request->getRouteParam('id') ?? throw new RuntimeException();
-        $data = $request->getParsedBody();
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
 
-        $email = $this->getEmail($id);
+        $id = $request->getRouteParam('id');
+
+        if ($id === null || trim($id) === '') {
+            throw new BadRequest("No email ID.");
+        }
+
+        $data = $request->getParsedBody();
 
         $foreignIds = [];
 
         if (isset($data->id)) {
-            $foreignIds[] = $data->id;
-        }
-
-        if (isset($data->ids) && is_array($data->ids)) {
-            foreach ($data->ids as $foreignId) {
-                $foreignIds[] = $foreignId;
-            }
-        }
-
-        foreach ($foreignIds as $foreignId) {
-            if (!is_string($foreignId)) {
+            if (!is_string($data->id) || trim($data->id) === '') {
                 throw new BadRequest("Bad ID.");
             }
+
+            $foreignIds[] = trim($data->id);
         }
+
+        if (isset($data->ids)) {
+            if (!is_array($data->ids) || !array_is_list($data->ids)) {
+                throw new BadRequest("Bad `ids`.");
+            }
+
+            if (count($data->ids) > self::MAX_BATCH_SIZE) {
+                throw new BadRequest("Too many user IDs.");
+            }
+
+            foreach ($data->ids as $foreignId) {
+                if (!is_string($foreignId) || trim($foreignId) === '') {
+                    throw new BadRequest("Bad ID.");
+                }
+
+                $foreignIds[] = trim($foreignId);
+            }
+        }
+
+        $foreignIds = array_values(array_unique($foreignIds, SORT_STRING));
+
+        if ($foreignIds === []) {
+            throw new BadRequest("No user IDs provided.");
+        }
+
+        if (count($foreignIds) > self::MAX_BATCH_SIZE) {
+            throw new BadRequest("Too many user IDs.");
+        }
+
+        $email = $this->getEmail(trim($id));
 
         $relation = $this->entityManager->getRelation($email, 'users');
 
@@ -148,6 +183,10 @@ class PostUsers implements Action
 
             if (!$user->isRegular() && !$user->isAdmin()) {
                 throw new Forbidden("Only regular and admin users allowed.");
+            }
+
+            if (!$user->isActive()) {
+                throw new Forbidden("User is not active.");
             }
         }
 

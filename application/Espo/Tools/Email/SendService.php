@@ -207,8 +207,18 @@ class SendService
         $parentId = $entity->getParentId();
         $parentType = $entity->getParentType();
 
-        if ($parentType && $parentId) {
+        if ($parentType && $parentId && $this->entityManager->hasRepository($parentType)) {
             $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+            if (
+                $parent !== null &&
+                $user !== null &&
+                !$user->isEffectiveAdmin() &&
+                $user->getId() === $this->user->getId() &&
+                !$this->acl->checkEntityRead($parent)
+            ) {
+                $parent = null;
+            }
 
             $params = $this->applyParent($parent, $params);
         }
@@ -390,6 +400,7 @@ class SendService
     }
 
     /**
+     * @throws BadRequest
      * @throws Forbidden
      * @throws Error
      * @throws NotFound
@@ -397,15 +408,101 @@ class SendService
      */
     public function sendTestEmail(SmtpParams $params, TestSendData $data): void
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         $emailAddress = $data->getEmailAddress();
         $userId = $data->getUserId();
         $type = $data->getType();
         $id = $data->getId();
 
-        if ($params->getPassword() === null) {
-            $params = $params->withPassword(
-                $this->obtainSendTestEmailPassword($type, $id)
-            );
+        if ($id === '') {
+            $id = null;
+        }
+
+        $handlerClassName = null;
+        $storedSmtpServer = null;
+
+        if ($type === 'emailAccount') {
+            if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE)) {
+                throw new Forbidden();
+            }
+
+            if ($id !== null) {
+                /** @var ?EmailAccount $emailAccount */
+                $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
+
+                if (!$emailAccount) {
+                    throw new NotFound("EmailAccount not found.");
+                }
+
+                $assignedUserId = $emailAccount->getAssignedUser()?->getId();
+
+                if ($assignedUserId === null) {
+                    $rawAssignedUserId = $emailAccount->get('assignedUserId');
+                    $assignedUserId = is_string($rawAssignedUserId) ? $rawAssignedUserId : null;
+                }
+
+                if (
+                    !$this->user->isEffectiveAdmin() &&
+                    (
+                        $assignedUserId !== $this->user->getId() ||
+                        !$this->acl->checkEntityEdit($emailAccount)
+                    )
+                ) {
+                    throw new Forbidden();
+                }
+
+                $handlerClassName = $emailAccount->getSmtpHandlerClassName();
+                $storedSmtpServer = $emailAccount->getSmtpHost();
+            }
+        } else if ($type === 'inboundEmail') {
+            if (!$this->user->isEffectiveAdmin()) {
+                throw new Forbidden();
+            }
+
+            if ($id !== null) {
+                /** @var ?InboundEmail $inboundEmail */
+                $inboundEmail = $this->entityManager->getEntityById(InboundEmail::ENTITY_TYPE, $id);
+
+                if (!$inboundEmail) {
+                    throw new NotFound("InboundEmail not found.");
+                }
+
+                $handlerClassName = $inboundEmail->getSmtpHandlerClassName();
+                $storedSmtpServer = $inboundEmail->getSmtpHost();
+            }
+        } else if ($type === null || $type === '' || $type === 'system') {
+            if (!$this->user->isEffectiveAdmin()) {
+                throw new Forbidden();
+            }
+
+            $rawStoredSmtpServer = $this->config->get('smtpServer');
+            $storedSmtpServer = is_string($rawStoredSmtpServer) ? $rawStoredSmtpServer : null;
+        } else {
+            throw new BadRequest("Invalid test email type.");
+        }
+
+        if ($handlerClassName !== null && trim($handlerClassName) === '') {
+            $handlerClassName = null;
+        }
+
+        if ($handlerClassName !== null && $this->isSmtpServerMismatch($params->getServer(), $storedSmtpServer)) {
+            throw new Forbidden("SMTP server mismatch for stored handler.");
+        }
+
+        if ($params->useAuth() && $params->getPassword() === null) {
+            $obtainedPassword = $this->obtainSendTestEmailPassword($type, $id);
+
+            if (
+                $obtainedPassword !== null &&
+                $this->isSmtpServerMismatch($params->getServer(), $storedSmtpServer)
+            ) {
+                throw new Forbidden("SMTP server mismatch for stored credentials.");
+            }
+
+            $params = $params->withPassword($obtainedPassword);
         }
 
         if (
@@ -433,25 +530,7 @@ class SendService
             ->setIsHtml(false)
             ->addToAddress($emailAddress);
 
-        $handlerClassName = null;
-
-        if ($type === 'emailAccount' && $id) {
-            /** @var ?EmailAccount $emailAccount */
-            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
-
-            $handlerClassName = $emailAccount?->getSmtpHandlerClassName();
-        }
-
-        if ($type === 'inboundEmail' && $id) {
-            /** @var ?InboundEmail $inboundEmail */
-            $inboundEmail = $this->entityManager->getEntityById(InboundEmail::ENTITY_TYPE, $id);
-
-            if ($inboundEmail) {
-                $handlerClassName = $inboundEmail->getSmtpHandlerClassName();
-            }
-        }
-
-        if ($handlerClassName && $id) {
+        if ($handlerClassName !== null && $id !== null) {
             $params = $this->handlerProcessor->handle($handlerClassName, $params, $id);
         }
 
@@ -538,6 +617,15 @@ class SendService
             ?->withFromName($user->getName())
             ->withFromAddress($address);
 
+    }
+
+    private function isSmtpServerMismatch(string $requestedServer, ?string $storedServer): bool
+    {
+        if ($storedServer === null || trim($storedServer) === '') {
+            return false;
+        }
+
+        return strtolower(trim($requestedServer)) !== strtolower(trim($storedServer));
     }
 
     /**
