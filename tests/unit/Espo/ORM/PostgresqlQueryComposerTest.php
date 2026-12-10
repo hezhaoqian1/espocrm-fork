@@ -44,8 +44,11 @@ use Espo\ORM\Query\Part\Lock\LockWait;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\UnionBuilder;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\ORM\QueryBuilder;
+use Espo\ORM\QueryComposer\Part\FunctionConverter;
+use Espo\ORM\QueryComposer\Part\FunctionConverterFactory;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer as QueryComposer;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -80,6 +83,114 @@ class PostgresqlQueryComposerTest extends TestCase
                 'id' => ['type' => Entity::ID],
                 'name' => ['type' => Entity::VARCHAR],
                 'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+            ],
+        ];
+        $ormMetadata['DeferredAccount'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'createdAt' => ['type' => Entity::DATETIME],
+                'assignedUserId' => ['type' => Entity::FOREIGN_ID],
+                'assignedUserName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'assignedUser',
+                    'foreign' => 'name',
+                ],
+                'originalLeadName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'originalLead',
+                    'foreign' => 'name',
+                ],
+                'customFkRelId' => ['type' => Entity::FOREIGN_ID],
+                'customFkRelName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'customFkRel',
+                    'foreign' => 'name',
+                ],
+                'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+            ],
+            'relations' => [
+                'assignedUser' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Account',
+                    'key' => 'assignedUserId',
+                    'foreignKey' => 'id',
+                ],
+                'originalLead' => [
+                    'type' => Entity::HAS_ONE,
+                    'entity' => 'Post',
+                    'foreignKey' => 'createdById',
+                ],
+                'customFkRel' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Post',
+                    'key' => 'customFkRelId',
+                    'foreignKey' => 'name',
+                ],
+            ],
+            'indexes' => [
+                'createdAt' => [
+                    'key' => 'IDX_CREATED_AT',
+                ],
+            ],
+        ];
+        $ormMetadata['DeferredCustomAgg'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+                'aggCount' => [
+                    'type' => Entity::INT,
+                    'notStorable' => true,
+                    'select' => 'COUNT(deferred_custom_agg.id)',
+                ],
+                'windowRank' => [
+                    'type' => Entity::INT,
+                    'notStorable' => true,
+                    'select' => [
+                        'sql' => 'ROW_NUMBER() OVER (ORDER BY deferred_custom_agg.name)',
+                    ],
+                ],
+                'exprAgg' => [
+                    'type' => Entity::INT,
+                    'notStorable' => true,
+                    'select' => [
+                        'select' => 'COUNT:(id)',
+                    ],
+                ],
+            ],
+        ];
+        $ormMetadata['DeferredPerson'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'firstName' => ['type' => Entity::VARCHAR],
+                'lastName' => ['type' => Entity::VARCHAR],
+                'createdAt' => ['type' => Entity::DATETIME],
+                'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+                'name' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'select' => [
+                        'select' => "NULLIF:(TRIM:(CONCAT:(IFNULL:(firstName, ''), ' ', IFNULL:(lastName, ''))), '')",
+                    ],
+                    'selectForeign' => [
+                        'select' => "NULLIF:(TRIM:(CONCAT:(IFNULL:({alias}.firstName, ''), ' ', IFNULL:({alias}.lastName, ''))), '')",
+                    ],
+                ],
+                'assignedPersonId' => ['type' => Entity::FOREIGN_ID],
+                'assignedPersonName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'assignedPerson',
+                    'foreign' => 'name',
+                ],
+            ],
+            'relations' => [
+                'assignedPerson' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'DeferredPerson',
+                    'key' => 'assignedPersonId',
+                    'foreignKey' => 'id',
+                ],
             ],
         ];
 
@@ -915,6 +1026,471 @@ class PostgresqlQueryComposerTest extends TestCase
             'AND "starSubscription"."entity_id" = "outerAcc"."id") AS "isStarred" ' .
             'FROM "account" AS "outerAcc" WHERE "outerAcc"."deleted" = false',
             $this->queryComposer->composeSelect($query)
+        );
+    }
+
+    public function testDeferredJoinEligibleDeepOffsetWithBelongsToAndSelectExists(): void
+    {
+        $starSubQuery = SelectBuilder::create()
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'DeferredAccount',
+                'entityId:' => 'deferred_account.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        // Mirrors list_account_deep_offset on PostgreSQL: double quotes, LIMIT 50 OFFSET 20000, no USE INDEX.
+        $query = SelectBuilder::create()
+            ->from('DeferredAccount')
+            ->select(['id', 'name', 'assignedUserName'])
+            ->select(Selection::fromExists($starSubQuery, 'isStarred'))
+            ->useIndex('createdAt')
+            ->order('createdAt', 'DESC')
+            ->order('id', 'DESC')
+            ->limit(20000, 50)
+            ->build();
+
+        $expectedSql =
+            'SELECT "deferred_account"."id" AS "id", "deferred_account"."name" AS "name", ' .
+            '"assignedUser"."name" AS "assignedUserName", ' .
+            'EXISTS (SELECT 1 FROM "star_subscription" AS "starSubscription" ' .
+            'WHERE "starSubscription"."user_id" = \'user1\' ' .
+            'AND "starSubscription"."entity_type" = \'DeferredAccount\' ' .
+            'AND "starSubscription"."entity_id" = "deferred_account"."id") AS "isStarred" ' .
+            'FROM (SELECT "deferred_account"."id" AS "id" FROM "deferred_account" ' .
+            'WHERE "deferred_account"."deleted" = false ' .
+            'ORDER BY "deferred_account"."created_at" DESC, "deferred_account"."id" DESC LIMIT 50 OFFSET 20000) ' .
+            'AS "_espo_lrl" ' .
+            'JOIN "deferred_account" AS "deferred_account" ON "deferred_account"."id" = "_espo_lrl"."id" ' .
+            'LEFT JOIN "account" AS "assignedUser" ON "deferred_account"."assigned_user_id" = "assignedUser"."id" ' .
+            'AND "assignedUser"."deleted" = false ' .
+            'ORDER BY "deferred_account"."created_at" DESC, "deferred_account"."id" DESC';
+
+        $this->assertSame($expectedSql, $this->queryComposer->composeSelect($query));
+    }
+
+    public function testDeferredJoinEmptyWhereCustomAliasAndAliasCollision(): void
+    {
+        // Empty WHERE (withDeleted) must not emit empty WHERE clause.
+        $emptyWhereQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(['id', 'name'])
+            ->withDeleted()
+            ->order('name', 'ASC')
+            ->limit(2000, 25)
+            ->build();
+
+        $this->assertSame(
+            'SELECT "account"."id" AS "id", "account"."name" AS "name" ' .
+            'FROM (SELECT "account"."id" AS "id" FROM "account" ORDER BY "account"."name" ASC LIMIT 25 OFFSET 2000) ' .
+            'AS "_espo_lrl" ' .
+            'JOIN "account" AS "account" ON "account"."id" = "_espo_lrl"."id" ' .
+            'ORDER BY "account"."name" ASC',
+            $this->queryComposer->composeSelect($emptyWhereQuery)
+        );
+
+        // Derived alias collision with fromAlias `_espo_lrl` -> `_espo_lrl_1`.
+        $collisionQuery = SelectBuilder::create()
+            ->from('Account', '_espo_lrl')
+            ->select(['id', 'name'])
+            ->order('name', 'ASC')
+            ->limit(1000, 10)
+            ->build();
+
+        $this->assertSame(
+            'SELECT "_espo_lrl"."id" AS "id", "_espo_lrl"."name" AS "name" ' .
+            'FROM (SELECT "_espo_lrl"."id" AS "id" FROM "account" AS "_espo_lrl" ' .
+            'WHERE "_espo_lrl"."deleted" = false ' .
+            'ORDER BY "_espo_lrl"."name" ASC LIMIT 10 OFFSET 1000) AS "_espo_lrl_1" ' .
+            'JOIN "account" AS "_espo_lrl" ON "_espo_lrl"."id" = "_espo_lrl_1"."id" ' .
+            'ORDER BY "_espo_lrl"."name" ASC',
+            $this->queryComposer->composeSelect($collisionQuery)
+        );
+    }
+
+    public function testDeferredJoinBelowThresholdAndIneligibleCasesUnchanged(): void
+    {
+        // Below threshold (OFFSET 999)
+        $belowThresholdSql = $this->queryComposer->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(['id', 'name', 'postName'])
+                ->order('name', 'DESC')
+                ->limit(999, 50)
+                ->build()
+        );
+        $this->assertSame(
+            'SELECT "comment"."id" AS "id", "comment"."name" AS "name", "post"."name" AS "postName" ' .
+            'FROM "comment" LEFT JOIN "post" AS "post" ON "comment"."post_id" = "post"."id" ' .
+            'AND "post"."deleted" = false ' .
+            'WHERE "comment"."deleted" = false ORDER BY "comment"."name" DESC LIMIT 50 OFFSET 999',
+            $belowThresholdSql
+        );
+
+        // DISTINCT, GROUP BY, HAVING, FOR UPDATE, FOR SHARE, explicit joins, HAS_ONE, WHERE/ORDER foreign, SELECT id
+        $cases = [
+            'distinct' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->distinct()->order('name')->limit(2000, 50)->build(),
+            'groupBy' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name'])->group('id')->group('name')->order('name')->limit(2000, 50)->build(),
+            'having' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name'])->having(['name' => 'a'])->order('name')->limit(2000, 50)->build(),
+            'forUpdate' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->order('name')->limit(2000, 50)->forUpdate()->build(),
+            'forShare' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->order('name')->limit(2000, 50)->forShare()->build(),
+            'explicitLeftJoin' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->leftJoin('post')->order('name')->limit(2000, 50)->build(),
+            'explicitJoin' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name'])->join('post')->order('name')->limit(2000, 50)->build(),
+            'whereForeign' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->where(['postName' => 'a'])->order('name')->limit(2000, 50)->build(),
+            'whereAlias' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->where(['post.name' => 'a'])->order('name')->limit(2000, 50)->build(),
+            'orderForeign' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->order('postName')->limit(2000, 50)->build(),
+            'orderPositional' => SelectBuilder::create()
+                ->from('Comment')->select(['id', 'name', 'postName'])->order([1])->limit(2000, 50)->build(),
+            'hasOneImplicit' => SelectBuilder::create()
+                ->from('DeferredAccount')->select(['id', 'name', 'originalLeadName'])->order('createdAt', 'DESC')->limit(2000, 50)->build(),
+            'hasOneSelectAll' => SelectBuilder::create()
+                ->from('DeferredAccount')->order('createdAt', 'DESC')->limit(2000, 50)->build(),
+            'nonIdForeignKey' => SelectBuilder::create()
+                ->from('DeferredAccount')->select(['id', 'name', 'customFkRelName'])->order('createdAt', 'DESC')->limit(2000, 50)->build(),
+            'idOnly' => SelectBuilder::create()
+                ->from('Account')->select(['id'])->order('name')->limit(20000, 50)->build(),
+            'withRecursive' => SelectBuilder::create()
+                ->from('Account')->select(['id', 'name'])
+                ->withRecursive(
+                    UnionBuilder::create()
+                        ->query(SelectBuilder::create()->from('Category')->select(['id', 'parentId'])->build())
+                        ->query(SelectBuilder::create()->from('Category')->select(['id', 'parentId'])->build())
+                        ->build(),
+                    'Tree'
+                )
+                ->order('name')->limit(2000, 50)->build(),
+        ];
+
+        foreach ($cases as $label => $q) {
+            $this->assertStringNotContainsString(
+                '_espo_lrl',
+                $this->queryComposer->composeSelect($q),
+                "Expected deferred join NOT to activate for case: $label"
+            );
+        }
+    }
+
+    public function testDeferredJoinRedTeamRegressions(): void
+    {
+        // Catch #1: extraAdditionalSelect & additionalSelectColumns
+        $extraSelectSql = $this->queryComposer->composeSelect(
+            Select::fromRaw([
+                'from' => 'Account',
+                'select' => ['id', 'name'],
+                'extraAdditionalSelect' => ['COUNT:id'],
+                'orderBy' => 'name',
+                'order' => 'ASC',
+                'offset' => 2000,
+                'limit' => 50,
+            ])
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $extraSelectSql);
+
+        $additionalColsSql = $this->queryComposer->composeSelect(
+            Select::fromRaw([
+                'from' => 'Account',
+                'select' => ['id', 'name'],
+                'additionalSelectColumns' => ['COUNT:id'],
+                'orderBy' => 'name',
+                'order' => 'ASC',
+                'offset' => 2000,
+                'limit' => 50,
+            ])
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $additionalColsSql);
+
+        // Catch #2: nested subquery with offset >= 1000 referencing grandparent column must NOT emit _espo_lrl
+        $grandparentCorrelatedExists = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where(['n.parentId:' => 'outerPost.id'])
+            ->withDeleted()
+            ->build();
+
+        $nestedDeepSub = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->select(['id', 'name'])
+            ->where(Condition::exists($grandparentCorrelatedExists))
+            ->order('c.name', 'ASC')
+            ->limit(2000, 50)
+            ->build();
+
+        $whereExistsSql = $this->queryComposer->composeSelect(
+            SelectBuilder::create()
+                ->from('Post', 'outerPost')
+                ->select(['id', 'name'])
+                ->where(Condition::exists($nestedDeepSub))
+                ->build()
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $whereExistsSql);
+
+        // Catch #3: derived-table JOIN target aliased to outer `post` + sequential ON before shadowing
+        $derivedTarget = SelectBuilder::create()
+            ->from('Account', 'a')
+            ->select(['id'])
+            ->where(['a.name:' => 'post.name'])
+            ->withDeleted()
+            ->build();
+
+        $subDerivedShadow = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(['id'])
+            ->join(
+                Join::create($derivedTarget, 'post')
+                    ->withConditions(Condition::equal(Expression::column('id'), Expression::column('n.id')))
+            )
+            ->withDeleted()
+            ->build();
+
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Condition::exists($subDerivedShadow))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        $subSequentialOn = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(['id'])
+            ->join('Account', 'a', ['a.name:' => 'post.name'])
+            ->join('Post', 'post', ['id:' => 'n.parentId'])
+            ->withDeleted()
+            ->build();
+
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Condition::exists($subSequentialOn))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        // Catch #4: $isNotValue array
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(['name:' => ['post.name', 'name']])
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        // Catch #5: whitespace after ':' and LIST: value containing ':'
+        foreach (['TRIM: (COUNT:(id))', 'TRIM:(COUNT:(id)) ', 'ADD:(1, COUNT: (id))'] as $expr) {
+            $this->assertStringNotContainsString(
+                '_espo_lrl',
+                $this->queryComposer->composeSelect(
+                    SelectBuilder::create()
+                        ->from('Account')
+                        ->select([[$expr, 'x'], 'name'])
+                        ->order('name', 'ASC')
+                        ->limit(2000, 50)
+                        ->build()
+                ),
+                "Failed for select expr: '$expr'"
+            );
+        }
+
+        $subListColon = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(['id'])
+            ->order('LIST:post.name:09:00,10:00')
+            ->withDeleted()
+            ->build();
+
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Condition::exists($subListColon))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        // Catch #6: custom 'select' metadata + non-allowlisted STRING_AGG via FunctionConverterFactory
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('DeferredCustomAgg')
+                    ->select(['id', 'aggCount'])
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        $stringAggConverter = $this->createMock(FunctionConverter::class);
+        $stringAggConverter
+            ->expects($this->any())
+            ->method('convert')
+            ->willReturn("STRING_AGG(\"account\".\"name\", ',')");
+
+        $functionConverterFactory = $this->createMock(FunctionConverterFactory::class);
+        $functionConverterFactory
+            ->expects($this->any())
+            ->method('isCreatable')
+            ->with('STRING_AGG')
+            ->willReturn(true);
+        $functionConverterFactory
+            ->expects($this->any())
+            ->method('create')
+            ->with('STRING_AGG')
+            ->willReturn($stringAggConverter);
+
+        $customComposer = new QueryComposer($this->pdo, $this->entityFactory, $this->metadata, $functionConverterFactory);
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $customComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Account')
+                    ->select([["STRING_AGG:(name, ',')", 'names'], 'id'])
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        // Catch #6 positive: safe PersonName-style 'select' + FOREIGN 'selectForeign' stays eligible
+        $this->assertStringContainsString(
+            'AS "_espo_lrl"',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('DeferredPerson')
+                    ->select(['id', 'name', 'assignedPersonName'])
+                    ->order('createdAt', 'DESC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        // Catch #7: limit > 500 or limit > offset -> falls back; limit == 500 stays eligible
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Account')
+                    ->select(['id', 'name'])
+                    ->order('name', 'ASC')
+                    ->limit(2000, 501)
+                    ->build()
+            )
+        );
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Account')
+                    ->select(['id', 'name'])
+                    ->order('name', 'ASC')
+                    ->limit(1000, 1001)
+                    ->build()
+            )
+        );
+        $this->assertStringContainsString(
+            'AS "_espo_lrl"',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Account')
+                    ->select(['id', 'name'])
+                    ->order('name', 'ASC')
+                    ->limit(2000, 500)
+                    ->build()
+            )
+        );
+
+        // R2 Catch #1: Expression::alias('post.name') ('#post.name') inside subquery WHERE -> falls back
+        $subHashAlias = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(['id'])
+            ->where(Condition::equal(Expression::column('n.name'), Expression::alias('post.name')))
+            ->withDeleted()
+            ->build();
+
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Condition::exists($subHashAlias))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        // R2 Catch #2: foreign attribute 'postName' in subquery RHS and complex LHS -> falls back
+        $subForeignRhs = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->select(['id'])
+            ->where(['c.name:' => 'postName'])
+            ->withDeleted()
+            ->build();
+
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Condition::exists($subForeignRhs))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
+        );
+
+        $subForeignComplex = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->select(['id'])
+            ->where(['LOWER:(postName)' => 'foo'])
+            ->withDeleted()
+            ->build();
+
+        $this->assertStringNotContainsString(
+            '_espo_lrl',
+            $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Condition::exists($subForeignComplex))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            )
         );
     }
 }

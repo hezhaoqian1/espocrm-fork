@@ -45,6 +45,7 @@ use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Part\Lock\LockWait;
 use Espo\ORM\Query\Part\Where\Exists;
+use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\SelectingQuery;
 use Espo\ORM\Query\Select;
@@ -159,6 +160,110 @@ abstract class BaseQueryComposer implements QueryComposer
     private const string SELECT_METHOD = 'SELECT';
     private const string DELETE_METHOD = 'DELETE';
     private const string UPDATE_METHOD = 'UPDATE';
+    private const int DEFERRED_JOIN_OFFSET_THRESHOLD = 1000;
+    private const int DEFERRED_JOIN_MAX_LIMIT = 500;
+
+    /** @var string[] */
+    private const array DEFERRED_JOIN_SAFE_SELECT_FUNCTIONS = [
+        'COALESCE',
+        'IFNULL',
+        'NULLIF',
+        'IF',
+        'SWITCH',
+        'MAP',
+        'GREATEST',
+        'LEAST',
+        'CONCAT',
+        'LOWER',
+        'UPPER',
+        'TRIM',
+        'LENGTH',
+        'CHAR_LENGTH',
+        'LEFT',
+        'REPLACE',
+        'BINARY',
+        'MD5',
+        'POSITION_IN_LIST',
+        'ROUND',
+        'FLOOR',
+        'CEIL',
+        'ADD',
+        'SUB',
+        'MUL',
+        'DIV',
+        'MOD',
+        'LIKE',
+        'NOT_LIKE',
+        'EQUAL',
+        'NOT_EQUAL',
+        'GREATER_THAN',
+        'LESS_THAN',
+        'GREATER_THAN_OR_EQUAL',
+        'LESS_THAN_OR_EQUAL',
+        'IS_NULL',
+        'IS_NOT_NULL',
+        'AND',
+        'OR',
+        'NOT',
+        'IN',
+        'NOT_IN',
+        'DATE',
+        'MONTH',
+        'DAY',
+        'YEAR',
+        'WEEK',
+        'WEEK_0',
+        'WEEK_1',
+        'QUARTER',
+        'DAYOFMONTH',
+        'DAYOFWEEK',
+        'DAYOFWEEK_NUMBER',
+        'MONTH_NUMBER',
+        'DATE_NUMBER',
+        'YEAR_NUMBER',
+        'HOUR_NUMBER',
+        'HOUR',
+        'MINUTE_NUMBER',
+        'MINUTE',
+        'QUARTER_NUMBER',
+        'WEEK_NUMBER',
+        'WEEK_NUMBER_0',
+        'WEEK_NUMBER_1',
+        'YEAR_0',
+        'YEAR_1',
+        'YEAR_2',
+        'YEAR_3',
+        'YEAR_4',
+        'YEAR_5',
+        'YEAR_6',
+        'YEAR_7',
+        'YEAR_8',
+        'YEAR_9',
+        'YEAR_10',
+        'YEAR_11',
+        'QUARTER_0',
+        'QUARTER_1',
+        'QUARTER_2',
+        'QUARTER_3',
+        'QUARTER_4',
+        'QUARTER_5',
+        'QUARTER_6',
+        'QUARTER_7',
+        'QUARTER_8',
+        'QUARTER_9',
+        'QUARTER_10',
+        'QUARTER_11',
+        'TZ',
+        'NOW',
+        'UNIX_TIMESTAMP',
+        'TIMESTAMPDIFF_DAY',
+        'TIMESTAMPDIFF_MONTH',
+        'TIMESTAMPDIFF_YEAR',
+        'TIMESTAMPDIFF_WEEK',
+        'TIMESTAMPDIFF_HOUR',
+        'TIMESTAMPDIFF_MINUTE',
+        'TIMESTAMPDIFF_SECOND',
+    ];
 
     protected string $identifierQuoteCharacter = '`';
 
@@ -177,6 +282,7 @@ abstract class BaseQueryComposer implements QueryComposer
     protected $seedCache = [];
     /** @var array{string, string}|null */
     private ?array $correlatedFromAliasMap = null;
+    private int $subqueryDepth = 0;
 
     public function __construct(
         protected PDO $pdo,
@@ -600,6 +706,7 @@ abstract class BaseQueryComposer implements QueryComposer
         $fromAlias = $params['fromAlias'] ?? null;
         $whereClause = $params['whereClause'] ?? [];
         $havingClause = $params['havingClause'] ?? [];
+        $hasExplicitJoinsBefore = !empty($params['joins']) || !empty($params['leftJoins']);
 
         if ($entityType === null && !$fromQuery) {
             return $this->createSelectQueryNoFrom($params);
@@ -646,13 +753,44 @@ abstract class BaseQueryComposer implements QueryComposer
             $this->sanitize($fromAlias) : null;
 
         $fromPart = $fromQuery ?
-            '(' . $this->composeSelecting($fromQuery) . ')' :
+            '(' . $this->composeSubquerySelecting($fromQuery) . ')' :
             (
                 $entityType ?
                     $this->quoteIdentifier($this->toDb($entityType)) : null
             );
 
         /** @var string $selectPart */
+
+        if (
+            is_string($entityType) &&
+            $fromPart !== null &&
+            !$hasExplicitJoinsBefore &&
+            $orderPart !== null &&
+            $orderPart !== ''
+        ) {
+            $deferredSql = $this->tryComposeDeferredJoinSelect(
+                entity: $entity,
+                entityType: $entityType,
+                fromPart: $fromPart,
+                fromAlias: $fromAlias,
+                selectPart: $selectPart,
+                joinsPart: $joinsPart,
+                wherePart: $wherePart,
+                orderPart: $orderPart,
+                whereClause: $whereClause,
+                params: $params,
+                indexKeyList: $indexKeyList,
+                tailPart: $tailPart,
+                groupByPart: $groupByPart,
+                havingPart: $havingPart,
+                withRecursivePart: $withRecursivePart,
+            );
+
+            if ($deferredSql !== null) {
+                return $deferredSql;
+            }
+        }
+
         /** @var string $fromAlias */
 
         return $this->composeSelectQuery(
@@ -2194,7 +2332,7 @@ abstract class BaseQueryComposer implements QueryComposer
         $this->correlatedFromAliasMap = $this->buildCorrelatedFromAliasMap($entity, $params);
 
         try {
-            return 'EXISTS (' . $this->composeSelect($exists->getRawValue()) . ')';
+            return 'EXISTS (' . $this->composeSubquerySelecting($exists->getRawValue()) . ')';
         } finally {
             $this->correlatedFromAliasMap = $previousMap;
         }
@@ -2705,9 +2843,9 @@ abstract class BaseQueryComposer implements QueryComposer
 
         if ($left === self::EXISTS_OPERATOR) {
             if ($right instanceof Select) {
-                $subQueryPart = $this->composeSelect($right);
+                $subQueryPart = $this->composeSubquerySelecting($right);
             } else if (is_array($right)) {
-                $subQueryPart = $this->createSelectQueryInternal($right);
+                $subQueryPart = $this->composeSubquerySelectRaw($right);
             } else {
                 throw new RuntimeException("Bad EXISTS usage in where-clause.");
             }
@@ -2789,7 +2927,7 @@ abstract class BaseQueryComposer implements QueryComposer
 
         if ($operatorOrm === '=s' || $operatorOrm === '!=s') {
             if ($right instanceof Select) {
-                $subSql = $this->composeSelect($right);
+                $subSql = $this->composeSubquerySelecting($right);
 
                 return "$leftPart $operator ($subSql)";
             }
@@ -2814,7 +2952,7 @@ abstract class BaseQueryComposer implements QueryComposer
                 $subQuerySelectParams['withDeleted'] = true;
             }
 
-            $subSql = $this->createSelectQueryInternal($subQuerySelectParams);
+            $subSql = $this->composeSubquerySelectRaw($subQuerySelectParams);
 
             return "$leftPart $operator ($subSql)";
         }
@@ -2824,7 +2962,7 @@ abstract class BaseQueryComposer implements QueryComposer
                 throw new RuntimeException("LIKE operator is not compatible with sub-query.");
             }
 
-            $subQueryPart = $this->composeSelect($right);
+            $subQueryPart = $this->composeSubquerySelecting($right);
 
             return "$leftPart $operator ($subQueryPart)";
         }
@@ -3401,7 +3539,7 @@ abstract class BaseQueryComposer implements QueryComposer
 
             $targetPart = is_string($target) ?
                 $this->quoteIdentifier($this->toDb($this->sanitize($target))) :
-                '(' . $this->composeSelecting($target) . ')';
+                '(' . $this->composeSubquerySelecting($target) . ')';
 
             $aliasPart = $this->quoteIdentifier($alias);
 
@@ -3970,5 +4108,1388 @@ abstract class BaseQueryComposer implements QueryComposer
         $namePart = $this->quoteIdentifier($this->toDb($name));
 
         return "$namePart AS ($unionPart)";
+    }
+
+    private function composeSubquerySelecting(SelectingQuery $query): string
+    {
+        $this->subqueryDepth++;
+
+        try {
+            return $this->composeSelecting($query);
+        } finally {
+            $this->subqueryDepth--;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function composeSubquerySelectRaw(array $params): string
+    {
+        $this->subqueryDepth++;
+
+        try {
+            return $this->createSelectQueryInternal($params);
+        } finally {
+            $this->subqueryDepth--;
+        }
+    }
+
+    /**
+     * @param array<string|int, mixed> $whereClause
+     * @param array<string, mixed> $params
+     * @param string[]|null $indexKeyList
+     */
+    private function tryComposeDeferredJoinSelect(
+        Entity $entity,
+        string $entityType,
+        string $fromPart,
+        ?string $fromAlias,
+        string $selectPart,
+        string $joinsPart,
+        string $wherePart,
+        string $orderPart,
+        array $whereClause,
+        array $params,
+        ?array $indexKeyList,
+        ?string $tailPart,
+        ?string $groupByPart,
+        ?string $havingPart,
+        ?string $withRecursivePart,
+    ): ?string {
+        if (
+            $this->subqueryDepth > 0 ||
+            $entityType === '' ||
+            !empty($params['fromQuery']) ||
+            !$this->isPrimaryStorableAttribute($entity, Attribute::ID)
+        ) {
+            return null;
+        }
+
+        $offset = $params['offset'] ?? null;
+        $limit = $params['limit'] ?? null;
+
+        if (
+            !is_int($offset) ||
+            !is_int($limit) ||
+            $offset < self::DEFERRED_JOIN_OFFSET_THRESHOLD ||
+            $limit <= 0 ||
+            $limit > $offset ||
+            $limit > self::DEFERRED_JOIN_MAX_LIMIT
+        ) {
+            return null;
+        }
+
+        if (
+            !empty($params['distinct']) ||
+            !empty($params['groupBy']) ||
+            $groupByPart !== null ||
+            !empty($params['havingClause']) ||
+            $havingPart !== null ||
+            !empty($params['customWhere']) ||
+            !empty($params['customHaving']) ||
+            !empty($params['customJoin']) ||
+            !empty($params['with']) ||
+            !empty($params['withRecursive']) ||
+            $withRecursivePart !== null ||
+            !empty($params['forUpdate']) ||
+            !empty($params['forShare']) ||
+            $tailPart !== null ||
+            !empty($params['joins']) ||
+            !empty($params['leftJoins']) ||
+            !empty($params['additionalSelectColumns']) ||
+            !empty($params['extraAdditionalSelect'])
+        ) {
+            return null;
+        }
+
+        if (!$this->isDeferredJoinSelectSafe($entity, $params)) {
+            return null;
+        }
+
+        if (!$this->isDeferredJoinWorthwhile($params, $joinsPart)) {
+            return null;
+        }
+
+        $implicitJoinAliases = $this->getDeferredJoinImplicitJoinAliases($entity, $params);
+
+        if ($implicitJoinAliases === null) {
+            return null;
+        }
+
+        $effectiveFromAlias = $fromAlias ?? $this->toDb($entityType);
+
+        if (!$this->isDeferredJoinOrderBySafe($entity, $params['orderBy'] ?? null, $effectiveFromAlias)) {
+            return null;
+        }
+
+        if (!$this->isDeferredJoinWhereSafe($entity, $whereClause, $effectiveFromAlias, $implicitJoinAliases)) {
+            return null;
+        }
+
+        $lrlAlias = $this->generateDeferredJoinAlias(
+            array_merge([$effectiveFromAlias], $implicitJoinAliases)
+        );
+
+        $idColumn = $this->toDb(Attribute::ID);
+        $innerSelect = $this->quoteColumn($effectiveFromAlias . '.' . $idColumn) .
+            ' AS ' . $this->quoteIdentifier($idColumn);
+
+        $innerSql = $this->composeSelectQuery(
+            from: $fromPart,
+            select: $innerSelect,
+            alias: $fromAlias,
+            where: $wherePart,
+            order: $orderPart,
+            offset: $offset,
+            limit: $limit,
+            indexKeyList: $indexKeyList,
+        );
+
+        $baseJoin = 'JOIN ' . $fromPart . ' AS ' . $this->quoteIdentifier($effectiveFromAlias) .
+            ' ON ' . $this->quoteColumn($effectiveFromAlias . '.' . $idColumn) .
+            ' = ' . $this->quoteColumn($lrlAlias . '.' . $idColumn);
+
+        $outerJoins = $joinsPart !== '' ? $baseJoin . ' ' . $joinsPart : $baseJoin;
+
+        return $this->composeSelectQuery(
+            from: '(' . $innerSql . ')',
+            select: $selectPart,
+            alias: $lrlAlias,
+            joins: $outerJoins,
+            order: $orderPart,
+        );
+    }
+
+    private function isPrimaryStorableAttribute(Entity $entity, string $attribute): bool
+    {
+        if ($attribute === '' || !$entity->hasAttribute($attribute)) {
+            return false;
+        }
+
+        if ($entity->getAttributeType($attribute) === Entity::FOREIGN) {
+            return false;
+        }
+
+        if ($this->getAttributeParam($entity, $attribute, AttributeParam::NOT_STORABLE)) {
+            return false;
+        }
+
+        $source = $this->getAttributeParam($entity, $attribute, 'source');
+
+        if ($source && $source !== 'db') {
+            return false;
+        }
+
+        if ($this->getAttributeParam($entity, $attribute, 'select')) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function isDeferredJoinWorthwhile(array $params, string $joinsPart): bool
+    {
+        $select = $params['select'] ?? null;
+
+        if ($joinsPart !== '') {
+            return true;
+        }
+
+        if (!is_array($select) || self::isSelectAll($select)) {
+            return true;
+        }
+
+        if (count($select) > 1) {
+            return true;
+        }
+
+        return $this->selectContainsExists($select);
+    }
+
+    /**
+     * @param array<int, mixed> $select
+     */
+    private function selectContainsExists(array $select): bool
+    {
+        foreach ($select as $item) {
+            if ($item instanceof Exists) {
+                return true;
+            }
+
+            if (is_array($item) && ($item[0] ?? null) instanceof Exists) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function isDeferredJoinSelectSafe(Entity $entity, array $params): bool
+    {
+        $select = $params['select'] ?? null;
+
+        /** @var array<int, mixed> $items */
+        $items = [];
+
+        if (!is_array($select) || $select === []) {
+            $items = $entity->getAttributeList();
+        } else if (self::isSelectAll($select)) {
+            $items = $entity->getAttributeList();
+
+            foreach (array_slice($select, 1) as $extraItem) {
+                $items[] = $extraItem;
+            }
+        } else {
+            $items = $select;
+
+            if (empty($params['strictSelect'])) {
+                $stringItems = array_values(array_filter($items, is_string(...)));
+
+                foreach ($this->getSelectDependeeAdditionalList($entity, $stringItems) as $dependee) {
+                    $items[] = $dependee;
+                }
+            }
+        }
+
+        foreach ($items as $item) {
+            if ($item instanceof Exists) {
+                continue;
+            }
+
+            if (is_array($item)) {
+                if (($item[0] ?? null) instanceof Exists) {
+                    continue;
+                }
+
+                $expr = $item[0] ?? null;
+            } else {
+                $expr = $item;
+            }
+
+            if (!is_string($expr) || $expr === '') {
+                return false;
+            }
+
+            if ($expr === '*' || stripos($expr, 'VALUE:') === 0) {
+                continue;
+            }
+
+            if (!$this->isDeferredJoinSelectExpressionSafe($entity, $expr, 0)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isDeferredJoinSelectExpressionSafe(Entity $entity, string $expression, int $depth): bool
+    {
+        if ($depth > 16) {
+            return false;
+        }
+
+        $expression = trim($expression);
+
+        if ($expression === '') {
+            return false;
+        }
+
+        if (
+            Util::isArgumentString($expression) ||
+            Util::isArgumentNumeric($expression) ||
+            Util::isArgumentBoolOrNull($expression)
+        ) {
+            return true;
+        }
+
+        if (str_starts_with($expression, ':')) {
+            return false;
+        }
+
+        if (strpos($expression, ':')) {
+            $delimiterPosition = (int) strpos($expression, ':');
+            $function = strtoupper($this->sanitize(substr($expression, 0, $delimiterPosition)));
+
+            if (!in_array($function, self::DEFERRED_JOIN_SAFE_SELECT_FUNCTIONS, true)) {
+                return false;
+            }
+
+            $arguments = trim(substr($expression, $delimiterPosition + 1));
+
+            if (str_starts_with($arguments, '(') && str_ends_with($arguments, ')')) {
+                $arguments = substr($arguments, 1, -1);
+            }
+
+            foreach (Util::parseArgumentListFromFunctionContent($arguments) as $arg) {
+                if (!$this->isDeferredJoinSelectExpressionSafe($entity, $arg, $depth + 1)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (str_starts_with($expression, '#')) {
+            return true;
+        }
+
+        if (str_contains($expression, '.')) {
+            [$relName, $attr] = explode('.', $expression, 2);
+            $relName = $this->sanitize($relName);
+            $attr = $this->sanitize($attr);
+
+            if ($relName !== '') {
+                $foreignEntityType = $this->getRelationParam($entity, $relName, RelationParam::ENTITY);
+
+                if (is_string($foreignEntityType) && $foreignEntityType !== '') {
+                    $foreignSeed = $this->getSeed($foreignEntityType);
+                    $selectForeign = $this->getAttributeParam($foreignSeed, $attr, 'selectForeign');
+
+                    if (
+                        $selectForeign &&
+                        !$this->isDeferredJoinAttributeSelectDefsSafe($foreignSeed, $selectForeign, $depth + 1)
+                    ) {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        $selectDefs = $this->getAttributeParam($entity, $expression, 'select');
+
+        if ($selectDefs) {
+            return $this->isDeferredJoinAttributeSelectDefsSafe($entity, $selectDefs, $depth + 1);
+        }
+
+        if ($entity->hasAttribute($expression) && $entity->getAttributeType($expression) === Entity::FOREIGN) {
+            $relationName = $this->getAttributeParam($entity, $expression, AttributeParam::RELATION);
+            $foreign = $this->getAttributeParam($entity, $expression, AttributeParam::FOREIGN);
+
+            if (is_string($foreign)) {
+                if (str_contains($foreign, ':')) {
+                    return false;
+                }
+
+                if (is_string($relationName) && $relationName !== '') {
+                    $foreignEntityType = $this->getRelationParam($entity, $relationName, RelationParam::ENTITY);
+
+                    if (is_string($foreignEntityType) && $foreignEntityType !== '') {
+                        $foreignSeed = $this->getSeed($foreignEntityType);
+                        $selectForeign = $this->getAttributeParam($foreignSeed, $foreign, 'selectForeign');
+
+                        if (
+                            $selectForeign &&
+                            !$this->isDeferredJoinAttributeSelectDefsSafe($foreignSeed, $selectForeign, $depth + 1)
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function isDeferredJoinAttributeSelectDefsSafe(Entity $entity, mixed $defs, int $depth): bool
+    {
+        if (!is_array($defs)) {
+            return false;
+        }
+
+        if (
+            !empty($defs['sql']) ||
+            !empty($defs['joins']) ||
+            !empty($defs['leftJoins']) ||
+            !empty($defs['additionalSelect'])
+        ) {
+            return false;
+        }
+
+        $selectExpr = $defs['select'] ?? null;
+
+        if (!is_string($selectExpr) || $selectExpr === '') {
+            return false;
+        }
+
+        return $this->isDeferredJoinSelectExpressionSafe($entity, $selectExpr, $depth + 1);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return string[]|null
+     */
+    private function getDeferredJoinImplicitJoinAliases(Entity $entity, array $params): ?array
+    {
+        if ($this->skipForeign($params)) {
+            return [];
+        }
+
+        $select = $params['select'] ?? null;
+
+        $relationsToJoin = is_array($select) ?
+            $this->getBelongsToRelationsToJoin($entity, $select) :
+            [];
+
+        $aliases = [];
+
+        foreach ($entity->getRelationList() as $relationName) {
+            $type = $entity->getRelationType($relationName);
+
+            if ($type !== Entity::BELONGS_TO && $type !== Entity::HAS_ONE) {
+                continue;
+            }
+
+            if ($this->getRelationParam($entity, $relationName, RelationParam::NO_JOIN)) {
+                continue;
+            }
+
+            if (
+                is_array($select) &&
+                !self::isSelectAll($select) &&
+                !in_array($relationName, $relationsToJoin, true)
+            ) {
+                continue;
+            }
+
+            if ($type !== Entity::BELONGS_TO) {
+                return null;
+            }
+
+            $keySet = $this->helper->getRelationKeys($entity, $relationName);
+
+            if ($keySet['foreignKey'] !== Attribute::ID) {
+                return null;
+            }
+
+            $alias = $this->getAlias($entity, $relationName);
+
+            if ($alias !== null && $alias !== '') {
+                $aliases[] = $alias;
+            }
+        }
+
+        return $aliases;
+    }
+
+    private function isDeferredJoinOrderBySafe(Entity $entity, mixed $orderBy, string $fromAlias): bool
+    {
+        if (is_string($orderBy)) {
+            return $this->isDeferredJoinOrderByItemSafe($entity, $orderBy, $fromAlias);
+        }
+
+        if (!is_array($orderBy) || $orderBy === []) {
+            return false;
+        }
+
+        foreach ($orderBy as $item) {
+            if (!is_array($item) || !array_key_exists(0, $item)) {
+                return false;
+            }
+
+            if (!$this->isDeferredJoinOrderByItemSafe($entity, $item[0], $fromAlias)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isDeferredJoinOrderByItemSafe(Entity $entity, mixed $item, string $fromAlias): bool
+    {
+        if (!is_string($item) || $item === '' || is_numeric($item)) {
+            return false;
+        }
+
+        if (
+            str_starts_with($item, 'LIST:') ||
+            str_contains($item, ':') ||
+            str_starts_with($item, '#') ||
+            Util::isArgumentString($item) ||
+            Util::isArgumentBoolOrNull($item)
+        ) {
+            return false;
+        }
+
+        $attribute = $item;
+
+        if (str_contains($item, '.')) {
+            if (substr_count($item, '.') !== 1) {
+                return false;
+            }
+
+            [$prefix, $attribute] = explode('.', $item);
+
+            if ($this->sanitize($prefix) !== $prefix || $prefix !== $fromAlias) {
+                return false;
+            }
+
+            $foreignEntityType = $this->getRelationParam($entity, $prefix, RelationParam::ENTITY);
+
+            if ($foreignEntityType) {
+                $foreignSeed = $this->getSeed($foreignEntityType);
+
+                if (is_array($this->getAttributeParam($foreignSeed, $attribute, 'selectForeign'))) {
+                    return false;
+                }
+            }
+        }
+
+        if ($attribute === '' || $this->sanitize($attribute) !== $attribute) {
+            return false;
+        }
+
+        if (!$this->isPrimaryStorableAttribute($entity, $attribute)) {
+            return false;
+        }
+
+        if ($this->getAttributeParam($entity, $attribute, 'order')) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string|int, mixed> $whereClause
+     * @param string[] $implicitJoinAliases
+     */
+    private function isDeferredJoinWhereSafe(
+        Entity $entity,
+        array $whereClause,
+        string $fromAlias,
+        array $implicitJoinAliases,
+    ): bool {
+        foreach ($whereClause as $leftKey => $right) {
+            if (is_int($leftKey)) {
+                if (is_string($right)) {
+                    if (!$this->isDeferredJoinExpressionSafe($entity, $right, $fromAlias)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if ($right instanceof WhereItem) {
+                    $right = $right->getRaw();
+                }
+
+                if (!is_array($right)) {
+                    return false;
+                }
+
+                if (!$this->isDeferredJoinWhereSafe($entity, $right, $fromAlias, $implicitJoinAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+                if ($right instanceof WhereItem) {
+                    $right = $right->getRaw();
+                }
+
+                if (!is_array($right)) {
+                    return false;
+                }
+
+                if (!$this->isDeferredJoinWhereSafe($entity, $right, $fromAlias, $implicitJoinAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($leftKey === self::EXISTS_OPERATOR) {
+                if ($right instanceof Select) {
+                    $subParams = $right->getRaw();
+                } else if (is_array($right)) {
+                    $subParams = $right;
+                } else {
+                    return false;
+                }
+
+                if (!$this->isDeferredJoinSubquerySafe($subParams, $implicitJoinAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            $left = $leftKey;
+            $isNotValue = false;
+
+            if (str_ends_with($left, ':')) {
+                $left = substr($left, 0, -1);
+                $isNotValue = true;
+            }
+
+            [$left, , $operatorOrm] = $this->splitWhereLeftItem($left);
+
+            if (Util::isComplexExpression($left)) {
+                if (!$this->isDeferredJoinExpressionSafe($entity, $left, $fromAlias)) {
+                    return false;
+                }
+            } else {
+                if (
+                    !$this->isPrimaryStorableAttribute($entity, $left) ||
+                    $this->getAttributeParam($entity, $left, 'where')
+                ) {
+                    return false;
+                }
+            }
+
+            if ($operatorOrm === '=s' || $operatorOrm === '!=s') {
+                if ($right instanceof Select) {
+                    $subParams = $right->getRaw();
+                } else if (is_array($right)) {
+                    $subParams = !empty($right['selectParams']) && is_array($right['selectParams']) ?
+                        $right['selectParams'] :
+                        $right;
+
+                    if (!isset($subParams['from']) && !isset($subParams['fromQuery'])) {
+                        $subParams['from'] = $right['entityType'] ?? $entity->getEntityType();
+                    }
+                } else {
+                    return false;
+                }
+
+                if (!$this->isDeferredJoinSubquerySafe($subParams, $implicitJoinAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($right instanceof Select) {
+                if (!$this->isDeferredJoinSubquerySafe($right->getRaw(), $implicitJoinAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($right instanceof Expression) {
+                if (!$this->isDeferredJoinExpressionSafe($entity, $right->getValue(), $fromAlias)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($isNotValue) {
+                if ($right === null) {
+                    continue;
+                }
+
+                if (is_array($right)) {
+                    foreach ($right as $valueItem) {
+                        if (!is_string($valueItem) || !$this->isDeferredJoinExpressionSafe($entity, $valueItem, $fromAlias)) {
+                            return false;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (!is_string($right) || !$this->isDeferredJoinExpressionSafe($entity, $right, $fromAlias)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (is_array($right)) {
+                foreach ($right as $valueItem) {
+                    if (!is_scalar($valueItem) && $valueItem !== null) {
+                        return false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!is_scalar($right) && $right !== null) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isDeferredJoinExpressionSafe(Entity $entity, string $expression, string $fromAlias): bool
+    {
+        $expression = trim($expression);
+
+        if ($expression === '') {
+            return false;
+        }
+
+        if (
+            Util::isArgumentString($expression) ||
+            Util::isArgumentNumeric($expression) ||
+            Util::isArgumentBoolOrNull($expression)
+        ) {
+            return true;
+        }
+
+        if (str_starts_with($expression, ':')) {
+            return false;
+        }
+
+        if (strpos($expression, ':')) {
+            $delimiterPosition = (int) strpos($expression, ':');
+            $argsPart = trim(substr($expression, $delimiterPosition + 1));
+
+            if (str_starts_with($argsPart, '(') && str_ends_with($argsPart, ')')) {
+                $argsPart = substr($argsPart, 1, -1);
+            }
+
+            foreach (Util::parseArgumentListFromFunctionContent($argsPart) as $argument) {
+                if (!$this->isDeferredJoinExpressionSafe($entity, $argument, $fromAlias)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (str_starts_with($expression, '#')) {
+            return false;
+        }
+
+        if (str_contains($expression, '.')) {
+            if (substr_count($expression, '.') !== 1) {
+                return false;
+            }
+
+            [$relName, $attribute] = explode('.', $expression);
+
+            if ($this->sanitize($relName) !== $relName || $relName !== $fromAlias) {
+                return false;
+            }
+
+            $foreignEntityType = $this->getRelationParam($entity, $relName, RelationParam::ENTITY);
+
+            if ($foreignEntityType) {
+                $foreignSeed = $this->getSeed($foreignEntityType);
+
+                if (is_array($this->getAttributeParam($foreignSeed, $attribute, 'selectForeign'))) {
+                    return false;
+                }
+            }
+
+            return $attribute !== '' &&
+                $this->sanitize($attribute) === $attribute &&
+                $this->isPrimaryStorableAttribute($entity, $attribute);
+        }
+
+        return $this->sanitize($expression) === $expression &&
+            $this->isPrimaryStorableAttribute($entity, $expression);
+    }
+
+    /**
+     * @param array<string, mixed> $subParams
+     * @param string[] $disallowedOuterAliases
+     */
+    private function isDeferredJoinSubquerySafe(array $subParams, array $disallowedOuterAliases): bool
+    {
+        if ($disallowedOuterAliases === []) {
+            return true;
+        }
+
+        if (
+            !empty($subParams['customWhere']) ||
+            !empty($subParams['customHaving']) ||
+            !empty($subParams['customJoin']) ||
+            !empty($subParams['with']) ||
+            !empty($subParams['withRecursive']) ||
+            !empty($subParams['additionalSelectColumns']) ||
+            !empty($subParams['extraAdditionalSelect'])
+        ) {
+            return false;
+        }
+
+        if (!empty($subParams['fromQuery'])) {
+            $fromQuery = $subParams['fromQuery'];
+
+            if (!$fromQuery instanceof Select) {
+                return false;
+            }
+
+            if (!$this->isDeferredJoinSubquerySafe($fromQuery->getRaw(), $disallowedOuterAliases)) {
+                return false;
+            }
+        }
+
+        $inScopeAliases = [];
+        $subEntityType = is_string($subParams['from'] ?? null) ? $subParams['from'] : null;
+        $subFromAlias = $this->tryGetFromAlias($subParams, $subEntityType);
+
+        if ($subFromAlias !== null && $subFromAlias !== '') {
+            $inScopeAliases[] = $subFromAlias;
+        }
+
+        $subEntity = $subEntityType !== null ? $this->getSeed($subEntityType) : null;
+
+        $joinConditionsMap = $subParams['joinConditions'] ?? null;
+
+        if ($joinConditionsMap !== null && !is_array($joinConditionsMap)) {
+            return false;
+        }
+
+        $checkedJoinConditionKeys = [];
+
+        foreach (['joins', 'leftJoins'] as $joinKey) {
+            $joinList = $subParams[$joinKey] ?? null;
+
+            if (!is_array($joinList)) {
+                continue;
+            }
+
+            foreach ($joinList as $joinItem) {
+                $target = null;
+                $joinAlias = null;
+                $itemConditions = null;
+                $isOnlyMiddle = false;
+
+                if (is_string($joinItem)) {
+                    $target = $joinItem;
+                    $joinAlias = $joinItem;
+                } else if (is_array($joinItem) && array_key_exists(0, $joinItem)) {
+                    $target = $joinItem[0];
+                    $rawAlias = $joinItem[1] ?? null;
+                    $itemConditions = $joinItem[2] ?? null;
+                    $isOnlyMiddle = is_array($joinItem[3] ?? null) && !empty($joinItem[3]['onlyMiddle']);
+
+                    if (is_string($rawAlias) && $rawAlias !== '') {
+                        $joinAlias = $rawAlias;
+                    } else if (is_string($target) && $target !== '') {
+                        $joinAlias = $target;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+
+                if ($target instanceof Select) {
+                    if (!$this->isDeferredJoinSubquerySafe($target->getRaw(), $disallowedOuterAliases)) {
+                        return false;
+                    }
+                } else if (!is_string($target)) {
+                    return false;
+                }
+
+                $sanitizedAlias = $this->sanitize($joinAlias);
+                $disallowedForOn = array_values(array_diff($disallowedOuterAliases, $inScopeAliases));
+
+                if ($itemConditions !== null) {
+                    if ($itemConditions instanceof WhereItem) {
+                        $itemConditions = $itemConditions->getRaw();
+                    }
+
+                    if (!is_array($itemConditions)) {
+                        return false;
+                    }
+
+                    if (
+                        $disallowedForOn !== [] &&
+                        !$this->isSubqueryWhereFreeOfAliases($itemConditions, $disallowedForOn, $subEntity)
+                    ) {
+                        return false;
+                    }
+                }
+
+                if (is_array($joinConditionsMap)) {
+                    foreach (array_unique([$joinAlias, $sanitizedAlias]) as $condKey) {
+                        if (!array_key_exists($condKey, $joinConditionsMap)) {
+                            continue;
+                        }
+
+                        $checkedJoinConditionKeys[$condKey] = true;
+                        $conds = $joinConditionsMap[$condKey];
+
+                        if ($conds instanceof WhereItem) {
+                            $conds = $conds->getRaw();
+                        }
+
+                        if (!is_array($conds)) {
+                            return false;
+                        }
+
+                        if (
+                            $disallowedForOn !== [] &&
+                            !$this->isSubqueryWhereFreeOfAliases($conds, $disallowedForOn, $subEntity)
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+
+                if ($sanitizedAlias !== '') {
+                    $isManyManyRelation =
+                        is_string($target) &&
+                        $subEntity !== null &&
+                        $subEntity->hasRelation($target) &&
+                        $subEntity->getRelationType($target) === Entity::MANY_MANY;
+
+                    if (!$isManyManyRelation || !$isOnlyMiddle) {
+                        $inScopeAliases[] = $sanitizedAlias;
+                    }
+
+                    if ($isManyManyRelation) {
+                        $inScopeAliases[] = $sanitizedAlias . 'Middle';
+                    }
+                }
+            }
+        }
+
+        if (is_array($joinConditionsMap)) {
+            foreach ($joinConditionsMap as $condKey => $conds) {
+                if (isset($checkedJoinConditionKeys[$condKey])) {
+                    continue;
+                }
+
+                if ($conds instanceof WhereItem) {
+                    $conds = $conds->getRaw();
+                }
+
+                if (
+                    !is_array($conds) ||
+                    !$this->isSubqueryWhereFreeOfAliases($conds, $disallowedOuterAliases, $subEntity)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if ($subEntity !== null && !$this->skipForeign($subParams)) {
+            $subSelect = $subParams['select'] ?? null;
+            $subRelationsToJoin = is_array($subSelect) ?
+                $this->getBelongsToRelationsToJoin($subEntity, $subSelect) :
+                [];
+
+            foreach ($subEntity->getRelationList() as $relName) {
+                $relType = $subEntity->getRelationType($relName);
+
+                if ($relType !== Entity::BELONGS_TO && $relType !== Entity::HAS_ONE) {
+                    continue;
+                }
+
+                if ($this->getRelationParam($subEntity, $relName, RelationParam::NO_JOIN)) {
+                    continue;
+                }
+
+                if (
+                    is_array($subSelect) &&
+                    !self::isSelectAll($subSelect) &&
+                    !in_array($relName, $subRelationsToJoin, true)
+                ) {
+                    continue;
+                }
+
+                $relAlias = $this->getAlias($subEntity, $relName);
+
+                if ($relAlias !== null && $relAlias !== '') {
+                    $inScopeAliases[] = $relAlias;
+                }
+            }
+        }
+
+        $remainingDisallowed = array_values(array_diff($disallowedOuterAliases, $inScopeAliases));
+
+        if ($remainingDisallowed === []) {
+            return true;
+        }
+
+        foreach (['whereClause', 'havingClause'] as $clauseKey) {
+            $clause = $subParams[$clauseKey] ?? null;
+
+            if ($clause === null || $clause === []) {
+                continue;
+            }
+
+            if ($clause instanceof WhereItem) {
+                $clause = $clause->getRaw();
+            }
+
+            if (!is_array($clause) || !$this->isSubqueryWhereFreeOfAliases($clause, $remainingDisallowed, $subEntity)) {
+                return false;
+            }
+        }
+
+        $subSelect = $subParams['select'] ?? null;
+
+        if (is_array($subSelect)) {
+            foreach ($subSelect as $item) {
+                if ($item instanceof Exists) {
+                    if (!$this->isDeferredJoinSubquerySafe($item->getRawValue()->getRaw(), $remainingDisallowed)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                $expr = is_array($item) ? ($item[0] ?? null) : $item;
+
+                if ($expr instanceof Exists) {
+                    if (!$this->isDeferredJoinSubquerySafe($expr->getRawValue()->getRaw(), $remainingDisallowed)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (!is_string($expr)) {
+                    return false;
+                }
+
+                if ($expr === '*' || stripos($expr, 'VALUE:') === 0) {
+                    continue;
+                }
+
+                if ($this->expressionReferencesAnyAlias($expr, $remainingDisallowed, $subEntity)) {
+                    return false;
+                }
+
+                if (
+                    $subEntity !== null &&
+                    $subEntity->hasAttribute($expr) &&
+                    (
+                        $this->getAttributeParam($subEntity, $expr, 'select') ||
+                        $this->isForeignAttributeReferencingAlias($subEntity, $expr, $remainingDisallowed)
+                    )
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if (!empty($subParams['groupBy'])) {
+            if (!is_array($subParams['groupBy'])) {
+                return false;
+            }
+
+            foreach ($subParams['groupBy'] as $groupExpr) {
+                if (
+                    !is_string($groupExpr) ||
+                    $this->expressionReferencesAnyAlias($groupExpr, $remainingDisallowed, $subEntity) ||
+                    ($subEntity !== null && $this->isForeignAttributeReferencingAlias($subEntity, $groupExpr, $remainingDisallowed))
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        $subOrderBy = $subParams['orderBy'] ?? null;
+
+        if ($subOrderBy !== null && $subOrderBy !== []) {
+            if (is_string($subOrderBy)) {
+                if (
+                    $this->expressionReferencesAnyAlias($subOrderBy, $remainingDisallowed, $subEntity) ||
+                    (
+                        $subEntity !== null &&
+                        $subEntity->hasAttribute($subOrderBy) &&
+                        (
+                            $this->getAttributeParam($subEntity, $subOrderBy, 'order') ||
+                            $this->isForeignAttributeReferencingAlias($subEntity, $subOrderBy, $remainingDisallowed)
+                        )
+                    )
+                ) {
+                    return false;
+                }
+            } else if (is_array($subOrderBy)) {
+                foreach ($subOrderBy as $orderItem) {
+                    if (!is_array($orderItem) || !array_key_exists(0, $orderItem)) {
+                        return false;
+                    }
+
+                    if (is_string($orderItem[0])) {
+                        if (
+                            $this->expressionReferencesAnyAlias($orderItem[0], $remainingDisallowed, $subEntity) ||
+                            (
+                                $subEntity !== null &&
+                                $subEntity->hasAttribute($orderItem[0]) &&
+                                (
+                                    $this->getAttributeParam($subEntity, $orderItem[0], 'order') ||
+                                    $this->isForeignAttributeReferencingAlias($subEntity, $orderItem[0], $remainingDisallowed)
+                                )
+                            )
+                        ) {
+                            return false;
+                        }
+                    } else if (!is_int($orderItem[0])) {
+                        return false;
+                    }
+                }
+            } else if (!is_int($subOrderBy)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string|int, mixed> $whereClause
+     * @param string[] $disallowedAliases
+     */
+    private function isSubqueryWhereFreeOfAliases(
+        array $whereClause,
+        array $disallowedAliases,
+        ?Entity $subEntity,
+    ): bool {
+        foreach ($whereClause as $leftKey => $right) {
+            if (is_int($leftKey)) {
+                if (is_string($right)) {
+                    if ($this->expressionReferencesAnyAlias($right, $disallowedAliases, $subEntity)) {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if ($right instanceof WhereItem) {
+                    $right = $right->getRaw();
+                }
+
+                if (!is_array($right) || !$this->isSubqueryWhereFreeOfAliases($right, $disallowedAliases, $subEntity)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+                if ($right instanceof WhereItem) {
+                    $right = $right->getRaw();
+                }
+
+                if (!is_array($right) || !$this->isSubqueryWhereFreeOfAliases($right, $disallowedAliases, $subEntity)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($leftKey === self::EXISTS_OPERATOR) {
+                if ($right instanceof Select) {
+                    $nestedParams = $right->getRaw();
+                } else if (is_array($right)) {
+                    $nestedParams = $right;
+                } else {
+                    return false;
+                }
+
+                if (!$this->isDeferredJoinSubquerySafe($nestedParams, $disallowedAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            $left = $leftKey;
+            $isNotValue = false;
+
+            if (str_ends_with($left, ':')) {
+                $left = substr($left, 0, -1);
+                $isNotValue = true;
+            }
+
+            [$left, , $operatorOrm] = $this->splitWhereLeftItem($left);
+
+            if ($this->expressionReferencesAnyAlias($left, $disallowedAliases, $subEntity)) {
+                return false;
+            }
+
+            if (
+                $subEntity !== null &&
+                !Util::isComplexExpression($left) &&
+                $subEntity->hasAttribute($left) &&
+                (
+                    $this->getAttributeParam($subEntity, $left, 'where') ||
+                    $this->isForeignAttributeReferencingAlias($subEntity, $left, $disallowedAliases)
+                )
+            ) {
+                return false;
+            }
+
+            if ($operatorOrm === '=s' || $operatorOrm === '!=s') {
+                if ($right instanceof Select) {
+                    $nestedParams = $right->getRaw();
+                } else if (is_array($right)) {
+                    $nestedParams = !empty($right['selectParams']) && is_array($right['selectParams']) ?
+                        $right['selectParams'] :
+                        $right;
+                } else {
+                    return false;
+                }
+
+                if (!$this->isDeferredJoinSubquerySafe($nestedParams, $disallowedAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($right instanceof Select) {
+                if (!$this->isDeferredJoinSubquerySafe($right->getRaw(), $disallowedAliases)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($right instanceof Expression) {
+                if ($this->expressionReferencesAnyAlias($right->getValue(), $disallowedAliases, $subEntity)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($isNotValue) {
+                if ($right === null) {
+                    continue;
+                }
+
+                if (is_array($right)) {
+                    foreach ($right as $valueItem) {
+                        if (!is_string($valueItem) || $this->expressionReferencesAnyAlias($valueItem, $disallowedAliases, $subEntity)) {
+                            return false;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (!is_string($right) || $this->expressionReferencesAnyAlias($right, $disallowedAliases, $subEntity)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (is_array($right)) {
+                foreach ($right as $valueItem) {
+                    if (!is_scalar($valueItem) && $valueItem !== null) {
+                        return false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!is_scalar($right) && $right !== null) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $disallowedAliases
+     */
+    private function isForeignAttributeReferencingAlias(
+        Entity $entity,
+        string $attribute,
+        array $disallowedAliases,
+    ): bool {
+        if (!$entity->hasAttribute($attribute) || $entity->getAttributeType($attribute) !== Entity::FOREIGN) {
+            return false;
+        }
+
+        $relation = $this->getAttributeParam($entity, $attribute, AttributeParam::RELATION);
+
+        if (!is_string($relation) || $relation === '') {
+            return false;
+        }
+
+        $alias = $this->getAlias($entity, $relation);
+
+        return $alias !== null && in_array($alias, $disallowedAliases, true);
+    }
+
+    /**
+     * @param string[] $aliases
+     */
+    private function expressionReferencesAnyAlias(
+        string $expression,
+        array $aliases,
+        ?Entity $subEntity = null,
+    ): bool {
+        $expression = trim($expression);
+
+        if (
+            $expression === '' ||
+            Util::isArgumentString($expression) ||
+            Util::isArgumentNumeric($expression) ||
+            Util::isArgumentBoolOrNull($expression)
+        ) {
+            return false;
+        }
+
+        if (str_starts_with($expression, 'LIST:') && substr_count($expression, ':') >= 2) {
+            $expression = trim(explode(':', $expression, 3)[1]);
+        }
+
+        if (strpos($expression, ':')) {
+            $delimiterPosition = (int) strpos($expression, ':');
+            $argsPart = trim(substr($expression, $delimiterPosition + 1));
+
+            if (str_starts_with($argsPart, '(') && str_ends_with($argsPart, ')')) {
+                $argsPart = substr($argsPart, 1, -1);
+            }
+
+            foreach (Util::parseArgumentListFromFunctionContent($argsPart) as $argument) {
+                if ($this->expressionReferencesAnyAlias($argument, $aliases, $subEntity)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (str_contains($expression, '.')) {
+            [$prefix] = explode('.', ltrim($expression, '#'), 2);
+
+            return in_array($this->sanitize($prefix), $aliases, true);
+        }
+
+        if ($subEntity !== null && $this->isForeignAttributeReferencingAlias($subEntity, $expression, $aliases)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string[] $usedAliases
+     */
+    private function generateDeferredJoinAlias(array $usedAliases): string
+    {
+        $usedLower = array_map(strtolower(...), $usedAliases);
+        $base = '_espo_lrl';
+        $alias = $base;
+        $index = 1;
+
+        while (in_array(strtolower($alias), $usedLower, true)) {
+            $alias = $base . '_' . $index;
+            $index++;
+        }
+
+        return $alias;
     }
 }
