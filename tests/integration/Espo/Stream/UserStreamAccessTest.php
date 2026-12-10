@@ -54,6 +54,7 @@ use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\Tools\Stream\UserRecordService;
 use Espo\Tools\UserReaction\ReactionStreamService;
 use tests\integration\Core\BaseTestCase;
@@ -592,6 +593,14 @@ class UserStreamAccessTest extends BaseTestCase
                 ],
             ], isPortal: true);
 
+            // Also verify DefaultRoleListProvider independently blocks baselineRoleId for portal users
+            // when evaluated via internal AclManager (even outside Portal\AclManager).
+            $fetchedPortalUser = $em->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+            $this->assertNotNull($fetchedPortalUser);
+            $internalAclManager = $this->getContainer()->getByClass(AclManager::class);
+            $this->assertFalse($internalAclManager->checkUserPermission($fetchedPortalUser, $admin, Permission::USER));
+            $this->assertFalse($internalAclManager->checkUserPermission($fetchedPortalUser, $admin, Permission::USER_CALENDAR));
+
             $this->auth(userName: 'portal-attacker', portalId: $portal->getId());
             $app = $this->createApplication(portalId: $portal->getId(), reuse: true);
             $this->setApplication($app);
@@ -755,6 +764,455 @@ class UserStreamAccessTest extends BaseTestCase
         // Negative offset must clamp to 0 instead of slicing from end
         $negPage = $service->find($admin->getId(), SearchParams::create()->withOffset(-5)->withMaxSize(2));
         $this->assertSame([$sharedNotes[2]->getId(), $sharedNotes[1]->getId()], $this->extractIds($negPage));
+
+        // Negative maxSize must clamp to 0 cleanly without SQL error or slicing from end
+        $negMaxFiltered = $service->find($admin->getId(), SearchParams::create()->withOffset(0)->withMaxSize(-5));
+        $this->assertCount(0, $this->extractIds($negMaxFiltered));
+
+        $this->authenticate('page-admin');
+        $adminService = $this->getInjectableFactory()->create(UserRecordService::class);
+        $negMaxUnfiltered = $adminService->find(null, SearchParams::create()->withOffset(0)->withMaxSize(-5));
+        $this->assertCount(0, $this->extractIds($negMaxUnfiltered));
+
+        // Unbounded maxSize === null with offset > 0 slices cleanly (exact comparison against offset=0)
+        $allIds = $this->extractIds($adminService->find(null, SearchParams::create()->withOffset(0)->withMaxSize(null)));
+        $offsetOnlyIds = $this->extractIds($adminService->find(null, SearchParams::create()->withOffset(1)->withMaxSize(null)));
+        $this->assertSame(array_slice($allIds, 1), $offsetOnlyIds);
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testActionStreamEnforcedIndependentlyOfRead(): void
+    {
+        $admin = $this->createUser([
+            'userName' => 'stream-flag-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        // Case 1: Account.read = ALL, Account.stream = NO (scope-level stream deny)
+        $viewerNoStream = $this->createUser([
+            'userName' => 'read-yes-stream-no',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        // Case 2: Account.read = ALL, Account.stream = OWN (not in SQL ignore list;
+        // proves entity-level tryCheck($parent, ACTION_STREAM) in checkNoteAccess() directly!)
+        $viewerOwnStream = $this->createUser([
+            'userName' => 'read-all-stream-own',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $adminAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'Readable Non-Owned Stream Account',
+            'assignedUserId' => $admin->getId(),
+        ]);
+
+        $viewerOwnAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'Viewer Owned Stream Account',
+            'assignedUserId' => $viewerOwnStream->getId(),
+        ]);
+
+        $this->subscribeUser($admin, $adminAccount);
+        $this->subscribeUser($admin, $viewerOwnAccount);
+        $adminAccountNote = $this->createPost($adminAccount, 'Should be blocked by stream=no/own', $admin->getId());
+        $viewerOwnAccountNote = $this->createPost($viewerOwnAccount, 'Allowed for read-all-stream-own', $admin->getId());
+
+        $this->authenticate('read-yes-stream-no');
+        $serviceNoStream = $this->getInjectableFactory()->create(UserRecordService::class);
+
+        $this->assertNotContains(
+            $adminAccountNote->getId(),
+            $this->extractIds($serviceNoStream->find($admin->getId(), SearchParams::create()->withMaxSize(20))),
+            'Account.stream=no was bypassed in cross-user find().'
+        );
+        $this->assertNotContains(
+            $adminAccountNote->getId(),
+            $this->extractIds($serviceNoStream->findOwn($admin->getId(), SearchParams::create()->withMaxSize(20))),
+            'Account.stream=no was bypassed in cross-user findOwn().'
+        );
+
+        $this->authenticate('read-all-stream-own');
+        $serviceOwnStream = $this->getInjectableFactory()->create(UserRecordService::class);
+
+        $findIds = $this->extractIds($serviceOwnStream->find($admin->getId(), SearchParams::create()->withMaxSize(20)));
+        $findOwnIds = $this->extractIds($serviceOwnStream->findOwn($admin->getId(), SearchParams::create()->withMaxSize(20)));
+
+        $this->assertContains($viewerOwnAccountNote->getId(), $findIds);
+        $this->assertNotContains(
+            $adminAccountNote->getId(),
+            $findIds,
+            'Entity-level Account.stream=own was bypassed in cross-user find().'
+        );
+        $this->assertContains($viewerOwnAccountNote->getId(), $findOwnIds);
+        $this->assertNotContains(
+            $adminAccountNote->getId(),
+            $findOwnIds,
+            'Entity-level Account.stream=own was bypassed in cross-user findOwn().'
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSuperParentStreamRespectsParentAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'sp-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $viewer = $this->createUser([
+            'userName' => 'sp-viewer',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $sharedAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'Shared SuperParent Account',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+
+        $privateOpp = $this->createRecordSilently(Opportunity::ENTITY_TYPE, [
+            'name' => 'Admin Secret Opportunity',
+            'accountId' => $sharedAccount->getId(),
+            'assignedUserId' => $admin->getId(),
+        ]);
+
+        $sharedOpp = $this->createRecordSilently(Opportunity::ENTITY_TYPE, [
+            'name' => 'Viewer Shared Opportunity',
+            'accountId' => $sharedAccount->getId(),
+            'assignedUserId' => $viewer->getId(),
+        ]);
+
+        // Admin follows only the sharedAccount (superParent); Opportunity notes appear via superParent query.
+        $this->subscribeUser($admin, $sharedAccount);
+
+        $privateOppNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $privateOppNote
+            ->setType(Note::TYPE_CREATE)
+            ->setParent($privateOpp)
+            ->setSuperParent($sharedAccount)
+            ->setData(['statusField' => 'stage', 'statusValue' => 'Prospecting']);
+        $em->saveEntity($privateOppNote, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        $sharedOppNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $sharedOppNote
+            ->setType(Note::TYPE_CREATE)
+            ->setParent($sharedOpp)
+            ->setSuperParent($sharedAccount)
+            ->setData(['statusField' => 'stage', 'statusValue' => 'Prospecting']);
+        $em->saveEntity($sharedOppNote, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        $this->authenticate('sp-viewer');
+        $service = $this->getInjectableFactory()->create(UserRecordService::class);
+        $ids = $this->extractIds($service->find($admin->getId(), SearchParams::create()->withMaxSize(50)));
+
+        $this->assertContains($sharedOppNote->getId(), $ids);
+        $this->assertNotContains(
+            $privateOppNote->getId(),
+            $ids,
+            'Private Opportunity note leaked via shared Account superParent subscription.'
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCrossUserStandaloneSqlPushdownPreventsFalseTruncation(): void
+    {
+        $em = $this->getEntityManager();
+        $targetTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Target Only Team']);
+        $viewerTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Viewer Only Team']);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Pushdown Portal']);
+
+        $admin = $this->createUser([
+            'userName' => 'pushdown-admin',
+            'type' => User::TYPE_ADMIN,
+            'teamsIds' => [$targetTeam->getId()],
+        ]);
+
+        $thirdParty = $this->createUser([
+            'userName' => 'pushdown-carol',
+        ]);
+
+        $viewer = $this->createUser([
+            'userName' => 'pushdown-viewer',
+            'teamsIds' => [$viewerTeam->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+            'portalPermission' => Table::LEVEL_NO,
+        ]);
+
+        $sharedAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'Pushdown Shared Account',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $this->subscribeUser($admin, $sharedAccount);
+
+        // Create an older accessible note FIRST.
+        $sharedNote = $this->createPost($sharedAccount, 'Older accessible note', $admin->getId());
+
+        // Mass-insert 1,050 newer private self-notes for $admin (> 50 * 20 = 1,000 max PHP-filtered scan).
+        // Without SQL pushdown on standalone branches, find(..., maxSize=5) and findOwn(..., maxSize=5)
+        // exhaust ITERATION_LIMIT and falsely return [] with TOTAL_HAS_NO_MORE.
+        $collection = new EntityCollection();
+        for ($i = 0; $i < 1050; $i++) {
+            $n = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $n->set([
+                'id' => sprintf('pushdownself%05d', $i),
+                'type' => Note::TYPE_POST,
+                'targetType' => Note::TARGET_SELF,
+                'post' => "Private self note #{$i}",
+                'createdById' => $admin->getId(),
+                'isGlobal' => false,
+                'isInternal' => false,
+            ]);
+            $collection[] = $n;
+        }
+        $em->getMapper()->massInsert($collection);
+
+        // Legitimate standalone posts that SQL pushdown MUST preserve:
+        // 1. Global post by $admin
+        $globalNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $globalNote
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_ALL)
+            ->set('isGlobal', true)
+            ->setPost('Global announcement by admin');
+        $em->saveEntity($globalNote, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        // 2. DM from $admin to $viewer
+        $dmToViewer = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $dmToViewer
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_USERS)
+            ->setUsersIds([$viewer->getId()])
+            ->setPost('Direct message to viewer');
+        $em->saveEntity($dmToViewer, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        // 3. Third-party multi-team post targeting BOTH [$targetTeam, $viewerTeam] (disjoint team memberships!)
+        $multiTeamNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $multiTeamNote
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_TEAMS)
+            ->setTeamsIds([$targetTeam->getId(), $viewerTeam->getId()])
+            ->setPost('Multi-team post targeting both targetTeam and viewerTeam');
+        $em->saveEntity($multiTeamNote, [SaveOption::CREATED_BY_ID => $thirdParty->getId()]);
+
+        // 4. Portal post authored by $viewer even though $viewer now has portalPermission = NO
+        $viewerAuthoredPortalNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $viewerAuthoredPortalNote
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_PORTALS)
+            ->set('portalsIds', [$portal->getId()])
+            ->setPost('Viewer authored portal post');
+        $em->saveEntity($viewerAuthoredPortalNote, [SaveOption::CREATED_BY_ID => $viewer->getId()]);
+
+        $this->authenticate('pushdown-viewer');
+        $service = $this->getInjectableFactory()->create(UserRecordService::class);
+        $result = $service->find($admin->getId(), SearchParams::create()->withMaxSize(10));
+        $ids = $this->extractIds($result);
+
+        $this->assertContains($sharedNote->getId(), $ids, 'Shared note falsely truncated by 1,050 private self notes.');
+        $this->assertContains($globalNote->getId(), $ids);
+        $this->assertContains($dmToViewer->getId(), $ids);
+        $this->assertContains($multiTeamNote->getId(), $ids, 'Legitimate multi-team post dropped by SQL pushdown.');
+        $this->assertContains($viewerAuthoredPortalNote->getId(), $ids, 'Viewer-authored portal post dropped by SQL pushdown.');
+        $this->assertNotContains('pushdownself00000', $ids);
+
+        // Cross-user findOwn() must ALSO survive 1,050 private self notes without false truncation
+        $findOwnIds = $this->extractIds($service->findOwn($admin->getId(), SearchParams::create()->withMaxSize(10)));
+        $this->assertContains($sharedNote->getId(), $findOwnIds, 'Shared note falsely truncated in cross-user findOwn().');
+        $this->assertContains($globalNote->getId(), $findOwnIds);
+        $this->assertContains($dmToViewer->getId(), $findOwnIds);
+        $this->assertNotContains('pushdownself00000', $findOwnIds);
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPushdownExcludesSoftDeletedNoteLinksAndHandlesEmptyTeams(): void
+    {
+        $em = $this->getEntityManager();
+        $targetTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'SoftDel Target Team']);
+        $viewerTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'SoftDel Viewer Team']);
+
+        $admin = $this->createUser([
+            'userName' => 'softlink-admin',
+            'type' => User::TYPE_ADMIN,
+            'teamsIds' => [$targetTeam->getId()],
+        ]);
+
+        $viewer = $this->createUser([
+            'userName' => 'softlink-viewer',
+            'teamsIds' => [$viewerTeam->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $noTeamViewer = $this->createUser([
+            'userName' => 'noteam-viewer',
+            'teamsIds' => [],
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $sharedAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'SoftLink Shared Account',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $this->subscribeUser($admin, $sharedAccount);
+
+        $noTeamAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'NoTeam Shared Account',
+            'assignedUserId' => $noTeamViewer->getId(),
+        ]);
+        $this->subscribeUser($admin, $noTeamAccount);
+
+        // Older accessible notes created FIRST.
+        $sharedNote = $this->createPost($sharedAccount, 'Older accessible note for viewer', $admin->getId());
+        $noTeamSharedNote = $this->createPost($noTeamAccount, 'Older accessible note for no-team viewer', $admin->getId());
+
+        // Mass-insert 1,050 newer TARGET_USERS notes with soft-deleted NoteUser rows pointing to $viewer,
+        // and 1,050 newer TARGET_TEAMS notes with soft-deleted NoteTeam rows pointing to $viewerTeam.
+        // Without `'deleted' => false` on NoteUser/NoteTeam pushdown subqueries, both find() and findOwn()
+        // pull 1,050 inaccessible rows, exhaust ITERATION_LIMIT, and falsely truncate $sharedNote.
+        $pdo = $em->getPDO();
+        $noteCollection = new EntityCollection();
+        for ($i = 0; $i < 1050; $i++) {
+            $uNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $uNote->set([
+                'id' => sprintf('softdelunote%05d', $i),
+                'type' => Note::TYPE_POST,
+                'targetType' => Note::TARGET_USERS,
+                'post' => "Revoked DM #{$i}",
+                'createdById' => $admin->getId(),
+                'isGlobal' => false,
+                'isInternal' => false,
+            ]);
+            $noteCollection[] = $uNote;
+
+            $tNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $tNote->set([
+                'id' => sprintf('softdeltnote%05d', $i),
+                'type' => Note::TYPE_POST,
+                'targetType' => Note::TARGET_TEAMS,
+                'post' => "Revoked Team Post #{$i}",
+                'createdById' => $admin->getId(),
+                'isGlobal' => false,
+                'isInternal' => false,
+            ]);
+            $noteCollection[] = $tNote;
+        }
+        $em->getMapper()->massInsert($noteCollection);
+
+        $userValues = [];
+        $teamValues = [];
+        $quotedViewerId = $pdo->quote($viewer->getId());
+        $quotedViewerTeamId = $pdo->quote($viewerTeam->getId());
+        $quotedTargetTeamId = $pdo->quote($targetTeam->getId());
+        for ($i = 0; $i < 1050; $i++) {
+            $uId = $pdo->quote(sprintf('softdelunote%05d', $i));
+            $tId = $pdo->quote(sprintf('softdeltnote%05d', $i));
+            $userValues[] = "({$uId}, {$quotedViewerId}, 1)";
+            $teamValues[] = "({$tId}, {$quotedViewerTeamId}, 1)";
+            $teamValues[] = "({$tId}, {$quotedTargetTeamId}, 0)";
+        }
+        $pdo->exec('INSERT INTO note_user (note_id, user_id, deleted) VALUES ' . implode(',', $userValues));
+        $pdo->exec('INSERT INTO note_team (note_id, team_id, deleted) VALUES ' . implode(',', $teamValues));
+
+        // Viewer-authored post targeting $targetTeam even though $noTeamViewer has empty teamsIds = [].
+        $noTeamAuthoredTeamNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $noTeamAuthoredTeamNote
+            ->setType(Note::TYPE_POST)
+            ->set('targetType', Note::TARGET_TEAMS)
+            ->setTeamsIds([$targetTeam->getId()])
+            ->setPost('Team post authored by user with no teams');
+        $em->saveEntity($noTeamAuthoredTeamNote, [SaveOption::CREATED_BY_ID => $noTeamViewer->getId()]);
+
+        // 1. $viewer must NOT experience false truncation from soft-deleted NoteUser / NoteTeam rows.
+        $this->authenticate('softlink-viewer');
+        $service = $this->getInjectableFactory()->create(UserRecordService::class);
+        $findIds = $this->extractIds($service->find($admin->getId(), SearchParams::create()->withMaxSize(5)));
+        $findOwnIds = $this->extractIds($service->findOwn($admin->getId(), SearchParams::create()->withMaxSize(5)));
+
+        $this->assertContains($sharedNote->getId(), $findIds, 'Soft-deleted NoteUser/NoteTeam links caused false truncation in find().');
+        $this->assertContains($sharedNote->getId(), $findOwnIds, 'Soft-deleted NoteUser/NoteTeam links caused false truncation in findOwn().');
+        $this->assertNotContains('softdelunote00000', $findIds);
+        $this->assertNotContains('softdeltnote00000', $findIds);
+
+        // 2. Empty-teams viewer ($noTeamViewer) works cleanly in find() and findOwn() without dropping authored team posts.
+        $this->authenticate('noteam-viewer');
+        $noTeamService = $this->getInjectableFactory()->create(UserRecordService::class);
+        $noTeamFindIds = $this->extractIds($noTeamService->find($admin->getId(), SearchParams::create()->withMaxSize(10)));
+        $noTeamFindOwnIds = $this->extractIds($noTeamService->findOwn($admin->getId(), SearchParams::create()->withMaxSize(10)));
+
+        $this->assertContains($noTeamSharedNote->getId(), $noTeamFindIds);
+        $this->assertContains($noTeamAuthoredTeamNote->getId(), $noTeamFindIds);
+        $this->assertContains($noTeamSharedNote->getId(), $noTeamFindOwnIds);
     }
 
     /**
