@@ -4694,7 +4694,9 @@ abstract class BaseQueryComposer implements QueryComposer
                 continue;
             }
 
-            if ($leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+            $trimmedKey = trim($leftKey);
+
+            if ($trimmedKey === 'AND' || $trimmedKey === 'OR' || $trimmedKey === 'NOT') {
                 if ($right instanceof WhereItem) {
                     $right = $right->getRaw();
                 }
@@ -4710,7 +4712,7 @@ abstract class BaseQueryComposer implements QueryComposer
                 continue;
             }
 
-            if ($leftKey === self::EXISTS_OPERATOR) {
+            if ($trimmedKey === self::EXISTS_OPERATOR) {
                 if ($right instanceof Select) {
                     $subParams = $right->getRaw();
                 } else if (is_array($right)) {
@@ -4726,11 +4728,11 @@ abstract class BaseQueryComposer implements QueryComposer
                 continue;
             }
 
-            $left = $leftKey;
+            $left = $trimmedKey;
             $isNotValue = false;
 
             if (str_ends_with($left, ':')) {
-                $left = substr($left, 0, -1);
+                $left = trim(substr($left, 0, -1));
                 $isNotValue = true;
             }
 
@@ -5269,7 +5271,9 @@ abstract class BaseQueryComposer implements QueryComposer
                 continue;
             }
 
-            if ($leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+            $trimmedKey = trim($leftKey);
+
+            if ($trimmedKey === 'AND' || $trimmedKey === 'OR' || $trimmedKey === 'NOT') {
                 if ($right instanceof WhereItem) {
                     $right = $right->getRaw();
                 }
@@ -5281,7 +5285,7 @@ abstract class BaseQueryComposer implements QueryComposer
                 continue;
             }
 
-            if ($leftKey === self::EXISTS_OPERATOR) {
+            if ($trimmedKey === self::EXISTS_OPERATOR) {
                 if ($right instanceof Select) {
                     $nestedParams = $right->getRaw();
                 } else if (is_array($right)) {
@@ -5297,11 +5301,11 @@ abstract class BaseQueryComposer implements QueryComposer
                 continue;
             }
 
-            $left = $leftKey;
+            $left = $trimmedKey;
             $isNotValue = false;
 
             if (str_ends_with($left, ':')) {
-                $left = substr($left, 0, -1);
+                $left = trim(substr($left, 0, -1));
                 $isNotValue = true;
             }
 

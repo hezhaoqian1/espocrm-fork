@@ -829,7 +829,9 @@ class BaseMapper implements RDBMapper
                 continue;
             }
 
-            if (is_int($leftKey) || $leftKey === 'AND' || $leftKey === 'OR' || $leftKey === 'NOT') {
+            $trimmedKey = is_int($leftKey) ? null : trim($leftKey);
+
+            if ($trimmedKey === null || $trimmedKey === 'AND' || $trimmedKey === 'OR' || $trimmedKey === 'NOT') {
                 if ($right === null || $right === []) {
                     continue;
                 }
@@ -855,7 +857,7 @@ class BaseMapper implements RDBMapper
                 continue;
             }
 
-            if ($leftKey === 'EXISTS') {
+            if ($trimmedKey === 'EXISTS') {
                 if ($right instanceof Select) {
                     if (!$this->collectReferencedAliasesFromNestedSelect($right->getRaw(), $referencedAliases)) {
                         return false;
@@ -875,11 +877,11 @@ class BaseMapper implements RDBMapper
                 return false;
             }
 
-            $left = $leftKey;
+            $left = $trimmedKey;
             $isNotValue = false;
 
             if (str_ends_with($left, ':')) {
-                $left = substr($left, 0, -1);
+                $left = trim(substr($left, 0, -1));
                 $isNotValue = true;
             }
 
@@ -1066,13 +1068,17 @@ class BaseMapper implements RDBMapper
                     return false;
                 }
 
-                $operatorKey = $this->resolveWhereOperatorKey(
-                    $operatorOrm,
-                    $value,
-                    $entity->getAttributeType($attribute),
-                );
+                if ($whereParam !== []) {
+                    $operatorKey = $this->resolveWhereOperatorKey(
+                        $operatorOrm,
+                        $value,
+                        $entity->getAttributeType($attribute),
+                    );
 
-                if (isset($whereParam[$operatorKey])) {
+                    if (!isset($whereParam[$operatorKey])) {
+                        return false;
+                    }
+
                     $whereVisitKey = '@where:' . $attribute;
 
                     if (isset($visitedAttributes[$whereVisitKey])) {
@@ -1204,6 +1210,18 @@ class BaseMapper implements RDBMapper
             '!=s' => 'NOT IN',
             '*' => 'LIKE',
             '!*' => 'NOT LIKE',
+            '>=any' => '>= ANY',
+            '<=any' => '<= ANY',
+            '>any' => '> ANY',
+            '<any' => '< ANY',
+            '!=any' => '<> ANY',
+            '=any' => '= ANY',
+            '>=all' => '>= ALL',
+            '<=all' => '<= ALL',
+            '>all' => '> ALL',
+            '<all' => '< ALL',
+            '!=all' => '<> ALL',
+            '=all' => '= ALL',
             default => $operatorOrm,
         };
 
@@ -1342,7 +1360,12 @@ class BaseMapper implements RDBMapper
     {
         $expression = trim($expression);
 
-        if ($expression === '') {
+        if (
+            $expression === '' ||
+            QueryComposerUtil::isArgumentString($expression) ||
+            QueryComposerUtil::isArgumentNumeric($expression) ||
+            QueryComposerUtil::isArgumentBoolOrNull($expression)
+        ) {
             return $list;
         }
 
@@ -1354,6 +1377,7 @@ class BaseMapper implements RDBMapper
 
         if ($delimiterPosition === false || $delimiterPosition === 0) {
             if (
+                $expression !== '' &&
                 !QueryComposerUtil::isArgumentString($expression) &&
                 !QueryComposerUtil::isArgumentNumeric($expression) &&
                 !QueryComposerUtil::isArgumentBoolOrNull($expression)

@@ -3050,4 +3050,230 @@ class MapperTest extends TestCase
         $this->assertEquals(1, $this->db->count($select3));
         $this->assertStringNotContainsString('LEFT JOIN', $capturedSqls[2]);
     }
+
+    public function testCountKeepsLeftJoinWithUntrimmedWhereKeys(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Post' => [
+                'attributes' => [
+                    'virtualTag' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'selectForeign' => [
+                            'select' => 'u.name',
+                        ],
+                    ],
+                ],
+            ],
+            'Comment' => [
+                'attributes' => [
+                    'authorId' => ['type' => Entity::FOREIGN_ID],
+                ],
+                'relations' => [
+                    'author' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'authorId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(5))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        // Case 1: trailing space after operator on dotted selectForeign attribute (`post.virtualTag= `)
+        // BaseQueryComposer sanitizes `virtualTag= ` -> `virtualTag` and emits `WHERE u.name = 'vip'`.
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->leftJoin('author', 'u')
+            ->where(['post.virtualTag= ' => 'vip'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select1));
+        $this->assertStringContainsString('LEFT JOIN `team` AS `u`', $capturedSqls[0]);
+        $this->assertStringContainsString("WHERE u.name = 'vip'", $capturedSqls[0]);
+
+        // Case 2: whitespace before trailing `:` (`post.virtualTag = :`) -> emits `WHERE u.name = comment.id`.
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post')
+            ->leftJoin('author', 'u')
+            ->where(['post.virtualTag = :' => 'id'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertStringContainsString('LEFT JOIN `team` AS `u`', $capturedSqls[1]);
+        $this->assertStringContainsString('WHERE u.name = comment.id', $capturedSqls[1]);
+
+        // Case 3-5: untrimmed logical group keys (`OR `, ` AND `, `NOT `) must still recurse and keep `post`.
+        foreach ([['OR ' => ['post.name' => 'foo']], [' AND ' => ['post.name' => 'foo']], ['NOT ' => ['post.name' => 'foo']]] as $idx => $where) {
+            $select = SelectBuilder::create()
+                ->from('Comment')
+                ->leftJoin('post')
+                ->where($where)
+                ->build();
+            $this->assertEquals(1, $mapper->count($select));
+            $this->assertStringContainsString('LEFT JOIN `post` AS `post`', $capturedSqls[2 + $idx]);
+        }
+    }
+
+    public function testCountPrunesUnusedLeftJoinWhenExpressionHasColonInStringLiteral(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Comment' => [
+                'attributes' => [
+                    'createdAt' => ['type' => Entity::DATETIME],
+                ],
+            ],
+        ]);
+
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(4))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        $cases = [
+            ["CONCAT:('https://example.com/', id)" => 'https://example.com/1'],
+            ["EQUAL:(createdAt, '2026-01-01 12:00:00'):" => null],
+            ["CONCAT:('urn:post.name', id)" => 'urn:post.name1'],
+            ['CONCAT:("urn:post.name", id)' => 'urn:post.name1'],
+        ];
+
+        foreach ($cases as $idx => $where) {
+            $select = SelectBuilder::create()
+                ->from('Comment')
+                ->leftJoin('post')
+                ->where($where)
+                ->build();
+
+            $this->assertEquals(1, $mapper->count($select));
+            $this->assertStringNotContainsString(
+                'LEFT JOIN `post`',
+                $capturedSqls[$idx],
+                'Unused LEFT JOIN should be pruned for string literal containing colon in case #' . $idx,
+            );
+        }
+    }
+
+    public function testCountCustomWhereOperatorMatchingAndFailClosedOnUnmatched(): void
+    {
+        $mapper = $this->createMapperWithMetadataOverrides([
+            'Comment' => [
+                'attributes' => [
+                    'authorId' => ['type' => Entity::FOREIGN_ID],
+                    'anyFilter' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'where' => [
+                            '= ANY' => [
+                                'whereClause' => [
+                                    'p.id=any' => '{value}',
+                                ],
+                            ],
+                        ],
+                    ],
+                    'boolFlag' => [
+                        'type' => Entity::BOOL,
+                        'notStorable' => true,
+                        'where' => [
+                            '= TRUE' => [
+                                'whereClause' => [
+                                    'p.name!=' => null,
+                                ],
+                            ],
+                            '= FALSE' => [
+                                'whereClause' => [
+                                    'p.name' => null,
+                                ],
+                            ],
+                        ],
+                    ],
+                    'customEqOnly' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'where' => [
+                            '=' => [
+                                'whereClause' => [
+                                    'p.name' => '{value}',
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                'relations' => [
+                    'author' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'Team',
+                        'key' => 'authorId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+        ]);
+
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(4))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        // Case 1: `=any` maps to `= ANY` custom where key -> keeps `p`, prunes unused `u`.
+        $subQuery = SelectBuilder::create()->from('Tag')->select(['id'])->build();
+        $select1 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->leftJoin('author', 'u')
+            ->where(['anyFilter=any' => $subQuery])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select1));
+        $this->assertStringContainsString('LEFT JOIN `post` AS `p`', $capturedSqls[0]);
+        $this->assertStringNotContainsString('LEFT JOIN `team` AS `u`', $capturedSqls[0]);
+        $this->assertStringContainsString('WHERE (p.id = ANY (SELECT tag.id AS `id` FROM `tag`', $capturedSqls[0]);
+
+        // Case 2: matched BOOL `= TRUE` -> keeps `p`, prunes unused `u`.
+        $select2 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->leftJoin('author', 'u')
+            ->where(['boolFlag' => true])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select2));
+        $this->assertStringContainsString('LEFT JOIN `post` AS `p`', $capturedSqls[1]);
+        $this->assertStringNotContainsString('LEFT JOIN `team` AS `u`', $capturedSqls[1]);
+
+        // Case 3: unmatched int `1` on Entity::BOOL with non-empty custom `where` -> fails closed, keeps `p`.
+        $select3 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['boolFlag' => 1])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select3));
+        $this->assertStringContainsString('LEFT JOIN `post` AS `p`', $capturedSqls[2]);
+
+        // Case 4: unmatched operator `!=` (`<>`) on attribute with non-empty custom `where` -> fails closed, keeps `p`.
+        $select4 = SelectBuilder::create()
+            ->from('Comment')
+            ->leftJoin('post', 'p')
+            ->where(['customEqOnly!=' => 'abc'])
+            ->build();
+        $this->assertEquals(1, $mapper->count($select4));
+        $this->assertStringContainsString('LEFT JOIN `post` AS `p`', $capturedSqls[3]);
+    }
 }

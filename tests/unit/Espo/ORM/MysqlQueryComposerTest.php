@@ -5488,4 +5488,87 @@ class MysqlQueryComposerTest extends TestCase
         );
         $this->assertStringContainsString('AS `_espo_lrl`', $onlyMiddleShadowSql);
     }
+
+    public function testDeferredJoinUntrimmedWhereKeysFallback(): void
+    {
+        // Untrimmed logical keys inside subquery WHERE must NOT bypass isSubqueryWhereFreeOfAliases().
+        foreach ([
+            ['OR ' => ['post.name' => 'Alpha']],
+            [' AND ' => ['post.name' => 'Alpha']],
+            ['NOT ' => ['post.name' => 'Alpha']],
+        ] as $idx => $subWhere) {
+            $subQuery = SelectBuilder::create()
+                ->from('Note', 'n')
+                ->select(['id'])
+                ->where($subWhere)
+                ->withDeleted()
+                ->build();
+
+            $sql = $this->query->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where(Cond::exists($subQuery))
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            );
+
+            $this->assertStringNotContainsString(
+                '_espo_lrl',
+                $sql,
+                'Deferred join must fall back for untrimmed subquery logical key case #' . $idx,
+            );
+        }
+
+        // Untrimmed operator key on foreign attribute in subquery WHERE (`postName= `) must NOT bypass alias guard.
+        $subForeignUntrimmed = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->select(['id'])
+            ->where(['postName= ' => 'Alpha'])
+            ->withDeleted()
+            ->build();
+
+        $subForeignUntrimmedSql = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(['id', 'name', 'postName'])
+                ->where(Cond::exists($subForeignUntrimmed))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $subForeignUntrimmedSql);
+
+        // Untrimmed logical / EXISTS / operator keys in outer WHERE must also fall back.
+        $unsafeSub = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(['id'])
+            ->where(['n.name:' => 'post.name'])
+            ->withDeleted()
+            ->build();
+
+        foreach ([
+            ['OR ' => ['postName' => 'Alpha']],
+            ['NOT ' => ['post.name' => 'Alpha']],
+            ['EXISTS ' => $unsafeSub],
+            ['postName= ' => 'Alpha'],
+        ] as $idx => $outerWhere) {
+            $sql = $this->query->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(['id', 'name', 'postName'])
+                    ->where($outerWhere)
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            );
+
+            $this->assertStringNotContainsString(
+                '_espo_lrl',
+                $sql,
+                'Deferred join must fall back for untrimmed outer WHERE case #' . $idx,
+            );
+        }
+    }
 }
