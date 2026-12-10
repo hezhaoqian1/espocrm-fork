@@ -40,6 +40,7 @@ use Espo\Core\Acl\Table\TableFactory;
 use Espo\Core\AclManager;
 use Espo\Core\ORM\EntityManager;
 
+use Espo\Core\Acl\Events\UserRoleUpdate;
 use Espo\Core\Utils\Event\EventDispatcher;
 use Espo\Entities\User;
 use PHPUnit\Framework\TestCase;
@@ -111,5 +112,111 @@ class AclManagerTest extends TestCase
             ->willReturn(Table::LEVEL_YES);
 
         $this->aclManager->getPermissionLevel($this->user, Permission::ASSIGNMENT);
+    }
+
+    public function testGetTableSeparatesCacheByUserScopes(): void
+    {
+        $unrestrictedUser = $this->createMock(User::class);
+        $unrestrictedUser->method('hasId')->willReturn(true);
+        $unrestrictedUser->method('getId')->willReturn('user-1');
+        $unrestrictedUser->method('getScopes')->willReturn(null);
+
+        $scopedUser = $this->createMock(User::class);
+        $scopedUser->method('hasId')->willReturn(true);
+        $scopedUser->method('getId')->willReturn('user-1');
+        $scopedUser->method('getScopes')->willReturn(['Account', 'Import']);
+
+        $scopedUserSameOrder = $this->createMock(User::class);
+        $scopedUserSameOrder->method('hasId')->willReturn(true);
+        $scopedUserSameOrder->method('getId')->willReturn('user-1');
+        $scopedUserSameOrder->method('getScopes')->willReturn(['Import', 'Account']);
+
+        $unrestrictedTable = $this->createMock(Table::class);
+        $unrestrictedTable->method('getPermissionLevel')->willReturn(Table::LEVEL_ALL);
+
+        $scopedTable = $this->createMock(Table::class);
+        $scopedTable->method('getPermissionLevel')->willReturn(Table::LEVEL_NO);
+
+        // Expect exactly 2 table creations: 1 for unrestricted, 1 shared across both orderings of ['Account', 'Import']
+        $this->tableFactory
+            ->expects($this->exactly(2))
+            ->method('create')
+            ->willReturnCallback(
+                static fn (User $u): Table => $u->getScopes() === null ? $unrestrictedTable : $scopedTable
+            );
+
+        $this->assertEquals(
+            Table::LEVEL_ALL,
+            $this->aclManager->getPermissionLevel($unrestrictedUser, Permission::ASSIGNMENT)
+        );
+        $this->assertEquals(
+            Table::LEVEL_NO,
+            $this->aclManager->getPermissionLevel($scopedUser, Permission::ASSIGNMENT)
+        );
+        $this->assertEquals(
+            Table::LEVEL_NO,
+            $this->aclManager->getPermissionLevel($scopedUserSameOrder, Permission::ASSIGNMENT)
+        );
+    }
+
+    public function testUserRoleUpdateEvictsBothUnscopedAndScopedEntriesIncludingNumericIds(): void
+    {
+        /** @var ?callable(UserRoleUpdate): void $listener */
+        $listener = null;
+
+        $dispatcher = $this->createMock(EventDispatcher::class);
+        $dispatcher->method('subscribe')->willReturnCallback(
+            static function (string $eventClass, callable $cb) use (&$listener): void {
+                if ($eventClass === UserRoleUpdate::class) {
+                    $listener = $cb;
+                }
+            }
+        );
+
+        $tableFactory = $this->createMock(TableFactory::class);
+        $aclManager = new AclManager(
+            accessCheckerFactory: $this->createMock(AccessCheckerFactory::class),
+            ownershipCheckerFactory: $this->createMock(OwnershipCheckerFactory::class),
+            tableFactory: $tableFactory,
+            mapFactory: $this->createMock(MapFactory::class),
+            globalRestriction: $this->createMock(GlobalRestriction::class),
+            ownerUserFieldProvider: $this->createMock(OwnerUserFieldProvider::class),
+            entityManager: $this->createMock(EntityManager::class),
+            eventDispatcher: $dispatcher,
+        );
+
+        $this->assertNotNull($listener);
+
+        // Numeric user ID '1' (built-in admin ID) exercises PHP int array-key coercion safety
+        $unscopedNum = $this->createMock(User::class);
+        $unscopedNum->method('hasId')->willReturn(true);
+        $unscopedNum->method('getId')->willReturn('1');
+        $unscopedNum->method('getScopes')->willReturn(null);
+
+        $scopedNum = $this->createMock(User::class);
+        $scopedNum->method('hasId')->willReturn(true);
+        $scopedNum->method('getId')->willReturn('1');
+        $scopedNum->method('getScopes')->willReturn(['Account']);
+
+        $otherUser = $this->createMock(User::class);
+        $otherUser->method('hasId')->willReturn(true);
+        $otherUser->method('getId')->willReturn('10');
+        $otherUser->method('getScopes')->willReturn(null);
+
+        $table = $this->createMock(Table::class);
+        $table->method('getPermissionLevel')->willReturn(Table::LEVEL_ALL);
+
+        // Initial load: 3 calls ('1', "1\0Account", '10'); after evicting '1': 2 more calls ('1', "1\0Account"), '10' stays cached = 5 total
+        $tableFactory->expects($this->exactly(5))->method('create')->willReturn($table);
+
+        $aclManager->getPermissionLevel($unscopedNum, Permission::ASSIGNMENT);
+        $aclManager->getPermissionLevel($scopedNum, Permission::ASSIGNMENT);
+        $aclManager->getPermissionLevel($otherUser, Permission::ASSIGNMENT);
+
+        $listener(new UserRoleUpdate('1'));
+
+        $aclManager->getPermissionLevel($unscopedNum, Permission::ASSIGNMENT);
+        $aclManager->getPermissionLevel($scopedNum, Permission::ASSIGNMENT);
+        $aclManager->getPermissionLevel($otherUser, Permission::ASSIGNMENT);
     }
 }

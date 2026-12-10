@@ -111,15 +111,25 @@ class Import
     ];
 
     /** @var string[] */
-    private const array SYSTEM_ATTRIBUTE_LIST = [
+    private const array ALWAYS_FORBIDDEN_SYSTEM_ATTRIBUTE_LIST = [
         Attribute::DELETED,
         'modifiedById',
         'modifiedByName',
         'modifiedAt',
+        'versionNumber',
+    ];
+
+    /** @var string[] */
+    private const array ADMIN_CREATE_ONLY_SYSTEM_ATTRIBUTE_LIST = [
         'createdById',
         'createdByName',
         'createdAt',
-        'versionNumber',
+    ];
+
+    /** @var string[] */
+    private const array ADMIN_CREATE_ALLOWED_IMPORT_FIELDS = [
+        'createdAt',
+        'createdBy',
     ];
 
     /** @var string[] */
@@ -142,6 +152,8 @@ class Import
         ImportEntity::ENTITY_TYPE,
     ];
 
+    private const int LOOKUP_CACHE_MAX_SIZE = 1000;
+
     /** @var string[] */
     private array $attributeList = [];
     private Params $params;
@@ -163,6 +175,10 @@ class Import
     private array $forbiddenLinkCache = [];
     /** @var array<string, string[]> */
     private array $readForbiddenAttributeCache = [];
+    /** @var array<string, bool> */
+    private array $foreignEntityReadCache = [];
+    /** @var array<string, ?CoreEntity> */
+    private array $targetListEntityCache = [];
 
     public function __construct(
         private AclManager $aclManager,
@@ -196,8 +212,11 @@ class Import
         $this->user = $user;
         $this->linkCheck = null;
         $this->effectiveForbiddenAttributeCache = [];
+        $this->importDisabledAttributeCache = [];
         $this->forbiddenLinkCache = [];
         $this->readForbiddenAttributeCache = [];
+        $this->foreignEntityReadCache = [];
+        $this->targetListEntityCache = [];
 
         return $this;
     }
@@ -774,12 +793,15 @@ class Import
                 SaveOption::NO_NOTIFICATIONS => true,
                 SaveOption::IMPORT => true,
                 SaveOption::SILENT => $params->isSilentMode(),
-                SaveOption::MODIFIED_BY_ID => $this->user->getId(),
                 'actorUser' => $this->user,
             ];
 
             if ($isNew) {
-                $saveOptions[SaveOption::CREATED_BY_ID] = $this->user->getId();
+                if (!$entity->get(Field::CREATED_BY . 'Id')) {
+                    $saveOptions[SaveOption::CREATED_BY_ID] = $this->user->getId();
+                }
+            } else if ($this->hasChangedAttribute($entity)) {
+                $saveOptions[SaveOption::MODIFIED_BY_ID] = $this->user->getId();
             }
 
             $this->entityManager->saveEntity($entity, $saveOptions);
@@ -2312,11 +2334,25 @@ class Import
             return $this->effectiveForbiddenAttributeCache[$entityType];
         }
 
+        $importDisabledList = $this->getImportDisabledAttributeList($entityType);
+
         $list = array_merge(
             $this->aclManager->getScopeForbiddenAttributeList($this->user, $entityType, Table::ACTION_EDIT),
-            self::SYSTEM_ATTRIBUTE_LIST,
-            $this->getImportDisabledAttributeList($entityType),
+            self::ALWAYS_FORBIDDEN_SYSTEM_ATTRIBUTE_LIST,
+            $this->isAdminOrSystem() ? [] : self::ADMIN_CREATE_ONLY_SYSTEM_ATTRIBUTE_LIST,
+            $importDisabledList,
         );
+
+        if ($this->isAdminOrSystem()) {
+            // Allow admins/system to import historical createdAt/createdBy on create (matching step2.js),
+            // even though entityDefs marks them readOnly, unless explicitly disabled/importDisabled.
+            $list = array_filter(
+                $list,
+                static fn (string $attr): bool =>
+                    !in_array($attr, self::ADMIN_CREATE_ONLY_SYSTEM_ATTRIBUTE_LIST, true) ||
+                    in_array($attr, $importDisabledList, true)
+            );
+        }
 
         if ($entityType === User::ENTITY_TYPE) {
             $list = array_merge($list, self::USER_RESTRICTED_ATTRIBUTE_LIST);
@@ -2376,13 +2412,20 @@ class Import
         $fieldsDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']) ?? [];
         $list = [];
 
+        $isAdminOrSystem = $this->isAdminOrSystem();
+
         foreach ($fieldsDefs as $field => $defs) {
+            $isAdminAllowedCreateField =
+                $isAdminOrSystem &&
+                in_array($field, self::ADMIN_CREATE_ALLOWED_IMPORT_FIELDS, true);
+
             $isDisabled =
                 !empty($defs['disabled']) ||
                 !empty($defs['importDisabled']) ||
                 !empty($defs['utility']) ||
-                (!empty($defs['directAccessDisabled']) && empty($defs['importEnabled'])) ||
+                (!$isAdminAllowedCreateField && !empty($defs['directAccessDisabled']) && empty($defs['importEnabled'])) ||
                 (
+                    !$isAdminAllowedCreateField &&
                     !empty($defs['directUpdateDisabled']) &&
                     empty($defs['importEnabled']) &&
                     empty($defs['directUpdateEnabled'])
@@ -2416,7 +2459,7 @@ class Import
             ->getEntity($entityType)
             ->getFieldList();
 
-        $list = [];
+        $list = self::ADMIN_CREATE_ONLY_SYSTEM_ATTRIBUTE_LIST;
 
         foreach ($fieldDefsList as $fieldDefs) {
             if (!$fieldDefs->getParam(FieldParam::READ_ONLY_AFTER_CREATE)) {
@@ -2542,7 +2585,7 @@ class Import
 
             if (
                 in_array($attribute, $readForbiddenList, true) ||
-                in_array($attribute, self::SYSTEM_ATTRIBUTE_LIST, true) ||
+                in_array($attribute, self::ALWAYS_FORBIDDEN_SYSTEM_ATTRIBUTE_LIST, true) ||
                 (
                     $entityType === User::ENTITY_TYPE &&
                     in_array($attribute, self::USER_RESTRICTED_ATTRIBUTE_LIST, true)
@@ -2631,7 +2674,6 @@ class Import
     {
         if (
             $this->user->isPortal() ||
-            $this->user->isApi() ||
             $this->user->isSystem()
         ) {
             return;
@@ -2647,23 +2689,25 @@ class Import
             $entityDefs->hasRelation(Field::ASSIGNED_USERS) &&
             $entityDefs->getRelation(Field::ASSIGNED_USERS)->tryGetForeignEntityType() === User::ENTITY_TYPE;
 
-        if ($hasAssignedUsers) {
-            if (
-                $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) === [] &&
-                $assignmentLevel === Table::LEVEL_NO
+        if (!$this->user->isApi()) {
+            if ($hasAssignedUsers) {
+                if (
+                    $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) === [] &&
+                    $assignmentLevel === Table::LEVEL_NO
+                ) {
+                    $entity->addLinkMultipleId(Field::ASSIGNED_USERS, $this->user->getId());
+                }
+            } else if (
+                $entityDefs->tryGetField(Field::ASSIGNED_USER)?->getType() === FieldType::LINK &&
+                $entity->hasAttribute(Field::ASSIGNED_USER . 'Id') &&
+                !$entity->get(Field::ASSIGNED_USER . 'Id') &&
+                (
+                    $assignmentLevel === Table::LEVEL_NO ||
+                    !$this->aclManager->checkField($this->user, $entityType, Field::ASSIGNED_USER, Table::ACTION_EDIT)
+                )
             ) {
-                $entity->addLinkMultipleId(Field::ASSIGNED_USERS, $this->user->getId());
+                $entity->set(Field::ASSIGNED_USER . 'Id', $this->user->getId());
             }
-        } else if (
-            $entityDefs->tryGetField(Field::ASSIGNED_USER)?->getType() === FieldType::LINK &&
-            $entity->hasAttribute(Field::ASSIGNED_USER . 'Id') &&
-            !$entity->get(Field::ASSIGNED_USER . 'Id') &&
-            (
-                $assignmentLevel === Table::LEVEL_NO ||
-                !$this->aclManager->checkField($this->user, $entityType, Field::ASSIGNED_USER, Table::ACTION_EDIT)
-            )
-        ) {
-            $entity->set(Field::ASSIGNED_USER . 'Id', $this->user->getId());
         }
 
         $userTeamIdList = $this->user->getLinkMultipleIdList(Field::TEAMS);
@@ -2689,7 +2733,19 @@ class Import
             $entity->getLinkMultipleIdList(Field::TEAMS) === [] &&
             $userTeamIdList !== []
         ) {
-            if ($hasAssignedUsers && $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) === []) {
+            if ($this->user->isApi()) {
+                $hasAssignee =
+                    ($hasAssignedUsers && $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) !== []) ||
+                    (
+                        !$hasAssignedUsers &&
+                        $entity->hasAttribute(Field::ASSIGNED_USER . 'Id') &&
+                        (bool) $entity->get(Field::ASSIGNED_USER . 'Id')
+                    );
+
+                if (!$hasAssignee && $entityDefs->hasRelation(Field::TEAMS)) {
+                    $entity->addLinkMultipleId(Field::TEAMS, $userTeamIdList[0]);
+                }
+            } else if ($hasAssignedUsers && $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS) === []) {
                 $entity->addLinkMultipleId(Field::ASSIGNED_USERS, $this->user->getId());
             } else if (
                 !$hasAssignedUsers &&
@@ -2824,13 +2880,24 @@ class Import
             return false;
         }
 
-        $targetList = $this->entityManager->getEntityById($foreignEntityType, $targetListId);
+        $cacheKey = $foreignEntityType . "\0" . $targetListId;
 
-        if (!$targetList) {
-            return false;
+        if (!array_key_exists($cacheKey, $this->targetListEntityCache)) {
+            $loaded = $this->entityManager->getEntityById($foreignEntityType, $targetListId);
+            $resolved = $loaded instanceof CoreEntity && $this->aclManager->checkEntityRead($this->user, $loaded)
+                ? $loaded
+                : null;
+
+            if (count($this->targetListEntityCache) < self::LOOKUP_CACHE_MAX_SIZE) {
+                $this->targetListEntityCache[$cacheKey] = $resolved;
+            }
+
+            $targetList = $resolved;
+        } else {
+            $targetList = $this->targetListEntityCache[$cacheKey];
         }
 
-        if (!$this->aclManager->checkEntityRead($this->user, $targetList)) {
+        if (!$targetList) {
             return false;
         }
 
@@ -2849,6 +2916,7 @@ class Import
     private function checkUpdateByForeignEntityAccess(Entity $entity, array $updateByAttributeList): bool
     {
         $entityDefs = $this->entityManager->getDefs()->getEntity($entity->getEntityType());
+        $isAdminOrSystem = $this->isAdminOrSystem();
 
         foreach ($updateByAttributeList as $attribute) {
             $attributeDefs = $entityDefs->tryGetAttribute($attribute);
@@ -2876,14 +2944,84 @@ class Import
                 return false;
             }
 
-            $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
+            if ($isAdminOrSystem) {
+                continue;
+            }
 
-            if (!$foreignEntity || !$this->aclManager->checkEntityRead($this->user, $foreignEntity)) {
+            if (
+                $this->canShortCircuitForeignReadAll($foreignEntityType) &&
+                $this->aclManager->getLevel($this->user, $foreignEntityType, Table::ACTION_READ) === Table::LEVEL_ALL
+            ) {
+                continue;
+            }
+
+            $cacheKey = $foreignEntityType . "\0" . $foreignId;
+
+            if (!array_key_exists($cacheKey, $this->foreignEntityReadCache)) {
+                $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
+                $canRead = $foreignEntity !== null && $this->aclManager->checkEntityRead($this->user, $foreignEntity);
+
+                if (count($this->foreignEntityReadCache) < self::LOOKUP_CACHE_MAX_SIZE) {
+                    $this->foreignEntityReadCache[$cacheKey] = $canRead;
+                }
+
+                if (!$canRead) {
+                    return false;
+                }
+            } else if (!$this->foreignEntityReadCache[$cacheKey]) {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private function canShortCircuitForeignReadAll(string $foreignEntityType): bool
+    {
+        if ($this->user->isPortal()) {
+            return false;
+        }
+
+        if ($this->metadata->get(['scopes', $foreignEntityType, 'acl']) !== true) {
+            return false;
+        }
+
+        if (
+            $this->metadata->get(['aclDefs', $foreignEntityType, 'accessCheckerClassName']) ||
+            $this->metadata->get(['aclDefs', $foreignEntityType, 'readCheckerClassName'])
+        ) {
+            return false;
+        }
+
+        if (
+            class_exists('Espo\\Custom\\Acl\\' . $foreignEntityType) ||
+            class_exists('Espo\\Acl\\' . $foreignEntityType)
+        ) {
+            return false;
+        }
+
+        $module = $this->metadata->get(['scopes', $foreignEntityType, 'module']);
+
+        if (
+            is_string($module) &&
+            $module !== '' &&
+            class_exists('Espo\\Modules\\' . $module . '\\Acl\\' . $foreignEntityType)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function hasChangedAttribute(Entity $entity): bool
+    {
+        foreach ($entity->getAttributeList() as $attribute) {
+            if ($entity->isAttributeChanged($attribute)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function shouldClearAclCacheAfterSave(CoreEntity $entity, bool $isNew): bool

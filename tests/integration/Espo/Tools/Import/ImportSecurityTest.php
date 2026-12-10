@@ -2078,6 +2078,655 @@ class ImportSecurityTest extends BaseTestCase
         $this->assertEquals($beforeCount, $afterCount, 'Forbidden importContentsWithParamsId must not leak orphaned CSV Attachment.');
     }
 
+    public function testScopeRestrictedUserResumingOwnManualImportDoesNotCrashOrMutateUser(): void
+    {
+        $this->createUser('scoped_resumer', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+            'assignmentPermission' => Table::LEVEL_ALL,
+        ]);
+
+        // 1. Scope-restricted user creates a manualMode import and resumes it themselves in the same scoped session.
+        $this->authenticate('scoped_resumer');
+        /** @var User $scopedUser */
+        $scopedUser = $this->getApplication()->getContainer()->getByClass(User::class);
+        $scopedUser->setScopes(['Import', Account::ENTITY_TYPE]);
+
+        $att1 = $this->createCsvAttachment("name\nScoped Self Resume Corp\n");
+        $manualResult = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($att1->getId())
+            ->setAttributeList(['name'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withManualMode()
+            )
+            ->run();
+
+        $importId1 = $manualResult->getId();
+        $this->assertNotNull($importId1);
+
+        // Must NOT throw LogicException("Scopes are already set.")!
+        $resumedResult = $this->getInjectableFactory()->create(ImportService::class)
+            ->importById($importId1);
+
+        $errors1 = $this->getEntityManager()->getRDBRepositoryByClass(ImportError::class)
+            ->where(['importId' => $importId1])
+            ->find();
+        $errSummary1 = implode('; ', array_map(static fn ($e): string => (string) $e->get('type') . ':' . json_encode($e->get('validationFailures')), iterator_to_array($errors1)));
+        $this->assertEquals(1, $resumedResult->getCountCreated(), "Scoped self-resume errors: $errSummary1");
+
+        // 2. Unrestricted session resuming a scope-restricted manualMode import must enforce stored scopes
+        //    WITHOUT mutating the container's shared User singleton in-place.
+        $this->authenticate('scoped_resumer');
+        /** @var User $restrictedOnlyImportUser */
+        $restrictedOnlyImportUser = $this->getApplication()->getContainer()->getByClass(User::class);
+        $restrictedOnlyImportUser->setScopes(['Import', Account::ENTITY_TYPE]);
+
+        $att2 = $this->createCsvAttachment("name\nScoped Narrowed Corp\n");
+        $manualResult2 = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($att2->getId())
+            ->setAttributeList(['name'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withManualMode()
+            )
+            ->run();
+
+        $importId2 = $manualResult2->getId();
+        $this->assertNotNull($importId2);
+
+        // Fresh unrestricted session of the same user (scopes === null)
+        $this->authenticate('scoped_resumer');
+        /** @var User $unrestrictedUser */
+        $unrestrictedUser = $this->getApplication()->getContainer()->getByClass(User::class);
+        $this->assertNull($unrestrictedUser->getScopes());
+
+        $resumedResult2 = $this->getInjectableFactory()->create(ImportService::class)
+            ->importById($importId2);
+
+        $this->assertEquals(1, $resumedResult2->getCountCreated());
+        $this->assertNull(
+            $unrestrictedUser->getScopes(),
+            'Service::importById() must not mutate the DI container User singleton scopes in-place.'
+        );
+
+        // 3. Negative enforcement: narrowed scope intersection (['Import', 'Contact'] ∩ ['Import', 'Account'] = ['Import'])
+        //    must deny Account import with Forbidden, without mutating container User scopes.
+        $this->authenticate('scoped_resumer');
+        /** @var User $scopedCreate */
+        $scopedCreate = $this->getApplication()->getContainer()->getByClass(User::class);
+        $scopedCreate->setScopes(['Import', Account::ENTITY_TYPE]);
+
+        $att3 = $this->createCsvAttachment("name\nScoped Disjoint Denied\n");
+        $manualResult3 = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($att3->getId())
+            ->setAttributeList(['name'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withManualMode()
+            )
+            ->run();
+
+        $importId3 = $manualResult3->getId();
+        $this->assertNotNull($importId3);
+
+        $this->authenticate('scoped_resumer');
+        /** @var User $contactOnlySession */
+        $contactOnlySession = $this->getApplication()->getContainer()->getByClass(User::class);
+        $contactOnlySession->setScopes(['Import', Contact::ENTITY_TYPE]);
+
+        $caughtDisjoint = false;
+        try {
+            $this->getInjectableFactory()->create(ImportService::class)
+                ->importById($importId3);
+        } catch (Forbidden) {
+            $caughtDisjoint = true;
+        }
+
+        $this->assertTrue($caughtDisjoint, 'Disjoint scope intersection must throw Forbidden on importById().');
+        $this->assertEquals(
+            ['Import', Contact::ENTITY_TYPE],
+            $contactOnlySession->getScopes(),
+            'Container User scopes must remain unchanged after failed scoped importById().'
+        );
+
+        // 4. Negative enforcement: unrestricted session (scopes === null) resuming a Contact-only manualMode import
+        //    with defaultValues.targetListId must enforce stored scopes (AclManager cache must not serve stale unrestricted table!).
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $tl = $em->getRDBRepositoryByClass(TargetList::class)->getNew();
+        $tl->set('name', 'Scoped TL');
+        $em->saveEntity($tl);
+
+        $this->createUser('scoped_tl_resumer', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                TargetList::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+            'assignmentPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $this->authenticate('scoped_tl_resumer');
+        /** @var User $scopedTlCreator */
+        $scopedTlCreator = $this->getApplication()->getContainer()->getByClass(User::class);
+        $scopedTlCreator->setScopes(['Import', Contact::ENTITY_TYPE]);
+
+        $att4 = $this->createCsvAttachment("lastName\nScopedNoTargetList\n");
+        $manualResult4 = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setAttachmentId($att4->getId())
+            ->setAttributeList(['lastName'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withManualMode()
+                    ->withDefaultValues(['targetListId' => $tl->getId()])
+            )
+            ->run();
+
+        $importId4 = $manualResult4->getId();
+        $this->assertNotNull($importId4);
+
+        // Resume in a fresh UNRESTRICTED session of scoped_tl_resumer: TargetList is NOT in storedScopes!
+        $this->authenticate('scoped_tl_resumer');
+        /** @var User $unrestrictedTlUser */
+        $unrestrictedTlUser = $this->getApplication()->getContainer()->getByClass(User::class);
+        $this->assertNull($unrestrictedTlUser->getScopes());
+
+        $resumedResult4 = $this->getInjectableFactory()->create(ImportService::class)
+            ->importById($importId4);
+
+        $this->assertEquals(
+            0,
+            $resumedResult4->getCountCreated(),
+            'Unrestricted session resuming Contact-only scoped import must still deny TargetList linking.'
+        );
+        $this->assertNull(
+            $unrestrictedTlUser->getScopes(),
+            'Unrestricted container User scopes must remain null after enforcing storedScopes.'
+        );
+    }
+
+    public function testAdminCanImportCreatedAtAndCreatedByOnCreateNotUpdateWhileNonAdminCannot(): void
+    {
+        $historicalAuthor = $this->createUser('hist_author', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        $migrationAdmin = $this->createUser([
+            'userName' => 'migration_admin',
+            'lastName' => 'MigAdmin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $regularUser = $this->createUser('regular_created_test', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        // 1. Admin create: createdAt and createdById must be preserved on new records
+        $this->authenticate('migration_admin');
+        $attAdminCreate = $this->createCsvAttachment(
+            "name,createdAt,createdById\n" .
+            "Migrated Account,2020-05-15 10:20:30,{$historicalAuthor->getId()}\n"
+        );
+
+        $createResult = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attAdminCreate->getId())
+            ->setAttributeList(['name', 'createdAt', 'createdById'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withDateFormat('YYYY-MM-DD')
+                    ->withTimeFormat('HH:mm:ss')
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $this->assertEquals(1, $createResult->getCountCreated());
+
+        $em = $this->getEntityManager();
+        /** @var ?Account $migrated */
+        $migrated = $em->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'Migrated Account'])
+            ->findOne();
+        $this->assertNotNull($migrated);
+        $this->assertEquals('2020-05-15 10:20:30', $migrated->get('createdAt'), 'Admin import must preserve createdAt on create.');
+        $this->assertEquals($historicalAuthor->getId(), $migrated->get('createdById'), 'Admin import must preserve createdById on create.');
+
+        // 2. Admin update: createdAt and createdById must remain immutable on existing records
+        $attAdminUpdate = $this->createCsvAttachment(
+            "name,createdAt,createdById,description\n" .
+            "Migrated Account,2019-01-01 00:00:00,{$migrationAdmin->getId()},Updated Desc\n"
+        );
+
+        $updateResult = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attAdminUpdate->getId())
+            ->setAttributeList(['name', 'createdAt', 'createdById', 'description'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withDateFormat('YYYY-MM-DD')
+                    ->withTimeFormat('HH:mm:ss')
+                    ->withAction(Params::ACTION_UPDATE)
+                    ->withUpdateBy([0])
+            )
+            ->run();
+
+        $this->assertEquals(1, $updateResult->getCountUpdated());
+
+        /** @var ?Account $migratedAfterUpdate */
+        $migratedAfterUpdate = $em->getEntityById(Account::ENTITY_TYPE, $migrated->getId());
+        $this->assertNotNull($migratedAfterUpdate);
+        $this->assertEquals('Updated Desc', $migratedAfterUpdate->getDescription());
+        $this->assertEquals('2020-05-15 10:20:30', $migratedAfterUpdate->get('createdAt'), 'Admin update must not overwrite createdAt.');
+        $this->assertEquals($historicalAuthor->getId(), $migratedAfterUpdate->get('createdById'), 'Admin update must not overwrite createdById.');
+
+        // 3. Non-admin create: createdAt and createdById must still be stripped and stamped with actual creator
+        $this->authenticate('regular_created_test');
+        $attNonAdmin = $this->createCsvAttachment(
+            "name,createdAt,createdById\n" .
+            "NonAdmin Spoof Account,2018-03-04 05:06:07,{$historicalAuthor->getId()}\n"
+        );
+
+        $nonAdminResult = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attNonAdmin->getId())
+            ->setAttributeList(['name', 'createdAt', 'createdById'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withDateFormat('YYYY-MM-DD')
+                    ->withTimeFormat('HH:mm:ss')
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $this->assertEquals(1, $nonAdminResult->getCountCreated());
+
+        $this->authenticate(null);
+        /** @var ?Account $nonAdminAccount */
+        $nonAdminAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'NonAdmin Spoof Account'])
+            ->findOne();
+        $this->assertNotNull($nonAdminAccount);
+        $this->assertNotEquals('2018-03-04 05:06:07', $nonAdminAccount->get('createdAt'));
+        $this->assertEquals($regularUser->getId(), $nonAdminAccount->get('createdById'));
+    }
+
+    public function testNoOpUpdateImportDoesNotDirtyModifiedAtOrModifiedBy(): void
+    {
+        $syncUser = $this->createUser('sync_noop_user', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+        $account = $em->getRDBRepositoryByClass(Account::class)->getNew();
+        $account->set('name', 'Unchanged Sync Corp');
+        $account->set('description', 'Identical Description');
+        $em->saveEntity($account);
+
+        // Backdate modified_at and modified_by_id directly in SQL for deterministic verification.
+        $updateQuery = $em->getQueryBuilder()
+            ->update()
+            ->in(Account::ENTITY_TYPE)
+            ->set([
+                'modifiedAt' => '2021-02-03 04:05:06',
+                'modifiedById' => 'system',
+            ])
+            ->where([Attribute::ID => $account->getId()])
+            ->build();
+        $em->getQueryExecutor()->execute($updateQuery);
+
+        // 1. No-op update (identical description) must NOT dirty modifiedAt or modifiedById
+        $this->authenticate('sync_noop_user');
+        $attNoOp = $this->createCsvAttachment("name,description\nUnchanged Sync Corp,Identical Description\n");
+        $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attNoOp->getId())
+            ->setAttributeList(['name', 'description'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withAction(Params::ACTION_UPDATE)
+                    ->withUpdateBy([0])
+            )
+            ->run();
+
+        $reloadedNoOp = $this->getEntityManager()->getEntityById(Account::ENTITY_TYPE, $account->getId());
+        $this->assertNotNull($reloadedNoOp);
+        $this->assertEquals(
+            '2021-02-03 04:05:06',
+            $reloadedNoOp->get('modifiedAt'),
+            'No-op ACTION_UPDATE must not bump modifiedAt on unchanged records.'
+        );
+        $this->assertEquals(
+            'system',
+            $reloadedNoOp->get('modifiedById'),
+            'No-op ACTION_UPDATE must not overwrite modifiedById on unchanged records.'
+        );
+
+        // 2. Real modification MUST update modifiedAt and modifiedById to syncUser
+        $attChanged = $this->createCsvAttachment("name,description\nUnchanged Sync Corp,Changed Description\n");
+        $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attChanged->getId())
+            ->setAttributeList(['name', 'description'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withAction(Params::ACTION_UPDATE)
+                    ->withUpdateBy([0])
+            )
+            ->run();
+
+        $reloadedChanged = $this->getEntityManager()->getEntityById(Account::ENTITY_TYPE, $account->getId());
+        $this->assertNotNull($reloadedChanged);
+        $this->assertEquals('Changed Description', $reloadedChanged->getDescription());
+        $this->assertNotEquals('2021-02-03 04:05:06', $reloadedChanged->get('modifiedAt'));
+        $this->assertEquals($syncUser->getId(), $reloadedChanged->get('modifiedById'));
+    }
+
+    public function testApiUserWithTeamAssignmentPermissionPopulatesDefaultTeamOnCreate(): void
+    {
+        $em = $this->getEntityManager();
+        $teamA = $em->getRDBRepositoryByClass(Team::class)->getNew();
+        $teamA->set('name', 'API Import Team A');
+        $em->saveEntity($teamA);
+
+        $apiUser = $this->createUser(
+            [
+                'userName' => 'api_team_importer',
+                'lastName' => 'ApiImporter',
+                'type' => User::TYPE_API,
+                'defaultTeamId' => $teamA->getId(),
+                'teamsIds' => [$teamA->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    User::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                    ],
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    ],
+                ],
+                'assignmentPermission' => Table::LEVEL_TEAM,
+                'userPermission' => Table::LEVEL_TEAM,
+            ]
+        );
+
+        /** @var User $reloadedApiUser */
+        $reloadedApiUser = $em->getEntityById(User::ENTITY_TYPE, $apiUser->getId());
+        $this->assertNotNull($reloadedApiUser);
+        $this->assertTrue($reloadedApiUser->isApi());
+
+        $att = $this->createCsvAttachment("name\nAPI Team Default Account\n", $reloadedApiUser->getId());
+
+        $result = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($reloadedApiUser)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($att->getId())
+            ->setAttributeList(['name'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $this->assertEquals(1, $result->getCountCreated(), 'API user with assignmentPermission=team must populate defaultTeamId on create.');
+
+        /** @var ?Account $created */
+        $created = $em->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'API Team Default Account'])
+            ->findOne();
+        $this->assertNotNull($created);
+        $created->loadLinkMultipleField('teams');
+        $this->assertContains($teamA->getId(), $created->getLinkMultipleIdList('teams'));
+        $this->assertNull($created->get('assignedUserId'), 'API user must not be auto-assigned as assignedUser.');
+
+        // 2. API user with NO defaultTeamId belonging to [TeamA, TeamB]:
+        //    - When no assignee is set -> falls back to first team (TeamA) with assignedUserId=null
+        //    - When assignedUserId is set to a rep in TeamB -> must NOT leak TeamA onto the record!
+        $teamB = $em->getRDBRepositoryByClass(Team::class)->getNew();
+        $teamB->set('name', 'API Import Team B');
+        $em->saveEntity($teamB);
+
+        $repTeamB = $this->createUser([
+            'userName' => 'rep_team_b',
+            'lastName' => 'RepB',
+            'defaultTeamId' => $teamB->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        $apiNoDefault = $this->createUser(
+            [
+                'userName' => 'api_no_default_team',
+                'lastName' => 'ApiNoDef',
+                'type' => User::TYPE_API,
+                'teamsIds' => [$teamA->getId(), $teamB->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    User::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                    ],
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    ],
+                ],
+                'assignmentPermission' => Table::LEVEL_TEAM,
+                'userPermission' => Table::LEVEL_TEAM,
+            ]
+        );
+
+        /** @var User $reloadedApiNoDefault */
+        $reloadedApiNoDefault = $em->getEntityById(User::ENTITY_TYPE, $apiNoDefault->getId());
+        $this->assertNotNull($reloadedApiNoDefault);
+
+        $attNoDef = $this->createCsvAttachment(
+            "name,assignedUserId\n" .
+            "API Fallback First Team,\n" .
+            "API Explicit TeamB Rep,{$repTeamB->getId()}\n",
+            $reloadedApiNoDefault->getId()
+        );
+
+        $resNoDef = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($reloadedApiNoDefault)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttachmentId($attNoDef->getId())
+            ->setAttributeList(['name', 'assignedUserId'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $errorsNoDef = $em->getRDBRepositoryByClass(ImportError::class)
+            ->where(['importId' => $resNoDef->getId()])
+            ->find();
+        $errSummaryNoDef = implode('; ', array_map(static fn ($e): string => (string) $e->get('type') . ':' . json_encode($e->get('validationFailures')), iterator_to_array($errorsNoDef)));
+        $this->assertEquals(2, $resNoDef->getCountCreated(), "API no-default errors: $errSummaryNoDef");
+
+        /** @var ?Account $fallbackAcc */
+        $fallbackAcc = $em->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'API Fallback First Team'])
+            ->findOne();
+        $this->assertNotNull($fallbackAcc);
+        $fallbackAcc->loadLinkMultipleField('teams');
+        $this->assertNotEmpty($fallbackAcc->getLinkMultipleIdList('teams'));
+        $this->assertNull($fallbackAcc->get('assignedUserId'));
+
+        /** @var ?Account $explicitRepAcc */
+        $explicitRepAcc = $em->getRDBRepositoryByClass(Account::class)
+            ->where(['name' => 'API Explicit TeamB Rep'])
+            ->findOne();
+        $this->assertNotNull($explicitRepAcc);
+        $explicitRepAcc->loadLinkMultipleField('teams');
+        $this->assertEquals($repTeamB->getId(), $explicitRepAcc->get('assignedUserId'));
+        $this->assertSame(
+            [],
+            $explicitRepAcc->getLinkMultipleIdList('teams'),
+            'API user fallback must NOT attach any team onto a record already assigned to a TeamB user.'
+        );
+    }
+
+    public function testRepeatedTargetListAndForeignUpdateByCachePreservesPerEntityAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $teamAllowed = $em->getRDBRepositoryByClass(Team::class)->getNew();
+        $teamAllowed->set('name', 'Cache Team Allowed');
+        $em->saveEntity($teamAllowed);
+
+        $teamDenied = $em->getRDBRepositoryByClass(Team::class)->getNew();
+        $teamDenied->set('name', 'Cache Team Denied');
+        $em->saveEntity($teamDenied);
+
+        $allowedAccount = $em->getRDBRepositoryByClass(Account::class)->getNew();
+        $allowedAccount->set(['name' => 'Cache Allowed Acc', 'teamsIds' => [$teamAllowed->getId()]]);
+        $em->saveEntity($allowedAccount);
+
+        $deniedAccount = $em->getRDBRepositoryByClass(Account::class)->getNew();
+        $deniedAccount->set(['name' => 'Cache Denied Acc', 'teamsIds' => [$teamDenied->getId()]]);
+        $em->saveEntity($deniedAccount);
+
+        $allowedTargetList = $em->getRDBRepositoryByClass(TargetList::class)->getNew();
+        $allowedTargetList->set(['name' => 'Cache Allowed TL', 'teamsIds' => [$teamAllowed->getId()]]);
+        $em->saveEntity($allowedTargetList);
+
+        foreach (['C1', 'C2'] as $ln) {
+            $c = $em->getRDBRepositoryByClass(Contact::class)->getNew();
+            $c->set([
+                'lastName' => $ln,
+                'accountId' => $allowedAccount->getId(),
+                'teamsIds' => [$teamAllowed->getId()],
+            ]);
+            $em->saveEntity($c);
+        }
+
+        $deniedContact = $em->getRDBRepositoryByClass(Contact::class)->getNew();
+        $deniedContact->set([
+            'lastName' => 'CDenied',
+            'accountId' => $deniedAccount->getId(),
+            'teamsIds' => [$teamAllowed->getId()],
+        ]);
+        $em->saveEntity($deniedContact);
+
+        $this->createUser(
+            [
+                'userName' => 'cache_acl_user',
+                'lastName' => 'CacheAcl',
+                'defaultTeamId' => $teamAllowed->getId(),
+                'teamsIds' => [$teamAllowed->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                    ],
+                    TargetList::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    ],
+                    Contact::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    ],
+                ],
+            ]
+        );
+
+        $this->authenticate('cache_acl_user');
+
+        // 1. Multi-row create with shared defaultValues.targetListId succeeds for all rows
+        $attCreate = $this->createCsvAttachment("lastName\nTLRow1\nTLRow2\nTLRow3\n");
+        $resCreate = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setAttachmentId($attCreate->getId())
+            ->setAttributeList(['lastName'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withSkipDuplicateChecking()
+                    ->withDefaultValues(['targetListId' => $allowedTargetList->getId()])
+            )
+            ->run();
+        $this->assertEquals(3, $resCreate->getCountCreated());
+
+        // 2. Multi-row updateBy accountName + lastName updates readable rows and rejects denied foreign account
+        $attUpdate = $this->createCsvAttachment(
+            "accountName,lastName,description\n" .
+            "Cache Allowed Acc,C1,Updated1\n" .
+            "Cache Allowed Acc,C2,Updated2\n" .
+            "Cache Denied Acc,CDenied,MustNotUpdate\n"
+        );
+        $resUpdate = $this->getInjectableFactory()->create(Import::class)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setAttachmentId($attUpdate->getId())
+            ->setAttributeList(['accountName', 'lastName', 'description'])
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withAction(Params::ACTION_UPDATE)
+                    ->withUpdateBy([0, 1])
+            )
+            ->run();
+
+        $this->assertEquals(2, $resUpdate->getCountUpdated());
+
+        $this->authenticate(null);
+        $reloadedDenied = $this->getEntityManager()->getEntityById(Contact::ENTITY_TYPE, $deniedContact->getId());
+        $this->assertNotNull($reloadedDenied);
+        $this->assertNull($reloadedDenied->get('description'));
+    }
+
     private function createCsvAttachment(string $contents, ?string $createdById = null): Attachment
     {
         $em = $this->getEntityManager();

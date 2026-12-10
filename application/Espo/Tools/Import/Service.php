@@ -263,11 +263,15 @@ class Service
             ));
 
             $currentScopes = $runUser->getScopes();
-            $runUser->setScopes(
-                $currentScopes === null
-                    ? $storedScopes
-                    : array_values(array_intersect($currentScopes, $storedScopes))
-            );
+            $effectiveScopes = $currentScopes === null
+                ? $storedScopes
+                : array_values(array_intersect($currentScopes, $storedScopes));
+
+            // Clone and clear FIELD_SCOPES so we never mutate the DI container User singleton
+            // and never trigger User::setScopes()'s "Scopes are already set." LogicException.
+            $runUser = clone $runUser;
+            $runUser->clear(User::FIELD_SCOPES);
+            $runUser->setScopes($effectiveScopes);
         }
 
         $status = $import->getStatus();

@@ -159,7 +159,7 @@ class AclManager
 
     protected function getTable(User $user): Table
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $this->getUserCacheKey($user);
 
         if (!array_key_exists($key, $this->tableHashMap)) {
             $this->tableHashMap[$key] = $this->tableFactory->create($user);
@@ -170,13 +170,27 @@ class AclManager
 
     protected function getMap(User $user): Map
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $this->getUserCacheKey($user);
 
         if (!array_key_exists($key, $this->mapHashMap)) {
             $this->mapHashMap[$key] = $this->mapFactory->create($user, $this->getTable($user));
         }
 
         return $this->mapHashMap[$key];
+    }
+
+    private function getUserCacheKey(User $user): string
+    {
+        $base = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $scopes = $user->getScopes();
+
+        if ($scopes === null) {
+            return $base;
+        }
+
+        sort($scopes);
+
+        return $base . "\0" . implode("\0", $scopes);
     }
 
     /**
@@ -803,9 +817,22 @@ class AclManager
     {
         $this->eventDispatcher->subscribe(UserRoleUpdate::class, function (UserRoleUpdate $event) {
             $userId = $event->userId;
+            $prefix = $userId . "\0";
 
-            unset($this->tableHashMap[$userId]);
-            unset($this->mapHashMap[$userId]);
+            // Direct unset handles PHP int-key coercion for canonical numeric user IDs (e.g. '1').
+            unset($this->tableHashMap[$userId], $this->mapHashMap[$userId]);
+
+            foreach (array_keys($this->tableHashMap) as $key) {
+                if (is_string($key) && str_starts_with($key, $prefix)) {
+                    unset($this->tableHashMap[$key]);
+                }
+            }
+
+            foreach (array_keys($this->mapHashMap) as $key) {
+                if (is_string($key) && str_starts_with($key, $prefix)) {
+                    unset($this->mapHashMap[$key]);
+                }
+            }
         });
     }
 
