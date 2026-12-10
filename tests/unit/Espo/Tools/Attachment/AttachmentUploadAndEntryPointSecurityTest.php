@@ -2191,8 +2191,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $this->assertFileDoesNotExist($movedStoragePath);
         $this->assertFileDoesNotExist($movedStoragePath . '.lock');
 
-        // 3. Chunk-1 size overflow must NEVER create a 0-byte orphan data file or leave a lock file.
+        // 3. Chunk-1 size overflow must NEVER create a 0-byte orphan data file.
+        // On POSIX, orphan lock is unlinked under LOCK_EX; on Windows (ino===0), non-terminal lock is preserved for race safety.
         $overflowPath = $this->createTempFilePath('chunk-first-overflow');
+        $this->tempPaths[] = $overflowPath . '.lock';
         $smallAttachment = $this->createAttachment([
             'id' => 'att-small',
             'name' => 'small.txt',
@@ -2217,7 +2219,91 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $this->assertTrue($overflowThrown);
         $this->assertFileDoesNotExist($overflowPath, 'Chunk-1 size mismatch must not create 0-byte orphan.');
-        $this->assertFileDoesNotExist($overflowPath . '.lock');
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $this->assertFileExists($overflowPath . '.lock');
+        } else {
+            $this->assertFileDoesNotExist($overflowPath . '.lock');
+        }
+    }
+
+    public function testUploadChunkRollsBackFinalChunkOnSaveFailureAndPreservesLockOnPreLookupDbError(): void
+    {
+        // 1. Final chunk append succeeds, then saveEntity() throws transient DB error -> MUST truncate file back to prior size and keep .lock so retry succeeds.
+        $filePath = $this->createTempFilePath('chunk-save-rollback');
+        $this->tempPaths[] = $filePath . '.lock';
+        file_put_contents($filePath, '1234');
+
+        $attachment = $this->createAttachment([
+            'id' => 'att-rollback',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 9,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+        ]);
+
+        $repo = $this->createMock(AttachmentRepository::class);
+        $repo->method('getFilePath')->with($attachment)->willReturn($filePath);
+        $repo->method('getById')->with('att-rollback')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        $entityManager->expects($this->once())
+            ->method('saveEntity')
+            ->willThrowException(new \RuntimeException('DB deadlock'));
+
+        $detailsObtainer = $this->createMock(DetailsObtainer::class);
+        $detailsObtainer->method('getUploadMaxSize')->willReturn(0);
+        $detailsObtainer->method('getFieldType')->willReturn(FieldType::FILE);
+
+        $service = $this->buildUploadService(
+            attachment: $attachment,
+            filePath: $filePath,
+            fileManager: new FileManager(),
+            entityManager: $entityManager,
+            detailsObtainer: $detailsObtainer,
+        );
+
+        $caught = false;
+        try {
+            $service->uploadChunk('att-rollback', 'data:text/plain;base64,' . base64_encode('56789'));
+        } catch (\RuntimeException $e) {
+            $caught = $e->getMessage() === 'DB deadlock';
+        }
+
+        $this->assertTrue($caught);
+        $this->assertTrue($attachment->isBeingUploaded(), 'In-memory isBeingUploaded must roll back when saveEntity() fails.');
+        $this->assertSame('1234', file_get_contents($filePath), 'Final chunk must roll back on saveEntity() failure so retry does not hit permanent File size mismatch.');
+        $this->assertFileExists($filePath . '.lock', 'Live sidecar lock must not be unlinked before saveEntity() commits.');
+
+        // 2. Transient DB error during post-lock getById() when partial file ALREADY exists must preserve .lock.
+        $dbErrPath = $this->createTempFilePath('chunk-db-err');
+        $this->tempPaths[] = $dbErrPath . '.lock';
+        file_put_contents($dbErrPath, '1234');
+
+        $repoDbErr = $this->createMock(AttachmentRepository::class);
+        $repoDbErr->method('getFilePath')->with($attachment)->willReturn($dbErrPath);
+        $repoDbErr->method('getById')->with('att-rollback')->willThrowException(new \RuntimeException('Connection lost'));
+
+        $emDbErr = $this->createMock(EntityManager::class);
+        $emDbErr->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repoDbErr);
+
+        $serviceDbErr = $this->buildUploadService(
+            attachment: $attachment,
+            filePath: $dbErrPath,
+            fileManager: new FileManager(),
+            entityManager: $emDbErr,
+        );
+
+        $dbErrCaught = false;
+        try {
+            $serviceDbErr->uploadChunk('att-rollback', 'data:text/plain;base64,' . base64_encode('5'));
+        } catch (\RuntimeException $e) {
+            $dbErrCaught = $e->getMessage() === 'Connection lost';
+        }
+
+        $this->assertTrue($dbErrCaught);
+        $this->assertFileExists($dbErrPath . '.lock', 'Pre-lookup DB failure on existing partial upload must preserve .lock.');
     }
 
     public function testServiceGetFileDataAndEntryPointsSkipRemoteExistsOnHappyPathAndRethrowTransientIoErrors(): void
@@ -2262,10 +2348,34 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $downloadEntryPoint = $this->buildDownloadEntryPoint($attachment, $transientStorage);
 
-        $this->expectException(FileError::class);
-        $this->expectExceptionMessage('Transient S3 503.');
+        $transientCaught = false;
+        try {
+            $downloadEntryPoint->run(
+                $this->createRequestMock(queryParams: ['id' => 'att-happy-io']),
+                new ResponseWrapper(new Psr7Response()),
+            );
+        } catch (FileError $e) {
+            $transientCaught = $e->getMessage() === 'Transient S3 503.';
+        }
+        $this->assertTrue($transientCaught);
 
-        $downloadEntryPoint->run(
+        // 3. Double failure (both getStream() AND fallback exists() throw during storage outage) MUST preserve original getStream() error!
+        $outageStorage = $this->createMock(FileStorageManager::class);
+        $outageStorage->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willThrowException(new FileError('Original getStream timeout'));
+        $outageStorage->expects($this->once())
+            ->method('exists')
+            ->with($attachment)
+            ->willThrowException(new \RuntimeException('Secondary exists failure'));
+
+        $outageDownload = $this->buildDownloadEntryPoint($attachment, $outageStorage);
+
+        $this->expectException(FileError::class);
+        $this->expectExceptionMessage('Original getStream timeout');
+
+        $outageDownload->run(
             $this->createRequestMock(queryParams: ['id' => 'att-happy-io']),
             new ResponseWrapper(new Psr7Response()),
         );

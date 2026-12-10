@@ -1096,18 +1096,20 @@ class Service
      */
     private function loadActiveUsersById(array $userIdList): array
     {
-        $userList = $this->entityManager
-            ->getRDBRepositoryByClass(User::class)
-            ->where([
-                Attribute::ID => $userIdList,
-                User::ATTR_IS_ACTIVE => true,
-            ])
-            ->find();
-
         $usersById = [];
 
-        foreach ($userList as $user) {
-            $usersById[$user->getId()] = $user;
+        foreach (array_chunk($userIdList, 200) as $chunk) {
+            $userList = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->where([
+                    Attribute::ID => $chunk,
+                    User::ATTR_IS_ACTIVE => true,
+                ])
+                ->find();
+
+            foreach ($userList as $user) {
+                $usersById[$user->getId()] = $user;
+            }
         }
 
         return $usersById;

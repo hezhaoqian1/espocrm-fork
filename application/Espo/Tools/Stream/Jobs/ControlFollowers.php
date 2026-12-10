@@ -96,21 +96,35 @@ class ControlFollowers implements Job
 
             $chunkCount = 0;
             $userIdList = [];
+            /** @var array<string, string[]> $subscriptionIdsByUserId */
+            $subscriptionIdsByUserId = [];
+            /** @var string[] $subscriptionIdsToDelete */
+            $subscriptionIdsToDelete = [];
 
             foreach ($subscriptionList as $subscription) {
                 $chunkCount++;
 
-                if ($subscription->hasId()) {
-                    $lastSubscriptionId = $subscription->getId();
+                $subscriptionId = $subscription->hasId() ? $subscription->getId() : null;
+
+                if ($subscriptionId !== null) {
+                    $lastSubscriptionId = $subscriptionId;
                 }
 
                 $userId = $subscription->get('userId');
 
                 if (!is_string($userId) || $userId === '') {
+                    if ($subscriptionId !== null) {
+                        $subscriptionIdsToDelete[] = $subscriptionId;
+                    }
+
                     continue;
                 }
 
                 $userIdList[] = $userId;
+
+                if ($subscriptionId !== null) {
+                    $subscriptionIdsByUserId[$userId][] = $subscriptionId;
+                }
             }
 
             if ($chunkCount === 0) {
@@ -118,6 +132,8 @@ class ControlFollowers implements Job
             }
 
             $userIdList = array_values(array_unique($userIdList));
+            /** @var string[] $fallbackUnfollowUserIds */
+            $fallbackUnfollowUserIds = [];
 
             if ($userIdList !== []) {
                 $usersById = $this->loadUsersById($userIdList);
@@ -126,7 +142,7 @@ class ControlFollowers implements Job
                     $user = $usersById[$userId] ?? null;
 
                     if (!$user || !$user->isActive() || $user->isSystem()) {
-                        $this->service->unfollowEntity($entity, $userId);
+                        $this->collectRevocation($userId, $subscriptionIdsByUserId, $subscriptionIdsToDelete, $fallbackUnfollowUserIds);
 
                         continue;
                     }
@@ -145,8 +161,23 @@ class ControlFollowers implements Job
                         continue;
                     }
 
-                    $this->service->unfollowEntity($entity, $userId);
+                    $this->collectRevocation($userId, $subscriptionIdsByUserId, $subscriptionIdsToDelete, $fallbackUnfollowUserIds);
                 }
+            }
+
+            if ($subscriptionIdsToDelete !== []) {
+                $delete = $this->entityManager
+                    ->getQueryBuilder()
+                    ->delete()
+                    ->from(StreamSubscription::ENTITY_TYPE)
+                    ->where([Attribute::ID => array_values(array_unique($subscriptionIdsToDelete))])
+                    ->build();
+
+                $this->entityManager->getQueryExecutor()->execute($delete);
+            }
+
+            foreach ($fallbackUnfollowUserIds as $userId) {
+                $this->service->unfollowEntity($entity, $userId);
             }
 
             if (
@@ -157,6 +188,28 @@ class ControlFollowers implements Job
                 break;
             }
         }
+    }
+
+    /**
+     * @param array<string, string[]> $subscriptionIdsByUserId
+     * @param string[] $subscriptionIdsToDelete
+     * @param string[] $fallbackUnfollowUserIds
+     */
+    private function collectRevocation(
+        string $userId,
+        array $subscriptionIdsByUserId,
+        array &$subscriptionIdsToDelete,
+        array &$fallbackUnfollowUserIds,
+    ): void {
+        if (isset($subscriptionIdsByUserId[$userId]) && $subscriptionIdsByUserId[$userId] !== []) {
+            foreach ($subscriptionIdsByUserId[$userId] as $subscriptionId) {
+                $subscriptionIdsToDelete[] = $subscriptionId;
+            }
+
+            return;
+        }
+
+        $fallbackUnfollowUserIds[] = $userId;
     }
 
     /**

@@ -42,18 +42,40 @@ use stdClass;
 
 class NoteAccessControl
 {
-    private const int PERSON_CACHE_MAX_SIZE = 512;
-
-    /** @var array<string, bool> */
-    private array $personReadAccessCache = [];
-
     public function __construct(
         private UserAclManagerProvider $userAclManagerProvider,
         private Metadata $metadata,
         private EntityManager $entityManager,
     ) {}
 
+    /**
+     * Apply access control to a batch of notes, sharing a short-lived per-batch
+     * person-read verdict cache to avoid N+1 lookups without retaining stale state.
+     *
+     * @param iterable<Note> $noteList
+     */
+    public function applyList(iterable $noteList, User $user): void
+    {
+        /** @var array<string, bool> $personReadCache */
+        $personReadCache = [];
+
+        foreach ($noteList as $note) {
+            $this->applyInternal($note, $user, $personReadCache);
+        }
+    }
+
     public function apply(Note $note, User $user): void
+    {
+        /** @var array<string, bool> $personReadCache */
+        $personReadCache = [];
+
+        $this->applyInternal($note, $user, $personReadCache);
+    }
+
+    /**
+     * @param array<string, bool> $personReadCache
+     */
+    private function applyInternal(Note $note, User $user, array &$personReadCache): void
     {
         $type = $note->getType();
         $parentType = $note->getParentType();
@@ -86,7 +108,7 @@ class NoteAccessControl
             $type === Note::TYPE_EMAIL_RECEIVED ||
             $type === Note::TYPE_EMAIL_SENT
         ) {
-            $this->applyEmail($note, $user);
+            $this->applyEmail($note, $user, $personReadCache);
         }
     }
 
@@ -94,7 +116,9 @@ class NoteAccessControl
     {
         $data = clone $note->getData();
 
-        $fields = is_array($data->fields ?? null) ? $data->fields : [];
+        $fields = is_array($data->fields ?? null)
+            ? array_values(array_filter($data->fields, 'is_string'))
+            : [];
 
         $attributes = isset($data->attributes) && $data->attributes instanceof stdClass
             ? clone $data->attributes
@@ -269,7 +293,10 @@ class NoteAccessControl
         $note->setData($data);
     }
 
-    private function applyEmail(Note $note, User $user): void
+    /**
+     * @param array<string, bool> $personReadCache
+     */
+    private function applyEmail(Note $note, User $user, array &$personReadCache): void
     {
         $data = clone $note->getData();
 
@@ -278,6 +305,10 @@ class NoteAccessControl
             !property_exists($data, Note::DATA_ATTR_PERSON_ID) &&
             !property_exists($data, Note::DATA_ATTR_PERSON_NAME)
         ) {
+            return;
+        }
+
+        if ($user->isEffectiveAdmin()) {
             return;
         }
 
@@ -291,10 +322,6 @@ class NoteAccessControl
 
             $note->setData($data);
 
-            return;
-        }
-
-        if ($user->isEffectiveAdmin()) {
             return;
         }
 
@@ -320,7 +347,8 @@ class NoteAccessControl
                     $user,
                     $aclManager,
                     $personEntityType,
-                    $personEntityId
+                    $personEntityId,
+                    $personReadCache,
                 );
             } else {
                 $hasReadAccess = $aclManager->checkReadAll($user, $personEntityType);
@@ -338,30 +366,20 @@ class NoteAccessControl
         $note->setData($data);
     }
 
+    /**
+     * @param array<string, bool> $personReadCache
+     */
     private function checkPersonEntityReadAccess(
         User $user,
         AclManager $aclManager,
         string $personEntityType,
-        string $personEntityId
+        string $personEntityId,
+        array &$personReadCache,
     ): bool {
-        $userKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
-        $scopes = $user->getScopes();
-        $scopeKey = '';
+        $cacheKey = $personEntityType . "\0" . $personEntityId;
 
-        if ($scopes !== null) {
-            $normalized = array_values(array_unique($scopes, SORT_STRING));
-            sort($normalized, SORT_STRING);
-            $scopeKey = "\0" . count($normalized) . "\0" . implode("\0", $normalized);
-        }
-
-        $cacheKey =
-            spl_object_id($aclManager) . "\0" .
-            $userKey . $scopeKey . "\0" .
-            $personEntityType . "\0" .
-            $personEntityId;
-
-        if (array_key_exists($cacheKey, $this->personReadAccessCache)) {
-            return $this->personReadAccessCache[$cacheKey];
+        if (array_key_exists($cacheKey, $personReadCache)) {
+            return $personReadCache[$cacheKey];
         }
 
         $personEntity = $this->entityManager->getEntityById($personEntityType, $personEntityId);
@@ -370,11 +388,7 @@ class NoteAccessControl
             ? $aclManager->tryCheck($user, $personEntity, Table::ACTION_READ)
             : $aclManager->checkReadAll($user, $personEntityType);
 
-        if (count($this->personReadAccessCache) >= self::PERSON_CACHE_MAX_SIZE) {
-            $this->personReadAccessCache = [];
-        }
-
-        $this->personReadAccessCache[$cacheKey] = $hasReadAccess;
+        $personReadCache[$cacheKey] = $hasReadAccess;
 
         return $hasReadAccess;
     }
@@ -393,16 +407,18 @@ class NoteAccessControl
      */
     private function getStatusFieldList(string $parentType, mixed $dataField = null): array
     {
+        $list = [];
+
         if (is_string($dataField) && $dataField !== '') {
-            return [$dataField];
+            $list[] = $dataField;
         }
 
         $metaStatusField = $this->metadata->get("scopes.{$parentType}.statusField");
 
         if (is_string($metaStatusField) && $metaStatusField !== '') {
-            return [$metaStatusField];
+            $list[] = $metaStatusField;
         }
 
-        return [];
+        return array_values(array_unique($list));
     }
 }

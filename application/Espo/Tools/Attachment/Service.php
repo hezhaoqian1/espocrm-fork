@@ -79,7 +79,13 @@ class Service
         try {
             $stream = $repository->getStream($attachment);
         } catch (Throwable $e) {
-            if (!$this->fileStorageManager->exists($attachment)) {
+            try {
+                $exists = $this->fileStorageManager->exists($attachment);
+            } catch (Throwable) {
+                throw $e;
+            }
+
+            if (!$exists) {
                 throw new NotFound("File not found.");
             }
 

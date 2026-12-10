@@ -148,10 +148,17 @@ class UploadService
 
         $isLastChunk = false;
         $shouldRemoveLockFile = false;
-        $fileExisted = false;
+        $fileExisted = null;
+        $actualFileSize = 0;
+        $chunkWriteAttempted = false;
+        $removedByValidation = false;
         $freshAttachment = null;
 
         try {
+            clearstatcache(true, $filePath);
+            $fileExisted = is_file($filePath);
+            $actualFileSize = $fileExisted ? max(0, (int) filesize($filePath)) : 0;
+
             $freshAttachment = $this->getAttachmentRepository()->getById($id);
 
             if (!$freshAttachment || !$freshAttachment->isBeingUploaded()) {
@@ -165,10 +172,6 @@ class UploadService
 
                 throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
             }
-
-            clearstatcache(true, $filePath);
-            $fileExisted = is_file($filePath);
-            $actualFileSize = $fileExisted ? max(0, (int) filesize($filePath)) : 0;
 
             $freshExpectedSize = $freshAttachment->getSize();
 
@@ -186,23 +189,15 @@ class UploadService
                 throw new Error("File size mismatch.");
             }
 
+            $chunkWriteAttempted = true;
             $writtenOk = $this->fileManager->appendContents($filePath, $contents);
 
             clearstatcache(true, $filePath);
             $newFileSize = is_file($filePath) ? (int) filesize($filePath) : -1;
 
             if (!$writtenOk || $newFileSize !== $actualFileSize + $chunkSize) {
-                if (!$fileExisted) {
-                    @unlink($filePath);
-                } else {
-                    $fh = @fopen($filePath, 'r+');
-
-                    if ($fh !== false) {
-                        ftruncate($fh, $actualFileSize);
-                        fflush($fh);
-                        fclose($fh);
-                    }
-                }
+                $this->rollbackChunkWrite($filePath, $fileExisted, $actualFileSize);
+                $chunkWriteAttempted = false;
 
                 throw new Error("Could not write file chunk.");
             }
@@ -210,8 +205,6 @@ class UploadService
             $isLastChunk = $newFileSize === $freshExpectedSize;
 
             if ($isLastChunk) {
-                $shouldRemoveLockFile = true;
-
                 if (
                     $this->detailsObtainer->getFieldType($freshAttachment) === FieldType::IMAGE ||
                     $freshAttachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
@@ -220,6 +213,8 @@ class UploadService
                         $this->checker->checkTypeImage($freshAttachment, $filePath);
                     } catch (Forbidden $e) {
                         $this->entityManager->removeEntity($freshAttachment);
+                        $removedByValidation = true;
+                        $shouldRemoveLockFile = true;
 
                         throw new ForbiddenSilent($e->getMessage());
                     }
@@ -227,10 +222,24 @@ class UploadService
 
                 $freshAttachment->set('isBeingUploaded', false);
 
-                $this->entityManager->saveEntity($freshAttachment);
+                try {
+                    $this->entityManager->saveEntity($freshAttachment);
+                } catch (Throwable $e) {
+                    $freshAttachment->set('isBeingUploaded', true);
+
+                    throw $e;
+                }
+
+                $shouldRemoveLockFile = true;
             }
         } catch (Throwable $e) {
-            if (!$fileExisted) {
+            if ($chunkWriteAttempted && !$removedByValidation && $fileExisted !== null) {
+                $this->rollbackChunkWrite($filePath, $fileExisted, $actualFileSize);
+            }
+
+            // On POSIX, unlink orphan chunk-1 lock safely under LOCK_EX (inode verification prevents split locks).
+            // On Windows (where fstat().ino === 0), only unlink lock on terminal DB states to avoid racing active uploads.
+            if ($fileExisted === false && DIRECTORY_SEPARATOR !== '\\') {
                 $shouldRemoveLockFile = true;
             }
 
@@ -246,6 +255,23 @@ class UploadService
         $this->createJobMoveToStorage($freshAttachment);
     }
 
+    private function rollbackChunkWrite(string $filePath, bool $fileExisted, int $actualFileSize): void
+    {
+        if (!$fileExisted) {
+            @unlink($filePath);
+
+            return;
+        }
+
+        $fh = @fopen($filePath, 'r+');
+
+        if ($fh !== false) {
+            ftruncate($fh, max(0, $actualFileSize));
+            fflush($fh);
+            fclose($fh);
+        }
+    }
+
     /**
      * Acquire an exclusive lock on a sidecar lock file, verifying the locked handle
      * still refers to the live directory entry (prevents POSIX split-inode lock races).
@@ -255,12 +281,14 @@ class UploadService
      */
     private function acquireSidecarLock(string $lockPath)
     {
-        for ($attempt = 0; $attempt < 10; $attempt++) {
+        $maxAttempts = DIRECTORY_SEPARATOR === '\\' ? 25 : 10;
+
+        for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             $lockHandle = @fopen($lockPath, 'c+');
 
             if ($lockHandle === false) {
-                if (DIRECTORY_SEPARATOR === '\\' && $attempt < 9) {
-                    usleep(10_000);
+                if (DIRECTORY_SEPARATOR === '\\' && $attempt < $maxAttempts - 1) {
+                    usleep(20_000);
 
                     continue;
                 }
