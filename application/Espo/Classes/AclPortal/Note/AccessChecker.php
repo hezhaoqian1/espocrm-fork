@@ -29,17 +29,19 @@
 
 namespace Espo\Classes\AclPortal\Note;
 
-use Espo\Core\Name\Field;
-use Espo\Entities\Note;
-use Espo\Entities\User;
-use Espo\ORM\Entity;
 use Espo\Core\Acl\AccessEntityCREDChecker;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\ScopeData;
+use Espo\Core\Acl\Table;
+use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\Portal\AclManager;
 use Espo\Core\Utils\Config;
+use Espo\Entities\Note;
+use Espo\Entities\User;
+use Espo\ORM\Entity;
 
 use DateTime;
 use Exception;
@@ -66,20 +68,47 @@ class AccessChecker implements AccessEntityCREDChecker
      */
     public function checkEntityCreate(User $user, Entity $entity, ScopeData $data): bool
     {
+        if ($entity->isInternal()) {
+            return false;
+        }
+
+        $type = $entity->getType();
+
+        if ($type !== null && $type !== Note::TYPE_POST) {
+            return false;
+        }
+
         $parentId = $entity->getParentId();
         $parentType = $entity->getParentType();
 
-        if (!$parentId || !$parentType) {
+        $hasParentId = $this->hasValue($parentId);
+        $hasParentType = $this->hasValue($parentType);
+
+        if ($hasParentId !== $hasParentType) {
+            return false;
+        }
+
+        if (!$this->checkRelatedCreateAccess($user, $entity)) {
+            return false;
+        }
+
+        if (!$hasParentId) {
             return $this->defaultAccessChecker->checkEntityCreate($user, $entity, $data);
+        }
+
+        /** @var string $parentType */
+        /** @var string $parentId */
+        if (!$this->entityManager->hasRepository($parentType)) {
+            return false;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if ($parent && $this->aclManager->checkEntityStream($user, $parent)) {
-            return true;
+        if (!$parent) {
+            return false;
         }
 
-        return $this->defaultAccessChecker->checkEntityCreate($user, $entity, $data);
+        return $this->checkParentAccess($user, $parent);
     }
 
     /**
@@ -91,16 +120,33 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
-        if ($entity->getRelated() && !$this->aclManager->tryCheck($user, $entity->getRelated())) {
+        if (!$this->checkRelatedReadAccess($user, $entity)) {
             return false;
         }
 
-        if ($entity->getParentId() && $entity->getParentType()) {
-            if (!$entity->getParent()) {
+        $parentId = $entity->getParentId();
+        $parentType = $entity->getParentType();
+
+        $hasParentId = $this->hasValue($parentId);
+        $hasParentType = $this->hasValue($parentType);
+
+        if ($hasParentId !== $hasParentType) {
+            return false;
+        }
+
+        if ($hasParentId) {
+            /** @var string $parentType */
+            if (!$this->entityManager->hasRepository($parentType)) {
                 return false;
             }
 
-            return $this->aclManager->checkEntityStream($user, $entity->getParent());
+            $parent = $entity->getParent();
+
+            if (!$parent) {
+                return false;
+            }
+
+            return $this->checkParentAccess($user, $parent);
         }
 
         if ($entity->getType() !== Note::TYPE_POST) {
@@ -112,7 +158,10 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if ($entity->getTargetType() === Note::TARGET_PORTALS) {
-            return in_array($user->getPortalId(), $entity->getLinkMultipleIdList('portals'));
+            $portalId = $user->getPortalId();
+
+            return $this->hasValue($portalId) &&
+                in_array($portalId, $entity->getLinkMultipleIdList(Note::LINK_PORTALS), true);
         }
 
         return false;
@@ -123,11 +172,27 @@ class AccessChecker implements AccessEntityCREDChecker
      */
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
     {
+        if ($entity->isInternal()) {
+            return false;
+        }
+
+        if ($entity->getType() !== Note::TYPE_POST) {
+            return false;
+        }
+
         if (!$this->defaultAccessChecker->checkEntityEdit($user, $entity, $data)) {
             return false;
         }
 
         if (!$this->aclManager->checkOwnershipOwn($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkParentForWrite($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkRelatedReadAccess($user, $entity)) {
             return false;
         }
 
@@ -160,11 +225,27 @@ class AccessChecker implements AccessEntityCREDChecker
      */
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
+        if ($entity->isInternal()) {
+            return false;
+        }
+
+        if ($entity->getType() !== Note::TYPE_POST) {
+            return false;
+        }
+
         if (!$this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)) {
             return false;
         }
 
         if (!$this->aclManager->checkOwnershipOwn($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkParentForWrite($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkRelatedReadAccess($user, $entity)) {
             return false;
         }
 
@@ -190,5 +271,121 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         return true;
+    }
+
+    private function checkParentAccess(User $user, Entity $parent): bool
+    {
+        try {
+            return $this->aclManager->checkEntityRead($user, $parent) &&
+                $this->aclManager->checkEntityStream($user, $parent);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function checkParentForWrite(User $user, Note $entity): bool
+    {
+        $parentId = $entity->getParentId();
+        $parentType = $entity->getParentType();
+
+        $hasParentId = $this->hasValue($parentId);
+        $hasParentType = $this->hasValue($parentType);
+
+        if (!$hasParentId && !$hasParentType) {
+            return true;
+        }
+
+        if (!$hasParentId || !$hasParentType) {
+            return false;
+        }
+
+        /** @var string $parentType */
+        if (!$this->entityManager->hasRepository($parentType)) {
+            return false;
+        }
+
+        $parent = $entity->getParent();
+
+        if (!$parent) {
+            return false;
+        }
+
+        return $this->checkParentAccess($user, $parent);
+    }
+
+    private function checkRelatedCreateAccess(User $user, Note $entity): bool
+    {
+        $relatedId = $entity->getRelatedId();
+        $relatedType = $entity->getRelatedType();
+
+        $hasRelatedId = $this->hasValue($relatedId);
+        $hasRelatedType = $this->hasValue($relatedType);
+
+        if (!$hasRelatedId && !$hasRelatedType) {
+            return true;
+        }
+
+        if (!$hasRelatedId || !$hasRelatedType) {
+            return false;
+        }
+
+        /** @var string $relatedType */
+        /** @var string $relatedId */
+        if (!$this->entityManager->hasRepository($relatedType)) {
+            return false;
+        }
+
+        $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+        if (!$related) {
+            return false;
+        }
+
+        return $this->aclManager->tryCheck($user, $related, Table::ACTION_READ);
+    }
+
+    private function checkRelatedReadAccess(User $user, Note $entity): bool
+    {
+        $relatedId = $entity->getRelatedId();
+        $relatedType = $entity->getRelatedType();
+
+        $hasRelatedId = $this->hasValue($relatedId);
+        $hasRelatedType = $this->hasValue($relatedType);
+
+        if ($hasRelatedId !== $hasRelatedType) {
+            return false;
+        }
+
+        if (!$hasRelatedId) {
+            $related = $entity->getRelated();
+
+            if ($related !== null) {
+                return $this->aclManager->tryCheck($user, $related, Table::ACTION_READ);
+            }
+
+            return true;
+        }
+
+        /** @var string $relatedType */
+        if (!$this->entityManager->hasRepository($relatedType)) {
+            return false;
+        }
+
+        $related = $entity->getRelated();
+
+        if ($related !== null) {
+            return $this->aclManager->tryCheck($user, $related, Table::ACTION_READ);
+        }
+
+        try {
+            return $this->aclManager->checkReadAll($user, $relatedType);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function hasValue(?string $value): bool
+    {
+        return $value !== null && $value !== '';
     }
 }

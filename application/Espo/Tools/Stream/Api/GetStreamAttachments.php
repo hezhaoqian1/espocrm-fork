@@ -30,6 +30,8 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -39,7 +41,9 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\EntityProvider;
 use Espo\Core\Record\SearchParamsFetcher;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 use Espo\Tools\Stream\RecordService;
 
 /**
@@ -52,6 +56,7 @@ class GetStreamAttachments implements Action
         private Acl $acl,
         private SearchParamsFetcher $searchParamsFetcher,
         private RecordService $service,
+        private EntityManager $entityManager,
     ) {}
 
     public function process(Request $request): Response
@@ -71,12 +76,47 @@ class GetStreamAttachments implements Action
      */
     private function getEntity(Request $request): Entity
     {
-        $entityType = $request->getRouteParam('entityType') ?? throw new BadRequest();
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
+        $entityType = $request->getRouteParam('entityType');
+        $id = $request->getRouteParam('id');
+
+        if (
+            $entityType === null ||
+            trim($entityType) === '' ||
+            $id === null ||
+            trim($id) === ''
+        ) {
+            throw new BadRequest();
+        }
+
+        if ($entityType === User::ENTITY_TYPE) {
+            throw new Forbidden("No 'stream' access.");
+        }
+
+        try {
+            if (
+                !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
+                !$this->acl->checkScope($entityType, Table::ACTION_STREAM)
+            ) {
+                throw new Forbidden("No 'stream' access.");
+            }
+        } catch (NotImplemented) {
+            throw new Forbidden("No 'stream' access.");
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
+            throw new NotFound();
+        }
 
         $entity = $this->entityProvider->get($entityType, $id);
 
-        if (!$this->acl->checkEntityStream($entity)) {
+        try {
+            if (
+                !$this->acl->checkEntityRead($entity) ||
+                !$this->acl->checkEntityStream($entity)
+            ) {
+                throw new Forbidden("No 'stream' access.");
+            }
+        } catch (NotImplemented) {
             throw new Forbidden("No 'stream' access.");
         }
 
