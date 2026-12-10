@@ -590,8 +590,6 @@ class Processor
 
         $parent = null;
 
-        $htmlizer = $this->getHtmlizer($user);
-
         if ($parentId && $parentType) {
             if (!$this->entityManager->hasRepository($parentType)) {
                 return;
@@ -631,6 +629,8 @@ class Processor
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
+            $htmlizer = $this->getHtmlizer($user);
+
             $subject = $htmlizer->render(
                 $noteCopy,
                 $subjectTpl,
@@ -651,6 +651,8 @@ class Processor
             $bodyTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'body');
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
+
+            $htmlizer = $this->getHtmlizer($user);
 
             $subject = $htmlizer->render($noteCopy, $subjectTpl, $data, true);
             $body = $htmlizer->render($noteCopy, $bodyTpl, $data, true);
@@ -869,11 +871,7 @@ class Processor
         $noteCopy = clone $note;
         $noteCopy->setData(ObjectUtil::clone($note->getData()));
 
-        try {
-            $this->noteAccessControl->apply($noteCopy, $user);
-        } catch (NotAvailable) {
-            return;
-        }
+        $this->noteAccessControl->apply($noteCopy, $user);
 
         $noteData = $noteCopy->getData();
 
@@ -1087,7 +1085,8 @@ class Processor
 
         $data = [];
 
-        $data['fromName'] = $this->resolveEmailReceivedFromName($aclManager, $user, $noteData);
+        [$fromName, $canReadPerson] = $this->resolveEmailReceivedFromName($aclManager, $user, $noteData);
+        $data['fromName'] = $fromName;
 
         $canReadSubject =
             $aclManager->checkField($user, Email::ENTITY_TYPE, Field::NAME) &&
@@ -1120,14 +1119,16 @@ class Processor
             unset($sanitizedData->emailName);
         }
 
-        if ($data['fromName'] === '') {
+        if (!$canReadPerson) {
             unset(
                 $sanitizedData->personEntityName,
                 $sanitizedData->personEntityType,
                 $sanitizedData->personEntityId,
-                $sanitizedData->fromString,
             );
-        } elseif (
+        }
+
+        if (
+            $data['fromName'] === '' ||
             !$aclManager->checkField($user, Email::ENTITY_TYPE, 'fromString') ||
             !$aclManager->checkField($user, Email::ENTITY_TYPE, 'from')
         ) {
@@ -1237,16 +1238,10 @@ class Processor
     private function getUserAclManager(User $user): ?AclManager
     {
         try {
-            $aclManager = $this->userAclManagerProvider->get($user);
+            return $this->userAclManagerProvider->get($user);
         } catch (NotAvailable) {
             return null;
         }
-
-        if ($user->isPortal() && $this->getPortal($user) === null) {
-            return null;
-        }
-
-        return $aclManager;
     }
 
     private function hasValidNoteEntityTypes(Note $note): bool
@@ -1266,40 +1261,49 @@ class Processor
         return true;
     }
 
-    private function resolveEmailReceivedFromName(AclManager $aclManager, User $user, \stdClass $noteData): string
+    /**
+     * @return array{string, bool} `[fromName, canReadPerson]`
+     */
+    private function resolveEmailReceivedFromName(AclManager $aclManager, User $user, \stdClass $noteData): array
     {
         if (!$aclManager->checkField($user, Email::ENTITY_TYPE, 'from')) {
-            return '';
+            return ['', false];
         }
 
         $personName = $noteData->personEntityName ?? null;
         $personType = $noteData->personEntityType ?? null;
         $personId = $noteData->personEntityId ?? null;
 
+        $hasPersonRef =
+            is_string($personType) &&
+            $personType !== '' &&
+            is_string($personId) &&
+            $personId !== '';
+
         if (is_string($personName) && $personName !== '') {
-            if (!$aclManager->checkField($user, Email::ENTITY_TYPE, 'fromName')) {
-                return '';
+            if (!$hasPersonRef) {
+                $canReadFromName = $aclManager->checkField($user, Email::ENTITY_TYPE, 'fromName');
+
+                return [$canReadFromName ? $personName : '', $canReadFromName];
             }
 
-            if (is_string($personType) && $personType !== '' && is_string($personId) && $personId !== '') {
-                if (!$this->entityManager->hasRepository($personType)) {
-                    return '';
-                }
+            if (!$this->entityManager->hasRepository($personType)) {
+                return ['', false];
+            }
 
-                $person = $this->entityManager->getEntityById($personType, $personId);
+            $person = $this->entityManager->getEntityById($personType, $personId);
 
+            if ($person !== null) {
                 if (
-                    $person &&
+                    $aclManager->checkField($user, Email::ENTITY_TYPE, 'fromName') &&
                     $this->checkEntityRead($aclManager, $user, $person) &&
                     $aclManager->checkField($user, $personType, Field::NAME)
                 ) {
-                    return $personName;
+                    return [$personName, true];
                 }
 
-                return '';
+                return ['', false];
             }
-
-            return $personName;
         }
 
         $fromString = $noteData->fromString ?? null;
@@ -1309,10 +1313,10 @@ class Processor
             $fromString !== '' &&
             $aclManager->checkField($user, Email::ENTITY_TYPE, 'fromString')
         ) {
-            return $fromString;
+            return [$fromString, false];
         }
 
-        return '';
+        return ['', false];
     }
 
     private function checkEntityRead(AclManager $aclManager, User $user, Entity $entity): bool

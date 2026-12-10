@@ -32,11 +32,13 @@ namespace tests\integration\Espo\Tools\EmailNotification;
 use Espo\Core\Acl\Table;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\Name\Field;
+use Espo\Core\Utils\Log;
 use Espo\Entities\Email;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\Tools\EmailNotification\AssignmentProcessor;
 use Espo\Tools\EmailNotification\AssignmentProcessorData;
@@ -44,7 +46,6 @@ use tests\integration\Core\BaseTestCase;
 
 class AssignmentProcessorAclTest extends BaseTestCase
 {
-    /** @var array<string, mixed> */
     protected $initData = [
         'config' => [
             'siteUrl' => 'https://crm.example.com',
@@ -61,8 +62,12 @@ class AssignmentProcessorAclTest extends BaseTestCase
             $sentEmails[] = $email;
         });
 
+        $log = $this->createMock(Log::class);
+        $log->expects($this->never())->method('error');
+
         return $this->getInjectableFactory()->createWith(AssignmentProcessor::class, [
             'emailSender' => $emailSender,
+            'log' => $log,
         ]);
     }
 
@@ -168,12 +173,12 @@ class AssignmentProcessorAclTest extends BaseTestCase
             ],
             [
                 Role::FIELD_DATA => [
-                    Task::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                    Meeting::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                     Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
                     Email::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                 ],
                 'fieldData' => [
-                    Task::ENTITY_TYPE => [
+                    Meeting::ENTITY_TYPE => [
                         Field::NAME => [Table::ACTION_READ => Table::LEVEL_NO],
                     ],
                 ],
@@ -188,7 +193,7 @@ class AssignmentProcessorAclTest extends BaseTestCase
             ],
             [
                 Role::FIELD_DATA => [
-                    Task::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                    Meeting::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                     Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                 ],
             ],
@@ -201,11 +206,23 @@ class AssignmentProcessorAclTest extends BaseTestCase
             Field::NAME => 'Top Secret Account',
         ]);
 
-        $task = $em->createEntity(Task::ENTITY_TYPE, [
-            Field::NAME => 'Confidential Task Name',
+        // Meeting's built-in assignment/en_US/Meeting/body.tpl renders `{{#if parentName}}<p>Parent: {{parentName}}</p>{{/if}}`.
+        $meetingForA = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Confidential Meeting Name',
             'assignedUserId' => $userA->getId(),
             'parentType' => Account::ENTITY_TYPE,
             'parentId' => $secretAccount->getId(),
+            'dateStart' => '2026-12-10 10:00:00',
+            'dateEnd' => '2026-12-10 11:00:00',
+        ]);
+
+        $meetingForB = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Visible Meeting Name',
+            'assignedUserId' => $userB->getId(),
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $secretAccount->getId(),
+            'dateStart' => '2026-12-10 10:00:00',
+            'dateEnd' => '2026-12-10 11:00:00',
         ]);
 
         // Email uses assignedUsers link-multiple; assign only to userB, notify userA -> stale, must be blocked.
@@ -231,19 +248,33 @@ class AssignmentProcessorAclTest extends BaseTestCase
 
         $this->assertCount(0, $sentEmails);
 
-        // Legitimate task assignment, but Task.name is forbidden -> sent with Task.name redacted.
+        // Legitimate Meeting assignment for userA: Meeting.name and Account parent are forbidden -> both redacted.
         $processor->process(
             AssignmentProcessorData::create()
                 ->withUserId($userA->getId())
                 ->withAssignerUserId($assigner->getId())
-                ->withEntityType(Task::ENTITY_TYPE)
-                ->withEntityId($task->getId())
+                ->withEntityType(Meeting::ENTITY_TYPE)
+                ->withEntityId($meetingForA->getId())
         );
 
-        $this->assertCount(1, $sentEmails);
+        // Positive control for userB: authorized user receives rendered Meeting.name and Parent: Top Secret Account.
+        $processor->process(
+            AssignmentProcessorData::create()
+                ->withUserId($userB->getId())
+                ->withAssignerUserId($assigner->getId())
+                ->withEntityType(Meeting::ENTITY_TYPE)
+                ->withEntityId($meetingForB->getId())
+        );
+
+        $this->assertCount(2, $sentEmails);
+
         $this->assertSame('assignee_a@example.com', $sentEmails[0]->get('to'));
-        $this->assertStringNotContainsString('Confidential Task Name', (string) $sentEmails[0]->getSubject());
-        $this->assertStringNotContainsString('Confidential Task Name', (string) $sentEmails[0]->getBody());
+        $this->assertStringNotContainsString('Confidential Meeting Name', (string) $sentEmails[0]->getSubject());
+        $this->assertStringNotContainsString('Confidential Meeting Name', (string) $sentEmails[0]->getBody());
         $this->assertStringNotContainsString('Top Secret Account', (string) $sentEmails[0]->getBody());
+
+        $this->assertSame('assignee_b@example.com', $sentEmails[1]->get('to'));
+        $this->assertStringContainsString('Visible Meeting Name', (string) $sentEmails[1]->getBody());
+        $this->assertStringContainsString('Parent: Top Secret Account', (string) $sentEmails[1]->getBody());
     }
 }

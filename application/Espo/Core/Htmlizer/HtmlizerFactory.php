@@ -70,6 +70,9 @@ class HtmlizerFactory
         return $this->create(true);
     }
 
+    /**
+     * @throws NotAvailable
+     */
     public function createForUser(User $user, ?CreateForUserParams $params = null): Htmlizer
     {
         if (!$params) {

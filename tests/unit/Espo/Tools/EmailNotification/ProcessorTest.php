@@ -475,6 +475,7 @@ class ProcessorTest extends TestCase
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(false);
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+        $this->htmlizerFactory->expects($this->never())->method('createForUser');
         $this->sender->expects($this->never())->method('send');
 
         $this->createTestableProcessor()->callProcessNotificationNotePost($note, $user);
@@ -864,16 +865,11 @@ class ProcessorTest extends TestCase
         $builderActive2->method('find')
             ->willReturn(new EntityCollection([$activePortal], Portal::ENTITY_TYPE));
 
-        $builderEmpty2 = $this->createMock(RDBRelationSelectBuilder::class);
-        $builderEmpty2->method('order')->willReturnSelf();
-        $builderEmpty2->method('find')
-            ->willReturn(new EntityCollection([], Portal::ENTITY_TYPE));
-
         $rel1 = $this->createMock(RDBRelation::class);
         $rel1->expects($this->once())->method('where')->with(['isActive' => true])->willReturn($builderActive2);
 
         $rel2 = $this->createMock(RDBRelation::class);
-        $rel2->expects($this->once())->method('where')->with(['isActive' => true])->willReturn($builderEmpty2);
+        $rel2->expects($this->never())->method('where');
 
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getRelation')->willReturnMap([
@@ -897,7 +893,15 @@ class ProcessorTest extends TestCase
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('checkField')->willReturn(true);
-        $this->userAclManagerProvider->method('get')->willReturn($aclManager);
+        $this->userAclManagerProvider->method('get')->willReturnCallback(
+            static function (User $u) use ($userWithActive, $aclManager): AclManager {
+                if ($u === $userWithActive) {
+                    return $aclManager;
+                }
+
+                throw new NotAvailable('No active portal.');
+            }
+        );
 
         $this->entityManager->method('getNewEntity')
             ->with(Email::ENTITY_TYPE)
@@ -920,6 +924,124 @@ class ProcessorTest extends TestCase
         $this->assertCount(2, $urls);
         $this->assertSame('https://portal.example.com/#Notification', $urls[0]);
         $this->assertSame('https://portal.example.com/#Notification', $urls[1]);
+    }
+
+    public function testNoteEmailReceivedFallsBackToFromStringOnlyWhenPersonDeleted(): void
+    {
+        $user = $this->makeUser('u1');
+        $parent = $this->makeSimpleEntity('Case', 'Support Case');
+        $emailSubject = $this->makeSimpleEntity(Email::ENTITY_TYPE, 'Customer Inquiry');
+        $liveForbiddenPerson = $this->makeSimpleEntity('Contact', 'Secret Contact');
+
+        $noteDeletedPerson = new Note(
+            Note::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'type' => ['type' => Entity::VARCHAR],
+                    'parentId' => ['type' => Entity::FOREIGN_ID],
+                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
+                    'data' => ['type' => Entity::JSON_OBJECT],
+                    'post' => ['type' => Entity::TEXT],
+                ],
+            ],
+            $this->entityManager,
+        );
+        $noteDeletedPerson->set([
+            'id' => 'n-deleted',
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentId' => 'case-1',
+            'parentType' => 'Case',
+            'post' => 'Hello',
+            'data' => (object) [
+                'emailId' => 'em-1',
+                'emailName' => 'Customer Inquiry',
+                'personEntityType' => 'Contact',
+                'personEntityId' => 'deleted-contact-1',
+                'personEntityName' => 'Former Contact',
+                'fromString' => 'former@example.org',
+            ],
+        ]);
+
+        $noteLiveForbiddenPerson = clone $noteDeletedPerson;
+        $noteLiveForbiddenPerson->set([
+            'id' => 'n-live-forbidden',
+            'data' => (object) [
+                'emailId' => 'em-1',
+                'emailName' => 'Customer Inquiry',
+                'personEntityType' => 'Contact',
+                'personEntityId' => 'live-contact-1',
+                'personEntityName' => 'Secret Contact',
+                'fromString' => 'secret@example.org',
+            ],
+        ]);
+
+        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
+            ['scopes', 'Case', 'stream'] => true,
+            default => null,
+        });
+
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            ['Case', 'case-1', $parent],
+            [Email::ENTITY_TYPE, 'em-1', $emailSubject],
+            ['Contact', 'deleted-contact-1', null],
+            ['Contact', 'live-contact-1', $liveForbiddenPerson],
+        ]);
+
+        $emptyRel = $this->createMock(RDBRelation::class);
+        $emptyRel->method('find')->willReturn(new EntityCollection([], 'EmailAddress'));
+        $this->entityManager->method('getRelation')->willReturn($emptyRel);
+        $this->entityManager->method('getNewEntity')
+            ->with(Email::ENTITY_TYPE)
+            ->willReturnCallback(fn () => $this->makeEmailStub());
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturnMap([
+            [$user, $noteDeletedPerson, true],
+            [$user, $noteLiveForbiddenPerson, true],
+            [$user, $parent, true],
+            [$user, $emailSubject, true],
+            [$user, $liveForbiddenPerson, false],
+        ]);
+        $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+
+        /** @var list<string> $capturedFromNames */
+        $capturedFromNames = [];
+        /** @var list<\stdClass> $capturedNoteData */
+        $capturedNoteData = [];
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->method('render')->willReturnCallback(function ($entity, $tpl, $data) use (&$capturedFromNames, &$capturedNoteData): string {
+            $capturedFromNames[] = (string) ($data['fromName'] ?? '');
+            if ($entity instanceof Note) {
+                $capturedNoteData[] = $entity->getData();
+            }
+
+            return 'rendered';
+        });
+        $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
+
+        $processor = $this->createTestableProcessor();
+        $processor->callProcessNotificationNoteEmailReceived($noteDeletedPerson, $user);
+        $processor->callProcessNotificationNoteEmailReceived($noteLiveForbiddenPerson, $user);
+
+        // Deleted person falls back to fromString (subject + body); live unreadable person stays empty (fail closed).
+        $this->assertSame(['former@example.org', 'former@example.org', '', ''], $capturedFromNames);
+        $this->assertCount(4, $capturedNoteData);
+
+        // Even when falling back to fromString on a deleted person, unverified personEntity* fields MUST be scrubbed on $noteCopy.
+        $this->assertFalse(property_exists($capturedNoteData[0], 'personEntityName'));
+        $this->assertFalse(property_exists($capturedNoteData[0], 'personEntityType'));
+        $this->assertFalse(property_exists($capturedNoteData[0], 'personEntityId'));
+        $this->assertSame('former@example.org', $capturedNoteData[0]->fromString ?? null);
+
+        // Live unreadable person: personEntity* AND fromString scrubbed.
+        $this->assertFalse(property_exists($capturedNoteData[2], 'personEntityName'));
+        $this->assertFalse(property_exists($capturedNoteData[2], 'personEntityType'));
+        $this->assertFalse(property_exists($capturedNoteData[2], 'personEntityId'));
+        $this->assertFalse(property_exists($capturedNoteData[2], 'fromString'));
     }
 
     private function makeSimpleEntity(string $entityType, ?string $name = null): Entity

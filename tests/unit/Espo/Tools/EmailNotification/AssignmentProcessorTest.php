@@ -516,4 +516,78 @@ class AssignmentProcessorTest extends TestCase
         $this->assertNull($entity->get('parentName'));
         $this->assertNull($entity->get('removedParentName'));
     }
+
+    public function testAllowsAssignedUserIdFallbackOnlyWhenAssignedUsersLinkMultipleEmpty(): void
+    {
+        $user = $this->makeUser('u1');
+        $assigner = $this->makeUser('assigner-1');
+        $prefs = $this->makePreferences();
+
+        $defs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'assignedUserId' => ['type' => Entity::FOREIGN_ID],
+                'assignedUsersIds' => [
+                    'type' => Entity::JSON_ARRAY,
+                    'isLinkMultipleIdList' => true,
+                    'relation' => Field::ASSIGNED_USERS,
+                ],
+            ],
+            'relations' => [
+                Field::ASSIGNED_USERS => ['type' => Entity::MANY_MANY],
+            ],
+        ];
+
+        $emptyMultiEntity = new Entity('CustomTask', $defs, $this->entityManager);
+        $emptyMultiEntity->set([
+            'id' => 'e-empty-multi',
+            'name' => 'Fallback Task',
+            'assignedUserId' => 'u1',
+            'assignedUsersIds' => [],
+        ]);
+
+        $nonEmptyMultiEntity = new Entity('CustomTask', $defs, $this->entityManager);
+        $nonEmptyMultiEntity->set([
+            'id' => 'e-nonempty-multi',
+            'name' => 'Other User Task',
+            'assignedUserId' => 'u1',
+            'assignedUsersIds' => ['u2'],
+        ]);
+
+        $this->metadata->method('get')->with(['entityDefs', 'CustomTask', 'fields'], [])->willReturn([]);
+        $this->entityManager->method('hasRepository')->with('CustomTask')->willReturn(true);
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            [User::ENTITY_TYPE, 'u1', $user],
+            [Preferences::ENTITY_TYPE, 'u1', $prefs],
+            [User::ENTITY_TYPE, 'assigner-1', $assigner],
+            ['CustomTask', 'e-empty-multi', $emptyMultiEntity],
+            ['CustomTask', 'e-nonempty-multi', $nonEmptyMultiEntity],
+        ]);
+
+        $email = $this->createMock(Email::class);
+        $this->entityManager->method('getNewEntity')->with(Email::ENTITY_TYPE)->willReturn($email);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturn(true);
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+
+        /** @var list<string> $renderedEntityIds */
+        $renderedEntityIds = [];
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->method('render')->willReturnCallback(function (Entity $e) use (&$renderedEntityIds): string {
+            $renderedEntityIds[] = $e->getId();
+
+            return 'rendered';
+        });
+        $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
+
+        $this->emailSender->expects($this->once())->method('send')->with($email);
+
+        $processor = $this->createProcessor();
+        $processor->process($this->makeData('u1', 'e-nonempty-multi', 'CustomTask'));
+        $processor->process($this->makeData('u1', 'e-empty-multi', 'CustomTask'));
+
+        $this->assertSame(['e-empty-multi', 'e-empty-multi'], $renderedEntityIds);
+    }
 }

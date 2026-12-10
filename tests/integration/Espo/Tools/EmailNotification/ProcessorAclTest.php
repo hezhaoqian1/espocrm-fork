@@ -33,6 +33,8 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Sender;
 use Espo\Core\Name\Field;
+use Espo\Core\Utils\Log;
+use Espo\Core\Utils\TemplateFileManager;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
@@ -50,7 +52,6 @@ use tests\integration\Core\BaseTestCase;
 
 class ProcessorAclTest extends BaseTestCase
 {
-    /** @var array<string, mixed> */
     protected $initData = [
         'config' => [
             'mentionEmailNotifications' => true,
@@ -66,8 +67,11 @@ class ProcessorAclTest extends BaseTestCase
     /**
      * @param Email[] $sentEmails
      */
-    private function createProcessorWithCapture(array &$sentEmails): Processor
-    {
+    private function createProcessorWithCapture(
+        array &$sentEmails,
+        ?TemplateFileManager $templateFileManager = null,
+        ?Log $log = null,
+    ): Processor {
         $sender = $this->createMock(Sender::class);
         $sender->method('withParams')->willReturnSelf();
         $sender->method('withAddedHeader')->willReturnSelf();
@@ -82,9 +86,21 @@ class ProcessorAclTest extends BaseTestCase
             $sentEmails[] = $email;
         });
 
-        return $this->getInjectableFactory()->createWith(Processor::class, [
+        if ($log === null) {
+            $log = $this->createMock(Log::class);
+            $log->expects($this->never())->method('error');
+        }
+
+        $with = [
             'emailSender' => $emailSender,
-        ]);
+            'log' => $log,
+        ];
+
+        if ($templateFileManager !== null) {
+            $with['templateFileManager'] = $templateFileManager;
+        }
+
+        return $this->getInjectableFactory()->createWith(Processor::class, $with);
     }
 
     private function enableNotificationPreferences(User $user): void
@@ -111,16 +127,22 @@ class ProcessorAclTest extends BaseTestCase
         );
     }
 
-    private function createNotification(User $user, Note $note, string $type): Notification
-    {
+    private function createNotification(
+        User $user,
+        Note $note,
+        string $type,
+        bool $overrideRelatedParent = false,
+        ?string $relatedParentType = null,
+        ?string $relatedParentId = null,
+    ): Notification {
         /** @var Notification */
         return $this->getEntityManager()->createEntity(Notification::ENTITY_TYPE, [
             'type' => $type,
             'userId' => $user->getId(),
             'relatedType' => Note::ENTITY_TYPE,
             'relatedId' => $note->getId(),
-            'relatedParentType' => $note->getParentType(),
-            'relatedParentId' => $note->getParentId(),
+            'relatedParentType' => $overrideRelatedParent ? $relatedParentType : $note->getParentType(),
+            'relatedParentId' => $overrideRelatedParent ? $relatedParentId : $note->getParentId(),
             'read' => false,
             'emailIsProcessed' => false,
         ]);
@@ -441,8 +463,28 @@ class ProcessorAclTest extends BaseTestCase
             ],
         );
 
+        $superParentAllowedUser = $this->createUser(
+            [
+                'userName' => 'superparent_allowed',
+                'lastName' => 'User',
+                'emailAddress' => 'superparent_allowed@example.com',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    CaseObj::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_STREAM => Table::LEVEL_ALL,
+                    ],
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                    ],
+                ],
+            ],
+        );
+
         $this->enableNotificationPreferences($statusForbiddenUser);
         $this->enableNotificationPreferences($statusAllowedUser);
+        $this->enableNotificationPreferences($superParentAllowedUser);
 
         $account = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Hidden SuperParent Account']);
         $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
@@ -467,15 +509,49 @@ class ProcessorAclTest extends BaseTestCase
         $this->clearAllNotifications();
         $this->createNotification($statusForbiddenUser, $statusNote, Notification::TYPE_NOTE);
         $this->createNotification($statusAllowedUser, $statusNote, Notification::TYPE_NOTE);
+        $this->createNotification($superParentAllowedUser, $statusNote, Notification::TYPE_NOTE);
 
         $this->authenticate(null);
 
-        $sentEmails = [];
-        $this->createProcessorWithCapture($sentEmails)->process();
+        /** @var TemplateFileManager $realTemplateFileManager */
+        $realTemplateFileManager = $this->getContainer()->get('templateFileManager');
+        $templateFileManager = $this->createMock(TemplateFileManager::class);
+        $templateFileManager->method('getTemplate')->willReturnCallback(
+            function (string $type, string $name, ?string $entityType = null) use ($realTemplateFileManager): string {
+                $tpl = $realTemplateFileManager->getTemplate($type, $name, $entityType);
 
-        $this->assertCount(1, $sentEmails);
-        $this->assertSame('status_allowed@example.com', $sentEmails[0]->get('to'));
-        $this->assertStringNotContainsString('Hidden SuperParent Account', (string) $sentEmails[0]->getBody());
+                if ($type === 'noteStatus' && $name === 'body') {
+                    return $tpl . "\n<p>SuperParent: {{superParentName}} ({{superParentId}})</p>";
+                }
+
+                return $tpl;
+            }
+        );
+
+        $sentEmails = [];
+        $this->createProcessorWithCapture($sentEmails, $templateFileManager)->process();
+
+        $this->assertCount(2, $sentEmails);
+
+        $byRecipient = [];
+        foreach ($sentEmails as $sent) {
+            $byRecipient[(string) $sent->get('to')] = $sent;
+        }
+
+        $this->assertArrayNotHasKey('status_forbidden@example.com', $byRecipient);
+        $this->assertArrayHasKey('status_allowed@example.com', $byRecipient);
+        $this->assertArrayHasKey('superparent_allowed@example.com', $byRecipient);
+
+        // Positive control: authorized user receives rendered superParentName & superParentId.
+        $this->assertStringContainsString(
+            'SuperParent: Hidden SuperParent Account (' . $account->getId() . ')',
+            (string) $byRecipient['superparent_allowed@example.com']->getBody()
+        );
+
+        // Unauthorized user has both superParentName and superParentId redacted.
+        $deniedBody = (string) $byRecipient['status_allowed@example.com']->getBody();
+        $this->assertStringNotContainsString('Hidden SuperParent Account', $deniedBody);
+        $this->assertStringNotContainsString($account->getId(), $deniedBody);
     }
 
     public function testNoteEmailReceivedEnforcesEmailReadAcl(): void
@@ -806,23 +882,42 @@ class ProcessorAclTest extends BaseTestCase
             'type' => Note::TYPE_POST,
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $case->getId(),
+            'isInternal' => false,
             'post' => 'Legitimate mention after broken notes',
         ]);
 
         $this->clearAllNotifications();
+        // Use relatedParentType=null on TYPE_NOTE rows for $brokenParentNote so getNotificationQueryBuilderNote()
+        // selects them and routes both regular and portal users through processNotificationNote()!
         $this->createNotification($regularUser, $brokenParentNote, Notification::TYPE_MENTION_IN_POST);
+        $this->createNotification($regularUser, $brokenParentNote, Notification::TYPE_NOTE, true, null, null);
         $this->createNotification($regularUser, $brokenRelatedNote, Notification::TYPE_NOTE);
         $this->createNotification($regularUser, $healthyNote, Notification::TYPE_MENTION_IN_POST);
-        $this->createNotification($portalUser, $brokenParentNote, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $brokenParentNote, Notification::TYPE_NOTE, true, null, null);
         $this->createNotification($portalUser, $brokenRelatedNote, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $healthyNote, Notification::TYPE_NOTE);
 
         $this->authenticate(null);
 
         $sentEmails = [];
         $this->createProcessorWithCapture($sentEmails)->process();
 
-        $this->assertCount(1, $sentEmails);
-        $this->assertSame('unknown_parent_regular@example.com', $sentEmails[0]->get('to'));
-        $this->assertStringContainsString('Legitimate mention after broken notes', (string) $sentEmails[0]->getBody());
+        $this->assertCount(2, $sentEmails);
+
+        $byRecipient = [];
+        foreach ($sentEmails as $sent) {
+            $byRecipient[(string) $sent->get('to')] = $sent;
+        }
+
+        $this->assertArrayHasKey('unknown_parent_regular@example.com', $byRecipient);
+        $this->assertArrayHasKey('unknown_parent_portal@example.com', $byRecipient);
+        $this->assertStringContainsString(
+            'Legitimate mention after broken notes',
+            (string) $byRecipient['unknown_parent_regular@example.com']->getBody()
+        );
+        $this->assertStringContainsString(
+            'Legitimate mention after broken notes',
+            (string) $byRecipient['unknown_parent_portal@example.com']->getBody()
+        );
     }
 }
