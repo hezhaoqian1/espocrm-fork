@@ -198,6 +198,25 @@ class RecordService
             return new EntityCollection([], Notification::ENTITY_TYPE);
         }
 
+        /** @var Notification[] $keptEntities */
+        $keptEntities = [];
+
+        foreach (array_chunk($entities, self::BATCH_SIZE) as $entityChunk) {
+            foreach ($this->prepareEntityChunk($entityChunk, $user) as $keptEntity) {
+                $keptEntities[] = $keptEntity;
+            }
+        }
+
+        /** @var EntityCollection<Notification> */
+        return new EntityCollection($keptEntities, Notification::ENTITY_TYPE);
+    }
+
+    /**
+     * @param Notification[] $entities
+     * @return Notification[]
+     */
+    private function prepareEntityChunk(array $entities, User $user): array
+    {
         /** @var array<int, string> $noteIdByIndex */
         $noteIdByIndex = [];
         /** @var array<string, string> $noteIdMap */
@@ -343,8 +362,7 @@ class RecordService
             $entity->set('noteData', $note->getValueMap());
         }
 
-        /** @var EntityCollection<Notification> */
-        return new EntityCollection($keptEntities, Notification::ENTITY_TYPE);
+        return $keptEntities;
     }
 
     /**
@@ -357,21 +375,37 @@ class RecordService
             return;
         }
 
-        $query = $this->entityManager
-            ->getQueryBuilder()
-            ->update()
-            ->in(Notification::ENTITY_TYPE)
-            ->set([Notification::ATTR_READ => true])
-            ->where([Notification::ATTR_USER_ID => $user->getId()])
-            ->where(
-                Cond::or(
-                    Cond::in(Expr::column(Attribute::ID), $ids),
-                    Cond::in(Expr::column(Notification::ATTR_ACTION_ID), $actionIds),
-                )
-            )
-            ->build();
+        $ids = array_values(array_unique($ids, SORT_STRING));
+        $actionIds = array_values(array_unique($actionIds, SORT_STRING));
 
-        $this->entityManager->getQueryExecutor()->execute($query);
+        $idChunks = array_chunk($ids, self::BATCH_SIZE);
+        $actionIdChunks = array_chunk($actionIds, self::BATCH_SIZE);
+        $chunkCount = max(count($idChunks), count($actionIdChunks));
+
+        for ($i = 0; $i < $chunkCount; $i++) {
+            $idChunk = $idChunks[$i] ?? [];
+            $actionIdChunk = $actionIdChunks[$i] ?? [];
+
+            $condition = match (true) {
+                $idChunk !== [] && $actionIdChunk !== [] => Cond::or(
+                    Cond::in(Expr::column(Attribute::ID), $idChunk),
+                    Cond::in(Expr::column(Notification::ATTR_ACTION_ID), $actionIdChunk),
+                ),
+                $idChunk !== [] => Cond::in(Expr::column(Attribute::ID), $idChunk),
+                default => Cond::in(Expr::column(Notification::ATTR_ACTION_ID), $actionIdChunk),
+            };
+
+            $query = $this->entityManager
+                ->getQueryBuilder()
+                ->update()
+                ->in(Notification::ENTITY_TYPE)
+                ->set([Notification::ATTR_READ => true])
+                ->where([Notification::ATTR_USER_ID => $user->getId()])
+                ->where($condition)
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($query);
+        }
     }
 
     /**
@@ -695,6 +729,18 @@ class RecordService
 
         if (is_string($orderBy)) {
             $orderColumns[] = $orderBy;
+        } elseif ($orderBy instanceof Order) {
+            $col = $orderBy->getExpression()->getValue();
+
+            if ($col !== '') {
+                $orderColumns[] = $col;
+            }
+        } elseif ($orderBy instanceof Expr) {
+            $col = $orderBy->getValue();
+
+            if ($col !== '') {
+                $orderColumns[] = $col;
+            }
         } elseif (is_array($orderBy)) {
             foreach ($orderBy as $item) {
                 $col = null;
@@ -706,7 +752,11 @@ class RecordService
                 } elseif ($item instanceof Expr) {
                     $col = $item->getValue();
                 } elseif (is_array($item) && isset($item[0])) {
-                    $col = $item[0] instanceof Expr ? $item[0]->getValue() : $item[0];
+                    $col = match (true) {
+                        $item[0] instanceof Order => $item[0]->getExpression()->getValue(),
+                        $item[0] instanceof Expr => $item[0]->getValue(),
+                        default => $item[0],
+                    };
                 }
 
                 if (is_string($col) && $col !== '') {
@@ -801,7 +851,7 @@ class RecordService
             }
 
             if ($orderBy !== null && $orderBy !== []) {
-                /** @var string|non-empty-array<int, string[]> $orderByParam */
+                /** @var Order|Expr|string|array<int, string[]>|string[] $orderByParam */
                 $orderByParam = $orderBy;
                 $selectBuilder->order($orderByParam, $order);
             }
@@ -887,7 +937,7 @@ class RecordService
 
     /**
      * @return ?array{
-     *     orderBy: string|array<mixed>,
+     *     orderBy: Order|Expr|string|array<mixed>,
      *     order: (Order::ASC|Order::DESC)|null,
      * }
      */
@@ -903,20 +953,26 @@ class RecordService
             $idsAttrDefs = $entityDefs->getAttribute($idsAttribute);
             $attrOrderBy = $idsAttrDefs->getParam('orderBy');
 
-            if ((is_string($attrOrderBy) && $attrOrderBy !== '') || (is_array($attrOrderBy) && $attrOrderBy !== [])) {
+            if ($this->isValidOrderBy($attrOrderBy)) {
+                /** @var Order|Expr|string|array<mixed> $attrOrderBy */
+                $direction = $this->normalizeOrderDirection($idsAttrDefs->getParam('orderDirection'));
+
                 return [
                     'orderBy' => $attrOrderBy,
-                    'order' => $this->normalizeOrderDirection($idsAttrDefs->getParam('orderDirection')) ?? Order::ASC,
+                    'order' => $attrOrderBy instanceof Order ? $direction : ($direction ?? Order::ASC),
                 ];
             }
         }
 
         $relOrderBy = $relationDefs->getParam('orderBy');
 
-        if ((is_string($relOrderBy) && $relOrderBy !== '') || (is_array($relOrderBy) && $relOrderBy !== [])) {
+        if ($this->isValidOrderBy($relOrderBy)) {
+            /** @var Order|Expr|string|array<mixed> $relOrderBy */
+            $direction = $this->normalizeOrderDirection($relationDefs->getParam('order'));
+
             return [
                 'orderBy' => $relOrderBy,
-                'order' => $this->normalizeOrderDirection($relationDefs->getParam('order')) ?? Order::ASC,
+                'order' => $relOrderBy instanceof Order ? $direction : ($direction ?? Order::ASC),
             ];
         }
 
@@ -939,13 +995,42 @@ class RecordService
         ];
     }
 
+    private function isValidOrderBy(mixed $orderBy): bool
+    {
+        if (is_string($orderBy)) {
+            return $orderBy !== '';
+        }
+
+        if (is_array($orderBy)) {
+            return $orderBy !== [];
+        }
+
+        if ($orderBy instanceof Order) {
+            return $orderBy->getExpression()->getValue() !== '';
+        }
+
+        if ($orderBy instanceof Expr) {
+            return $orderBy->getValue() !== '';
+        }
+
+        return false;
+    }
+
     /**
-     * @param string|array<mixed>|null $orderBy
+     * @param Order|Expr|string|array<mixed>|null $orderBy
      */
-    private function hasRelationAliasOrder(string|array|null $orderBy): bool
+    private function hasRelationAliasOrder(Order|Expr|string|array|null $orderBy): bool
     {
         if (is_string($orderBy)) {
             return str_contains($orderBy, '@relation.');
+        }
+
+        if ($orderBy instanceof Order) {
+            return str_contains($orderBy->getExpression()->getValue(), '@relation.');
+        }
+
+        if ($orderBy instanceof Expr) {
+            return str_contains($orderBy->getValue(), '@relation.');
         }
 
         if (!is_array($orderBy)) {
@@ -957,8 +1042,20 @@ class RecordService
                 return true;
             }
 
+            if ($item instanceof Order && str_contains($item->getExpression()->getValue(), '@relation.')) {
+                return true;
+            }
+
+            if ($item instanceof Expr && str_contains($item->getValue(), '@relation.')) {
+                return true;
+            }
+
             if (is_array($item) && isset($item[0])) {
-                $expr = $item[0] instanceof Expr ? $item[0]->getValue() : $item[0];
+                $expr = match (true) {
+                    $item[0] instanceof Order => $item[0]->getExpression()->getValue(),
+                    $item[0] instanceof Expr => $item[0]->getValue(),
+                    default => $item[0],
+                };
 
                 if (is_string($expr) && str_contains($expr, '@relation.')) {
                     return true;

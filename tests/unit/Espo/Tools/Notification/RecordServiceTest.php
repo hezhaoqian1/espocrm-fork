@@ -60,6 +60,7 @@ use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Metadata as OrmMetadata;
 use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\Query;
@@ -2270,5 +2271,413 @@ class RecordServiceTest extends TestCase
         $this->assertStringContainsString('"noteUser"."user_id" = "user"."id"', $capturedCompiled['pgsql']);
         $this->assertStringContainsString('"noteUser"."note_id" IN (\'note\'\'\\1\')', $capturedCompiled['pgsql']);
         $this->assertStringContainsString('"noteUser"."deleted" = false', $capturedCompiled['pgsql']);
+    }
+
+    public function testPrepareCollectionChunksOuterNotificationsToBoundHeap(): void
+    {
+        $user = $this->createUser();
+        $notesById = [];
+        $accountsById = [];
+        $notifications = [];
+
+        for ($i = 1; $i <= 1005; $i++) {
+            $noteId = 'n-' . $i;
+            $accId = 'a-' . $i;
+
+            $accountsById[$accId] = $this->createGenericEntity('Account', $accId, ['name' => 'Account ' . $i]);
+            $notesById[$noteId] = $this->createNote($noteId, [
+                'type' => Note::TYPE_POST,
+                'parentType' => 'Account',
+                'parentId' => $accId,
+            ]);
+            $notifications[] = $this->createNotification('notif-' . $i, [
+                'type' => Notification::TYPE_NOTE,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $noteId,
+            ]);
+        }
+
+        $events = [];
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('where')
+            ->willReturnCallback(function (mixed $clause) use ($notesById, &$events): RDBSelectBuilder {
+                $ids = is_array($clause) && is_array($clause[Attribute::ID] ?? null)
+                    ? $clause[Attribute::ID]
+                    : [];
+
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('find')->willReturnCallback(function () use ($ids, $notesById, &$events): EntityCollection {
+                    $events[] = 'note:' . count($ids);
+                    $matched = [];
+
+                    foreach ($ids as $id) {
+                        $idStr = (string) $id;
+
+                        if (isset($notesById[$idStr])) {
+                            $matched[] = $notesById[$idStr];
+                        }
+                    }
+
+                    return new EntityCollection($matched, Note::ENTITY_TYPE);
+                });
+
+                return $builder;
+            });
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('select')
+            ->willReturnCallback(function () use ($accountsById, &$events): RDBSelectBuilder {
+                $ids = [];
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('where')->willReturnCallback(static function (mixed $clause) use (&$ids, $builder): RDBSelectBuilder {
+                    if (is_array($clause) && is_array($clause[Attribute::ID] ?? null)) {
+                        $ids = $clause[Attribute::ID];
+                    }
+
+                    return $builder;
+                });
+                $builder->method('find')->willReturnCallback(function () use (&$ids, $accountsById, &$events): EntityCollection {
+                    $events[] = 'account:' . count($ids);
+                    $matched = [];
+
+                    foreach ($ids as $id) {
+                        $idStr = (string) $id;
+
+                        if (isset($accountsById[$idStr])) {
+                            $matched[] = $accountsById[$idStr];
+                        }
+                    }
+
+                    return new EntityCollection($matched, 'Account');
+                });
+
+                return $builder;
+            });
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$events): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $this->assertSame(Attachment::ENTITY_TYPE, $query->getFrom());
+                $parentIds = $query->getRaw()['whereClause']['parentId'] ?? [];
+                $events[] = 'attachment:' . count(is_array($parentIds) ? $parentIds : []);
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection($notifications, Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $items = [...$result];
+
+        $this->assertCount(1005, $items);
+        $this->assertSame('notif-1', $items[0]->getId());
+        $this->assertSame('notif-1005', $items[1004]->getId());
+        $this->assertSame('Account 1', $items[0]->get('noteData')->parentName);
+        $this->assertSame('Account 1005', $items[1004]->get('noteData')->parentName);
+        // Chunk 1's Note + Account + Attachment batch MUST finish before Chunk 2's Note query fires.
+        $this->assertSame(
+            ['note:1000', 'account:1000', 'attachment:1000', 'note:5', 'account:5', 'attachment:5'],
+            $events,
+        );
+    }
+
+    public function testGetChunksMarkAsReadOver1000IdsAndActionIds(): void
+    {
+        $user = $this->createUser('u-bulk-read');
+
+        $this->preferencesProvider->method('tryGet')->willReturn(null);
+        $this->config->method('get')->with('notificationGrouping')->willReturn(true);
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')->willReturn(SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        $notifications = [];
+
+        for ($i = 1; $i <= 1005; $i++) {
+            $notifications[] = $this->createNotification('n-' . $i, [
+                'type' => Notification::TYPE_ASSIGN,
+                'actionId' => 'act-' . $i,
+            ]);
+        }
+
+        $notifSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $notifSelectBuilder->method('find')->willReturn(
+            new EntityCollection($notifications, Notification::ENTITY_TYPE),
+        );
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo->method('clone')->willReturn($notifSelectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Notification::class)
+            ->willReturn($notifRepo);
+
+        /** @var Update[] $updateQueries */
+        $updateQueries = [];
+        $selectCount = 0;
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$updateQueries, &$selectCount): PDOStatement {
+                if ($query instanceof Select) {
+                    $selectCount++;
+
+                    return $this->createStatementFromRows([]);
+                }
+
+                if ($query instanceof Update) {
+                    $updateQueries[] = $query;
+
+                    return $this->createStatementFromRows([]);
+                }
+
+                throw new \RuntimeException('Unexpected query: ' . $query::class);
+            });
+
+        $result = $this->service->get($user, SearchParams::create());
+
+        $this->assertCount(1005, $result->getCollection());
+        $this->assertSame(2, $selectCount);
+        $this->assertCount(2, $updateQueries);
+
+        $idChunkSizes = [];
+        $actionIdChunkSizes = [];
+
+        foreach ($updateQueries as $update) {
+            $rawWhere = $update->getRaw()['whereClause'] ?? [];
+            $orClause = $rawWhere['OR'] ?? [];
+            $this->assertIsArray($orClause);
+
+            foreach ($orClause as $itemKey => $item) {
+                if (is_array($item)) {
+                    $idKey = Attribute::ID . '=';
+                    $actionIdKey = Notification::ATTR_ACTION_ID . '=';
+
+                    if (isset($item[$idKey]) && is_array($item[$idKey])) {
+                        $idChunkSizes[] = count($item[$idKey]);
+                    } elseif ($itemKey === $idKey || $itemKey === Attribute::ID) {
+                        $idChunkSizes[] = count($item);
+                    }
+
+                    if (isset($item[$actionIdKey]) && is_array($item[$actionIdKey])) {
+                        $actionIdChunkSizes[] = count($item[$actionIdKey]);
+                    } elseif ($itemKey === $actionIdKey || $itemKey === Notification::ATTR_ACTION_ID) {
+                        $actionIdChunkSizes[] = count($item);
+                    }
+                }
+            }
+        }
+
+        $this->assertSame([1000, 5], $idChunkSizes);
+        $this->assertSame([1000, 5], $actionIdChunkSizes);
+    }
+
+    public function testPrepareCollectionBareOrderAndExprHandlePhpComputedAndStorableColumns(): void
+    {
+        // Bare Order on PHP-computed attr (attachments) and bare Expr on PHP-computed attr (teams) -> fallback.
+        $this->rawDefsMap[Attachment::ENTITY_TYPE]['attributes']['computedAttr'] = [
+            'type' => AttributeType::VARCHAR,
+            'notStorable' => true,
+        ];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['attachmentsIds']['orderBy'] =
+            Order::fromString('computedAttr');
+
+        $this->rawDefsMap[Team::ENTITY_TYPE]['attributes']['computedRank'] = [
+            'type' => AttributeType::INT,
+            'notStorable' => true,
+        ];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['teamsIds']['orderBy'] =
+            Expr::column('computedRank');
+
+        // Bare Order::withDesc() on storable column (users) -> batched, selects column, preserves DESC.
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['usersIds']['orderBy'] =
+            Order::fromString('userName')->withDesc();
+
+        // Bare Expr on storable column (portals) -> batched, selects column, uses ASC.
+        $this->rawDefsMap[Portal::ENTITY_TYPE]['attributes']['createdAt'] = [
+            'type' => AttributeType::DATETIME,
+        ];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['portalsIds']['orderBy'] =
+            Expr::column('createdAt');
+
+        $this->rebuildDefs();
+
+        $user = $this->createUser();
+
+        $note1 = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadLinkMultipleField'])
+            ->getMock();
+        $note1->setMultiple([
+            'id' => 'note-bare-1',
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => null,
+        ]);
+        $note1->setAsNotNew();
+        $note1->setAsFetched();
+
+        $fallbackFields = [];
+        $note1->expects($this->exactly(2))
+            ->method('loadLinkMultipleField')
+            ->willReturnCallback(static function (string $field) use (&$fallbackFields): void {
+                $fallbackFields[] = $field;
+            });
+
+        $note2 = $this->createNote('note-bare-2', [
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_PORTALS,
+        ]);
+
+        $notif1 = $this->createNotification('notif-bare-1', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-bare-1',
+        ]);
+        $notif2 = $this->createNotification('notif-bare-2', [
+            'type' => Notification::TYPE_USER_REACTION,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-bare-2',
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, [
+            'note-bare-1' => $note1,
+            'note-bare-2' => $note2,
+        ], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        /** @var array<string, Select> $queriesByFrom */
+        $queriesByFrom = [];
+        /** @var array<string, array{mysql: string, pgsql: string}> $compiledByFrom */
+        $compiledByFrom = [];
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$queriesByFrom, &$compiledByFrom): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $from = (string) $query->getFrom();
+                $queriesByFrom[$from] = $query;
+                $compiledByFrom[$from] = $this->assertCompilesForMysqlAndPostgres($query);
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $this->service->prepareCollection(
+            new EntityCollection([$notif1, $notif2], Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $this->assertSame([Note::FIELD_ATTACHMENTS, Field::TEAMS], $fallbackFields);
+        $this->assertSame([User::ENTITY_TYPE, Portal::ENTITY_TYPE], array_keys($queriesByFrom));
+
+        // User query selected userName and preserved DESC from bare Order.
+        $this->assertContains('userName', $this->getSelectedExpressions($queriesByFrom[User::ENTITY_TYPE]));
+        $this->assertStringContainsString('ORDER BY user.user_name DESC', $compiledByFrom[User::ENTITY_TYPE]['mysql']);
+        $this->assertStringContainsString('ORDER BY "user"."user_name" DESC', $compiledByFrom[User::ENTITY_TYPE]['pgsql']);
+
+        // Portal query selected createdAt and ordered ASC from bare Expr.
+        $this->assertContains('createdAt', $this->getSelectedExpressions($queriesByFrom[Portal::ENTITY_TYPE]));
+        $this->assertStringContainsString('ORDER BY portal.created_at ASC', $compiledByFrom[Portal::ENTITY_TYPE]['mysql']);
+        $this->assertStringContainsString('ORDER BY "portal"."created_at" ASC', $compiledByFrom[Portal::ENTITY_TYPE]['pgsql']);
+    }
+
+    public function testPrepareCollectionRelationAliasOrderInBareAndArrayOrderOrExprFallsBackPerNote(): void
+    {
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['usersIds']['orderBy'] =
+            Expr::column('@relation.pos');
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['teamsIds']['orderBy'] =
+            Order::fromString('@relation.pos');
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['portalsIds']['orderBy'] = [
+            Order::fromString('@relation.pos'),
+        ];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['attachmentsIds']['orderBy'] = [
+            Expr::column('@relation.pos'),
+        ];
+        $this->rebuildDefs();
+
+        $user = $this->createUser();
+
+        $note1 = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadLinkMultipleField'])
+            ->getMock();
+        $note1->setMultiple([
+            'id' => 'note-rel-alias-1',
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => null,
+        ]);
+        $note1->setAsNotNew();
+        $note1->setAsFetched();
+
+        $note2 = $this->getMockBuilder(Note::class)
+            ->setConstructorArgs([Note::ENTITY_TYPE, $this->rawDefsMap[Note::ENTITY_TYPE], $this->entityManager])
+            ->onlyMethods(['loadLinkMultipleField'])
+            ->getMock();
+        $note2->setMultiple([
+            'id' => 'note-rel-alias-2',
+            'type' => Note::TYPE_POST,
+            'isGlobal' => false,
+            'targetType' => Note::TARGET_PORTALS,
+        ]);
+        $note2->setAsNotNew();
+        $note2->setAsFetched();
+
+        $fallbackFields = [];
+        $note1->expects($this->exactly(3))
+            ->method('loadLinkMultipleField')
+            ->willReturnCallback(static function (string $field) use (&$fallbackFields): void {
+                $fallbackFields[] = 'n1:' . $field;
+            });
+        $note2->expects($this->once())
+            ->method('loadLinkMultipleField')
+            ->willReturnCallback(static function (string $field) use (&$fallbackFields): void {
+                $fallbackFields[] = 'n2:' . $field;
+            });
+
+        $notif1 = $this->createNotification('notif-rel-1', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-rel-alias-1',
+        ]);
+        $notif2 = $this->createNotification('notif-rel-2', [
+            'type' => Notification::TYPE_USER_REACTION,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-rel-alias-2',
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, [
+            'note-rel-alias-1' => $note1,
+            'note-rel-alias-2' => $note2,
+        ], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->service->prepareCollection(
+            new EntityCollection([$notif1, $notif2], Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $this->assertSame(
+            ['n1:attachments', 'n1:users', 'n1:teams', 'n2:portals'],
+            $fallbackFields,
+        );
     }
 }

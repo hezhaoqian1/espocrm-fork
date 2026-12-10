@@ -119,11 +119,35 @@ class OptedOutCountLoaderTest extends TestCase
                     'id' => ['type' => AttributeType::ID],
                     'deleted' => ['type' => AttributeType::BOOL],
                 ],
+                'relations' => [
+                    'targetLists' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => 'TargetList',
+                        'foreign' => 'accounts',
+                        'relationName' => 'accountTargetList',
+                        'midKeys' => ['accountId', 'targetListId'],
+                        'additionalColumns' => [
+                            'optedOut' => ['type' => AttributeType::BOOL],
+                        ],
+                    ],
+                ],
             ],
             'Contact' => [
                 'attributes' => [
                     'id' => ['type' => AttributeType::ID],
                     'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'targetLists' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => 'TargetList',
+                        'foreign' => 'contacts',
+                        'relationName' => 'contactTargetList',
+                        'midKeys' => ['contactId', 'targetListId'],
+                        'additionalColumns' => [
+                            'optedOut' => ['type' => AttributeType::BOOL],
+                        ],
+                    ],
                 ],
             ],
             'Lead' => [
@@ -131,11 +155,35 @@ class OptedOutCountLoaderTest extends TestCase
                     'id' => ['type' => AttributeType::ID],
                     'deleted' => ['type' => AttributeType::BOOL],
                 ],
+                'relations' => [
+                    'targetLists' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => 'TargetList',
+                        'foreign' => 'leads',
+                        'relationName' => 'leadTargetList',
+                        'midKeys' => ['leadId', 'targetListId'],
+                        'additionalColumns' => [
+                            'optedOut' => ['type' => AttributeType::BOOL],
+                        ],
+                    ],
+                ],
             ],
             'User' => [
                 'attributes' => [
                     'id' => ['type' => AttributeType::ID],
                     'deleted' => ['type' => AttributeType::BOOL],
+                ],
+                'relations' => [
+                    'targetLists' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => 'TargetList',
+                        'foreign' => 'users',
+                        'relationName' => 'targetListUser',
+                        'midKeys' => ['userId', 'targetListId'],
+                        'additionalColumns' => [
+                            'optedOut' => ['type' => AttributeType::BOOL],
+                        ],
+                    ],
                 ],
             ],
         ];
@@ -336,7 +384,7 @@ class OptedOutCountLoaderTest extends TestCase
     public function testProcessBatchAppliesRelationConditionsAndHandlesEmptyLinkListOrMissingId(): void
     {
         $this->targetLinkList = ['accounts'];
-        $this->rawDefsMap['TargetList']['relations']['accounts']['conditions'] = [
+        $this->rawDefsMap['Account']['relations']['targetLists']['conditions'] = [
             'entityType' => 'TargetList',
         ];
         $this->rebuildLoader();
@@ -483,7 +531,7 @@ class OptedOutCountLoaderTest extends TestCase
     public function testProcessBatchPrefixRelationConditionsHandlesWhitespaceOrExpressionAndArrayValues(): void
     {
         $this->targetLinkList = ['accounts'];
-        $this->rawDefsMap['TargetList']['relations']['accounts']['conditions'] = [
+        $this->rawDefsMap['Account']['relations']['targetLists']['conditions'] = [
             'OR' => [
                 ['source' => 'import'],
                 ['source' => 'manual'],
@@ -546,5 +594,151 @@ class OptedOutCountLoaderTest extends TestCase
         $this->assertStringNotContainsString('"accountTargetList"."o_r"', $pgSql);
         $this->assertStringNotContainsString('"accountTargetList"."n_o_t"', $pgSql);
         $this->assertStringNotContainsString('@relation.', $pgSql);
+    }
+
+    public function testProcessBatchAppliesAsymmetricConditionsAndStructureFromForeignTargetListsRelation(): void
+    {
+        $this->targetLinkList = ['accounts'];
+        // Asymmetric defs: TargetList.accounts has NO conditions and default relationName/midKeys,
+        // while Account.targetLists has custom relationName, midKeys, foreignKey, and RelationParam::CONDITIONS!
+        unset($this->rawDefsMap['TargetList']['relations']['accounts']['conditions']);
+        $this->rawDefsMap['Account']['relations'] = [
+            'targetLists' => [
+                'type' => RelationType::MANY_MANY,
+                'entity' => 'TargetList',
+                'foreign' => 'accounts',
+                'relationName' => 'customAccountTargetList',
+                'midKeys' => ['customAccountId', 'targetListId'],
+                'foreignKey' => 'id',
+                'additionalColumns' => [
+                    'optedOut' => ['type' => AttributeType::BOOL],
+                ],
+                'conditions' => [
+                    'entityType' => 'CustomTarget',
+                ],
+            ],
+        ];
+        $this->rebuildLoader();
+
+        $tl1 = $this->createTargetList('tl1');
+        $capturedQuery = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $capturedQuery = $query;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'tl1', '__count' => 7],
+                ]);
+            });
+
+        $this->loader->processBatch([$tl1], Params::create()->withSelect(['optedOutCount']));
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        $this->assertSame(7, $tl1->get('optedOutCount'));
+
+        [$mysql, $pg] = $this->createComposers();
+        $mysqlSql = $mysql->composeSelect($capturedQuery);
+        $pgSql = $pg->composeSelect($capturedQuery);
+
+        $this->assertStringContainsString('JOIN `custom_account_target_list` AS `customAccountTargetList`', $mysqlSql);
+        $this->assertStringContainsString('customAccountTargetList.custom_account_id = account.id', $mysqlSql);
+        $this->assertStringContainsString("customAccountTargetList.entity_type = 'CustomTarget'", $mysqlSql);
+        $this->assertStringContainsString('customAccountTargetList.opted_out = 1', $mysqlSql);
+
+        $this->assertStringContainsString('JOIN "custom_account_target_list" AS "customAccountTargetList"', $pgSql);
+        $this->assertStringContainsString('"customAccountTargetList"."custom_account_id" = "account"."id"', $pgSql);
+        $this->assertStringContainsString('"customAccountTargetList"."entity_type" = \'CustomTarget\'', $pgSql);
+        $this->assertStringContainsString('"customAccountTargetList"."opted_out" = true', $pgSql);
+
+        // Verify parity against process()'s own join('targetLists') SQL composition.
+        $processQuery = (new QueryBuilder())
+            ->select()
+            ->from('Account')
+            ->join('targetLists')
+            ->where([
+                'targetListsMiddle.targetListId' => 'tl1',
+                'targetListsMiddle.optedOut' => true,
+            ])
+            ->build();
+        $processMysql = $mysql->composeSelect($processQuery);
+        $this->assertStringContainsString('JOIN `custom_account_target_list` AS `targetListsMiddle`', $processMysql);
+        $this->assertStringContainsString('account.id = targetListsMiddle.custom_account_id', $processMysql);
+        $this->assertStringContainsString("targetListsMiddle.entity_type = 'CustomTarget'", $processMysql);
+    }
+
+    public function testProcessBatchFailsClosedWhenForeignTargetListsRelationIsMissingOrNonStandard(): void
+    {
+        // Account: missing targetLists relation
+        // Contact: targetLists is HAS_MANY (not MANY_MANY)
+        // Lead: targetLists foreign entity is Campaign (not TargetList)
+        // User: targetLists lacks optedOut column
+        $this->targetLinkList = ['accounts', 'contacts', 'leads', 'users'];
+        $this->rawDefsMap['Account']['relations'] = [];
+        $this->rawDefsMap['Contact']['relations'] = [
+            'targetLists' => [
+                'type' => RelationType::HAS_MANY,
+                'entity' => 'TargetList',
+                'foreign' => 'contacts',
+            ],
+        ];
+        $this->rawDefsMap['Lead']['relations'] = [
+            'targetLists' => [
+                'type' => RelationType::MANY_MANY,
+                'entity' => 'Campaign',
+                'foreign' => 'leads',
+                'relationName' => 'leadTargetList',
+                'midKeys' => ['leadId', 'targetListId'],
+                'additionalColumns' => [
+                    'optedOut' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+        ];
+        $this->rawDefsMap['User']['relations'] = [
+            'targetLists' => [
+                'type' => RelationType::MANY_MANY,
+                'entity' => 'TargetList',
+                'foreign' => 'users',
+                'relationName' => 'targetListUser',
+                'midKeys' => ['userId', 'targetListId'],
+                'additionalColumns' => [
+                    'otherColumn' => ['type' => AttributeType::VARCHAR],
+                ],
+            ],
+        ];
+        $this->rebuildLoader();
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $countsByEntity = [
+            'Account' => 1,
+            'Contact' => 2,
+            'Lead' => 3,
+            'User' => 4,
+        ];
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnCallback(function (string $entityType) use ($countsByEntity): RDBRepository {
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->expects($this->once())->method('where')->with($this->identicalTo([
+                    'targetListsMiddle.targetListId' => 'tl1',
+                    'targetListsMiddle.optedOut' => true,
+                ]))->willReturnSelf();
+                $builder->expects($this->once())->method('count')->willReturn($countsByEntity[$entityType]);
+
+                $repo = $this->createMock(RDBRepository::class);
+                $repo->expects($this->once())->method('join')->with('targetLists')->willReturn($builder);
+
+                return $repo;
+            });
+
+        $tl1 = $this->createTargetList('tl1');
+        $this->loader->processBatch([$tl1], Params::create()->withSelect(['optedOutCount']));
+
+        $this->assertSame(10, $tl1->get('optedOutCount'));
     }
 }

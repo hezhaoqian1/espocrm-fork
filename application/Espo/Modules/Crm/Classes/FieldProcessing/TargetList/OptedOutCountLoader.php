@@ -29,7 +29,9 @@
 
 namespace Espo\Modules\Crm\Classes\FieldProcessing\TargetList;
 
+use Espo\ORM\Defs\Defs;
 use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression;
@@ -150,16 +152,49 @@ class OptedOutCountLoader implements Loader, BatchLoader
                     : null;
 
                 $foreignEntityType = $relationDefs?->tryGetForeignEntityType();
-                $relationName = $relationDefs !== null && $relationDefs->hasRelationshipName()
-                    ? $relationDefs->getRelationshipName()
+                $foreignEntityDefs = $foreignEntityType !== null && $defs->hasEntity($foreignEntityType)
+                    ? $defs->getEntity($foreignEntityType)
+                    : null;
+                $foreignRelationDefs = $foreignEntityDefs !== null && $foreignEntityDefs->hasRelation('targetLists')
+                    ? $foreignEntityDefs->getRelation('targetLists')
+                    : null;
+
+                $relationName = $foreignRelationDefs !== null && $foreignRelationDefs->hasRelationshipName()
+                    ? $foreignRelationDefs->getRelationshipName()
                     : '';
+
+                $entityKey = $foreignRelationDefs !== null && $foreignRelationDefs->hasKey()
+                    ? $foreignRelationDefs->getKey()
+                    : Attribute::ID;
+
+                $targetListKey = $foreignRelationDefs !== null && $foreignRelationDefs->hasForeignKey()
+                    ? $foreignRelationDefs->getForeignKey()
+                    : Attribute::ID;
+
+                $entityMidKey = $foreignRelationDefs !== null && $foreignRelationDefs->hasMidKey()
+                    ? $foreignRelationDefs->getMidKey()
+                    : ($foreignEntityType !== null ? lcfirst($foreignEntityType) . 'Id' : '');
+
+                $targetListMidKey = $foreignRelationDefs !== null && $foreignRelationDefs->hasForeignMidKey()
+                    ? $foreignRelationDefs->getForeignMidKey()
+                    : lcfirst(TargetList::ENTITY_TYPE) . 'Id';
 
                 if (
                     $relationDefs === null ||
                     !$relationDefs->isManyToMany() ||
-                    $relationName === '' ||
                     !$foreignEntityType ||
-                    ($relationDefs->hasKey() && $relationDefs->getKey() !== Attribute::ID)
+                    $foreignEntityDefs === null ||
+                    !$foreignEntityDefs->hasAttribute(Attribute::ID) ||
+                    !$foreignEntityDefs->hasAttribute($entityKey) ||
+                    $foreignRelationDefs === null ||
+                    !$foreignRelationDefs->isManyToMany() ||
+                    $foreignRelationDefs->tryGetForeignEntityType() !== TargetList::ENTITY_TYPE ||
+                    $relationName === '' ||
+                    $entityKey === '' ||
+                    $targetListKey === '' ||
+                    $entityMidKey === '' ||
+                    $targetListMidKey !== 'targetListId' ||
+                    !$this->hasOptedOutColumn($defs, $foreignRelationDefs, $relationName)
                 ) {
                     foreach ($entityById as $idStr => $entity) {
                         $fallbackEntityType = $foreignEntityType
@@ -189,24 +224,12 @@ class OptedOutCountLoader implements Loader, BatchLoader
                     $middleAlias .= 'Middle';
                 }
 
-                $nearKey = $relationDefs->hasMidKey()
-                    ? $relationDefs->getMidKey()
-                    : lcfirst(TargetList::ENTITY_TYPE) . 'Id';
-
-                $distantKey = $relationDefs->hasForeignMidKey()
-                    ? $relationDefs->getForeignMidKey()
-                    : lcfirst($foreignEntityType) . 'Id';
-
-                $foreignKey = $relationDefs->hasForeignKey()
-                    ? $relationDefs->getForeignKey()
-                    : Attribute::ID;
-
-                $relationConditions = $relationDefs->getParam(RelationParam::CONDITIONS);
+                $relationConditions = $foreignRelationDefs->getParam(RelationParam::CONDITIONS);
 
                 foreach ($idChunks as $chunk) {
                     $joinConditions = [
-                        $distantKey . ':' => $foreignKey,
-                        $nearKey => $chunk,
+                        $entityMidKey . ':' => $entityKey,
+                        $targetListMidKey => $chunk,
                         Attribute::DELETED => false,
                         'optedOut' => true,
                     ];
@@ -229,7 +252,10 @@ class OptedOutCountLoader implements Loader, BatchLoader
                         ->select()
                         ->from($foreignEntityType, $fromAlias)
                         ->select([
-                            Selection::create(Expression::column($middleAlias . '.' . $nearKey), self::OWNER_ID_ALIAS),
+                            Selection::create(
+                                Expression::column($middleAlias . '.' . $targetListMidKey),
+                                self::OWNER_ID_ALIAS,
+                            ),
                             Selection::create(
                                 Expression::create('COUNT:(' . $fromAlias . '.' . Attribute::ID . ')'),
                                 self::COUNT_ALIAS,
@@ -237,10 +263,10 @@ class OptedOutCountLoader implements Loader, BatchLoader
                         ])
                         ->join(ucfirst($relationName), $middleAlias, $joinConditions)
                         ->join(TargetList::ENTITY_TYPE, $targetListAlias, [
-                            Attribute::ID . ':' => $middleAlias . '.' . $nearKey,
+                            $targetListKey . ':' => $middleAlias . '.' . $targetListMidKey,
                             Attribute::DELETED => false,
                         ])
-                        ->group(Expression::column($middleAlias . '.' . $nearKey))
+                        ->group(Expression::column($middleAlias . '.' . $targetListMidKey))
                         ->build();
 
                     $sth = $queryExecutor->execute($query);
@@ -270,6 +296,32 @@ class OptedOutCountLoader implements Loader, BatchLoader
 
             $entity->set('optedOutCount', $idStr !== null ? ($counts[$idStr] ?? 0) : 0);
         }
+    }
+
+    private function hasOptedOutColumn(
+        Defs $defs,
+        RelationDefs $foreignRelationDefs,
+        string $relationName,
+    ): bool {
+        $middleEntityType = ucfirst($relationName);
+
+        if ($defs->hasEntity($middleEntityType)) {
+            return $defs->getEntity($middleEntityType)->hasAttribute('optedOut');
+        }
+
+        $additionalColumns = $foreignRelationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
+
+        if (is_array($additionalColumns)) {
+            return array_key_exists('optedOut', $additionalColumns);
+        }
+
+        $columnAttributeMap = $foreignRelationDefs->getParam('columnAttributeMap');
+
+        if (is_array($columnAttributeMap)) {
+            return array_key_exists('optedOut', $columnAttributeMap);
+        }
+
+        return false;
     }
 
     /**
