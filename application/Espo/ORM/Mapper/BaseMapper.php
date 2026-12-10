@@ -235,7 +235,7 @@ class BaseMapper implements RDBMapper
         unset($raw['forShare']);
         unset($raw['forUpdate']);
 
-        if ($aggregation === self::FUNC_COUNT) {
+        if ($aggregation === self::FUNC_COUNT && $aggregationBy === Attribute::ID) {
             $entityType = $select->getFrom();
 
             if ($entity === null && $entityType !== null) {
@@ -341,6 +341,7 @@ class BaseMapper implements RDBMapper
          *   target: string|Select,
          *   alias: string,
          *   providedAliases: list<string>,
+         *   joinConditionKeys: list<string>,
          *   conditions: list<array{condition: mixed, isRelationCondition: bool}>,
          *   kept: bool,
          * }> $entries
@@ -348,6 +349,8 @@ class BaseMapper implements RDBMapper
         $entries = [];
         /** @var array<string, true> $seenAliases */
         $seenAliases = [];
+        /** @var array<string, true> $matchedJoinConditionKeys */
+        $matchedJoinConditionKeys = [];
         /** @var array<string, array{target: ?string, isTable: bool}> $aliasTargetMap */
         $aliasTargetMap = [];
         $hasEligible = false;
@@ -392,6 +395,8 @@ class BaseMapper implements RDBMapper
                 } else {
                     return $raw;
                 }
+
+                $rawAlias = is_string($alias) ? $alias : null;
 
                 if ($alias === '' && is_string($target) && $entity->hasRelation($target)) {
                     $alias = $target;
@@ -512,8 +517,22 @@ class BaseMapper implements RDBMapper
                     $condBlocks[] = ['condition' => $itemConditions, 'isRelationCondition' => false];
                 }
 
-                if (!empty($joinConditions[$alias])) {
-                    $condBlocks[] = ['condition' => $joinConditions[$alias], 'isRelationCondition' => false];
+                $joinConditionKeys = $providedAliases;
+
+                if ($rawAlias !== null && !in_array($rawAlias, $joinConditionKeys, true)) {
+                    array_unshift($joinConditionKeys, $rawAlias);
+                }
+
+                foreach ($joinConditionKeys as $condKey) {
+                    if (!array_key_exists($condKey, $joinConditions)) {
+                        continue;
+                    }
+
+                    $matchedJoinConditionKeys[$condKey] = true;
+
+                    if (!empty($joinConditions[$condKey])) {
+                        $condBlocks[] = ['condition' => $joinConditions[$condKey], 'isRelationCondition' => false];
+                    }
                 }
 
                 if (is_string($target) && $entity->hasRelation($target)) {
@@ -530,6 +549,7 @@ class BaseMapper implements RDBMapper
                     'target' => $target,
                     'alias' => $alias,
                     'providedAliases' => $providedAliases,
+                    'joinConditionKeys' => $joinConditionKeys,
                     'conditions' => $condBlocks,
                     'kept' => !$eligible,
                 ];
@@ -542,6 +562,23 @@ class BaseMapper implements RDBMapper
 
         /** @var array<string, true> $referencedAliases */
         $referencedAliases = [];
+
+        foreach ($joinConditions as $condKey => $condValue) {
+            if (isset($matchedJoinConditionKeys[$condKey]) || empty($condValue)) {
+                continue;
+            }
+
+            if (
+                !$this->collectReferencedAliasesFromWhere(
+                    $entity,
+                    $condValue,
+                    $referencedAliases,
+                    aliasTargetMap: $aliasTargetMap,
+                )
+            ) {
+                return $raw;
+            }
+        }
 
         if (
             !$this->collectReferencedAliasesFromWhere(
@@ -645,14 +682,16 @@ class BaseMapper implements RDBMapper
 
         $keptJoins = [];
         $keptLeftJoins = [];
-        /** @var array<string, true> $keptAliases */
-        $keptAliases = [];
-        /** @var list<string> $droppedAliases */
-        $droppedAliases = [];
+        /** @var array<string, true> $keptJoinConditionKeys */
+        $keptJoinConditionKeys = [];
+        /** @var list<string> $droppedJoinConditionKeys */
+        $droppedJoinConditionKeys = [];
 
         foreach ($entries as $entry) {
             if ($entry['kept']) {
-                $keptAliases[$entry['alias']] = true;
+                foreach ($entry['joinConditionKeys'] as $condKey) {
+                    $keptJoinConditionKeys[$condKey] = true;
+                }
 
                 if ($entry['source'] === 'joins') {
                     $keptJoins[] = $entry['item'];
@@ -663,7 +702,9 @@ class BaseMapper implements RDBMapper
                 continue;
             }
 
-            $droppedAliases[] = $entry['alias'];
+            foreach ($entry['joinConditionKeys'] as $condKey) {
+                $droppedJoinConditionKeys[] = $condKey;
+            }
         }
 
         if (array_key_exists('joins', $raw)) {
@@ -683,9 +724,9 @@ class BaseMapper implements RDBMapper
         }
 
         if ($joinConditions !== []) {
-            foreach ($droppedAliases as $droppedAlias) {
-                if (!isset($keptAliases[$droppedAlias])) {
-                    unset($joinConditions[$droppedAlias]);
+            foreach ($droppedJoinConditionKeys as $droppedKey) {
+                if (!isset($keptJoinConditionKeys[$droppedKey])) {
+                    unset($joinConditions[$droppedKey]);
                 }
             }
 

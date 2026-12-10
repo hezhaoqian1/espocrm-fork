@@ -107,13 +107,13 @@ class OptedOutCountLoader implements Loader, BatchLoader
             return;
         }
 
-        /** @var array<string, string> $idMap */
+        /** @var array<int|string, string> $idMap */
         $idMap = [];
 
-        /** @var array<string, TargetList> $entityById */
+        /** @var array<int|string, TargetList> $entityById */
         $entityById = [];
 
-        /** @var array<string, int> $counts */
+        /** @var array<int|string, int> $counts */
         $counts = [];
 
         foreach ($entityList as $entity) {
@@ -173,7 +173,7 @@ class OptedOutCountLoader implements Loader, BatchLoader
                             ->getRDBRepository($fallbackEntityType)
                             ->join('targetLists')
                             ->where([
-                                'targetListsMiddle.targetListId' => $idStr,
+                                'targetListsMiddle.targetListId' => $idMap[$idStr],
                                 'targetListsMiddle.optedOut' => true,
                             ])
                             ->count();
@@ -219,6 +219,12 @@ class OptedOutCountLoader implements Loader, BatchLoader
                         }
                     }
 
+                    $targetListAlias = 'targetLists';
+
+                    if ($targetListAlias === $fromAlias || $targetListAlias === $middleAlias) {
+                        $targetListAlias .= 'Owner';
+                    }
+
                     $query = $queryBuilder
                         ->select()
                         ->from($foreignEntityType, $fromAlias)
@@ -230,6 +236,10 @@ class OptedOutCountLoader implements Loader, BatchLoader
                             ),
                         ])
                         ->join(ucfirst($relationName), $middleAlias, $joinConditions)
+                        ->join(TargetList::ENTITY_TYPE, $targetListAlias, [
+                            Attribute::ID . ':' => $middleAlias . '.' . $nearKey,
+                            Attribute::DELETED => false,
+                        ])
                         ->group(Expression::column($middleAlias . '.' . $nearKey))
                         ->build();
 

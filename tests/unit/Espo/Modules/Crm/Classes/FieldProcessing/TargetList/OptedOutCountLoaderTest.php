@@ -320,12 +320,14 @@ class OptedOutCountLoaderTest extends TestCase
         $this->assertStringContainsString('COUNT(user.id) AS `__count`', $userMysql);
         $this->assertStringContainsString('targetListUser.deleted = 0', $userMysql);
         $this->assertStringContainsString('targetListUser.opted_out = 1', $userMysql);
+        $this->assertStringContainsString('JOIN `target_list` AS `targetLists` ON targetLists.id = targetListUser.target_list_id AND targetLists.deleted = 0', $userMysql);
         $this->assertStringContainsString('WHERE user.deleted = 0', $userMysql);
         $this->assertStringContainsString('GROUP BY targetListUser.target_list_id', $userMysql);
 
         $this->assertStringContainsString('COUNT("user"."id") AS "__count"', $userPg);
         $this->assertStringContainsString('"targetListUser"."deleted" = false', $userPg);
         $this->assertStringContainsString('"targetListUser"."opted_out" = true', $userPg);
+        $this->assertStringContainsString('JOIN "target_list" AS "targetLists" ON "targetLists"."id" = "targetListUser"."target_list_id" AND "targetLists"."deleted" = false', $userPg);
         $this->assertStringContainsString('WHERE "user"."deleted" = false', $userPg);
         $this->assertStringContainsString('GROUP BY "targetListUser"."target_list_id"', $userPg);
     }
@@ -422,6 +424,7 @@ class OptedOutCountLoaderTest extends TestCase
         $tl1 = $this->createTargetList('tl1');
         $tl1Dup = $this->createTargetList('tl1');
         $tl2 = $this->createTargetList('tl2');
+        $tlNumeric = $this->createTargetList('12345');
 
         $this->queryExecutor
             ->expects($this->once())
@@ -429,29 +432,38 @@ class OptedOutCountLoaderTest extends TestCase
             ->willReturn($this->createStatement([
                 ['__ownerId' => 'tl1', '__count' => 1],
                 ['__ownerId' => 'tl2', '__count' => 2],
+                ['__ownerId' => '12345', '__count' => 4],
             ]));
 
         $builder1 = $this->createMock(RDBSelectBuilder::class);
-        $builder1->expects($this->once())->method('where')->with([
+        $builder1->expects($this->once())->method('where')->with($this->identicalTo([
             'targetListsMiddle.targetListId' => 'tl1',
             'targetListsMiddle.optedOut' => true,
-        ])->willReturnSelf();
+        ]))->willReturnSelf();
         $builder1->expects($this->once())->method('count')->willReturn(2);
 
         $builder2 = $this->createMock(RDBSelectBuilder::class);
-        $builder2->expects($this->once())->method('where')->with([
+        $builder2->expects($this->once())->method('where')->with($this->identicalTo([
             'targetListsMiddle.targetListId' => 'tl2',
             'targetListsMiddle.optedOut' => true,
-        ])->willReturnSelf();
+        ]))->willReturnSelf();
         $builder2->expects($this->once())->method('count')->willReturn(5);
 
+        $builder3 = $this->createMock(RDBSelectBuilder::class);
+        $builder3->expects($this->once())->method('where')->with($this->identicalTo([
+            'targetListsMiddle.targetListId' => '12345',
+            'targetListsMiddle.optedOut' => true,
+        ]))->willReturnSelf();
+        $builder3->expects($this->once())->method('count')->willReturn(6);
+
+        $builders = [$builder1, $builder2, $builder3];
         $callCount = 0;
         $contactRepo = $this->createMock(RDBRepository::class);
-        $contactRepo->expects($this->exactly(2))
+        $contactRepo->expects($this->exactly(3))
             ->method('join')
             ->with('targetLists')
-            ->willReturnCallback(function () use (&$callCount, $builder1, $builder2): RDBSelectBuilder {
-                return (++$callCount === 1) ? $builder1 : $builder2;
+            ->willReturnCallback(function () use (&$callCount, $builders): RDBSelectBuilder {
+                return $builders[$callCount++];
             });
 
         $this->entityManager
@@ -459,10 +471,11 @@ class OptedOutCountLoaderTest extends TestCase
             ->with('Contact')
             ->willReturn($contactRepo);
 
-        $this->loader->processBatch([$tl1, $tl1Dup, $tl2], Params::create()->withSelect(['optedOutCount']));
+        $this->loader->processBatch([$tl1, $tl1Dup, $tl2, $tlNumeric], Params::create()->withSelect(['optedOutCount']));
 
         $this->assertSame(3, $tl1->get('optedOutCount'));
         $this->assertSame(3, $tl1Dup->get('optedOutCount'));
         $this->assertSame(7, $tl2->get('optedOutCount'));
+        $this->assertSame(10, $tlNumeric->get('optedOutCount'));
     }
 }

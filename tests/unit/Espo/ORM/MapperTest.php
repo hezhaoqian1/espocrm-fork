@@ -2997,4 +2997,57 @@ class MapperTest extends TestCase
         $this->assertStringContainsString('LEFT JOIN `post` AS `post`', $capturedSql2);
         $this->assertStringContainsString("WHERE LOWER(post.name) = 'hello'", $capturedSql2);
     }
+
+    public function testCountKeepsLeftJoinReferencedByEmptyAliasOrUnmatchedJoinConditions(): void
+    {
+        $capturedSqls = [];
+        $this->sqlExecutor
+            ->expects($this->exactly(3))
+            ->method('execute')
+            ->willReturnCallback(function ($sql) use (&$capturedSqls) {
+                $capturedSqls[] = $sql;
+
+                return $this->createSthMock([['value' => 1]]);
+            });
+
+        // Case 1: HAS_MANY join with empty-string alias `['comments', '']` and joinConditions[''] referencing `pd`.
+        // BaseQueryComposer looks up joinConditions[$rawAlias] BEFORE falling back to target name (`comments`).
+        $select1 = Select::fromRaw([
+            'from' => 'Post',
+            'distinct' => true,
+            'joins' => [['comments', '']],
+            'leftJoins' => [['postData', 'pd']],
+            'joinConditions' => [
+                '' => ['pd.name:' => 'comments.name'],
+            ],
+        ]);
+        $this->assertEquals(1, $this->db->count($select1));
+        $this->assertStringContainsString('LEFT JOIN `post_data` AS `pd`', $capturedSqls[0]);
+        $this->assertStringContainsString('pd.name = comments.name', $capturedSqls[0]);
+
+        // Case 2: unmatched/sanitized-alias key in joinConditions referencing eligible leftJoin `pd`.
+        $select2 = Select::fromRaw([
+            'from' => 'Post',
+            'distinct' => true,
+            'joins' => [['Comment', 'c-1']],
+            'leftJoins' => [['postData', 'pd']],
+            'joinConditions' => [
+                'c1' => ['pd.name' => 'bob'],
+            ],
+        ]);
+        $this->assertEquals(1, $this->db->count($select2));
+        $this->assertStringContainsString('LEFT JOIN `post_data` AS `pd`', $capturedSqls[1]);
+
+        // Case 3: dropped eligible leftJoin with empty-string alias strips cleanly without leaking joinConditions[''].
+        $select3 = Select::fromRaw([
+            'from' => 'Post',
+            'distinct' => true,
+            'leftJoins' => [['postData', '']],
+            'joinConditions' => [
+                '' => ['postData.name' => 'draft'],
+            ],
+        ]);
+        $this->assertEquals(1, $this->db->count($select3));
+        $this->assertStringNotContainsString('LEFT JOIN', $capturedSqls[2]);
+    }
 }
