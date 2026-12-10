@@ -35,6 +35,8 @@ use Espo\Core\Exceptions\Error\Body;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
+use Espo\Core\Name\Link;
+use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Utils\Log;
@@ -46,11 +48,30 @@ use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Exception;
+use PDO;
 use RuntimeException;
 
 class InboxService
 {
+    private const int FOLDER_ID_CHUNK_SIZE = 1000;
+    private const string FOLDER_ID_ALIAS = 'folderId';
+    private const string SUBQUERY_FOLDER_ALIAS = 'folder';
+    private const string COUNT_ALIAS = 'count';
+    /** @var string[] */
+    private const array SPECIAL_FOLDER_ID_LIST = [
+        Folder::ALL,
+        Folder::INBOX,
+        Folder::SENT,
+        Folder::DRAFTS,
+        Folder::IMPORTANT,
+        Folder::ARCHIVE,
+        Folder::TRASH,
+    ];
     public function __construct(
         private User $user,
         private EntityManager $entityManager,
@@ -506,21 +527,38 @@ class InboxService
             ])
         );
 
-        $folderIdList = [Folder::INBOX, Folder::DRAFTS];
-
         $emailFolderList = $this->entityManager
             ->getRDBRepository(EmailFolder::ENTITY_TYPE)
+            ->select([Attribute::ID])
             ->where([
                 'assignedUserId' => $this->user->getId(),
             ])
             ->find();
 
+        /** @var string[] $personalFolderIdList */
+        $personalFolderIdList = [];
+        /** @var string[] $specialPersonalFolderIdList */
+        $specialPersonalFolderIdList = [];
+
         foreach ($emailFolderList as $folder) {
-            $folderIdList[] = $folder->getId();
+            $id = $folder->getId();
+
+            if (
+                $id === '' ||
+                str_starts_with($id, 'group:') ||
+                in_array($id, self::SPECIAL_FOLDER_ID_LIST, true)
+            ) {
+                $specialPersonalFolderIdList[] = $id;
+
+                continue;
+            }
+
+            $personalFolderIdList[] = $id;
         }
 
         $groupFolderList = $this->entityManager
             ->getRDBRepositoryByClass(GroupEmailFolder::class)
+            ->select([Attribute::ID])
             ->distinct()
             ->leftJoin(Field::TEAMS)
             ->where(
@@ -530,36 +568,380 @@ class InboxService
             )
             ->find();
 
+        /** @var string[] $groupFolderIdList */
+        $groupFolderIdList = [];
+        /** @var string[] $specialGroupFolderIdList */
+        $specialGroupFolderIdList = [];
+
         foreach ($groupFolderList as $folder) {
-            $folderIdList[] = 'group:' . $folder->getId();
+            $id = $folder->getId();
+
+            if ($id === '') {
+                $specialGroupFolderIdList[] = 'group:';
+
+                continue;
+            }
+
+            $groupFolderIdList[] = $id;
         }
 
-        foreach ($folderIdList as $folderId) {
-            $itemSelectBuilder = clone $selectBuilder;
+        foreach ([Folder::INBOX, Folder::DRAFTS] as $folderId) {
+            $data[$folderId] = $this->countFolderNotRead(
+                $folderId === Folder::DRAFTS ? $draftsSelectBuilder : $selectBuilder,
+                $folderId,
+            );
+        }
 
-            if ($folderId === Folder::DRAFTS) {
-                $itemSelectBuilder = clone $draftsSelectBuilder;
+        if ($personalFolderIdList === [] && $groupFolderIdList === []) {
+            foreach ($specialPersonalFolderIdList as $folderId) {
+                $data[$folderId] = $this->countFolderNotRead(
+                    $folderId === Folder::DRAFTS ? $draftsSelectBuilder : $selectBuilder,
+                    $folderId,
+                );
             }
 
-            $itemSelectBuilder->withWhere(
-                WhereItem::fromRaw([
-                    'type' => 'inFolder',
-                    'attribute' => 'folderId',
-                    'value' => $folderId,
-                ])
+            foreach ($specialGroupFolderIdList as $folderId) {
+                $data[$folderId] = $this->countFolderNotRead($selectBuilder, $folderId);
+            }
+
+            return $data;
+        }
+
+        $baseQueryBuilder = $this->buildNotReadBaseQueryBuilder($selectBuilder);
+        $baseQuery = $baseQueryBuilder->build();
+
+        if (!$this->canBatchFolderCounts($baseQuery)) {
+            $fallbackFolderIdList = array_merge(
+                $personalFolderIdList,
+                $specialPersonalFolderIdList,
+                array_map(static fn (string $id): string => 'group:' . $id, $groupFolderIdList),
+                $specialGroupFolderIdList,
             );
 
-            try {
-                $data[$folderId] = $this->entityManager
-                    ->getRDBRepository(Email::ENTITY_TYPE)
-                    ->clone($itemSelectBuilder->build())
-                    ->count();
-            } catch (BadRequest|Forbidden $e) {
-                throw new RuntimeException($e->getMessage());
+            foreach ($fallbackFolderIdList as $folderId) {
+                $data[$folderId] = $this->countFolderNotRead(
+                    $folderId === Folder::DRAFTS ? $draftsSelectBuilder : $selectBuilder,
+                    $folderId,
+                );
             }
+
+            return $data;
+        }
+
+        $this->ensureEmailUserJoin($baseQueryBuilder);
+
+        $isDistinct = $baseQuery->isDistinct();
+        $cleanBaseQuery = $this->createCleanAggregationBaseQuery($baseQueryBuilder->build());
+
+        if ($personalFolderIdList !== []) {
+            foreach ($personalFolderIdList as $id) {
+                $data[$id] = 0;
+            }
+
+            $rows = $this->countPersonalFoldersBatch(
+                $cleanBaseQuery,
+                $isDistinct,
+                array_values(array_unique($personalFolderIdList)),
+            );
+
+            foreach ($rows as [$folderId, $count]) {
+                if (array_key_exists($folderId, $data)) {
+                    $data[$folderId] = $count;
+                }
+            }
+        }
+
+        foreach ($specialPersonalFolderIdList as $folderId) {
+            $data[$folderId] = $this->countFolderNotRead(
+                $folderId === Folder::DRAFTS ? $draftsSelectBuilder : $selectBuilder,
+                $folderId,
+            );
+        }
+
+        if ($groupFolderIdList !== []) {
+            foreach ($groupFolderIdList as $id) {
+                $data['group:' . $id] = 0;
+            }
+
+            $emailAddressIdList = $this->getUserEmailAddressIdList();
+
+            $rows = $this->countGroupFoldersBatch(
+                $cleanBaseQuery,
+                $isDistinct,
+                array_values(array_unique($groupFolderIdList)),
+                $emailAddressIdList,
+            );
+
+            foreach ($rows as [$groupFolderId, $count]) {
+                $key = 'group:' . $groupFolderId;
+
+                if (array_key_exists($key, $data)) {
+                    $data[$key] = $count;
+                }
+            }
+        }
+
+        foreach ($specialGroupFolderIdList as $folderId) {
+            $data[$folderId] = $this->countFolderNotRead($selectBuilder, $folderId);
         }
 
         return $data;
+    }
+
+    private function countFolderNotRead(SelectBuilder $baseSelectBuilder, string $folderId): int
+    {
+        $itemSelectBuilder = clone $baseSelectBuilder;
+
+        $itemSelectBuilder->withWhere(
+            WhereItem::fromRaw([
+                'type' => 'inFolder',
+                'attribute' => 'folderId',
+                'value' => $folderId,
+            ])
+        );
+
+        try {
+            return $this->entityManager
+                ->getRDBRepository(Email::ENTITY_TYPE)
+                ->clone($itemSelectBuilder->build())
+                ->count();
+        } catch (BadRequest|Forbidden $e) {
+            throw new RuntimeException($e->getMessage());
+        }
+    }
+
+    private function buildNotReadBaseQueryBuilder(SelectBuilder $selectBuilder): OrmSelectBuilder
+    {
+        try {
+            return (clone $selectBuilder)->buildQueryBuilder();
+        } catch (BadRequest|Forbidden $e) {
+            throw new RuntimeException($e->getMessage());
+        }
+    }
+
+    private function canBatchFolderCounts(Select $baseQuery): bool
+    {
+        if (
+            $baseQuery->getFrom() !== Email::ENTITY_TYPE ||
+            $baseQuery->getGroup() !== [] ||
+            $baseQuery->getHaving() !== null ||
+            $baseQuery->getLimit() !== null ||
+            $baseQuery->getOffset() !== null ||
+            $baseQuery->getFromQuery() !== null
+        ) {
+            return false;
+        }
+
+        $raw = $baseQuery->getRaw();
+
+        if (!empty($raw['customHaving']) || !empty($raw['withRecursive'])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function ensureEmailUserJoin(OrmSelectBuilder $queryBuilder): void
+    {
+        if ($queryBuilder->hasJoinAlias(Email::ALIAS_INBOX)) {
+            return;
+        }
+
+        $queryBuilder->leftJoin(Email::RELATIONSHIP_EMAIL_USER, Email::ALIAS_INBOX, [
+            Email::ALIAS_INBOX . '.emailId:' => Attribute::ID,
+            Email::ALIAS_INBOX . '.deleted' => false,
+            Email::ALIAS_INBOX . '.userId' => $this->user->getId(),
+        ]);
+    }
+
+    private function createCleanAggregationBaseQuery(Select $query): Select
+    {
+        $raw = $query->getRaw();
+
+        unset($raw['select']);
+        unset($raw['orderBy']);
+        unset($raw['order']);
+        unset($raw['offset']);
+        unset($raw['limit']);
+        unset($raw['distinct']);
+        unset($raw['forShare']);
+        unset($raw['forUpdate']);
+        unset($raw['lockWait']);
+
+        return Select::fromRaw($raw);
+    }
+
+    /**
+     * @param string[] $folderIdList
+     * @return list<array{string, int}>
+     */
+    private function countPersonalFoldersBatch(
+        Select $cleanBaseQuery,
+        bool $isDistinct,
+        array $folderIdList,
+    ): array {
+        $rows = [];
+        $groupColumn = Email::ALIAS_INBOX . '.folderId';
+
+        foreach (array_chunk($folderIdList, self::FOLDER_ID_CHUNK_SIZE) as $chunk) {
+            $query = $this->buildGroupedCountQuery(
+                $cleanBaseQuery,
+                $isDistinct,
+                $groupColumn,
+                [
+                    Email::ALIAS_INBOX . '.inTrash' => false,
+                    Email::ALIAS_INBOX . '.inArchive' => false,
+                    Email::ALIAS_INBOX . '.folderId' => $chunk,
+                    'groupFolderId' => null,
+                    'status' => [
+                        Email::STATUS_ARCHIVED,
+                        Email::STATUS_SENT,
+                    ],
+                ],
+            );
+
+            foreach ($this->executeGroupedFolderCountQuery($query) as $row) {
+                $rows[] = $row;
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param string[] $groupFolderIdList
+     * @param string[] $emailAddressIdList
+     * @return list<array{string, int}>
+     */
+    private function countGroupFoldersBatch(
+        Select $cleanBaseQuery,
+        bool $isDistinct,
+        array $groupFolderIdList,
+        array $emailAddressIdList,
+    ): array {
+        $rows = [];
+        $userId = $this->user->getId();
+
+        foreach (array_chunk($groupFolderIdList, self::FOLDER_ID_CHUNK_SIZE) as $chunk) {
+            $query = $this->buildGroupedCountQuery(
+                $cleanBaseQuery,
+                $isDistinct,
+                'groupFolderId',
+                [
+                    'groupFolderId' => $chunk,
+                    'groupStatusFolder' => null,
+                    'fromEmailAddressId!=' => $emailAddressIdList,
+                    'status' => [
+                        Email::STATUS_ARCHIVED,
+                        Email::STATUS_SENT,
+                    ],
+                    'OR' => [
+                        'status' => Email::STATUS_ARCHIVED,
+                        'createdById!=' => $userId,
+                    ],
+                ],
+            );
+
+            foreach ($this->executeGroupedFolderCountQuery($query) as $row) {
+                $rows[] = $row;
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param array<string|int, mixed> $folderWhere
+     */
+    private function buildGroupedCountQuery(
+        Select $cleanBaseQuery,
+        bool $isDistinct,
+        string $groupColumn,
+        array $folderWhere,
+    ): Select {
+        if ($isDistinct) {
+            $subQuery = OrmSelectBuilder::create()
+                ->clone($cleanBaseQuery)
+                ->distinct()
+                ->select([
+                    Selection::create(Expression::column(Attribute::ID), Attribute::ID),
+                    Selection::create(Expression::column($groupColumn), self::SUBQUERY_FOLDER_ALIAS),
+                ])
+                ->where($folderWhere)
+                ->build();
+
+            return OrmSelectBuilder::create()
+                ->fromQuery($subQuery, 'asq')
+                ->select([
+                    Selection::create(
+                        Expression::column('asq.' . self::SUBQUERY_FOLDER_ALIAS),
+                        self::FOLDER_ID_ALIAS,
+                    ),
+                    Selection::create(
+                        Expression::create('COUNT:(asq.' . Attribute::ID . ')'),
+                        self::COUNT_ALIAS,
+                    ),
+                ])
+                ->group(Expression::column('asq.' . self::SUBQUERY_FOLDER_ALIAS))
+                ->build();
+        }
+
+        return OrmSelectBuilder::create()
+            ->clone($cleanBaseQuery)
+            ->select([
+                Selection::create(Expression::column($groupColumn), self::FOLDER_ID_ALIAS),
+                Selection::create(Expression::create('COUNT:(' . Attribute::ID . ')'), self::COUNT_ALIAS),
+            ])
+            ->where($folderWhere)
+            ->group(Expression::column($groupColumn))
+            ->build();
+    }
+
+    /**
+     * @return list<array{string, int}>
+     */
+    private function executeGroupedFolderCountQuery(Select $query): array
+    {
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        $rows = [];
+
+        while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+            $rawFolderId = $row[self::FOLDER_ID_ALIAS] ?? null;
+
+            if (!is_string($rawFolderId) && !is_int($rawFolderId)) {
+                continue;
+            }
+
+            $folderId = (string) $rawFolderId;
+
+            if ($folderId === '') {
+                continue;
+            }
+
+            $rows[] = [$folderId, (int) ($row[self::COUNT_ALIAS] ?? 0)];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getUserEmailAddressIdList(): array
+    {
+        $emailAddressList = $this->entityManager
+            ->getRelation($this->user, Link::EMAIL_ADDRESSES)
+            ->select([Attribute::ID])
+            ->find();
+
+        $emailAddressIdList = [];
+
+        foreach ($emailAddressList as $emailAddress) {
+            $emailAddressIdList[] = $emailAddress->getId();
+        }
+
+        return $emailAddressIdList;
     }
 
     /**

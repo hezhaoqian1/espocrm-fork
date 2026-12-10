@@ -47,6 +47,9 @@ use Espo\Tools\Email\Folder;
  */
 class InFolder implements ItemConverter
 {
+    /** @var array<string, string[]> */
+    private array $emailAddressIdListMap = [];
+
     public function __construct(
         private User $user,
         private EntityManager $entityManager,
@@ -235,6 +238,12 @@ class InFolder implements ItemConverter
      */
     protected function getEmailAddressIdList(): array
     {
+        $userId = $this->user->getId();
+
+        if (array_key_exists($userId, $this->emailAddressIdListMap)) {
+            return $this->emailAddressIdListMap[$userId];
+        }
+
         $emailAddressList = $this->entityManager
             ->getRelation($this->user, Link::EMAIL_ADDRESSES)
             ->select([Attribute::ID])
@@ -245,6 +254,8 @@ class InFolder implements ItemConverter
         foreach ($emailAddressList as $emailAddress) {
             $emailAddressIdList[] = $emailAddress->getId();
         }
+
+        $this->emailAddressIdListMap[$userId] = $emailAddressIdList;
 
         return $emailAddressIdList;
     }
