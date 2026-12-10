@@ -1910,6 +1910,161 @@ class DefaultFilterTest extends TestCase
         }
     }
 
+    public function testPersonNameSingleTokenCustomWhereLikeAndMetadataGuardsFailClosed(): void
+    {
+        $standardLike = $this->getStandardPersonNameLikeWhere();
+
+        $extraBranch = $standardLike;
+        $extraBranch['whereClause']['OR']['nickName*'] = '{value}';
+
+        $customSql = $standardLike;
+        $customSql['sql'] = 'contact.first_name LIKE {value}';
+
+        $customJoin = $standardLike;
+        $customJoin['customJoin'] = 'JOIN custom_tbl ON custom_tbl.id = contact.id';
+
+        $customJoins = $standardLike;
+        $customJoins['joins'] = [['account']];
+
+        $customLeftJoins = $standardLike;
+        $customLeftJoins['leftJoins'] = [['account']];
+
+        $customDistinct = $standardLike;
+        $customDistinct['distinct'] = true;
+
+        $cases = [
+            'extraBranch' => ['where' => ['LIKE' => $extraBranch]],
+            'customSql' => ['where' => ['LIKE' => $customSql]],
+            'customJoin' => ['where' => ['LIKE' => $customJoin]],
+            'customJoins' => ['where' => ['LIKE' => $customJoins]],
+            'customLeftJoins' => ['where' => ['LIKE' => $customLeftJoins]],
+            'customDistinct' => ['where' => ['LIKE' => $customDistinct]],
+            'missingLike' => ['where' => []],
+            'missingWhere' => ['where' => null],
+            'storable' => ['notStorable' => false],
+            'foreignType' => ['type' => Entity::FOREIGN],
+            'notStorableFirstName' => ['firstNameNotStorable' => true],
+            'missingEntityDefs' => ['unsetEntity' => true],
+            'missingAttributeDefs' => ['unsetAttribute' => true],
+        ];
+
+        foreach ($cases as $label => $override) {
+            $meta = $this->getStandardOrmMetadataArray();
+
+            if (!empty($override['unsetEntity'])) {
+                unset($meta[self::ENTITY_TYPE]);
+            } elseif (!empty($override['unsetAttribute'])) {
+                unset($meta[self::ENTITY_TYPE]['attributes']['name']);
+            } else {
+                if (array_key_exists('where', $override)) {
+                    if ($override['where'] === null) {
+                        unset($meta[self::ENTITY_TYPE]['attributes']['name']['where']);
+                    } else {
+                        $meta[self::ENTITY_TYPE]['attributes']['name']['where'] = $override['where'];
+                    }
+                }
+
+                if (array_key_exists('notStorable', $override)) {
+                    $meta[self::ENTITY_TYPE]['attributes']['name']['notStorable'] = $override['notStorable'];
+                }
+
+                if (array_key_exists('type', $override)) {
+                    $meta[self::ENTITY_TYPE]['attributes']['name']['type'] = $override['type'];
+                }
+
+                if (!empty($override['firstNameNotStorable'])) {
+                    $meta[self::ENTITY_TYPE]['attributes']['firstName']['notStorable'] = true;
+                }
+            }
+
+            $filter = $this->createFilterWithNoQueryExpected($meta);
+            $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($qb, Data::create('Smith', ['name']));
+
+            $this->assertSame(
+                ['name*' => 'Smith%'],
+                $this->getWhereClause($qb->build())['OR'],
+                "Single-token case '$label' must fail closed to Cmp::like('name', ...)."
+            );
+        }
+    }
+
+    public function testPersonNameSingleTokenMiddleFormatsExpandWithStandardOrmDefsAndFailClosedOnMismatch(): void
+    {
+        $formats = [
+            'firstMiddleLast' => [
+                'expectedColumns' => ['firstName', 'middleName', 'lastName'],
+                'middleConcat' => "CONCAT:(firstName, ' ', middleName, ' ', lastName)*",
+            ],
+            'lastFirstMiddle' => [
+                'expectedColumns' => ['lastName', 'firstName', 'middleName'],
+                'middleConcat' => "CONCAT:(lastName, ' ', firstName, ' ', middleName)*",
+            ],
+        ];
+
+        foreach ($formats as $format => $spec) {
+            $meta = $this->getStandardOrmMetadataArray();
+            $meta[self::ENTITY_TYPE]['attributes']['middleName'] = ['type' => Entity::VARCHAR];
+            $meta[self::ENTITY_TYPE]['attributes']['name']['where']['LIKE'] = [
+                'whereClause' => [
+                    'OR' => [
+                        'firstName*' => '{value}',
+                        'middleName*' => '{value}',
+                        'lastName*' => '{value}',
+                        "CONCAT:(firstName, ' ', lastName)*" => '{value}',
+                        "CONCAT:(lastName, ' ', firstName)*" => '{value}',
+                        $spec['middleConcat'] => '{value}',
+                    ],
+                ],
+            ];
+
+            $config = $this->createMock(ConfigProvider::class);
+            $config->method('getMinLengthForContentSearch')->willReturn(4);
+            $config->method('useContainsForVarchar')->willReturn(false);
+            $config->method('usePhoneNumberNumericSearch')->willReturn(false);
+            $config->method('getPersonNameFormat')->willReturn($format);
+
+            $metadataProvider = $this->createMock(MetadataProvider::class);
+            $metadataProvider->method('getUseContainsAttributeList')->willReturn([]);
+            $metadataProvider->method('getAttributeType')->willReturn(Entity::VARCHAR);
+            $metadataProvider->method('getFieldType')->willReturn(FieldType::PERSON_NAME);
+            $metadataProvider->method('hasAttribute')->willReturn(true);
+
+            // Standard 6-branch ORM defs -> expands cleanly without CONCAT.
+            $filter = $this->createFilterWithNoQueryExpected($meta, $config, $metadataProvider);
+            $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($qb, Data::create('Smith', ['name']));
+
+            $expectedWhere = array_map(
+                static fn (string $col): array => [$col . '*' => 'Smith%'],
+                $spec['expectedColumns']
+            );
+            $this->assertSame($expectedWhere, $this->getWhereClause($qb->build())['OR']);
+
+            // Mutated (extra branch) -> fails closed to name*.
+            $mutatedMeta = $meta;
+            $mutatedMeta[self::ENTITY_TYPE]['attributes']['name']['where']['LIKE']['whereClause']['OR']['nickName*'] = '{value}';
+
+            $mutatedFilter = $this->createFilterWithNoQueryExpected($mutatedMeta, $config, $metadataProvider);
+            $qbMutated = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $mutatedFilter->apply($qbMutated, Data::create('Smith', ['name']));
+
+            $this->assertSame(['name*' => 'Smith%'], $this->getWhereClause($qbMutated->build())['OR']);
+        }
+    }
+
+    public function testPersonNameTwoTokenNotStorableSubAttributeFailsClosed(): void
+    {
+        $meta = $this->getStandardOrmMetadataArray();
+        $meta[self::ENTITY_TYPE]['attributes']['lastName']['notStorable'] = true;
+
+        $filter = $this->createFilterWithNoQueryExpected($meta);
+        $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $filter->apply($qb, Data::create('John Smith', ['name']));
+
+        $this->assertSame(['name*' => 'John Smith%'], $this->getWhereClause($qb->build())['OR']);
+    }
+
     private function createFilter(): DefaultFilter
     {
         return new DefaultFilter(

@@ -234,6 +234,7 @@ class DefaultFilter implements Filter
         }
 
         if (
+            $isDirectAttribute &&
             $fieldType === FieldType::PERSON_NAME &&
             !$skipWildcards &&
             !$useContains &&
@@ -244,7 +245,10 @@ class DefaultFilter implements Filter
         ) {
             $personNameAttributeList = $this->getPersonNameAttributeList($attribute);
 
-            if ($personNameAttributeList !== []) {
+            if (
+                $personNameAttributeList !== [] &&
+                $this->hasStandardPersonNameLikeWhere($attribute, $personNameAttributeList, true)
+            ) {
                 foreach ($personNameAttributeList as $subAttribute) {
                     $orGroupBuilder->add(
                         Cmp::like(
@@ -280,7 +284,7 @@ class DefaultFilter implements Filter
             if (
                 $this->metadataProvider->hasAttribute($this->entityType, $firstName) &&
                 $this->metadataProvider->hasAttribute($this->entityType, $lastName) &&
-                $this->hasStandardPersonNameTwoTokenLikeWhere($attribute, $firstName, $lastName)
+                $this->hasStandardPersonNameLikeWhere($attribute, [$firstName, $lastName], false)
             ) {
                 $t1Expression = addslashes($matches[1]);
                 $t2PrefixExpression = addslashes($matches[2] . '%');
@@ -623,10 +627,13 @@ class DefaultFilter implements Filter
         return array_values($idMap);
     }
 
-    private function hasStandardPersonNameTwoTokenLikeWhere(
+    /**
+     * @param string[] $subAttributeList
+     */
+    private function hasStandardPersonNameLikeWhere(
         string $attribute,
-        string $firstName,
-        string $lastName,
+        array $subAttributeList,
+        bool $allowMiddleFormats,
     ): bool {
         if ($this->entityManager === null) {
             return true;
@@ -653,16 +660,60 @@ class DefaultFilter implements Filter
             return false;
         }
 
+        $suffix = ucfirst($attribute);
+        $firstName = 'first' . $suffix;
+        $lastName = 'last' . $suffix;
+        $middleName = 'middle' . $suffix;
+
+        $format = $this->config->getPersonNameFormat();
+        $isMiddleFormat = $format === self::PERSON_NAME_FORMAT_FIRST_MIDDLE_LAST ||
+            $format === self::PERSON_NAME_FORMAT_LAST_FIRST_MIDDLE;
+
+        if ($isMiddleFormat && !$allowMiddleFormats) {
+            return false;
+        }
+
+        $requiredSubAttributes = $isMiddleFormat ?
+            [$firstName, $middleName, $lastName] :
+            [$firstName, $lastName];
+
+        foreach ($requiredSubAttributes as $subAttribute) {
+            if (!in_array($subAttribute, $subAttributeList, true)) {
+                return false;
+            }
+
+            if (!$entityDefs->hasAttribute($subAttribute)) {
+                return false;
+            }
+
+            $subAttrDefs = $entityDefs->getAttribute($subAttribute);
+
+            if (
+                $subAttrDefs->isNotStorable() ||
+                $subAttrDefs->getType() === Entity::FOREIGN
+            ) {
+                return false;
+            }
+        }
+
+        $expectedOr = [
+            $firstName . '*' => '{value}',
+            $lastName . '*' => '{value}',
+            "CONCAT:($firstName, ' ', $lastName)*" => '{value}',
+            "CONCAT:($lastName, ' ', $firstName)*" => '{value}',
+        ];
+
+        if ($format === self::PERSON_NAME_FORMAT_FIRST_MIDDLE_LAST) {
+            $expectedOr[$middleName . '*'] = '{value}';
+            $expectedOr["CONCAT:($firstName, ' ', $middleName, ' ', $lastName)*"] = '{value}';
+        } elseif ($format === self::PERSON_NAME_FORMAT_LAST_FIRST_MIDDLE) {
+            $expectedOr[$middleName . '*'] = '{value}';
+            $expectedOr["CONCAT:($lastName, ' ', $firstName, ' ', $middleName)*"] = '{value}';
+        }
+
         return $this->matchesStandardLikeWhere(
             $attrDefs->getParam('where'),
-            [
-                'OR' => [
-                    $firstName . '*' => '{value}',
-                    $lastName . '*' => '{value}',
-                    "CONCAT:($firstName, ' ', $lastName)*" => '{value}',
-                    "CONCAT:($lastName, ' ', $firstName)*" => '{value}',
-                ],
-            ]
+            ['OR' => $expectedOr]
         );
     }
 
