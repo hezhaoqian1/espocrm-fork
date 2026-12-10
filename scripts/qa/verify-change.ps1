@@ -48,10 +48,10 @@ if ($AllowUnfixedError) {
         throw "Invalid -ExpectedErrorPattern regex '$ExpectedErrorPattern': $($_.Exception.Message)"
     }
 }
-if ($TestDbName -notmatch '^[A-Za-z0-9_]+$') {
+if ($TestDbName -notmatch '\A[A-Za-z0-9_]+\z') {
     throw "Invalid -TestDbName '$TestDbName': only [A-Za-z0-9_] allowed."
 }
-if ($ReproDbName -notmatch '^[A-Za-z0-9_]+$') {
+if ($ReproDbName -notmatch '\A[A-Za-z0-9_]+\z') {
     throw "Invalid -ReproDbName '$ReproDbName': only [A-Za-z0-9_] allowed."
 }
 
@@ -998,7 +998,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..53)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..58)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$|Classes/Select/Event/PrimaryFilters/Todays\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }

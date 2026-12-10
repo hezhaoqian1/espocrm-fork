@@ -24752,7 +24752,7 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
         );
 
         $v2bControlOk = $v2bBeforeOk && $v2bSourceCaseDeleted && ($v2bCtrlTaskParentAfter === $v2bTargetCase->getId());
-        $v2bDropped = ($v2bAttParentAfter === $v2bSourceCase->getId()) && ($v2bTargetAttCount === 0);
+        $v2bDropped = ($v2bTargetAttCount < 1);
 
         // -----------------------------------------------------------------
         // V3: Shared TargetList contact_target_list.opted_out drop / clobber

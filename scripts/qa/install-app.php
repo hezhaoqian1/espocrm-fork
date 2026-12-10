@@ -76,6 +76,19 @@ $rawArgv = is_array($argv ?? null) ? $argv : [];
 $duplicateOptName = null;
 $cliArgError = null;
 $seenOptCounts = [];
+$passwordLongOpts = ['db-password', 'admin-password'];
+$isKnownOptionToken = static function (string $tok) use ($knownLongOpts): bool {
+    if ($tok === '--') {
+        return true;
+    }
+    if (!str_starts_with($tok, '--')) {
+        return false;
+    }
+    $tokEq = strpos($tok, '=');
+    $tokName = $tokEq !== false ? substr($tok, 2, $tokEq - 2) : substr($tok, 2);
+
+    return in_array($tokName, $knownLongOpts, true);
+};
 for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
     $arg = (string) $rawArgv[$ai];
     if ($arg === '--') {
@@ -109,6 +122,10 @@ for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
                 if ($cliArgError === null) {
                     $cliArgError = "Missing value for --{$optName} option.";
                 }
+            } elseif (!in_array($optName, $passwordLongOpts, true) && $isKnownOptionToken((string) $rawArgv[$ai + 1])) {
+                if ($cliArgError === null) {
+                    $cliArgError = "Missing value for --{$optName} option.";
+                }
             } else {
                 $ai++;
             }
@@ -126,7 +143,7 @@ if ($duplicateOptName === null && is_array($options)) {
     }
 }
 
-$hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpty = false) use ($rawArgv, $knownLongOpts): bool {
+$hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpty = false) use ($rawArgv, $knownLongOpts, $passwordLongOpts, $isKnownOptionToken): bool {
     $count = count($rawArgv);
     for ($i = 1; $i < $count; $i++) {
         $arg = (string) $rawArgv[$i];
@@ -146,6 +163,9 @@ $hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpt
                 }
             } elseif (isset($rawArgv[$i + 1])) {
                 $val = (string) $rawArgv[$i + 1];
+                if (!in_array($optName, $passwordLongOpts, true) && $isKnownOptionToken($val)) {
+                    continue;
+                }
                 if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
                     return true;
                 }
@@ -155,7 +175,12 @@ $hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpt
             }
             continue;
         }
-        if ($eqPos === false && in_array($optName, $knownLongOpts, true)) {
+        if (
+            $eqPos === false
+            && in_array($optName, $knownLongOpts, true)
+            && isset($rawArgv[$i + 1])
+            && (in_array($optName, $passwordLongOpts, true) || !$isKnownOptionToken((string) $rawArgv[$i + 1]))
+        ) {
             $i++;
         }
     }
@@ -204,10 +229,18 @@ foreach (['db-host', 'db-name', 'db-user', 'db-platform', 'site-url', 'admin-use
 }
 
 $adminPassword = 'QaAdmin123!';
+$invalidEnvAdminPassword = false;
 if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
     $adminPassword = $options['admin-password'];
-} elseif (!$explicitEmptyAdminPassword && getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
-    $adminPassword = (string) getenv('ESPO_QA_ADMIN_PASSWORD');
+} elseif (!$explicitEmptyAdminPassword) {
+    $envAdminPass = getenv('ESPO_QA_ADMIN_PASSWORD');
+    if ($envAdminPass !== false) {
+        if (trim($envAdminPass) === '') {
+            $invalidEnvAdminPassword = true;
+        } else {
+            $adminPassword = $envAdminPass;
+        }
+    }
 }
 
 $emitJsonAndExit = static function (array $payload, int $exitCode) use ($startedAt): never {
@@ -259,6 +292,9 @@ try {
 
     if ($explicitEmptyAdminPassword) {
         throw new InvalidArgumentException('Invalid --admin-password value: explicit empty password is not allowed.');
+    }
+    if ($invalidEnvAdminPassword) {
+        throw new InvalidArgumentException('Invalid ESPO_QA_ADMIN_PASSWORD value: empty or whitespace-only password is not allowed.');
     }
 
     if ($explicitEmptyNonEmptyOpt !== null) {

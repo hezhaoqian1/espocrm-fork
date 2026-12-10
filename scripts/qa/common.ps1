@@ -729,7 +729,7 @@ function Reset-QaDatabase {
         [string]$DbPassword = ''
     )
 
-    if ($DatabaseName -notmatch '^[A-Za-z0-9_]+$') {
+    if ($DatabaseName -notmatch '\A[A-Za-z0-9_]+\z') {
         throw "Unsafe database name '$DatabaseName'. Only [A-Za-z0-9_] characters are allowed."
     }
 
@@ -2629,7 +2629,7 @@ function Save-QaFailureArtifacts {
             $PSNativeCommandUseErrorActionPreference = $false
 
             foreach ($dbName in @($DumpDatabases)) {
-                if ([string]::IsNullOrWhiteSpace($dbName) -or $dbName -notmatch '^[A-Za-z0-9_]+$') {
+                if ([string]::IsNullOrWhiteSpace($dbName) -or $dbName -notmatch '\A[A-Za-z0-9_]+\z') {
                     continue
                 }
                 $dumpFile = Join-Path $artifactDir "schema-$dbName.sql"

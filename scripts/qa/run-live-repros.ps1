@@ -28,7 +28,7 @@ if ($ExpectAllReproduced -and $ExpectAllFixed) {
 if ($SkipBuild -and $RebuildPackage) {
     throw 'Cannot combine -SkipBuild and -RebuildPackage.'
 }
-if ($DbName -notmatch '^[A-Za-z0-9_]+$') {
+if ($DbName -notmatch '\A[A-Za-z0-9_]+\z') {
     throw "Unsafe database name '$DbName'. Only [A-Za-z0-9_] characters are allowed."
 }
 

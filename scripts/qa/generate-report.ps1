@@ -798,24 +798,28 @@ foreach ($pf in $validProofFiles) {
             $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
             $runSigOk = ($null -ne $sigVal) -and ($sigVal -is [string]) -and (-not [string]::IsNullOrWhiteSpace($sigVal))
             if ($runSigOk) {
-                $trimmedSig = $sigVal.Trim()
-                if ($sigVal -match '[\r\n]' -or $trimmedSig -ieq 'parse-error') {
+                if ($sigVal -cne $sigVal.Trim() -or $sigVal -match '[\r\n]' -or $sigVal -ieq 'parse-error') {
                     $runSigOk = $false
                 }
                 elseif (-not $runCountsStrict -or [int]$runItem.total -le 0) {
                     $runSigOk = $false
                 }
                 else {
-                    $sigEntries = @($trimmedSig -split ';')
+                    $sigEntries = @($sigVal -csplit '(?<==(?:P|F|E|FE|S));')
                     if ($sigEntries.Count -ne [int]$runItem.total) {
                         $runSigOk = $false
                     }
                     else {
                         foreach ($sigEntry in $sigEntries) {
+                            if ($sigEntry -cnotmatch '\A(?<id>[^\r\n]+)=P\z') {
+                                $runSigOk = $false
+                                break
+                            }
+                            $idPart = $Matches['id']
                             if (
-                                $sigEntry.Length -le 2 -or
-                                $sigEntry -cnotmatch '\A[^\r\n]+=P\z' -or
-                                [string]::IsNullOrWhiteSpace($sigEntry.Substring(0, $sigEntry.Length - 2))
+                                $idPart -cne $idPart.Trim() -or
+                                $idPart -cnotmatch '\A[^\r\n]*::[^\r\n]*\S[^\r\n]*\z' -or
+                                $idPart -cmatch '=(?:P|F|E|FE|S)\z'
                             ) {
                                 $runSigOk = $false
                                 break

@@ -567,7 +567,7 @@ if ($isSelfHosted) {
     if ([string]::IsNullOrWhiteSpace($DbUser)) {
         throw 'Parameter -DbUser must not be empty.'
     }
-    if ([string]::IsNullOrWhiteSpace($InstallDbName) -or $InstallDbName -notmatch '^[A-Za-z0-9_]+$') {
+    if ([string]::IsNullOrWhiteSpace($InstallDbName) -or $InstallDbName -notmatch '\A[A-Za-z0-9_]+\z') {
         throw "Invalid -InstallDbName '$InstallDbName'. Only [A-Za-z0-9_] characters are allowed."
     }
     $effectiveBaseUrl = "http://127.0.0.1:$HttpPort"
@@ -585,8 +585,8 @@ else {
     $effectiveBaseUrl = $trimmedBaseUrl
 }
 
-Register-QaSecretValue -Value $AdminPassword
-Register-QaSecretValue -Value $DbPassword
+Register-QaSecretValue -Value $AdminPassword -MinLength 1
+Register-QaSecretValue -Value $DbPassword -MinLength 1
 
 $envKeysToSave = @('ESPO_QA_DB_PASSWORD', 'ESPO_QA_ADMIN_PASSWORD', 'MYSQL_PWD')
 $savedEnv = @{}

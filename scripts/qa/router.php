@@ -68,10 +68,19 @@ if ($isDeniedConfigPath($rawPath) || $isDeniedConfigPath($decodedRawPath)) {
     return true;
 }
 
+$normRawPath = str_replace('\\', '/', $rawPath);
+$normDecodedRawPath = str_replace('\\', '/', $decodedRawPath);
+$hasDisallowedPathSegment = static function (string $path): bool {
+    return str_contains($path, '//')
+        || str_contains($path, '/./')
+        || str_ends_with($path, '/.')
+        || $path === '.';
+};
+
 $parsedPath = parse_url($requestUri, PHP_URL_PATH);
 if (
-    str_starts_with($rawPath, '//')
-    || str_starts_with($decodedRawPath, '//')
+    $hasDisallowedPathSegment($normRawPath)
+    || $hasDisallowedPathSegment($normDecodedRawPath)
     || ($rawPath !== '' && (!is_string($parsedPath) || $parsedPath === ''))
 ) {
     http_response_code(400);
@@ -230,7 +239,9 @@ if (
         return true;
     }
 
-    return false;
+    if (strtolower(pathinfo($staticPath, PATHINFO_EXTENSION)) !== 'php') {
+        return false;
+    }
 }
 
 return $dispatch('/index.php', $docRoot . DIRECTORY_SEPARATOR . 'index.php');
