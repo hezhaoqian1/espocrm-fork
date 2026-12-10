@@ -1907,4 +1907,229 @@ class StringDataLoaderTest extends TestCase
         $this->assertStringNotContainsString('"emailEmailAddress"."n_o_t"', $pgSql);
         $this->assertStringNotContainsString('@relation.', $pgSql);
     }
+
+    /**
+     * @param array<string, mixed> $values
+     * @param string[] $fallbackIds
+     * @param array<string, string> $fallbackNames
+     * @param array<int, string> $calledFields
+     */
+    private function createLoadLinkMultipleSpyEmail(
+        ?string $id,
+        array $values,
+        array $fallbackIds,
+        array $fallbackNames,
+        array &$calledFields,
+    ): Email {
+        $defs = [
+            'attributes' => $this->rawDefsMap['Email']['attributes'],
+            'relations' => $this->rawDefsMap['Email']['relations'],
+        ];
+
+        $onLoad = static function (string $field) use (&$calledFields): void {
+            $calledFields[] = $field;
+        };
+
+        $email = new class ($defs, $fallbackIds, $fallbackNames, $onLoad) extends Email {
+            /**
+             * @param array<string, mixed> $defs
+             * @param string[] $fallbackIds
+             * @param array<string, string> $fallbackNames
+             * @param \Closure(string): void $onLoad
+             */
+            public function __construct(
+                array $defs,
+                private array $fallbackIds,
+                private array $fallbackNames,
+                private \Closure $onLoad,
+            ) {
+                parent::__construct('Email', $defs);
+            }
+
+            public function loadLinkMultipleField(string $field, ?array $columns = null): void
+            {
+                ($this->onLoad)($field);
+                $this->setLinkMultipleFieldData($field, $this->fallbackIds, (object) $this->fallbackNames);
+            }
+        };
+
+        if ($id !== null) {
+            $email->set('id', $id);
+        }
+
+        if ($values !== []) {
+            $email->set($values);
+        }
+
+        $email->setAsNotNew();
+        $email->setAsFetched();
+
+        return $email;
+    }
+
+    private function mockSingleAddressUnresolvedEntityEmailAddress(): void
+    {
+        $eeaBuilder = $this->createMock(RDBSelectBuilder::class);
+        $eeaBuilder->method('sth')->willReturnSelf();
+        $eeaBuilder->method('select')->willReturnSelf();
+        $eeaBuilder->method('where')->willReturnSelf();
+        $eeaBuilder->method('order')->willReturnSelf();
+        $eeaBuilder->method('limit')->with(0, 20)->willReturnSelf();
+        $eeaBuilder->method('find')->willReturn(new EntityCollection([], 'EntityEmailAddress'));
+
+        $eeaRepo = $this->createMock(RDBRepository::class);
+        $eeaRepo->method('sth')->willReturn($eeaBuilder);
+        $this->entityManager->method('getRDBRepository')->with('EntityEmailAddress')->willReturn($eeaRepo);
+    }
+
+    public function testProcessBatchFallsBackToLoadLinkMultipleWhenToEmailAddressesTypesExists(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['attributes']['toEmailAddressesTypes'] = [
+            'type' => AttributeType::JSON_OBJECT,
+            'notStorable' => true,
+        ];
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+        $this->queryExecutor->expects($this->never())->method('execute');
+        $this->mockSingleAddressUnresolvedEntityEmailAddress();
+
+        $sentCalls = [];
+        $recvCalls = [];
+
+        $sentEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e1',
+            ['fromEmailAddressId' => 'userEa1'],
+            ['eaRecip'],
+            ['eaRecip' => 'recip@test.com'],
+            $sentCalls,
+        );
+        $receivedEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e2',
+            ['fromEmailAddressId' => 'eaRecip', 'fromEmailAddressName' => 'recip@test.com'],
+            [],
+            [],
+            $recvCalls,
+        );
+
+        $this->loader->processBatch([$sentEmail, $receivedEmail], Params::create());
+
+        $this->assertSame(['toEmailAddresses'], $sentCalls);
+        $this->assertSame([], $recvCalls);
+        $this->assertSame('To: recip@test.com', $sentEmail->get('personStringData'));
+        $this->assertSame('recip@test.com', $receivedEmail->get('personStringData'));
+    }
+
+    public function testProcessBatchFallsBackToLoadLinkMultipleWhenToEmailAddressesFieldHasColumns(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['fields'] = [
+            'toEmailAddresses' => [
+                'type' => 'linkMultiple',
+                'columns' => [
+                    'role' => 'addressRole',
+                ],
+            ],
+        ];
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+        $this->queryExecutor->expects($this->never())->method('execute');
+        $this->mockSingleAddressUnresolvedEntityEmailAddress();
+
+        $calledFields = [];
+        $sentEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e1',
+            ['fromEmailAddressId' => 'userEa1'],
+            ['eaRecip'],
+            ['eaRecip' => 'columns@test.com'],
+            $calledFields,
+        );
+
+        $this->loader->processBatch([$sentEmail], Params::create());
+
+        $this->assertSame(['toEmailAddresses'], $calledFields);
+        $this->assertSame('To: columns@test.com', $sentEmail->get('personStringData'));
+    }
+
+    public function testProcessBatchFallsBackToLoadLinkMultipleWhenToEmailAddressesRelationIsNotManyMany(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['relations']['toEmailAddresses'] = [
+            'type' => RelationType::HAS_MANY,
+            'entity' => 'EmailAddress',
+            'foreignKey' => 'emailId',
+        ];
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+        $this->queryExecutor->expects($this->never())->method('execute');
+        $this->mockSingleAddressUnresolvedEntityEmailAddress();
+
+        $calledFields = [];
+        $sentEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e1',
+            ['fromEmailAddressId' => 'userEa1'],
+            ['eaRecip'],
+            ['eaRecip' => 'hasmany@test.com'],
+            $calledFields,
+        );
+
+        $this->loader->processBatch([$sentEmail], Params::create());
+
+        $this->assertSame(['toEmailAddresses'], $calledFields);
+        $this->assertSame('To: hasmany@test.com', $sentEmail->get('personStringData'));
+    }
+
+    public function testProcessBatchFallsBackToLoadLinkMultipleWhenToEmailAddressesForeignEntityIsCustomized(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['relations']['toEmailAddresses']['entity'] = 'CustomEmailAddress';
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+        $this->queryExecutor->expects($this->never())->method('execute');
+        $this->mockSingleAddressUnresolvedEntityEmailAddress();
+
+        $calledFields = [];
+        $sentEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e1',
+            ['fromEmailAddressId' => 'userEa1'],
+            ['eaRecip'],
+            ['eaRecip' => 'custom-entity@test.com'],
+            $calledFields,
+        );
+
+        $this->loader->processBatch([$sentEmail], Params::create());
+
+        $this->assertSame(['toEmailAddresses'], $calledFields);
+        $this->assertSame('To: custom-entity@test.com', $sentEmail->get('personStringData'));
+    }
+
+    public function testProcessBatchFallsBackToLoadLinkMultipleWhenToEmailAddressesKeyIsNotId(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['attributes']['customEmailKey'] = ['type' => AttributeType::VARCHAR];
+        $emailRaw['relations']['toEmailAddresses']['key'] = 'customEmailKey';
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+        $this->queryExecutor->expects($this->never())->method('execute');
+        $this->mockSingleAddressUnresolvedEntityEmailAddress();
+
+        $calledFields = [];
+        $sentEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e1',
+            ['fromEmailAddressId' => 'userEa1', 'customEmailKey' => 'ck-1'],
+            ['eaRecip'],
+            ['eaRecip' => 'custom-key@test.com'],
+            $calledFields,
+        );
+
+        $this->loader->processBatch([$sentEmail], Params::create());
+
+        $this->assertSame(['toEmailAddresses'], $calledFields);
+        $this->assertSame('To: custom-key@test.com', $sentEmail->get('personStringData'));
+    }
 }

@@ -285,7 +285,7 @@ class AcceptanceStatusLoaderTest extends TestCase
         $this->assertFalse($meeting->has('acceptanceStatus'));
     }
 
-    public function testProcessBatchSkipsAlreadyLoadedAndInvalidIdEntities(): void
+    public function testProcessBatchSkipsAlreadyLoadedAndSetsNullForInvalidIdEntities(): void
     {
         $alreadySet = $this->createEventEntity('Meeting', 'm1', ['acceptanceStatus' => 'Tentative']);
         $noId = $this->createEventEntity('Meeting', null);
@@ -309,9 +309,215 @@ class AcceptanceStatusLoaderTest extends TestCase
         );
 
         $this->assertSame('Tentative', $alreadySet->get('acceptanceStatus'));
-        $this->assertFalse($noId->has('acceptanceStatus'));
-        $this->assertFalse($emptyId->has('acceptanceStatus'));
-        $this->assertFalse($badId->has('acceptanceStatus'));
+        $this->assertTrue($noId->has('acceptanceStatus'));
+        $this->assertNull($noId->get('acceptanceStatus'));
+        $this->assertTrue($emptyId->has('acceptanceStatus'));
+        $this->assertNull($emptyId->get('acceptanceStatus'));
+        $this->assertTrue($badId->has('acceptanceStatus'));
+        $this->assertNull($badId->get('acceptanceStatus'));
+    }
+
+    public function testProcessBatchSetsNullOnIdLessEntitiesMixedWithValidEntities(): void
+    {
+        $mValid = $this->createEventEntity('Meeting', 'm1');
+        $mNoId = $this->createEventEntity('Meeting', null);
+        $mEmptyId = $this->createEventEntity('Meeting', '');
+
+        $capturedJoinIds = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedJoinIds): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $joinCond = $query->getJoins()[0]->getConditions()?->getRaw() ?? [];
+                $capturedJoinIds = $joinCond['meetingId'] ?? null;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'm1', '__status' => 'Accepted'],
+                ]);
+            });
+
+        $this->loader->processBatch(
+            [$mValid, $mNoId, $mEmptyId],
+            Params::create()->withSelect(['id', 'acceptanceStatus']),
+        );
+
+        $this->assertSame(['m1'], $capturedJoinIds);
+        $this->assertSame('Accepted', $mValid->get('acceptanceStatus'));
+        $this->assertTrue($mNoId->has('acceptanceStatus'));
+        $this->assertNull($mNoId->get('acceptanceStatus'));
+        $this->assertTrue($mEmptyId->has('acceptanceStatus'));
+        $this->assertNull($mEmptyId->get('acceptanceStatus'));
+    }
+
+    public function testProcessBatchFallsBackForNonIdCustomKeyIncludingIdLessEntities(): void
+    {
+        $this->rawDefsMap['Meeting']['attributes']['externalKey'] = ['type' => AttributeType::VARCHAR];
+        $this->rawDefsMap['Meeting']['relations']['users']['key'] = 'externalKey';
+
+        $this->rebuildLoader('u1');
+
+        $mWithId = $this->createEventEntity('Meeting', 'm1', ['externalKey' => 'ext-1']);
+        $mWithoutId = $this->createEventEntity('Meeting', null, ['externalKey' => 'ext-2']);
+        $mEmptyId = $this->createEventEntity('Meeting', '', ['externalKey' => 'ext-3']);
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $makeUser = static function (string $status): Entity {
+            $user = new BaseEntity('User', [
+                'attributes' => ['acceptanceStatus' => ['type' => AttributeType::VARCHAR]],
+            ]);
+            $user->set('acceptanceStatus', $status);
+
+            return $user;
+        };
+
+        $seenKeys = [];
+
+        $meetingRepo = $this->createMock(RDBRepository::class);
+        $meetingRepo
+            ->expects($this->exactly(3))
+            ->method('getRelation')
+            ->willReturnCallback(function (Entity $entity, string $relationName) use (&$seenKeys, $makeUser): RDBRelation {
+                $this->assertSame('users', $relationName);
+                $extKey = $entity->get('externalKey');
+                $seenKeys[] = $extKey;
+
+                $returnUser = match ($extKey) {
+                    'ext-1' => $makeUser('Accepted'),
+                    'ext-2' => $makeUser('Tentative'),
+                    default => null,
+                };
+
+                $relBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+                $relBuilder->method('where')->with(['id' => 'u1'])->willReturnSelf();
+                $relBuilder->method('select')->with(['acceptanceStatus'])->willReturnSelf();
+                $relBuilder->method('findOne')->willReturn($returnUser);
+
+                $relation = $this->createMock(RDBRelation::class);
+                $relation->expects($this->once())->method('where')->with(['id' => 'u1'])->willReturn($relBuilder);
+
+                return $relation;
+            });
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->with('Meeting')
+            ->willReturn($meetingRepo);
+
+        $this->loader->processBatch(
+            [$mWithId, $mWithoutId, $mEmptyId],
+            Params::create()->withSelect(['id', 'acceptanceStatus']),
+        );
+
+        $this->assertSame(['ext-1', 'ext-2', 'ext-3'], $seenKeys);
+        $this->assertSame('Accepted', $mWithId->get('acceptanceStatus'));
+        $this->assertSame('Tentative', $mWithoutId->get('acceptanceStatus'));
+        $this->assertTrue($mEmptyId->has('acceptanceStatus'));
+        $this->assertNull($mEmptyId->get('acceptanceStatus'));
+    }
+
+    public function testProcessBatchResolveStatusColumnRequiresAdditionalColumnsStatusOrFallsBack(): void
+    {
+        // Meeting: no columnAttributeMap on either side, BUT additionalColumns defines 'status' -> batch query OK
+        unset($this->rawDefsMap['User']['relations']['meetings']['columnAttributeMap']);
+        unset($this->rawDefsMap['Meeting']['relations']['users']['columnAttributeMap']);
+        $this->rawDefsMap['Meeting']['relations']['users']['additionalColumns'] = [
+            'status' => ['type' => AttributeType::VARCHAR],
+        ];
+
+        // Call: no columnAttributeMap on either side AND additionalColumns lacks 'status' -> must fall back
+        unset($this->rawDefsMap['User']['relations']['calls']['columnAttributeMap']);
+        unset($this->rawDefsMap['Call']['relations']['users']['columnAttributeMap']);
+        $this->rawDefsMap['Call']['relations']['users']['additionalColumns'] = [
+            'role' => ['type' => AttributeType::VARCHAR],
+        ];
+
+        // CustomEvent: no columnAttributeMap and no additionalColumns at all -> must fall back
+        $this->rawDefsMap['CustomEvent'] = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'acceptanceStatus' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                'deleted' => ['type' => AttributeType::BOOL],
+            ],
+            'relations' => [
+                'users' => [
+                    'type' => RelationType::MANY_MANY,
+                    'entity' => 'User',
+                    'relationName' => 'customEventUser',
+                    'midKeys' => ['customEventId', 'userId'],
+                ],
+            ],
+        ];
+
+        $this->rebuildLoader('u1');
+
+        $m1 = $this->createEventEntity('Meeting', 'm1');
+        $c1 = $this->createEventEntity('Call', 'c1');
+        $e1 = $this->createEventEntity('CustomEvent', 'e1');
+
+        $capturedQuery = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $this->assertSame('MeetingUser', $query->getJoins()[0]->getTarget());
+                $capturedQuery = $query;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'm1', '__status' => 'Accepted'],
+                ]);
+            });
+
+        $userWithDeclined = new BaseEntity('User', [
+            'attributes' => ['acceptanceStatus' => ['type' => AttributeType::VARCHAR]],
+        ]);
+        $userWithDeclined->set('acceptanceStatus', 'Declined');
+
+        $makeFallbackRepo = function (?Entity $returnUser): RDBRepository {
+            $relBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+            $relBuilder->method('where')->with(['id' => 'u1'])->willReturnSelf();
+            $relBuilder->method('select')->with(['acceptanceStatus'])->willReturnSelf();
+            $relBuilder->method('findOne')->willReturn($returnUser);
+
+            $relation = $this->createMock(RDBRelation::class);
+            $relation->expects($this->once())->method('where')->with(['id' => 'u1'])->willReturn($relBuilder);
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->once())->method('getRelation')->willReturn($relation);
+
+            return $repo;
+        };
+
+        $callRepo = $makeFallbackRepo($userWithDeclined);
+        $customRepo = $makeFallbackRepo(null);
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnMap([
+                ['Call', $callRepo],
+                ['CustomEvent', $customRepo],
+            ]);
+
+        $this->loader->processBatch(
+            [$m1, $c1, $e1],
+            Params::create()->withSelect(['id', 'acceptanceStatus']),
+        );
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        [$mysql, $pg] = $this->createComposers();
+
+        $this->assertStringContainsString('meetingUser.status AS `__status`', $mysql->composeSelect($capturedQuery));
+        $this->assertStringContainsString('"meetingUser"."status" AS "__status"', $pg->composeSelect($capturedQuery));
+
+        $this->assertSame('Accepted', $m1->get('acceptanceStatus'));
+        $this->assertSame('Declined', $c1->get('acceptanceStatus'));
+        $this->assertTrue($e1->has('acceptanceStatus'));
+        $this->assertNull($e1->get('acceptanceStatus'));
     }
 
     public function testProcessBatchLoadsMeetingsAndCallsInOneQueryPerTypeWithDeletedAndPgParity(): void

@@ -109,7 +109,7 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
             return;
         }
 
-        /** @var array<string, array<int, array{\Espo\Core\ORM\Entity, string}>> $grouped */
+        /** @var array<string, list<\Espo\Core\ORM\Entity>> $grouped */
         $grouped = [];
 
         foreach ($entityList as $entity) {
@@ -117,35 +117,23 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
                 continue;
             }
 
-            $rawId = $entity->get(Attribute::ID);
-
-            if (!is_string($rawId) && !is_int($rawId)) {
-                continue;
-            }
-
-            $idStr = (string) $rawId;
-
-            if ($idStr === '') {
-                continue;
-            }
-
-            $grouped[$entity->getEntityType()][] = [$entity, $idStr];
+            $grouped[$entity->getEntityType()][] = $entity;
         }
 
-        foreach ($grouped as $entityType => $pending) {
-            $this->processEntityTypeBatch($entityType, $pending, $params);
+        foreach ($grouped as $entityType => $typeEntities) {
+            $this->processEntityTypeBatch($entityType, $typeEntities, $params);
         }
     }
 
     /**
-     * @param array<int, array{\Espo\Core\ORM\Entity, string}> $pending
+     * @param list<\Espo\Core\ORM\Entity> $typeEntities
      */
-    private function processEntityTypeBatch(string $entityType, array $pending, Params $params): void
+    private function processEntityTypeBatch(string $entityType, array $typeEntities, Params $params): void
     {
         $defs = $this->entityManager->getDefs();
 
         if (!$defs->hasEntity($entityType)) {
-            $this->fallbackPerEntity($pending, $params);
+            $this->fallbackPerEntity($typeEntities, $params);
 
             return;
         }
@@ -153,7 +141,7 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
         $entityDefs = $defs->getEntity($entityType);
 
         if (!$entityDefs->hasRelation('users')) {
-            $this->fallbackPerEntity($pending, $params);
+            $this->fallbackPerEntity($typeEntities, $params);
 
             return;
         }
@@ -165,34 +153,16 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
             : '';
 
         if (
+            !$relationDefs->hasParam(RelationParam::TYPE) ||
             !$relationDefs->isManyToMany() ||
             $relationName === '' ||
             !$foreignEntityType ||
             ($relationDefs->hasKey() && $relationDefs->getKey() !== Attribute::ID)
         ) {
-            $this->fallbackPerEntity($pending, $params);
+            $this->fallbackPerEntity($typeEntities, $params);
 
             return;
         }
-
-        $fromAlias = lcfirst($foreignEntityType);
-        $middleAlias = lcfirst($relationName);
-
-        if ($middleAlias === $fromAlias) {
-            $middleAlias .= 'Middle';
-        }
-
-        $nearKey = $relationDefs->hasMidKey()
-            ? $relationDefs->getMidKey()
-            : lcfirst($entityType) . 'Id';
-
-        $distantKey = $relationDefs->hasForeignMidKey()
-            ? $relationDefs->getForeignMidKey()
-            : lcfirst($foreignEntityType) . 'Id';
-
-        $foreignKey = $relationDefs->hasForeignKey()
-            ? $relationDefs->getForeignKey()
-            : Attribute::ID;
 
         $foreignEntityDefs = $defs->hasEntity($foreignEntityType)
             ? $defs->getEntity($foreignEntityType)
@@ -200,82 +170,123 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
 
         $statusColumn = $this->resolveStatusColumn($relationDefs, $foreignEntityDefs);
 
-        /** @var array<string, string> $idMap */
-        $idMap = [];
+        if ($statusColumn === null) {
+            $this->fallbackPerEntity($typeEntities, $params);
 
-        foreach ($pending as [, $idStr]) {
-            $idMap[$idStr] = $idStr;
+            return;
         }
 
-        $userId = $this->user->getId();
-        $relationConditions = $relationDefs->getParam(RelationParam::CONDITIONS);
-        $queryBuilder = $this->entityManager->getQueryBuilder();
-        $queryExecutor = $this->entityManager->getQueryExecutor();
+        /** @var array<string, string> $idMap */
+        $idMap = [];
+        /** @var array<int, ?string> $entityIds */
+        $entityIds = [];
+
+        foreach ($typeEntities as $index => $entity) {
+            $rawId = $entity->get(Attribute::ID);
+
+            if ((is_string($rawId) || is_int($rawId)) && (string) $rawId !== '') {
+                $idStr = (string) $rawId;
+                $entityIds[$index] = $idStr;
+                $idMap[$idStr] = $idStr;
+            } else {
+                $entityIds[$index] = null;
+            }
+        }
 
         /** @var array<string, mixed> $statusMap */
         $statusMap = [];
 
-        foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
-            $joinConditions = [
-                $distantKey . ':' => $foreignKey,
-                $nearKey => $chunk,
-                Attribute::DELETED => false,
-            ];
+        if ($idMap !== []) {
+            $fromAlias = lcfirst($foreignEntityType);
+            $middleAlias = lcfirst($relationName);
 
-            if (is_array($relationConditions) && $relationConditions !== []) {
-                $prefixedConditions = $this->prefixRelationConditions($relationConditions, $middleAlias);
-
-                if ($prefixedConditions !== []) {
-                    $joinConditions[] = $prefixedConditions;
-                }
+            if ($middleAlias === $fromAlias) {
+                $middleAlias .= 'Middle';
             }
 
-            $query = $queryBuilder
-                ->select()
-                ->from($foreignEntityType, $fromAlias)
-                ->select([
-                    Selection::create(Expression::column($middleAlias . '.' . $nearKey), self::OWNER_ID_ALIAS),
-                    Selection::create(Expression::column($middleAlias . '.' . $statusColumn), self::STATUS_ALIAS),
-                ])
-                ->join(ucfirst($relationName), $middleAlias, $joinConditions)
-                ->where([
-                    Attribute::ID => $userId,
-                ])
-                ->build();
+            $nearKey = $relationDefs->hasMidKey()
+                ? $relationDefs->getMidKey()
+                : lcfirst($entityType) . 'Id';
 
-            $sth = $queryExecutor->execute($query);
+            $distantKey = $relationDefs->hasForeignMidKey()
+                ? $relationDefs->getForeignMidKey()
+                : lcfirst($foreignEntityType) . 'Id';
 
-            while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
-                $rawOwnerId = $row[self::OWNER_ID_ALIAS] ?? null;
+            $foreignKey = $relationDefs->hasForeignKey()
+                ? $relationDefs->getForeignKey()
+                : Attribute::ID;
 
-                if (!is_string($rawOwnerId) && !is_int($rawOwnerId)) {
-                    continue;
+            $userId = $this->user->getId();
+            $relationConditions = $relationDefs->getParam(RelationParam::CONDITIONS);
+            $queryBuilder = $this->entityManager->getQueryBuilder();
+            $queryExecutor = $this->entityManager->getQueryExecutor();
+
+            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                $joinConditions = [
+                    $distantKey . ':' => $foreignKey,
+                    $nearKey => $chunk,
+                    Attribute::DELETED => false,
+                ];
+
+                if (is_array($relationConditions) && $relationConditions !== []) {
+                    $prefixedConditions = $this->prefixRelationConditions($relationConditions, $middleAlias);
+
+                    if ($prefixedConditions !== []) {
+                        $joinConditions[] = $prefixedConditions;
+                    }
                 }
 
-                $ownerId = (string) $rawOwnerId;
+                $query = $queryBuilder
+                    ->select()
+                    ->from($foreignEntityType, $fromAlias)
+                    ->select([
+                        Selection::create(Expression::column($middleAlias . '.' . $nearKey), self::OWNER_ID_ALIAS),
+                        Selection::create(Expression::column($middleAlias . '.' . $statusColumn), self::STATUS_ALIAS),
+                    ])
+                    ->join(ucfirst($relationName), $middleAlias, $joinConditions)
+                    ->where([
+                        Attribute::ID => $userId,
+                    ])
+                    ->build();
 
-                if (!array_key_exists($ownerId, $statusMap)) {
-                    $statusMap[$ownerId] = $row[self::STATUS_ALIAS] ?? null;
+                $sth = $queryExecutor->execute($query);
+
+                while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                    $rawOwnerId = $row[self::OWNER_ID_ALIAS] ?? null;
+
+                    if (!is_string($rawOwnerId) && !is_int($rawOwnerId)) {
+                        continue;
+                    }
+
+                    $ownerId = (string) $rawOwnerId;
+
+                    if (!array_key_exists($ownerId, $statusMap)) {
+                        $statusMap[$ownerId] = $row[self::STATUS_ALIAS] ?? null;
+                    }
                 }
             }
         }
 
-        foreach ($pending as [$entity, $idStr]) {
-            $entity->set(self::ATTR_ACCEPTANCE_STATUS, $statusMap[$idStr] ?? null);
+        foreach ($typeEntities as $index => $entity) {
+            $idStr = $entityIds[$index];
+            $entity->set(
+                self::ATTR_ACCEPTANCE_STATUS,
+                $idStr !== null ? ($statusMap[$idStr] ?? null) : null,
+            );
         }
     }
 
     /**
-     * @param array<int, array{\Espo\Core\ORM\Entity, string}> $pending
+     * @param list<\Espo\Core\ORM\Entity> $entityList
      */
-    private function fallbackPerEntity(array $pending, Params $params): void
+    private function fallbackPerEntity(array $entityList, Params $params): void
     {
-        foreach ($pending as [$entity]) {
+        foreach ($entityList as $entity) {
             $this->process($entity, $params);
         }
     }
 
-    private function resolveStatusColumn(RelationDefs $relationDefs, ?EntityDefs $foreignEntityDefs): string
+    private function resolveStatusColumn(RelationDefs $relationDefs, ?EntityDefs $foreignEntityDefs): ?string
     {
         $foreign = $relationDefs->tryGetForeignRelationName();
 
@@ -301,7 +312,13 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
             }
         }
 
-        return 'status';
+        $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
+
+        if (is_array($additionalColumns) && array_key_exists('status', $additionalColumns)) {
+            return 'status';
+        }
+
+        return null;
     }
 
     /**

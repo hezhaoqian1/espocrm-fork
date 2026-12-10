@@ -292,23 +292,28 @@ class StringDataLoader implements Loader, BatchLoader
         $relationDefs = $emailEntityDefs?->hasRelation(self::LINK_TO_EMAIL_ADDRESSES)
             ? $emailEntityDefs->getRelation(self::LINK_TO_EMAIL_ADDRESSES)
             : null;
+
+        if (!$this->canBatchLoadToEmailAddresses($emailEntityDefs, $relationDefs)) {
+            foreach ($sentEmailList as $email) {
+                $email->loadLinkMultipleField(self::LINK_TO_EMAIL_ADDRESSES);
+            }
+
+            return;
+        }
+
         $emailAddressDefs = $ormDefs->hasEntity(EmailAddress::ENTITY_TYPE)
             ? $ormDefs->getEntity(EmailAddress::ENTITY_TYPE)
             : null;
-
-        $key = $relationDefs !== null && $relationDefs->hasKey() && $relationDefs->getKey() !== ''
-            ? $relationDefs->getKey()
-            : Attribute::ID;
 
         /** @var array<string, string> $emailIdMap */
         $emailIdMap = [];
 
         foreach ($sentEmailList as $email) {
-            if ($key === Attribute::ID && !$email->hasId()) {
+            if (!$email->hasId()) {
                 continue;
             }
 
-            $ownerKey = $email->get($key);
+            $ownerKey = $email->get(Attribute::ID);
 
             if ((!is_string($ownerKey) && !is_int($ownerKey)) || $ownerKey === '') {
                 continue;
@@ -441,7 +446,7 @@ class StringDataLoader implements Loader, BatchLoader
         }
 
         foreach ($sentEmailList as $email) {
-            $ownerKey = ($key === Attribute::ID && !$email->hasId()) ? null : $email->get($key);
+            $ownerKey = $email->hasId() ? $email->get(Attribute::ID) : null;
             $ownerKeyStr = (is_string($ownerKey) || is_int($ownerKey)) && $ownerKey !== ''
                 ? (string) $ownerKey
                 : null;
@@ -452,6 +457,35 @@ class StringDataLoader implements Loader, BatchLoader
 
             $email->setLinkMultipleFieldData(self::LINK_TO_EMAIL_ADDRESSES, $ids, $names);
         }
+    }
+
+    private function canBatchLoadToEmailAddresses(?EntityDefs $emailEntityDefs, ?RelationDefs $relationDefs): bool
+    {
+        if (
+            $relationDefs !== null &&
+            (
+                !$relationDefs->hasParam(RelationParam::TYPE) ||
+                !$relationDefs->isManyToMany() ||
+                $relationDefs->tryGetForeignEntityType() !== EmailAddress::ENTITY_TYPE ||
+                ($relationDefs->hasKey() && $relationDefs->getKey() !== Attribute::ID)
+            )
+        ) {
+            return false;
+        }
+
+        if ($emailEntityDefs !== null) {
+            if ($emailEntityDefs->hasAttribute(self::LINK_TO_EMAIL_ADDRESSES . 'Types')) {
+                return false;
+            }
+
+            $columns = $emailEntityDefs->tryGetField(self::LINK_TO_EMAIL_ADDRESSES)?->getParam('columns');
+
+            if (!empty($columns)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
