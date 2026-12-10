@@ -30,6 +30,7 @@
 namespace Espo\ORM\Query;
 
 use Espo\ORM\Query\Part\WhereClause;
+use Espo\ORM\Query\Part\Where\Exists;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Expression;
@@ -110,9 +111,25 @@ class Select implements SelectingQuery
     {
         return array_map(
             function ($item) {
-                if (is_array($item) && count($item)) {
-                    return Selection::fromString($item[0])
-                        ->withAlias($item[1] ?? null);
+                if ($item instanceof Exists) {
+                    return Selection::fromExists($item);
+                }
+
+                if (is_array($item) && array_key_exists(0, $item)) {
+                    $alias = $item[1] ?? null;
+
+                    if ($alias !== null && !is_string($alias)) {
+                        throw new RuntimeException("Bad select item.");
+                    }
+
+                    if ($item[0] instanceof Exists) {
+                        return Selection::fromExists($item[0], $alias);
+                    }
+
+                    if (is_string($item[0])) {
+                        return Selection::fromString($item[0])
+                            ->withAlias($alias);
+                    }
                 }
 
                 if (is_string($item)) {
@@ -186,6 +203,7 @@ class Select implements SelectingQuery
 
     /**
      * @param array<string, mixed> $params
+     * @phpstan-ignore method.unused
      */
     private function validateRawParams(array $params): void
     {

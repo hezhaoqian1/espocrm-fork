@@ -36,7 +36,9 @@ use Espo\ORM\Query\Part\Join;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\Part\WhereClause;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use InvalidArgumentException;
 use RuntimeException;
 
 class SelectBuilderTest extends TestCase
@@ -694,5 +696,149 @@ class SelectBuilderTest extends TestCase
         ];
 
         $this->assertEquals($expected, $query->getRaw());
+    }
+
+    public function testSelectFromExistsRoundTrip(): void
+    {
+        $subQuery = (new SelectBuilder())
+            ->from('StarSubscription')
+            ->select(Selection::create(Expr::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Contact',
+                'entityId:' => 'contact.id',
+            ])
+            ->build();
+
+        $query = (new SelectBuilder())
+            ->from('Contact', 'contact')
+            ->select(['*'])
+            ->select(Selection::fromExists($subQuery, 'isStarred'))
+            ->build();
+
+        $selections = $query->getSelect();
+
+        $this->assertCount(2, $selections);
+        $this->assertSame('*', $selections[0]->getExpression()->getValue());
+        $this->assertSame('isStarred', $selections[1]->getAlias());
+        $this->assertSame('EXISTS', $selections[1]->getExpression()->getValue());
+        $this->assertNotNull($selections[1]->getExists());
+        $this->assertEquals($subQuery, $selections[1]->getExists()->getRawValue());
+
+        // Round-trip through SelectBuilder::select(Selection[]) (as BaseMapper::selectRelatedInternal does)
+        $rebuilt = (new SelectBuilder())
+            ->from('Contact', 'contact')
+            ->select($selections)
+            ->build();
+
+        $this->assertEquals($selections, $rebuilt->getSelect());
+
+        // Direct Cond::exists() overload
+        $direct = (new SelectBuilder())
+            ->from('Contact', 'contact')
+            ->select(Cond::exists($subQuery), 'isStarred')
+            ->build();
+
+        $this->assertEquals([Selection::fromExists($subQuery, 'isStarred')], $direct->getSelect());
+    }
+
+    public function testSelectExistsVariantsRoundTrip(): void
+    {
+        $subQuery = (new SelectBuilder())
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expr::value(1))->withNoAlias())
+            ->where(['entityId:' => 'contact.id'])
+            ->build();
+
+        $exists = Cond::exists($subQuery);
+
+        // Bare Exists in raw Select params
+        $bareRaw = Select::fromRaw([
+            'from' => 'Contact',
+            'select' => [$exists],
+        ]);
+        $this->assertEquals([Selection::fromExists($exists)], $bareRaw->getSelect());
+
+        // Array forms: [$exists], [$exists, 'isStarred'], [$exists, ''], [$exists, null]
+        $arrayForm = (new SelectBuilder())
+            ->from('Contact')
+            ->select([
+                [$exists],
+                [$exists, 'isStarred'],
+                [$exists, ''],
+                [$exists, null],
+            ])
+            ->build();
+
+        $selections = $arrayForm->getSelect();
+        $this->assertCount(4, $selections);
+        $this->assertNull($selections[0]->getAlias());
+        $this->assertSame('isStarred', $selections[1]->getAlias());
+        $this->assertSame('', $selections[2]->getAlias());
+        $this->assertNull($selections[3]->getAlias());
+    }
+
+    public function testSelectBuilderRejectsInvalidArraySelectItems(): void
+    {
+        $subQuery = (new SelectBuilder())
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expr::value(1))->withNoAlias())
+            ->build();
+
+        $exists = Cond::exists($subQuery);
+
+        $invalidCases = [
+            'non-string alias with Exists' => [[$exists, 123]],
+            'assoc key with Exists' => [['k' => $exists]],
+            'non-string alias with Expression' => [[Expr::create('id'), 123]],
+            'assoc key with string' => [['k' => 'id']],
+            'empty array item' => [[]],
+            'non-string first element' => [[123, 'alias']],
+        ];
+
+        foreach ($invalidCases as $label => $selectArg) {
+            try {
+                (new SelectBuilder())
+                    ->from('Contact')
+                    ->select($selectArg);
+
+                $this->fail("Expected InvalidArgumentException for case: {$label}");
+            } catch (InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testSelectGetSelectRejectsInvalidRawArrayItems(): void
+    {
+        $subQuery = (new SelectBuilder())
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expr::value(1))->withNoAlias())
+            ->build();
+
+        $exists = Cond::exists($subQuery);
+
+        $invalidCases = [
+            'non-string alias with Exists' => [[$exists, 123]],
+            'assoc key with Exists' => [['k' => $exists]],
+            'non-string alias with string' => [['id', 123]],
+            'non-string first element' => [[123, 'alias']],
+            'empty array item' => [[]],
+        ];
+
+        foreach ($invalidCases as $label => $rawSelect) {
+            $query = Select::fromRaw([
+                'from' => 'Contact',
+                'select' => $rawSelect,
+            ]);
+
+            try {
+                $query->getSelect();
+
+                $this->fail("Expected RuntimeException for case: {$label}");
+            } catch (RuntimeException $e) {
+                $this->assertSame('Bad select item.', $e->getMessage());
+            }
+        }
     }
 }

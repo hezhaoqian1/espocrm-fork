@@ -100,3 +100,11 @@ class TestSelect extends TestEntity
 class TestSelectRight extends TestEntity
 {
 }
+
+class StarSubscription extends TestEntity
+{
+}
+
+class EmailTemplate extends TestEntity
+{
+}

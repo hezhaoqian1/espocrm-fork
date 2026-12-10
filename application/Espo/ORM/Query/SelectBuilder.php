@@ -32,6 +32,7 @@ namespace Espo\ORM\Query;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Lock\LockWait;
 use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Query\Part\Where\Exists;
 use Espo\ORM\Query\Part\WhereItem;
 
 use InvalidArgumentException;
@@ -143,7 +144,7 @@ class SelectBuilder implements Builder
      * * `select([$expr1, $expr2, ...])`
      * * `select(string $expression, string $alias)`
      *
-     * @param Selection|Selection[]|Expression|Expression[]|string[]|string|array<int, string[]|string> $select
+     * @param Selection|Expression|Exists|string|array<Selection|Expression|Exists|string|array<Expression|Exists|string|null>> $select
      * An array of expressions or one expression.
      * @param string|null $alias An alias. Actual if the first parameter is not an array.
      */
@@ -157,10 +158,32 @@ class SelectBuilder implements Builder
             return $this;
         }
 
+        if ($select instanceof Exists) {
+            $this->params['select'] = $this->params['select'] ?? [];
+
+            $this->params['select'][] = $alias !== null ?
+                [$select, $alias] :
+                [$select];
+
+            return $this;
+        }
+
         if ($select instanceof Expression) {
             $select = $select->getValue();
         } else if ($select instanceof Selection) {
             $alias = $alias ?? $select->getAlias();
+            $exists = $select->getExists();
+
+            if ($exists !== null) {
+                $this->params['select'] = $this->params['select'] ?? [];
+
+                $this->params['select'][] = $alias !== null ?
+                    [$exists, $alias] :
+                    [$exists];
+
+                return $this;
+            }
+
             $select = $select->getExpression()->getValue();
         }
 
@@ -321,21 +344,43 @@ class SelectBuilder implements Builder
     }
 
     /**
-     * @param array<Expression|Selection|mixed[]> $itemList
-     * @return array<array{0: string, 1?: string}|string>
+     * @param array<mixed> $itemList
+     * @return array<array{0: string|Exists, 1?: string}|string>
      */
     private function normalizeSelectExpressionArray(array $itemList): array
     {
         $resultList = [];
 
         foreach ($itemList as $item) {
+            if (is_string($item)) {
+                $resultList[] = $item;
+
+                continue;
+            }
+
             if ($item instanceof Expression) {
                 $resultList[] = $item->getValue();
 
                 continue;
             }
 
+            if ($item instanceof Exists) {
+                $resultList[] = [$item];
+
+                continue;
+            }
+
             if ($item instanceof Selection) {
+                $exists = $item->getExists();
+
+                if ($exists !== null) {
+                    $resultList[] = $item->getAlias() !== null ?
+                        [$exists, $item->getAlias()] :
+                        [$exists];
+
+                    continue;
+                }
+
                 $resultList[] = $item->getAlias() !== null ?
                     [$item->getExpression()->getValue(), $item->getAlias()] :
                     [$item->getExpression()->getValue()];
@@ -343,22 +388,27 @@ class SelectBuilder implements Builder
                 continue;
             }
 
-            if (!is_array($item) || !count($item) || !$item[0] instanceof Expression) {
-                /** @var array{0:string,1?:string} $item */
-                $resultList[] = $item;
-
-                continue;
+            if (!is_array($item) || !array_key_exists(0, $item)) {
+                throw new InvalidArgumentException("Bad select item.");
             }
 
-            $newItem = [$item[0]->getValue()];
+            $first = $item[0];
 
-            if (count($item) > 1) {
-                $newItem[] = $item[1];
+            if ($first instanceof Expression) {
+                $first = $first->getValue();
+            } elseif (!is_string($first) && !$first instanceof Exists) {
+                throw new InvalidArgumentException("Bad select item.");
             }
 
-            /** @var array{0: string, 1?: string} $newItem */
+            $alias = $item[1] ?? null;
 
-            $resultList[] = $newItem;
+            if ($alias !== null && !is_string($alias)) {
+                throw new InvalidArgumentException("Bad select alias.");
+            }
+
+            $resultList[] = $alias !== null ?
+                [$first, $alias] :
+                [$first];
         }
 
         return $resultList;

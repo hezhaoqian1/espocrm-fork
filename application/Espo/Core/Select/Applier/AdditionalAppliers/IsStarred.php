@@ -33,9 +33,12 @@ use Espo\Core\Name\Field;
 use Espo\Core\Select\Applier\AdditionalApplier;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\Util;
 use Espo\Entities\StarSubscription;
 use Espo\Entities\User;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\SelectBuilder;
 
 /**
@@ -55,12 +58,49 @@ class IsStarred implements AdditionalApplier
             return;
         }
 
-        $queryBuilder
-            ->select(Expr::isNotNull(Expr::column('starSubscription.id')), Field::IS_STARRED)
-            ->leftJoin(StarSubscription::ENTITY_TYPE, 'starSubscription', [
-                'userId' => $this->user->getId(),
+        $userId = ($this->user->hasId() && $this->user->get(Attribute::ID) !== '')
+            ? $this->user->getId()
+            : '';
+
+        if ($userId === '') {
+            $queryBuilder->select(Selection::create(Expr::value(false), Field::IS_STARRED));
+
+            return;
+        }
+
+        $query = $queryBuilder->build();
+        $from = $query->getFrom();
+
+        if ($from === null || $from === '') {
+            $from = $this->entityType;
+        }
+
+        $fromAlias = $query->getFromAlias();
+
+        if ($fromAlias === null || $fromAlias === '') {
+            $fromAlias = Util::toUnderScore($from);
+        }
+
+        $subAlias = (
+            strcasecmp($fromAlias, 'starSubscription') === 0 ||
+            strcasecmp($from, StarSubscription::ENTITY_TYPE) === 0
+        )
+            ? 'starSubscriptionIsStarred'
+            : 'starSubscription';
+
+        $subQuery = SelectBuilder::create()
+            ->from(StarSubscription::ENTITY_TYPE, $subAlias)
+            ->select(Selection::create(Expr::value(1))->withNoAlias())
+            ->where([
+                'userId' => $userId,
                 'entityType' => $this->entityType,
-                'entityId:' => 'id',
-            ]);
+                'entityId:' => $fromAlias . '.' . Attribute::ID,
+            ])
+            ->withDeleted()
+            ->build();
+
+        $queryBuilder->select(
+            Selection::fromExists($subQuery, Field::IS_STARRED)
+        );
     }
 }

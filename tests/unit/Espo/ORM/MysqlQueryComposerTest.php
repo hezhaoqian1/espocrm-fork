@@ -40,6 +40,8 @@ use Espo\ORM\Query\UnionBuilder;
 use Espo\ORM\QueryComposer\Part\FunctionConverterFactory;
 use Espo\ORM\QueryComposer\Part\FunctionConverter;
 
+use Espo\ORM\BaseEntity;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityFactory;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Metadata;
@@ -60,6 +62,7 @@ use Espo\ORM\QueryComposer\Util;
 use LogicException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use tests\unit\testData\DB\TestEntity;
 
 require_once 'tests/unit/testData/DB/Entities.php';
 require_once 'tests/unit/testData/DB/MockPDO.php';
@@ -98,6 +101,20 @@ class MysqlQueryComposerTest extends TestCase
         $this->entityFactory = $this->getMockBuilder(EntityFactory::class)->disableOriginalConstructor()->getMock();
 
         $ormMetadata = include('tests/unit/testData/DB/ormMetadata.php');
+        $ormMetadata['KnowledgeBaseArticle'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+            ],
+        ];
+        $ormMetadata['Case'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+            ],
+        ];
 
         $metadataDataProvider = $this->createMock(MetadataDataProvider::class);
 
@@ -118,6 +135,10 @@ class MysqlQueryComposerTest extends TestCase
                         $className = "tests\\unit\\testData\\DB\\" . $args[0];
 
                         $defs = $this->metadata->get($args[0]) ?? [];
+
+                        if (!class_exists($className)) {
+                            return new TestEntity($args[0], $defs, $this->entityManager);
+                        }
 
                         return new $className($args[0], $defs, $this->entityManager);
                     }
@@ -3797,5 +3818,463 @@ class MysqlQueryComposerTest extends TestCase
             "JOIN `common_table` AS `comTab` ON comTab.id = test.category_id";
 
         $this->assertEquals($expected, $sql);
+    }
+
+    public function testSelectExistsInSelectClause(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Contact',
+                'entityId:' => 'contact.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Contact', 'contact')
+            ->select(['id', 'firstName'])
+            ->select(Selection::fromExists($subQuery, 'isStarred'))
+            ->build();
+
+        $sql = $this->query->composeSelect($query);
+
+        $expectedSql =
+            "SELECT contact.id AS `id`, contact.first_name AS `firstName`, " .
+            "EXISTS (SELECT 1 FROM `star_subscription` " .
+            "WHERE star_subscription.user_id = 'user1' " .
+            "AND star_subscription.entity_type = 'Contact' " .
+            "AND star_subscription.entity_id = contact.id) AS `isStarred` " .
+            "FROM `contact` AS `contact` " .
+            "WHERE contact.deleted = 0";
+
+        $this->assertEquals($expectedSql, $sql);
+        $this->assertStringNotContainsString('LEFT JOIN', $sql);
+    }
+
+    public function testSelectExistsInSelectClauseWithCustomFromAlias(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Contact',
+                'entityId:' => 'c.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Contact', 'c')
+            ->select(['id'])
+            ->select(Cond::exists($subQuery), 'isStarred')
+            ->build();
+
+        $sql = $this->query->composeSelect($query);
+
+        $expectedSql =
+            "SELECT c.id AS `id`, " .
+            "EXISTS (SELECT 1 FROM `star_subscription` " .
+            "WHERE star_subscription.user_id = 'user1' " .
+            "AND star_subscription.entity_type = 'Contact' " .
+            "AND star_subscription.entity_id = c.id) AS `isStarred` " .
+            "FROM `contact` AS `c` " .
+            "WHERE c.deleted = 0";
+
+        $this->assertEquals($expectedSql, $sql);
+        $this->assertStringNotContainsString('LEFT JOIN', $sql);
+    }
+
+    public function testSelectExistsInSelectClauseWithBelongsToRelation(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Comment',
+                'entityId:' => 'comment.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Comment', 'comment')
+            ->select(['id', 'postName'])
+            ->select(Selection::fromExists($subQuery, 'isStarred'))
+            ->build();
+
+        $sql = $this->query->composeSelect($query);
+
+        $expectedSql =
+            "SELECT comment.id AS `id`, post.name AS `postName`, " .
+            "EXISTS (SELECT 1 FROM `star_subscription` " .
+            "WHERE star_subscription.user_id = 'user1' " .
+            "AND star_subscription.entity_type = 'Comment' " .
+            "AND star_subscription.entity_id = comment.id) AS `isStarred` " .
+            "FROM `comment` AS `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0";
+
+        $this->assertEquals($expectedSql, $sql);
+    }
+
+    public function testSelectExistsDroppedInCountAggregation(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Contact',
+                'entityId:' => 'contact.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Contact', 'contact')
+            ->select(['id', 'firstName'])
+            ->select(Selection::fromExists($subQuery, 'isStarred'))
+            ->build();
+
+        $raw = $query->getRaw();
+        unset($raw['select']);
+
+        $countQuery = SelectBuilder::create()
+            ->clone(Select::fromRaw($raw))
+            ->select('COUNT:(id)', 'value')
+            ->build();
+
+        $sql = $this->query->composeSelect($countQuery);
+
+        $expectedSql =
+            "SELECT COUNT(contact.id) AS `value` " .
+            "FROM `contact` AS `contact` " .
+            "WHERE contact.deleted = 0";
+
+        $this->assertEquals($expectedSql, $sql);
+        $this->assertStringNotContainsString('star_subscription', $sql);
+    }
+
+    public function testSelectExistsAllFormsAndBelongsToJoinsSafety(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Comment',
+                'entityId:' => 'comment.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $exists = Cond::exists($subQuery);
+
+        // 1. Bare $exists in raw select (first item -> tests isSelectAll + getBelongsToJoinsPart + getSelectPart)
+        $bareQuery = Select::fromRaw([
+            'from' => 'Comment',
+            'select' => [$exists],
+        ]);
+        $this->assertSame(
+            "SELECT EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' AND starSubscription.entity_type = 'Comment' " .
+            "AND starSubscription.entity_id = comment.id) " .
+            "FROM `comment` WHERE comment.deleted = 0",
+            $this->query->composeSelect($bareQuery)
+        );
+
+        // 2. [$exists] without alias
+        $noAliasArrayQuery = Select::fromRaw([
+            'from' => 'Comment',
+            'select' => [[$exists]],
+        ]);
+        $this->assertSame(
+            "SELECT EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' AND starSubscription.entity_type = 'Comment' " .
+            "AND starSubscription.entity_id = comment.id) " .
+            "FROM `comment` WHERE comment.deleted = 0",
+            $this->query->composeSelect($noAliasArrayQuery)
+        );
+
+        // 3. [$exists, ''] explicit empty alias
+        $emptyAliasQuery = Select::fromRaw([
+            'from' => 'Comment',
+            'select' => [[$exists, '']],
+        ]);
+        $this->assertSame(
+            "SELECT EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' AND starSubscription.entity_type = 'Comment' " .
+            "AND starSubscription.entity_id = comment.id) " .
+            "FROM `comment` WHERE comment.deleted = 0",
+            $this->query->composeSelect($emptyAliasQuery)
+        );
+
+        // 4. [$exists, 'isStarred'] with belongsTo relation
+        $aliasedQuery = Select::fromRaw([
+            'from' => 'Comment',
+            'select' => [[$exists, 'isStarred'], 'postName'],
+        ]);
+        $this->assertSame(
+            "SELECT EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' AND starSubscription.entity_type = 'Comment' " .
+            "AND starSubscription.entity_id = comment.id) AS `isStarred`, post.name AS `postName` " .
+            "FROM `comment` LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE comment.deleted = 0",
+            $this->query->composeSelect($aliasedQuery)
+        );
+    }
+
+    public function testSelectExistsMultiWordUnaliasedAndReservedWordCase(): void
+    {
+        $kbaSubQuery = SelectBuilder::create()
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'KnowledgeBaseArticle',
+                'entityId:' => 'knowledge_base_article.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $kbaQuery = SelectBuilder::create()
+            ->from('KnowledgeBaseArticle')
+            ->select(['id', 'name'])
+            ->select(Selection::fromExists($kbaSubQuery, 'isStarred'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT knowledge_base_article.id AS `id`, knowledge_base_article.name AS `name`, " .
+            "EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' " .
+            "AND starSubscription.entity_type = 'KnowledgeBaseArticle' " .
+            "AND starSubscription.entity_id = knowledge_base_article.id) AS `isStarred` " .
+            "FROM `knowledge_base_article` WHERE knowledge_base_article.deleted = 0",
+            $this->query->composeSelect($kbaQuery)
+        );
+
+        $caseSubQuery = SelectBuilder::create()
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Case',
+                'entityId:' => 'case.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $caseQuery = SelectBuilder::create()
+            ->from('Case')
+            ->select(['id', 'name'])
+            ->select(Selection::fromExists($caseSubQuery, 'isStarred'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT case.id AS `id`, case.name AS `name`, " .
+            "EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' " .
+            "AND starSubscription.entity_type = 'Case' " .
+            "AND starSubscription.entity_id = case.id) AS `isStarred` " .
+            "FROM `case` WHERE case.deleted = 0",
+            $this->query->composeSelect($caseQuery)
+        );
+    }
+
+    public function testSelectExistsInvalidRawItemsThrowRuntimeException(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->build();
+
+        $exists = Cond::exists($subQuery);
+
+        foreach ([[[$exists, 123]], [['k' => $exists]]] as $rawSelect) {
+            try {
+                $this->query->composeSelect(Select::fromRaw([
+                    'from' => 'Contact',
+                    'select' => $rawSelect,
+                ]));
+
+                $this->fail('Expected RuntimeException for invalid raw select item.');
+            } catch (RuntimeException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testSelectExistsOuterAliasDoesNotCorruptInnerImplicitBelongsToJoin(): void
+    {
+        // Case 1: Inner query implicitly joins `post` via foreign attribute `postName`
+        $subQueryWithForeignSelect = SelectBuilder::create()
+            ->from('Comment')
+            ->select(['id', 'postName'])
+            ->where([
+                'post.name' => 'Alpha',
+            ])
+            ->build();
+
+        $queryWithForeignSelect = SelectBuilder::create()
+            ->from('Post', 'outerPost')
+            ->select(['id'])
+            ->select(Selection::fromExists($subQueryWithForeignSelect, 'hasMatchingComment'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT outerPost.id AS `id`, " .
+            "EXISTS (SELECT comment.id AS `id`, post.name AS `postName` " .
+            "FROM `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE post.name = 'Alpha' AND comment.deleted = 0) AS `hasMatchingComment` " .
+            "FROM `post` AS `outerPost` WHERE outerPost.deleted = 0",
+            $this->query->composeSelect($queryWithForeignSelect)
+        );
+
+        // Case 2: Inner query implicitly joins `post` via default select-all
+        $subQuerySelectAll = SelectBuilder::create()
+            ->from('Comment')
+            ->where([
+                'post.name' => 'Beta',
+            ])
+            ->build();
+
+        $querySelectAll = SelectBuilder::create()
+            ->from('Post', 'outerPost')
+            ->select(['id'])
+            ->select(Selection::fromExists($subQuerySelectAll, 'hasAnyComment'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT outerPost.id AS `id`, " .
+            "EXISTS (SELECT comment.id AS `id`, comment.post_id AS `postId`, post.name AS `postName`, " .
+            "comment.name AS `name`, comment.deleted AS `deleted` " .
+            "FROM `comment` " .
+            "LEFT JOIN `post` AS `post` ON comment.post_id = post.id AND post.deleted = 0 " .
+            "WHERE post.name = 'Beta' AND comment.deleted = 0) AS `hasAnyComment` " .
+            "FROM `post` AS `outerPost` WHERE outerPost.deleted = 0",
+            $this->query->composeSelect($querySelectAll)
+        );
+
+        // Case 3: Inner query does NOT implicitly join `post` -> correlated reference STILL rewrites to outer alias
+        $subQueryCorrelated = SelectBuilder::create()
+            ->from('Comment')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'postId:' => 'post.id',
+            ])
+            ->build();
+
+        $queryCorrelated = SelectBuilder::create()
+            ->from('Post', 'outerPost')
+            ->select(['id'])
+            ->select(Selection::fromExists($subQueryCorrelated, 'hasChildComment'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT outerPost.id AS `id`, " .
+            "EXISTS (SELECT 1 FROM `comment` " .
+            "WHERE comment.post_id = outerPost.id AND comment.deleted = 0) AS `hasChildComment` " .
+            "FROM `post` AS `outerPost` WHERE outerPost.deleted = 0",
+            $this->query->composeSelect($queryCorrelated)
+        );
+    }
+
+    public function testSelectExistsOuterAliasDoesNotCorruptInnerJoinOnComplexExpression(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('Contact')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->join('Account', 'account', [
+                'account.id:' => 'contact.id',
+            ])
+            ->where([
+                'account.name' => 'Acme',
+            ])
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Account', 'outerAcc')
+            ->select(['id'])
+            ->select(Selection::fromExists($subQuery, 'hasContact'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT outerAcc.id AS `id`, " .
+            "EXISTS (SELECT 1 FROM `contact` " .
+            "JOIN `account` AS `account` ON account.id = contact.id " .
+            "WHERE account.name = 'Acme' AND contact.deleted = 0) AS `hasContact` " .
+            "FROM `account` AS `outerAcc` WHERE outerAcc.deleted = 0",
+            $this->query->composeSelect($query)
+        );
+    }
+
+    public function testSelectExistsOuterAliasWithFromLessInnerSubQuery(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->select(Selection::create(Expression::column('account.id'))->withNoAlias())
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Account', 'outerAcc')
+            ->select(['id'])
+            ->select(Selection::fromExists($subQuery, 'hasAcc'))
+            ->build();
+
+        $expectedSql =
+            "SELECT outerAcc.id AS `id`, " .
+            "EXISTS (SELECT outerAcc.id) AS `hasAcc` " .
+            "FROM `account` AS `outerAcc` WHERE outerAcc.deleted = 0";
+
+        $this->assertSame($expectedSql, $this->query->composeSelect($query));
+
+        // Even when seed entity for a from-less query has empty entityType '', must not throw RuntimeException
+        $emptySeedComposer = new class ($this->pdo, $this->entityFactory, $this->metadata) extends QueryComposer {
+            protected function getSeed(?string $entityType): Entity
+            {
+                if (!$entityType) {
+                    return new BaseEntity('', []);
+                }
+
+                return parent::getSeed($entityType);
+            }
+        };
+
+        $this->assertSame($expectedSql, $emptySeedComposer->composeSelect($query));
+    }
+
+    public function testSelectExistsOuterAliasedAccountCorrelatedReferenceRewrites(): void
+    {
+        $subQuery = SelectBuilder::create()
+            ->from('StarSubscription', 'starSubscription')
+            ->select(Selection::create(Expression::value(1))->withNoAlias())
+            ->where([
+                'userId' => 'user1',
+                'entityType' => 'Account',
+                'entityId:' => 'account.id',
+            ])
+            ->withDeleted()
+            ->build();
+
+        $query = SelectBuilder::create()
+            ->from('Account', 'outerAcc')
+            ->select(['id'])
+            ->select(Selection::fromExists($subQuery, 'isStarred'))
+            ->build();
+
+        $this->assertSame(
+            "SELECT outerAcc.id AS `id`, " .
+            "EXISTS (SELECT 1 FROM `star_subscription` AS `starSubscription` " .
+            "WHERE starSubscription.user_id = 'user1' " .
+            "AND starSubscription.entity_type = 'Account' " .
+            "AND starSubscription.entity_id = outerAcc.id) AS `isStarred` " .
+            "FROM `account` AS `outerAcc` WHERE outerAcc.deleted = 0",
+            $this->query->composeSelect($query)
+        );
     }
 }

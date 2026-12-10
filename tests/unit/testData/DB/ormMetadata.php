@@ -612,4 +612,45 @@ return [
             ],
         ],
     ],
+
+    'StarSubscription' => [
+        'attributes' => [
+            'id' => [
+                'type' => Entity::ID,
+                'dbType' => 'bigint',
+                'autoincrement' => true,
+            ],
+            'entityId' => [
+                'type' => Entity::FOREIGN_ID,
+            ],
+            'entityType' => [
+                'type' => Entity::FOREIGN_TYPE,
+            ],
+            'userId' => [
+                'type' => Entity::FOREIGN_ID,
+            ],
+            'createdAt' => [
+                'type' => Entity::DATETIME,
+            ],
+            'deleted' => [
+                'type' => Entity::BOOL,
+                'default' => 0,
+            ],
+        ],
+    ],
+
+    'EmailTemplate' => [
+        'attributes' => [
+            'id' => [
+                'type' => Entity::ID,
+            ],
+            'name' => [
+                'type' => Entity::VARCHAR,
+            ],
+            'deleted' => [
+                'type' => Entity::BOOL,
+                'default' => 0,
+            ],
+        ],
+    ],
 ];

@@ -29,6 +29,9 @@
 
 namespace Espo\ORM\Query\Part;
 
+use Espo\ORM\Query\Part\Where\Exists;
+use Espo\ORM\Query\Select;
+
 /**
  * A select item. Immutable.
  *
@@ -38,7 +41,8 @@ class Selection
 {
     private function __construct(
         private Expression $expression,
-        private ?string $alias = null
+        private ?string $alias = null,
+        private ?Exists $exists = null,
     ) {}
 
     public function getExpression(): Expression
@@ -51,6 +55,11 @@ class Selection
         return $this->alias;
     }
 
+    public function getExists(): ?Exists
+    {
+        return $this->exists;
+    }
+
     public static function create(Expression $expression, ?string $alias = null): self
     {
         return new self($expression, $alias);
@@ -60,6 +69,19 @@ class Selection
     {
         return self::create(
             Expression::create($expression)
+        );
+    }
+
+    public static function fromExists(Select|Exists $subQuery, ?string $alias = null): self
+    {
+        $exists = $subQuery instanceof Exists ?
+            $subQuery :
+            Exists::create($subQuery);
+
+        return new self(
+            Expression::create('EXISTS'),
+            $alias,
+            $exists,
         );
     }
 

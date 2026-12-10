@@ -44,6 +44,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Part\Lock\LockWait;
+use Espo\ORM\Query\Part\Where\Exists;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\SelectingQuery;
 use Espo\ORM\Query\Select;
@@ -174,6 +175,8 @@ abstract class BaseQueryComposer implements QueryComposer
     protected $aliasesCache = [];
     /** @var array<string, Entity> */
     protected $seedCache = [];
+    /** @var array{string, string}|null */
+    private ?array $correlatedFromAliasMap = null;
 
     public function __construct(
         protected PDO $pdo,
@@ -1250,6 +1253,17 @@ abstract class BaseQueryComposer implements QueryComposer
             if ($relName) {
                 $relName = $this->sanitize($relName);
             }
+
+            if (
+                $relName !== '' &&
+                $this->correlatedFromAliasMap !== null &&
+                $relName === $this->correlatedFromAliasMap[0] &&
+                $relName !== $this->tryGetFromAlias($params, $entity->getEntityType()) &&
+                !$this->hasExplicitJoinAlias($params, $relName) &&
+                !$this->hasImplicitJoinAlias($entity, $params, $relName)
+            ) {
+                $relName = $this->correlatedFromAliasMap[1];
+            }
         }
 
         $isAlias = false;
@@ -1310,6 +1324,20 @@ abstract class BaseQueryComposer implements QueryComposer
      */
     protected function getFromAlias(?array $params = null, ?string $entityType = null): string
     {
+        $alias = $this->tryGetFromAlias($params, $entityType);
+
+        if ($alias === null) {
+            throw new RuntimeException();
+        }
+
+        return $alias;
+    }
+
+    /**
+     * @param array<string, mixed>|null $params
+     */
+    protected function tryGetFromAlias(?array $params = null, ?string $entityType = null): ?string
+    {
         $params = $params ?? [];
 
         $alias = $params['fromAlias'] ?? null;
@@ -1328,7 +1356,7 @@ abstract class BaseQueryComposer implements QueryComposer
             return $this->toDb($entityType);
         }
 
-        throw new RuntimeException();
+        return null;
     }
 
     /**
@@ -1761,11 +1789,31 @@ abstract class BaseQueryComposer implements QueryComposer
 
     /**
      * @param array<string, mixed> $params
-     * @param string|string[] $attribute
+     * @param string|Exists|array<int, string|Exists> $attribute
      * @return array{string, string}|null
      */
     protected function getSelectPartItemPair(?Entity $entity, array &$params, $attribute): ?array
     {
+        if ($attribute instanceof Exists) {
+            return [
+                $this->composeSelectExists($attribute, $entity, $params),
+                '',
+            ];
+        }
+
+        if (is_array($attribute) && array_key_exists(0, $attribute) && $attribute[0] instanceof Exists) {
+            $alias = $attribute[1] ?? '';
+
+            if (!is_string($alias)) {
+                throw new RuntimeException("ORM Query: Bad select alias.");
+            }
+
+            return [
+                $this->composeSelectExists($attribute[0], $entity, $params),
+                $alias,
+            ];
+        }
+
         $maxTextColumnsLength = $params['maxTextColumnsLength'] ?? null;
         $skipTextColumns = $params['skipTextColumns'] ?? false;
         $distinct = $params['distinct'] ?? false;
@@ -1773,6 +1821,10 @@ abstract class BaseQueryComposer implements QueryComposer
         $attributeType = null;
 
         if (!is_array($attribute) && !is_string($attribute)) { /** @phpstan-ignore-line */
+            throw new RuntimeException("ORM Query: Bad select item.");
+        }
+
+        if (is_array($attribute) && !array_key_exists(0, $attribute)) {
             throw new RuntimeException("ORM Query: Bad select item.");
         }
 
@@ -1796,7 +1848,7 @@ abstract class BaseQueryComposer implements QueryComposer
         if (is_array($attribute) && count($attribute)) {
             $expression = $attribute[0];
 
-            if (count($attribute) >= 2) {
+            if (count($attribute) >= 2 && array_key_exists(1, $attribute)) {
                 $alias = $attribute[1];
             }
         }
@@ -1827,11 +1879,15 @@ abstract class BaseQueryComposer implements QueryComposer
             $attribute = $attribute[0];
         }
 
-        if (is_array($attribute) && count($attribute) === 2) {
+        if (is_array($attribute) && count($attribute) === 2 && array_key_exists(1, $attribute)) {
             // @todo Refactor to unite convertComplexExpression and select, noSelect, notStorable (here and below).
 
             $alias = $attribute[1];
             $attribute0 = $attribute[0];
+
+            if (!is_string($attribute0) || !is_string($alias)) {
+                throw new RuntimeException("ORM Query: Bad select item.");
+            }
 
             if (!$entity->hasAttribute($attribute0)) {
                 $part = $this->convertComplexExpression($entity, $attribute0, $distinct, $params);
@@ -2013,7 +2069,7 @@ abstract class BaseQueryComposer implements QueryComposer
     }
 
     /**
-     * @param string[]|array<string[]> $select
+     * @param array<int, string|Exists|array<int, string|Exists>>|null $select
      * @param string[]|array<int, mixed>[] $explicitJoins
      * @param array<string, mixed> $params
      */
@@ -2026,35 +2082,9 @@ abstract class BaseQueryComposer implements QueryComposer
 
         $joinsArr = [];
 
-        $relationsToJoin = [];
-
-        if (is_array($select)) {
-            foreach ($select as $item) {
-                $field = $item;
-
-                if (is_array($item)) {
-                    if (count($item) === 0) {
-                        continue;
-                    }
-
-                    $field = $item[0];
-                }
-
-                /** @var string $field */
-
-                if (
-                    $entity->getAttributeType($field) === AttributeType::FOREIGN &&
-                    $this->getAttributeParam($entity, $field, AttributeParam::RELATION)
-                ) {
-                    $relationsToJoin[] = $this->getAttributeParam($entity, $field, AttributeParam::RELATION);
-                } else if (
-                    $this->getAttributeParam($entity, $field, 'fieldType') === FieldType::LINK_ONE &&
-                    $this->getAttributeParam($entity, $field, AttributeParam::RELATION)
-                ) {
-                    $relationsToJoin[] = $this->getAttributeParam($entity, $field, AttributeParam::RELATION);
-                }
-            }
-        }
+        $relationsToJoin = is_array($select) ?
+            $this->getBelongsToRelationsToJoin($entity, $select) :
+            [];
 
         foreach ($entity->getRelationList() as $relationName) {
             $type = $entity->getRelationType($relationName);
@@ -2134,7 +2164,7 @@ abstract class BaseQueryComposer implements QueryComposer
     }
 
     /**
-     * @param array<int, string[]|string> $select
+     * @param array<int, mixed> $select
      */
     protected static function isSelectAll(array $select): bool
     {
@@ -2142,7 +2172,165 @@ abstract class BaseQueryComposer implements QueryComposer
             return true;
         }
 
-        return $select[0] === '*' || $select[0][0] === '*';
+        $first = $select[0] ?? null;
+
+        if ($first === '*') {
+            return true;
+        }
+
+        if (is_array($first)) {
+            return ($first[0] ?? null) === '*';
+        }
+
+        return is_string($first) && str_starts_with($first, '*');
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function composeSelectExists(Exists $exists, ?Entity $entity, array $params): string
+    {
+        $previousMap = $this->correlatedFromAliasMap;
+        $this->correlatedFromAliasMap = $this->buildCorrelatedFromAliasMap($entity, $params);
+
+        try {
+            return 'EXISTS (' . $this->composeSelect($exists->getRawValue()) . ')';
+        } finally {
+            $this->correlatedFromAliasMap = $previousMap;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @return array{string, string}|null
+     */
+    private function buildCorrelatedFromAliasMap(?Entity $entity, array $params): ?array
+    {
+        $from = $params['from'] ?? $entity?->getEntityType();
+
+        if (!is_string($from) || $from === '') {
+            return null;
+        }
+
+        $table = $this->toDb($from);
+        $fromAlias = $this->getFromAlias($params, $from);
+
+        if ($table === $fromAlias) {
+            return null;
+        }
+
+        if (
+            $this->hasExplicitJoinAlias($params, $table) ||
+            ($entity !== null && $this->hasImplicitJoinAlias($entity, $params, $table))
+        ) {
+            return null;
+        }
+
+        return [$table, $fromAlias];
+    }
+
+    /**
+     * @param array<int, mixed> $select
+     * @return string[]
+     */
+    private function getBelongsToRelationsToJoin(Entity $entity, array $select): array
+    {
+        $relationsToJoin = [];
+
+        foreach ($select as $item) {
+            $field = $item;
+
+            if (is_array($item)) {
+                if (!array_key_exists(0, $item)) {
+                    continue;
+                }
+
+                $field = $item[0];
+            }
+
+            if (!is_string($field)) {
+                continue;
+            }
+
+            $relation = $this->getAttributeParam($entity, $field, AttributeParam::RELATION);
+
+            if (!is_string($relation) || $relation === '') {
+                continue;
+            }
+
+            if (
+                $entity->getAttributeType($field) === AttributeType::FOREIGN ||
+                $this->getAttributeParam($entity, $field, 'fieldType') === FieldType::LINK_ONE
+            ) {
+                $relationsToJoin[] = $relation;
+            }
+        }
+
+        return $relationsToJoin;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function hasImplicitJoinAlias(Entity $entity, array $params, string $alias): bool
+    {
+        if ($this->skipForeign($params)) {
+            return false;
+        }
+
+        if (!$entity->hasRelation($alias)) {
+            return false;
+        }
+
+        $type = $entity->getRelationType($alias);
+
+        if ($type !== Entity::BELONGS_TO && $type !== Entity::HAS_ONE) {
+            return false;
+        }
+
+        if ($this->getRelationParam($entity, $alias, RelationParam::NO_JOIN)) {
+            return false;
+        }
+
+        $select = $params['select'] ?? null;
+
+        if (!is_array($select) || self::isSelectAll($select)) {
+            return true;
+        }
+
+        return in_array($alias, $this->getBelongsToRelationsToJoin($entity, $select), true);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function hasExplicitJoinAlias(array $params, string $alias): bool
+    {
+        foreach (['joins', 'leftJoins'] as $key) {
+            if (!isset($params[$key]) || !is_array($params[$key])) {
+                continue;
+            }
+
+            foreach ($params[$key] as $join) {
+                if (is_string($join)) {
+                    if ($join === $alias) {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if (is_array($join)) {
+                    $joinAlias = ($join[1] ?? null) ?: ($join[0] ?? null);
+
+                    if ($joinAlias === $alias) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -3150,8 +3338,8 @@ abstract class BaseQueryComposer implements QueryComposer
             $isComplex = true;
 
             // Differs from where logic.
-            $stub = []; // @todo Revise the need.
-            $leftPart = $this->convertComplexExpression($entity, $left, false, $stub);
+            $leftParams = $params;
+            $leftPart = $this->convertComplexExpression($entity, $left, false, $leftParams);
         }
 
         if (!$isComplex) {
