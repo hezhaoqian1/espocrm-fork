@@ -565,12 +565,17 @@ class ErasorTest extends TestCase
         ], $this->entityManager);
         $legacyAtt->setMultiple(['id' => 'att-legacy-null', 'field' => null]);
 
-        // Must call find() directly without adding restrictive where(['field' => 'attachments']) so field IS NULL rows are included.
-        $relation = $this->createMock(RDBRelation::class);
-        $relation->expects($this->never())->method('where');
-        $relation->expects($this->once())
+        // Must explicitly filter field = 'attachments' OR field IS NULL (never unfiltered find() which deletes other fields' attachments).
+        $relSelect = $this->createMock(RDBRelationSelectBuilder::class);
+        $relSelect->expects($this->once())
             ->method('find')
             ->willReturn(new EntityCollection([$legacyAtt], Attachment::ENTITY_TYPE));
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())
+            ->method('where')
+            ->with(['OR' => [['field' => 'attachments'], ['field' => null]]])
+            ->willReturn($relSelect);
 
         $this->entityManager->expects($this->once())
             ->method('getRelation')
@@ -588,6 +593,125 @@ class ErasorTest extends TestCase
         $this->erasor->erase(Email::ENTITY_TYPE, 'email-1', ['attachments']);
 
         $this->assertFalse($email->get('hasAttachment'));
+    }
+
+    public function testEraseEmailAttachmentsWithOtherAttachmentMultipleFieldDoesNotDeleteOtherFieldsAttachments(): void
+    {
+        $email = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'hasAttachment' => ['type' => Entity::BOOL],
+                'attachmentsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+                'cConfidentialDocsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+            ],
+            'relations' => [
+                'attachments' => ['type' => Entity::HAS_CHILDREN, 'entity' => Attachment::ENTITY_TYPE],
+                'cConfidentialDocs' => ['type' => Entity::HAS_CHILDREN, 'entity' => Attachment::ENTITY_TYPE],
+            ],
+        ], $this->entityManager);
+        $email->setMultiple([
+            'id' => 'email-multi-att',
+            'hasAttachment' => true,
+            'attachmentsIds' => ['att-1'],
+            'cConfidentialDocsIds' => ['att-secret'],
+        ]);
+        $email->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with(Email::ENTITY_TYPE, 'email-multi-att')
+            ->willReturn($email);
+
+        $this->configureMetadata([
+            'attachments' => ['type' => FieldType::ATTACHMENT_MULTIPLE],
+            'cConfidentialDocs' => ['type' => FieldType::ATTACHMENT_MULTIPLE],
+        ], Email::ENTITY_TYPE);
+
+        $this->fieldUtil->method('getFieldByTypeList')
+            ->with(Email::ENTITY_TYPE, FieldType::ATTACHMENT_MULTIPLE)
+            ->willReturn(['attachments', 'cConfidentialDocs']);
+
+        $att1 = new Attachment(Attachment::ENTITY_TYPE, [
+            'attributes' => ['id' => ['type' => Entity::ID], 'field' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $att1->setMultiple(['id' => 'att-1', 'field' => 'attachments']);
+
+        $relSelect = $this->createMock(RDBRelationSelectBuilder::class);
+        $relSelect->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$att1], Attachment::ENTITY_TYPE));
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())
+            ->method('where')
+            ->with(['OR' => [['field' => 'attachments'], ['field' => null]]])
+            ->willReturn($relSelect);
+
+        $this->entityManager->expects($this->once())
+            ->method('getRelation')
+            ->with($email, 'attachments')
+            ->willReturn($relation);
+
+        $this->entityManager->expects($this->once())->method('removeEntity')->with($att1);
+        $this->entityManager->expects($this->once())->method('saveEntity');
+
+        $this->erasor->erase(Email::ENTITY_TYPE, 'email-multi-att', ['attachments']);
+
+        $this->assertFalse($email->get('hasAttachment'));
+    }
+
+    public function testEraseNotNullJsonObjectWithEmptyOrInvalidDefaultFallsBackToEmptyObject(): void
+    {
+        $entity = new CoreEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'metaEmpty' => [
+                    'type' => Entity::JSON_OBJECT,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '',
+                ],
+                'metaInvalidList' => [
+                    'type' => Entity::JSON_OBJECT,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '[]',
+                ],
+                'metaValid' => [
+                    'type' => Entity::JSON_OBJECT,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '{"ok":true}',
+                ],
+            ],
+            'relations' => [],
+        ], $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'contact-json-not-null',
+            'metaEmpty' => (object) ['secret' => 1],
+            'metaInvalidList' => (object) ['secret' => 2],
+            'metaValid' => (object) ['secret' => 3],
+        ]);
+        $entity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('Contact', 'contact-json-not-null')
+            ->willReturn($entity);
+
+        $this->configureMetadata([
+            'metaEmpty' => ['type' => FieldType::JSON_OBJECT, 'notNull' => true, 'default' => ''],
+            'metaInvalidList' => ['type' => FieldType::JSON_OBJECT, 'notNull' => true, 'default' => '[]'],
+            'metaValid' => ['type' => FieldType::JSON_OBJECT, 'notNull' => true, 'default' => '{"ok":true}'],
+        ]);
+
+        $this->fieldUtil->method('getActualAttributeList')->willReturnCallback(
+            fn (string $et, string $field): array => [$field]
+        );
+        $this->fieldUtil->method('getNotActualAttributeList')->willReturn([]);
+
+        $this->entityManager->expects($this->once())->method('saveEntity');
+
+        $this->erasor->erase('Contact', 'contact-json-not-null', ['metaEmpty', 'metaInvalidList', 'metaValid']);
+
+        $this->assertEquals((object) [], $entity->get('metaEmpty'));
+        $this->assertEquals((object) [], $entity->get('metaInvalidList'));
+        $this->assertEquals((object) ['ok' => true], $entity->get('metaValid'));
     }
 
     public function testEraseBlocksCompositeFieldEditAclBypassViaSubFieldAliasing(): void

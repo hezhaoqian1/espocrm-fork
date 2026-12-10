@@ -51,6 +51,7 @@ use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\SthCollection;
+use stdClass;
 
 class Erasor implements
 
@@ -386,10 +387,14 @@ class Erasor implements
 
         $relation = $this->entityManager->getRelation($entity, $field);
 
+        $where = $includeNullField
+            ? ['OR' => [['field' => $field], ['field' => null]]]
+            : ['field' => $field];
+
         /** @var EntityCollection<Attachment>|SthCollection<Attachment> $attachmentList */
-        $attachmentList = $includeNullField
-            ? $relation->find()
-            : $relation->where(['field' => $field])->find();
+        $attachmentList = $relation
+            ->where($where)
+            ->find();
 
         $attachments = $attachmentList instanceof SthCollection
             ? iterator_to_array($attachmentList, false)
@@ -452,6 +457,16 @@ class Erasor implements
             ($isDecimal || $attributeType === Entity::DATE || $attributeType === Entity::DATETIME)
         ) {
             $default = null;
+        }
+
+        if ($attributeType === Entity::JSON_OBJECT && $default !== null) {
+            $isValidJsonObject = $default instanceof stdClass ||
+                (is_string($default) && json_decode($default) instanceof stdClass) ||
+                (is_array($default) && ($default === [] || !array_is_list($default)));
+
+            if (!$isValidJsonObject) {
+                $default = null;
+            }
         }
 
         if ($default !== null) {
