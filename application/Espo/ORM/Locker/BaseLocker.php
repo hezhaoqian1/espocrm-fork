@@ -35,6 +35,7 @@ use Espo\ORM\TransactionManager;
 
 use PDO;
 use RuntimeException;
+use Throwable;
 
 class BaseLocker implements Locker
 {
@@ -59,18 +60,7 @@ class BaseLocker implements Locker
      */
     public function lockExclusive(string $entityType): void
     {
-        $this->transactionManager->start();
-
-        $this->isLocked = true;
-
-        $query = (new LockTableBuilder())
-            ->table($entityType)
-            ->inExclusiveMode()
-            ->build();
-
-        $sql = $this->queryComposer->composeLockTable($query);
-
-        $this->pdo->exec($sql);
+        $this->lock($entityType, true);
     }
 
     /**
@@ -78,18 +68,35 @@ class BaseLocker implements Locker
      */
     public function lockShare(string $entityType): void
     {
-        $this->transactionManager->start();
+        $this->lock($entityType, false);
+    }
 
-        $this->isLocked = true;
+    private function lock(string $entityType, bool $exclusive): void
+    {
+        $builder = (new LockTableBuilder())->table($entityType);
 
-        $query = (new LockTableBuilder())
-            ->table($entityType)
-            ->inShareMode()
-            ->build();
+        $query = $exclusive
+            ? $builder->inExclusiveMode()->build()
+            : $builder->inShareMode()->build();
 
         $sql = $this->queryComposer->composeLockTable($query);
 
-        $this->pdo->exec($sql);
+        $this->transactionManager->start();
+
+        try {
+            if ($this->pdo->exec($sql) === false) {
+                throw new RuntimeException("Failed to lock table '$entityType'.");
+            }
+        } catch (Throwable $e) {
+            try {
+                $this->transactionManager->rollback();
+            } catch (Throwable) {
+            }
+
+            throw $e;
+        }
+
+        $this->isLocked = true;
     }
 
     /**

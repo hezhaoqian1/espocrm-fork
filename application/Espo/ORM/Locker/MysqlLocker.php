@@ -74,16 +74,7 @@ class MysqlLocker implements Locker
      */
     public function lockExclusive(string $entityType): void
     {
-        $this->isLocked = true;
-
-        $query = (new LockTableBuilder())
-            ->table($entityType)
-            ->inExclusiveMode()
-            ->build();
-
-        $sql = $this->queryComposer->composeLockTable($query);
-
-        $this->pdo->exec($sql);
+        $this->lock($entityType, true);
     }
 
     /**
@@ -91,16 +82,24 @@ class MysqlLocker implements Locker
      */
     public function lockShare(string $entityType): void
     {
-        $this->isLocked = true;
+        $this->lock($entityType, false);
+    }
 
-        $query = (new LockTableBuilder())
-            ->table($entityType)
-            ->inShareMode()
-            ->build();
+    private function lock(string $entityType, bool $exclusive): void
+    {
+        $builder = (new LockTableBuilder())->table($entityType);
+
+        $query = $exclusive
+            ? $builder->inExclusiveMode()->build()
+            : $builder->inShareMode()->build();
 
         $sql = $this->queryComposer->composeLockTable($query);
 
-        $this->pdo->exec($sql);
+        if ($this->pdo->exec($sql) === false) {
+            throw new RuntimeException("Failed to lock table '$entityType'.");
+        }
+
+        $this->isLocked = true;
     }
 
     /**

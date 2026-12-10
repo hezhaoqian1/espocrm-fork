@@ -42,6 +42,7 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Job;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\UpdateBuilder;
+use Espo\ORM\SthCollection;
 use Spatie\Async\Pool as AsyncPool;
 use Throwable;
 
@@ -57,20 +58,27 @@ class ProcessPoolQueueProcessor implements QueueProcessor
 
     public function process(Params $params): void
     {
-        $noLock = $this->skipLock($params);
+        $skipLock = $this->skipLock($params);
+        $noTableLocking = $this->configDataProvider->noTableLocking();
 
         $pool = $this->asyncPoolFactory->create();
 
-        foreach ($this->picker->pick($params) as $job) {
-            $this->processJob($noLock, $job, $pool);
+        $jobList = $this->picker->pick($params);
+
+        if ($jobList instanceof SthCollection) {
+            $jobList = iterator_to_array($jobList, false);
+        }
+
+        foreach ($jobList as $job) {
+            $this->processJob($skipLock, $noTableLocking, $job, $pool);
         }
 
         $pool->wait();
     }
 
-    private function processJob(bool $noLock, Job $job, AsyncPool $pool): void
+    private function processJob(bool $skipLock, bool $noTableLocking, Job $job, AsyncPool $pool): void
     {
-        $lockTable = !$noLock && $job->getScheduledJobId();
+        $lockTable = !$skipLock && !$noTableLocking && $job->getScheduledJobId();
 
         if ($lockTable) {
             $locker = $this->entityManager->getLocker();
@@ -79,15 +87,11 @@ class ProcessPoolQueueProcessor implements QueueProcessor
                 // MySQL doesn't allow to lock non-existent rows. We resort to locking an entire table.
                 $locker->lockExclusive(Job::ENTITY_TYPE);
 
-                $skip = $this->toSkip($noLock, $job);
-
-                if ($skip) {
+                if ($this->toSkip(false, $job) || !$this->prepareJob($job)) {
                     $locker->rollback();
 
                     return;
                 }
-
-                $this->prepareJob($job);
 
                 $locker->commit();
             } catch (Throwable $e) {
@@ -106,7 +110,7 @@ class ProcessPoolQueueProcessor implements QueueProcessor
             return;
         }
 
-        if (!$noLock) {
+        if (!$skipLock) {
             /** @var bool $prepared */
             $prepared = $this->entityManager
                 ->getTransactionManager()
@@ -115,9 +119,7 @@ class ProcessPoolQueueProcessor implements QueueProcessor
                         return false;
                     }
 
-                    $this->prepareJob($job);
-
-                    return true;
+                    return $this->prepareJob($job);
                 });
 
             if (!$prepared) {
@@ -133,7 +135,9 @@ class ProcessPoolQueueProcessor implements QueueProcessor
             return;
         }
 
-        $this->prepareJob($job);
+        if (!$this->prepareJob($job)) {
+            return;
+        }
 
         $this->runJob($job, $pool);
     }
@@ -151,7 +155,7 @@ class ProcessPoolQueueProcessor implements QueueProcessor
         return false;
     }
 
-    private function prepareJob(Job $job): void
+    private function prepareJob(Job $job): bool
     {
         $now = DateTimeUtil::getSystemNowString();
 
@@ -165,11 +169,14 @@ class ProcessPoolQueueProcessor implements QueueProcessor
             ])
             ->where([
                 Attribute::ID => $job->getId(),
+                Job::FIELD_STATUS => Status::PENDING,
                 Attribute::DELETED => false,
             ])
             ->build();
 
-        $this->entityManager->getQueryExecutor()->execute($update);
+        $sth = $this->entityManager->getQueryExecutor()->execute($update);
+
+        return $sth->rowCount() > 0;
     }
 
     private function runJob(Job $job, AsyncPool $pool): void
@@ -183,7 +190,6 @@ class ProcessPoolQueueProcessor implements QueueProcessor
     {
         return
             $params->getGroup() !== null ||
-            $params->getQueue() !== null ||
-            $this->configDataProvider->noTableLocking();
+            $params->getQueue() !== null;
     }
 }

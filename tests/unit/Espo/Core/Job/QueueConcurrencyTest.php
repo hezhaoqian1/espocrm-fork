@@ -46,15 +46,22 @@ use Espo\Core\Utils\Log;
 use Espo\Entities\Job;
 use Espo\ORM\DataLoader\Loader as EntityDataLoader;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityFactory;
 use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Locker\BaseLocker;
 use Espo\ORM\Locker\Locker;
+use Espo\ORM\Locker\MysqlLocker;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Update;
+use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\QueryComposer;
+use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\SthCollection;
 use Espo\ORM\TransactionManager;
 use Exception;
 use PDO;
@@ -114,7 +121,7 @@ class QueueConcurrencyTest extends TestCase
                 $events[] = $inTransaction ? 'UPDATE_READY_IN_TX' : 'UPDATE_READY_OUTSIDE_TX';
                 $capturedUpdate = $update;
 
-                return $this->createMock(PDOStatement::class);
+                return $this->createAffectedStatement(1);
             });
 
         $em->method('getTransactionManager')->willReturn($txManager);
@@ -166,6 +173,7 @@ class QueueConcurrencyTest extends TestCase
         $this->assertNotEmpty($raw['set']['startedAt'] ?? null);
         $this->assertNotEmpty($raw['set']['modifiedAt'] ?? null);
         $this->assertSame('job-1', $raw['whereClause'][Attribute::ID] ?? null);
+        $this->assertSame(Status::PENDING, $raw['whereClause'][Job::FIELD_STATUS] ?? null);
         $this->assertFalse($raw['whereClause'][Attribute::DELETED] ?? true);
     }
 
@@ -193,7 +201,7 @@ class QueueConcurrencyTest extends TestCase
         $queryExecutor->expects($this->once())
             ->method('execute')
             ->with($this->isInstanceOf(Update::class))
-            ->willReturn($this->createMock(PDOStatement::class));
+            ->willReturn($this->createAffectedStatement(1));
 
         $em->method('getLocker')->willReturn($locker);
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -266,7 +274,7 @@ class QueueConcurrencyTest extends TestCase
             ->willReturnCallback(function (Update $update) use (&$updates): PDOStatement {
                 $updates[] = $update;
 
-                return $this->createMock(PDOStatement::class);
+                return $this->createAffectedStatement(1);
             });
 
         $em->method('getTransactionManager')->willReturn($txManager);
@@ -360,7 +368,7 @@ class QueueConcurrencyTest extends TestCase
         $processor->process(Params::create());
     }
 
-    public function testProcessPoolScheduledJobRollsBackTableLockWhenCommitThrowsAndPreservesOriginalException(): void
+    public function testProcessPoolScheduledJobRollsBackTableLockWhenPrepareThrowsAndPreservesOriginalException(): void
     {
         $em = $this->createMock(EntityManager::class);
         $job = $this->createPartiallyLoadedJob($em, [
@@ -379,12 +387,14 @@ class QueueConcurrencyTest extends TestCase
         $locker->method('isLocked')->willReturnCallback(function () use (&$isLocked): bool {
             return $isLocked;
         });
-        $locker->expects($this->once())
-            ->method('commit')
-            ->willThrowException(new RuntimeException('Commit failed'));
+        $locker->expects($this->never())->method('commit');
         $locker->expects($this->once())
             ->method('rollback')
-            ->willThrowException(new RuntimeException("Can't rollback not started transaction."));
+            ->willReturnCallback(function () use (&$isLocked): void {
+                $isLocked = false;
+
+                throw new RuntimeException('Secondary rollback failure');
+            });
 
         $queueUtil = $this->createMock(QueueUtil::class);
         $queueUtil->method('isJobPending')->willReturn(true);
@@ -394,7 +404,7 @@ class QueueConcurrencyTest extends TestCase
         $queryExecutor->expects($this->once())
             ->method('execute')
             ->with($this->isInstanceOf(Update::class))
-            ->willReturn($this->createMock(PDOStatement::class));
+            ->willThrowException(new RuntimeException('Prepare update failed'));
 
         $em->method('getLocker')->willReturn($locker);
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -420,10 +430,337 @@ class QueueConcurrencyTest extends TestCase
             $configDataProvider,
         );
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('Commit failed');
+        try {
+            $processor->process(Params::create());
+            $this->fail('Expected prepare exception to propagate.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Prepare update failed', $e->getMessage());
+        }
+
+        $this->assertFalse($isLocked);
+    }
+
+    public function testProcessPoolPrepareJobUsesPendingStatusGuardAndSkipsDispatchWhenRowCountIsZero(): void
+    {
+        // Case 1: Dedicated queue (skipLock = true) — concurrent worker already moved job out of Pending.
+        $capturedUpdate = null;
+        $em = $this->createMock(EntityManager::class);
+        $job = $this->createPartiallyLoadedJob($em, [
+            'id' => 'job-cas-1',
+            'scheduledJobId' => null,
+        ]);
+
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->method('isScheduledJobRunning')->willReturn(false);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->with($this->isInstanceOf(Update::class))
+            ->willReturnCallback(function (Update $update) use (&$capturedUpdate): PDOStatement {
+                $capturedUpdate = $update;
+
+                return $this->createAffectedStatement(0);
+            });
+
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->never())->method('add');
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn([$job]);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(false);
+
+        $processor = new ProcessPoolQueueProcessor(
+            $queueUtil,
+            $poolFactory,
+            $em,
+            $picker,
+            $configDataProvider,
+        );
+
+        $processor->process(Params::create()->withQueue('q0'));
+
+        $this->assertInstanceOf(Update::class, $capturedUpdate);
+        $raw = $capturedUpdate->getRaw();
+        $this->assertSame(Status::PENDING, $raw['whereClause'][Job::FIELD_STATUS] ?? null);
+
+        // Case 2: Scheduled job under table lock — rowCount === 0 must roll back table lock and skip dispatch.
+        $em2 = $this->createMock(EntityManager::class);
+        $schedJob = $this->createPartiallyLoadedJob($em2, [
+            'id' => 'job-cas-sched',
+            'scheduledJobId' => 'sched-99',
+        ]);
+
+        $locker = $this->createMock(Locker::class);
+        $locker->expects($this->once())->method('lockExclusive')->with(Job::ENTITY_TYPE);
+        $locker->expects($this->once())->method('rollback');
+        $locker->expects($this->never())->method('commit');
+
+        $queueUtil2 = $this->createMock(QueueUtil::class);
+        $queueUtil2->method('isJobPending')->willReturn(true);
+        $queueUtil2->method('isScheduledJobRunning')->willReturn(false);
+
+        $queryExecutor2 = $this->createMock(QueryExecutor::class);
+        $queryExecutor2->expects($this->once())
+            ->method('execute')
+            ->with($this->isInstanceOf(Update::class))
+            ->willReturn($this->createAffectedStatement(0));
+
+        $em2->method('getLocker')->willReturn($locker);
+        $em2->method('getQueryExecutor')->willReturn($queryExecutor2);
+
+        $pool2 = $this->createMock(AsyncPool::class);
+        $pool2->expects($this->never())->method('add');
+        $pool2->expects($this->once())->method('wait');
+
+        $poolFactory2 = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory2->method('create')->willReturn($pool2);
+
+        $picker2 = $this->createMock(Picker::class);
+        $picker2->method('pick')->willReturn([$schedJob]);
+
+        $processor2 = new ProcessPoolQueueProcessor(
+            $queueUtil2,
+            $poolFactory2,
+            $em2,
+            $picker2,
+            $configDataProvider,
+        );
+
+        $processor2->process(Params::create());
+    }
+
+    public function testProcessPoolNoTableLockingStillUsesRowLockTransactionForNonScheduledAndScheduledJobs(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $nonScheduledJob = $this->createPartiallyLoadedJob($em, [
+            'id' => 'job-nolock-1',
+            'scheduledJobId' => null,
+        ]);
+        $scheduledJob = $this->createPartiallyLoadedJob($em, [
+            'id' => 'job-nolock-2',
+            'scheduledJobId' => 'sched-7',
+        ]);
+
+        $inTransaction = false;
+        $txCount = 0;
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->exactly(2))
+            ->method('run')
+            ->willReturnCallback(function (callable $fn) use (&$inTransaction, &$txCount) {
+                $txCount++;
+                $inTransaction = true;
+
+                try {
+                    return $fn();
+                } finally {
+                    $inTransaction = false;
+                }
+            });
+
+        $em->expects($this->never())->method('getLocker');
+        $em->method('getTransactionManager')->willReturn($txManager);
+
+        $pendingChecksInTx = 0;
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->expects($this->exactly(2))
+            ->method('isJobPending')
+            ->willReturnCallback(function () use (&$inTransaction, &$pendingChecksInTx): bool {
+                if ($inTransaction) {
+                    $pendingChecksInTx++;
+                }
+
+                return true;
+            });
+        $queueUtil->method('isScheduledJobRunning')->willReturn(false);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->exactly(2))
+            ->method('execute')
+            ->with($this->isInstanceOf(Update::class))
+            ->willReturn($this->createAffectedStatement(1));
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $runnable = $this->createMock(Runnable::class);
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->exactly(2))->method('add')->willReturn($runnable);
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn([$nonScheduledJob, $scheduledJob]);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(true);
+
+        $processor = new ProcessPoolQueueProcessor(
+            $queueUtil,
+            $poolFactory,
+            $em,
+            $picker,
+            $configDataProvider,
+        );
 
         $processor->process(Params::create());
+
+        $this->assertSame(2, $txCount);
+        $this->assertSame(2, $pendingChecksInTx);
+    }
+
+    public function testProcessPoolAndPickerMaterializeSthCollectionBeforeIssuingNestedQueries(): void
+    {
+        $hasActiveCursor = false;
+        $nestedQueryDuringOpenCursor = false;
+
+        $em = $this->createMock(EntityManager::class);
+        $job1 = $this->createPartiallyLoadedJob($em, ['id' => 'sth-job-1', 'scheduledJobId' => null]);
+        $job2 = $this->createPartiallyLoadedJob($em, ['id' => 'sth-job-2', 'scheduledJobId' => null]);
+
+        $rows = [
+            ['id' => 'sth-job-1', 'scheduledJobId' => null],
+            ['id' => 'sth-job-2', 'scheduledJobId' => null],
+        ];
+        $rowIndex = 0;
+
+        $selectSth = $this->createMock(PDOStatement::class);
+        $selectSth->method('fetch')->willReturnCallback(function () use (&$rows, &$rowIndex, &$hasActiveCursor) {
+            if ($rowIndex < count($rows)) {
+                $hasActiveCursor = true;
+
+                return $rows[$rowIndex++];
+            }
+
+            $hasActiveCursor = false;
+
+            return false;
+        });
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')
+            ->with(Job::ENTITY_TYPE)
+            ->willReturnOnConsecutiveCalls($job1, $job2);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturnCallback(
+            function (Select|Update $query) use ($selectSth, &$hasActiveCursor, &$nestedQueryDuringOpenCursor): PDOStatement {
+                if ($query instanceof Select) {
+                    return $selectSth;
+                }
+
+                if ($hasActiveCursor) {
+                    $nestedQueryDuringOpenCursor = true;
+                }
+
+                return $this->createAffectedStatement(1);
+            }
+        );
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(
+            function (callable $fn) use (&$hasActiveCursor, &$nestedQueryDuringOpenCursor) {
+                if ($hasActiveCursor) {
+                    $nestedQueryDuringOpenCursor = true;
+                }
+
+                return $fn();
+            }
+        );
+
+        $em->method('getEntityFactory')->willReturn($entityFactory);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+        $em->method('getTransactionManager')->willReturn($txManager);
+
+        $selectQuery = SelectBuilder::create()
+            ->from(Job::ENTITY_TYPE)
+            ->select([Attribute::ID, 'scheduledJobId'])
+            ->build();
+
+        /** @var SthCollection<Job> $sthCollection */
+        $sthCollection = SthCollection::fromQuery($selectQuery, $em, new RelationsMap());
+
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->method('isJobPending')->willReturn(true);
+        $queueUtil->method('isScheduledJobRunning')->willReturn(false);
+
+        $runnable = $this->createMock(Runnable::class);
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->exactly(2))->method('add')->willReturn($runnable);
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn($sthCollection);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(false);
+
+        $processor = new ProcessPoolQueueProcessor(
+            $queueUtil,
+            $poolFactory,
+            $em,
+            $picker,
+            $configDataProvider,
+        );
+
+        $processor->process(Params::create());
+
+        $this->assertFalse(
+            $nestedQueryDuringOpenCursor,
+            'ProcessPoolQueueProcessor must materialize SthCollection before running nested transactions/updates.'
+        );
+        $this->assertFalse($hasActiveCursor, 'SthCollection cursor must be fully drained.');
+
+        // Also verify Picker::pick() materializes SthCollection when subQueueParamsList is empty.
+        $pickerRowIndex = 0;
+        $pickerCursorActive = false;
+        $pickerSelectSth = $this->createMock(PDOStatement::class);
+        $pickerSelectSth->method('fetch')->willReturnCallback(function () use (&$rows, &$pickerRowIndex, &$pickerCursorActive) {
+            if ($pickerRowIndex < count($rows)) {
+                $pickerCursorActive = true;
+
+                return $rows[$pickerRowIndex++];
+            }
+
+            $pickerCursorActive = false;
+
+            return false;
+        });
+
+        $pickerEm = $this->createMock(EntityManager::class);
+        $pickerEntityFactory = $this->createMock(EntityFactory::class);
+        $pickerEntityFactory->method('create')->with(Job::ENTITY_TYPE)->willReturnOnConsecutiveCalls(
+            $this->createPartiallyLoadedJob($pickerEm, ['id' => 'sth-job-1']),
+            $this->createPartiallyLoadedJob($pickerEm, ['id' => 'sth-job-2']),
+        );
+        $pickerExecutor = $this->createMock(QueryExecutor::class);
+        $pickerExecutor->method('execute')->willReturn($pickerSelectSth);
+        $pickerEm->method('getEntityFactory')->willReturn($pickerEntityFactory);
+        $pickerEm->method('getQueryExecutor')->willReturn($pickerExecutor);
+
+        /** @var SthCollection<Job> $pickerSthCollection */
+        $pickerSthCollection = SthCollection::fromQuery($selectQuery, $pickerEm, new RelationsMap());
+
+        $pickerQueueUtil = $this->createMock(QueueUtil::class);
+        $pickerQueueUtil->method('getPendingJobs')->willReturn($pickerSthCollection);
+
+        $realPicker = new Picker($pickerQueueUtil);
+        $picked = $realPicker->pick(Params::create());
+
+        $this->assertIsArray($picked, 'Picker::pick() must materialize SthCollection before returning.');
+        $this->assertCount(2, $picked);
+        $this->assertFalse($pickerCursorActive);
     }
 
     public function testJobProviderClaimsReadyJobWithDirectUpdateWithoutTriggeringRdbLoader(): void
@@ -835,6 +1172,125 @@ class QueueConcurrencyTest extends TestCase
         }
 
         $this->assertFalse($locker2->isLocked(), 'BaseLocker::lockExclusive() must not set isLocked when start() throws.');
+
+        // Case 3: rollback() throws -> isLocked() must still reset to false via finally.
+        $txRollbackFail = $this->createMock(TransactionManager::class);
+        $txRollbackFail->expects($this->once())->method('start');
+        $txRollbackFail->expects($this->once())->method('rollback')->willThrowException(new RuntimeException('Rollback fail'));
+
+        $locker3 = new BaseLocker($pdo, $composer, $txRollbackFail);
+        $locker3->lockShare(Job::ENTITY_TYPE);
+        $this->assertTrue($locker3->isLocked());
+
+        try {
+            $locker3->rollback();
+            $this->fail('Expected rollback exception');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Rollback fail', $e->getMessage());
+        }
+
+        $this->assertFalse($locker3->isLocked(), 'BaseLocker::rollback() must reset isLocked even when rollback throws.');
+
+        // Case 4: pdo->exec() throws on lockExclusive() / lockShare() -> rolls back started tx and keeps isLocked false.
+        $pdoFail = $this->createMock(PDO::class);
+        $pdoFail->expects($this->exactly(2))->method('exec')->willThrowException(new RuntimeException('Lock timeout 55P03'));
+
+        $txExecFail = $this->createMock(TransactionManager::class);
+        $txExecFail->expects($this->exactly(2))->method('start');
+        $txExecFail->expects($this->exactly(2))
+            ->method('rollback')
+            ->willReturnCallback(function (): void {
+                throw new RuntimeException('Secondary rollback error');
+            });
+
+        $locker4 = new BaseLocker($pdoFail, $composer, $txExecFail);
+
+        foreach (['lockExclusive', 'lockShare'] as $method) {
+            try {
+                $locker4->$method(Job::ENTITY_TYPE);
+                $this->fail("Expected lock timeout on $method");
+            } catch (RuntimeException $e) {
+                $this->assertSame('Lock timeout 55P03', $e->getMessage());
+            }
+
+            $this->assertFalse($locker4->isLocked(), "BaseLocker::$method() must not leave isLocked=true when exec() throws.");
+        }
+
+        // Case 5: composeLockTable() throws -> transaction is not even started and isLocked stays false.
+        $badComposer = $this->createMock(QueryComposer::class);
+        $badComposer->expects($this->once())->method('composeLockTable')->willThrowException(new RuntimeException('Compose error'));
+
+        $txNeverStarted = $this->createMock(TransactionManager::class);
+        $txNeverStarted->expects($this->never())->method('start');
+        $txNeverStarted->expects($this->never())->method('rollback');
+
+        $locker5 = new BaseLocker($pdo, $badComposer, $txNeverStarted);
+
+        try {
+            $locker5->lockExclusive(Job::ENTITY_TYPE);
+            $this->fail('Expected compose exception');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Compose error', $e->getMessage());
+        }
+
+        $this->assertFalse($locker5->isLocked());
+
+        // Case 6: Nested 2nd lock fails on exec() -> rolls back nested savepoint while keeping outer isLocked=true.
+        $pdoSecondFail = $this->createMock(PDO::class);
+        $pdoSecondFail->expects($this->exactly(2))
+            ->method('exec')
+            ->willReturnCallback(function () use (&$execCall): int {
+                $execCall = ($execCall ?? 0) + 1;
+
+                if ($execCall === 2) {
+                    throw new RuntimeException('Second lock deadlock');
+                }
+
+                return 0;
+            });
+
+        $txNested = $this->createMock(TransactionManager::class);
+        $txNested->expects($this->exactly(2))->method('start');
+        $txNested->expects($this->once())->method('rollback');
+
+        $locker6 = new BaseLocker($pdoSecondFail, $composer, $txNested);
+        $locker6->lockExclusive(Job::ENTITY_TYPE);
+        $this->assertTrue($locker6->isLocked());
+
+        try {
+            $locker6->lockShare('Account');
+            $this->fail('Expected second lock exception');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Second lock deadlock', $e->getMessage());
+        }
+
+        $this->assertTrue($locker6->isLocked(), 'Outer lock must remain marked locked after nested lock failure.');
+
+        // Case 7: MysqlLocker::lockExclusive()/lockShare() throws on exec() -> isLocked stays false.
+        $mysqlPdoFail = $this->createMock(PDO::class);
+        $mysqlPdoFail->expects($this->exactly(2))->method('exec')->willThrowException(new RuntimeException('MySQL lock wait timeout'));
+        $mysqlComposer = $this->createMock(MysqlQueryComposer::class);
+        $mysqlComposer->method('composeLockTable')->willReturn('LOCK TABLES `job` WRITE');
+        $mysqlLocker = new MysqlLocker($mysqlPdoFail, $mysqlComposer, $this->createMock(TransactionManager::class));
+
+        foreach (['lockExclusive', 'lockShare'] as $method) {
+            try {
+                $mysqlLocker->$method(Job::ENTITY_TYPE);
+                $this->fail("Expected MySQL lock exception on $method");
+            } catch (RuntimeException $e) {
+                $this->assertSame('MySQL lock wait timeout', $e->getMessage());
+            }
+
+            $this->assertFalse($mysqlLocker->isLocked(), "MysqlLocker::$method() must not leave isLocked=true when exec() throws.");
+        }
+    }
+
+    private function createAffectedStatement(int $rowCount): PDOStatement
+    {
+        $sth = $this->createMock(PDOStatement::class);
+        $sth->method('rowCount')->willReturn($rowCount);
+
+        return $sth;
     }
 
     /**

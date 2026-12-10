@@ -31,6 +31,7 @@ namespace Espo\Core\Job\QueueProcessor;
 
 use Espo\Core\Job\QueueUtil;
 use Espo\Entities\Job;
+use Espo\ORM\SthCollection;
 use RuntimeException;
 
 /**
@@ -51,7 +52,13 @@ class Picker
         $paramsList = $params->getSubQueueParamsList();
 
         if (!$paramsList) {
-            return $this->queueUtil->getPendingJobs($params);
+            $jobs = $this->queueUtil->getPendingJobs($params);
+
+            if ($jobs instanceof SthCollection) {
+                return iterator_to_array($jobs, false);
+            }
+
+            return $jobs;
         }
 
         $groups = [];
