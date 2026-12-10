@@ -35,6 +35,7 @@ use Psr\Http\Message\StreamInterface;
 use GuzzleHttp\Psr7\Utils;
 
 use RuntimeException;
+use Throwable;
 
 
 /**
@@ -43,6 +44,8 @@ use RuntimeException;
 class Manager
 {
     private const DEFAULT_STORAGE = 'EspoUploadDir';
+    private const int STREAM_CHUNK_SIZE = 65536;
+    private const int MAX_CONSECUTIVE_EMPTY_READS = 8;
 
     /** @var array<string, Storage> */
     private array $implHash = [];
@@ -84,7 +87,13 @@ class Manager
     {
         $implementation = $this->getImplementation($attachment);
 
-        return $implementation->getStream(self::wrapAttachmentEntity($attachment))->getContents();
+        $stream = $implementation->getStream(self::wrapAttachmentEntity($attachment));
+
+        try {
+            return $stream->getContents();
+        } finally {
+            $stream->close();
+        }
     }
 
     /**
@@ -150,21 +159,71 @@ class Manager
             return $implementation->getLocalFilePath(self::wrapAttachmentEntity($attachment));
         }
 
-        $contents = $this->getContents($attachment);
+        $stream = $this->getStream($attachment);
 
         $resource = tmpfile();
 
         if ($resource === false) {
+            $stream->close();
+
             throw new RuntimeException("Could not create temp file.");
         }
 
-        fwrite($resource, $contents);
+        $writtenOk = false;
+
+        try {
+            $emptyReads = 0;
+
+            while (!$stream->eof()) {
+                $chunk = $stream->read(self::STREAM_CHUNK_SIZE);
+
+                if ($chunk === '') {
+                    $emptyReads++;
+
+                    if ($emptyReads >= self::MAX_CONSECUTIVE_EMPTY_READS) {
+                        throw new RuntimeException("Stream returned empty chunks without reaching EOF.");
+                    }
+
+                    continue;
+                }
+
+                $emptyReads = 0;
+
+                $written = fwrite($resource, $chunk);
+
+                if ($written === false || $written !== strlen($chunk)) {
+                    throw new RuntimeException("Could not write temp file.");
+                }
+            }
+
+            if (!fflush($resource)) {
+                throw new RuntimeException("Could not flush temp file.");
+            }
+
+            $writtenOk = true;
+        } finally {
+            if (!$writtenOk) {
+                fclose($resource);
+            }
+
+            try {
+                $stream->close();
+            } catch (Throwable $e) {
+                if ($writtenOk) {
+                    fclose($resource);
+
+                    throw $e;
+                }
+            }
+        }
 
         // PhpStan's bug. Check later, remove 'ignore' if fixed.
         /** @phpstan-ignore-next-line */
         $path = stream_get_meta_data($resource)['uri'];
 
         if (!$path) {
+            fclose($resource);
+
             throw new RuntimeException("No uri.");
         }
 

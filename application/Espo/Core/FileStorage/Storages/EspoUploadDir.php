@@ -40,8 +40,12 @@ use GuzzleHttp\Psr7\Stream;
 
 class EspoUploadDir implements Storage, Local
 {
-
     public const NAME = 'EspoUploadDir';
+
+    private const int STREAM_CHUNK_SIZE = 65536;
+    private const int MAX_CONSECUTIVE_EMPTY_READS = 8;
+    private const int WINDOWS_RENAME_RETRIES = 5;
+    private const int WINDOWS_RENAME_RETRY_USLEEP = 10000;
 
     public function __construct(protected FileManager $fileManager)
     {}
@@ -91,16 +95,90 @@ class EspoUploadDir implements Storage, Local
     public function putStream(Attachment $attachment, StreamInterface $stream): void
     {
         $filePath = $this->getFilePath($attachment);
+        $tmpPath = dirname($filePath) . '/.tmp_' . bin2hex(random_bytes(16));
 
-        $stream->rewind();
+        $resource = null;
+        $succeeded = false;
 
-        // @todo Use a resource to write a file (add a method to the file manager).
-        $contents = $stream->getContents();
+        try {
+            if ($this->fileManager->checkCreateFile($tmpPath) === false) {
+                throw new FileError("Could not store a file '$filePath'.");
+            }
 
-        $result = $this->fileManager->putContents($filePath, $contents);
+            if ($stream->isSeekable()) {
+                $stream->rewind();
+            }
 
-        if (!$result) {
-            throw new FileError("Could not store a file '$filePath'.");
+            $resource = @fopen($tmpPath, 'wb');
+
+            if ($resource === false) {
+                $resource = null;
+
+                throw new FileError("Could not open '$filePath' for writing.");
+            }
+
+            $emptyReads = 0;
+
+            while (!$stream->eof()) {
+                $chunk = $stream->read(self::STREAM_CHUNK_SIZE);
+
+                if ($chunk === '') {
+                    $emptyReads++;
+
+                    if ($emptyReads >= self::MAX_CONSECUTIVE_EMPTY_READS) {
+                        throw new FileError("Stream returned empty chunks without reaching EOF for '$filePath'.");
+                    }
+
+                    continue;
+                }
+
+                $emptyReads = 0;
+
+                $written = fwrite($resource, $chunk);
+
+                if ($written === false || $written !== strlen($chunk)) {
+                    throw new FileError("Could not store a file '$filePath'.");
+                }
+            }
+
+            if (!fflush($resource)) {
+                throw new FileError("Could not flush file '$filePath'.");
+            }
+
+            $closed = fclose($resource);
+            $resource = null;
+
+            if (!$closed) {
+                throw new FileError("Could not close file '$filePath'.");
+            }
+
+            $renamed = @rename($tmpPath, $filePath);
+
+            if (!$renamed && PHP_OS_FAMILY === 'Windows') {
+                for ($attempt = 0; $attempt < self::WINDOWS_RENAME_RETRIES; $attempt++) {
+                    usleep(self::WINDOWS_RENAME_RETRY_USLEEP);
+
+                    $renamed = @rename($tmpPath, $filePath);
+
+                    if ($renamed) {
+                        break;
+                    }
+                }
+            }
+
+            if (!$renamed) {
+                throw new FileError("Could not store a file '$filePath'.");
+            }
+
+            $succeeded = true;
+        } finally {
+            if ($resource !== null) {
+                fclose($resource);
+            }
+
+            if (!$succeeded && is_file($tmpPath)) {
+                @unlink($tmpPath);
+            }
         }
     }
 
@@ -111,12 +189,23 @@ class EspoUploadDir implements Storage, Local
 
     /**
      * @return string
+     * @throws FileError
      */
     protected function getFilePath(Attachment $attachment)
     {
         $sourceId = $attachment->getSourceId();
-        $file = basename($sourceId);
 
-        return 'data/upload/' . $file;
+        if (
+            $sourceId === '' ||
+            $sourceId === '.' ||
+            $sourceId === '..' ||
+            preg_match('/\A\s|\s\z|\.\z/', $sourceId) !== 0 ||
+            preg_match('/[\/\\\\\x00-\x1F\x7F<>:"|?*]/', $sourceId) !== 0 ||
+            preg_match('/\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$)(?:\.|\z)/i', $sourceId) !== 0
+        ) {
+            throw new FileError("Invalid attachment source ID.");
+        }
+
+        return 'data/upload/' . $sourceId;
     }
 }
