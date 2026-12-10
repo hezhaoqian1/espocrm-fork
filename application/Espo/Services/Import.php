@@ -79,8 +79,9 @@ class Import extends Record
 
         $recordService = $this->recordServiceContainer->get($foreignEntityType);
 
+        $listLoadProcessor->processCollection($collection);
+
         foreach ($collection as $e) {
-            $listLoadProcessor->process($e);
             $recordService->prepareEntityForOutput($e);
         }
 

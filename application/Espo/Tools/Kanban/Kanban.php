@@ -173,6 +173,9 @@ class Kanban
 
         $pipeline = $this->getPipelineData($this->entityType);
 
+        /** @var Entity[] $allEntities */
+        $allEntities = [];
+
         foreach ($statusList as $status) {
             $itemSelectBuilder = $this->entityManager
                 ->getQueryBuilder()
@@ -230,14 +233,8 @@ class Kanban
                 }
             }
 
-            $loadProcessorParams = FieldLoaderParams
-                ::create()
-                ->withSelect($searchParams->getSelect());
-
             foreach ($collectionSub as $e) {
-                $this->listLoadProcessor->process($e, $loadProcessorParams);
-
-                $recordService->prepareEntityForOutput($e);
+                $allEntities[] = $e;
             }
 
             /** @var Collection<Entity> $itemRecordCollection */
@@ -251,6 +248,18 @@ class Kanban
                 label: $stage?->name,
                 style: $stage?->style,
             );
+        }
+
+        if ($allEntities !== []) {
+            $loadProcessorParams = FieldLoaderParams
+                ::create()
+                ->withSelect($searchParams->getSelect());
+
+            $this->listLoadProcessor->processCollection($allEntities, $loadProcessorParams);
+
+            foreach ($allEntities as $e) {
+                $recordService->prepareEntityForOutput($e);
+            }
         }
 
         $total = !$this->countDisabled ?

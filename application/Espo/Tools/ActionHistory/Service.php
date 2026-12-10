@@ -83,12 +83,15 @@ class Service
             ->limit($offset, $maxSize + 1)
             ->find();
 
-        foreach ($collection as $entity) {
-            $this->listLoadProcessor->process($entity);
+        $recordCollection = RecordCollection::createNoCount($collection, $maxSize);
+        $resultCollection = $recordCollection->getCollection();
 
+        $this->listLoadProcessor->processCollection($resultCollection);
+
+        foreach ($resultCollection as $entity) {
             $entity->set('id', Util::generateId());
         }
 
-        return RecordCollection::createNoCount($collection,  $maxSize);
+        return $recordCollection;
     }
 }

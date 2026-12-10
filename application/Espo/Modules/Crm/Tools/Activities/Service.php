@@ -912,9 +912,9 @@ class Service
             ::create()
             ->withSelect($searchParams->getSelect());
 
-        foreach ($collection as $e) {
-            $this->listLoadProcessor->process($e, $loadProcessorParams);
+        $this->listLoadProcessor->processCollection($collection, $loadProcessorParams);
 
+        foreach ($collection as $e) {
             $service->prepareEntityForOutput($e);
         }
 

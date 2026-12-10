@@ -45,6 +45,8 @@ use Traversable;
  */
 class Collection implements IteratorAggregate
 {
+    private const int BATCH_SIZE = 200;
+
     /**
      * @param OrmCollection<Entity> $collection
      * @param RecordService<Entity> $recordService
@@ -61,18 +63,41 @@ class Collection implements IteratorAggregate
     public function getIterator(): Traversable
     {
         return (function () {
-            foreach ($this->collection as $entity) {
-                $this->prepareEntity($entity);
+            /** @var Entity[] $buffer */
+            $buffer = [];
 
-                yield $entity;
+            foreach ($this->collection as $entity) {
+                $buffer[] = $entity;
+
+                if (count($buffer) < self::BATCH_SIZE) {
+                    continue;
+                }
+
+                $this->listLoadProcessor->processCollection($buffer, $this->loaderParams);
+
+                foreach ($buffer as $bufferedEntity) {
+                    $this->prepareEntity($bufferedEntity);
+
+                    yield $bufferedEntity;
+                }
+
+                $buffer = [];
+            }
+
+            if ($buffer !== []) {
+                $this->listLoadProcessor->processCollection($buffer, $this->loaderParams);
+
+                foreach ($buffer as $bufferedEntity) {
+                    $this->prepareEntity($bufferedEntity);
+
+                    yield $bufferedEntity;
+                }
             }
         })();
     }
 
     private function prepareEntity(Entity $entity): void
     {
-        $this->listLoadProcessor->process($entity, $this->loaderParams);
-
         /** For bc. */
         if (method_exists($this->recordService, 'loadAdditionalFieldsForExport')) {
             $this->recordService->loadAdditionalFieldsForExport($entity);
