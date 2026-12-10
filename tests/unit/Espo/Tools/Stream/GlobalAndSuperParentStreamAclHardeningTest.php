@@ -555,6 +555,7 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
             new Scanner($em),
         );
         $qhMock = $this->createMock(QueryHelper::class);
+        $qhMock->method('isValidRdbEntityType')->willReturn(true);
         $qhMock->method('buildBaseQueryBuilder')->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
 
         $recSvc = new StreamRecordService(

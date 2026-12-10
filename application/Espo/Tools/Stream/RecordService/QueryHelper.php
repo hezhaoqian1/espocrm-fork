@@ -610,7 +610,14 @@ class QueryHelper implements
                 $branchItems[] = Cond::in(Expr::column('parentId'), $readSubquery);
             }
 
-            if ($streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
+            $streamRank = $this->getAclLevelRank($streamLevel);
+            $readRank = $this->getAclLevelRank($readLevel);
+
+            if (
+                $streamLevel !== Table::LEVEL_ALL &&
+                $streamLevel !== $readLevel &&
+                ($streamRank === null || $readRank === null || $streamRank < $readRank)
+            ) {
                 $streamFilterName = match ($streamLevel) {
                     Table::LEVEL_OWN => 'onlyOwn',
                     Table::LEVEL_TEAM => 'onlyTeam',
@@ -659,6 +666,272 @@ class QueryHelper implements
         }
 
         return OrGroup::create(...$orItems);
+    }
+
+    private function getAclLevelRank(string $level): ?int
+    {
+        return match ($level) {
+            Table::LEVEL_NO => 0,
+            Table::LEVEL_OWN => 1,
+            Table::LEVEL_TEAM => 2,
+            Table::LEVEL_ALL => 3,
+            default => null,
+        };
+    }
+
+    public function buildExcludeEmailNoteTypesWhere(): OrGroup
+    {
+        return OrGroup::create(
+            Expr::isNull(Expr::column(Note::FIELD_TYPE)),
+            Cond::notIn(
+                Expr::column(Note::FIELD_TYPE),
+                [
+                    Note::TYPE_EMAIL_SENT,
+                    Note::TYPE_EMAIL_RECEIVED,
+                ]
+            )
+        );
+    }
+
+    /**
+     * Enforce a strict attribute whitelist on Attachment where/orderBy/textFilter parameters in findAttachments()
+     * (Attachment has acl=false, so internal columns such as storageFilePath/storage/sourceId/relatedId/role
+     * must not be filterable or sortable).
+     *
+     * @param string[] $forbiddenAttachmentAttrs
+     * @param string[] $forbiddenAttachmentFields
+     * @param string[] $forbiddenAttachmentLinks
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    public function checkAttachmentSearchParams(
+        SearchParams $searchParams,
+        array $forbiddenAttachmentAttrs,
+        array $forbiddenAttachmentFields,
+        array $forbiddenAttachmentLinks,
+    ): void {
+        $allowedOrderAttrs = [
+            'id',
+            'name',
+            'type',
+            'size',
+            'parentType',
+            'parentId',
+            'createdAt',
+            'createdBy',
+            'createdById',
+            'createdByName',
+            'createdByGender',
+        ];
+        $allowedWhereAttrs = array_merge($allowedOrderAttrs, [
+            'createdBy.id',
+            'createdBy.name',
+            'createdBy.firstName',
+            'createdBy.lastName',
+            'createdBy.userName',
+        ]);
+
+        $orderBy = $searchParams->getOrderBy();
+
+        if ($orderBy !== null && $orderBy !== '') {
+            $normalizedOrder = preg_replace('/^attachment\./i', '', trim($orderBy));
+
+            if (!is_string($normalizedOrder) || $normalizedOrder === '') {
+                throw new Forbidden("Forbidden orderBy attribute '$orderBy'.");
+            }
+
+            $this->assertAllowedAttachmentAttribute(
+                $orderBy,
+                $normalizedOrder,
+                $allowedOrderAttrs,
+                $forbiddenAttachmentAttrs,
+                $forbiddenAttachmentFields,
+                $forbiddenAttachmentLinks,
+                isOrderBy: true,
+            );
+        }
+
+        $textFilter = $searchParams->getTextFilter();
+
+        if (
+            $textFilter !== null &&
+            $textFilter !== '' &&
+            (
+                in_array('name', $forbiddenAttachmentAttrs, true) ||
+                in_array('name', $forbiddenAttachmentFields, true)
+            )
+        ) {
+            throw new Forbidden("Forbidden textFilter on 'name'.");
+        }
+
+        $where = $searchParams->getWhere();
+
+        if ($where !== null) {
+            $this->checkAttachmentWhereItemRecursive(
+                $where,
+                $allowedWhereAttrs,
+                $forbiddenAttachmentAttrs,
+                $forbiddenAttachmentFields,
+                $forbiddenAttachmentLinks,
+            );
+        }
+    }
+
+    /**
+     * @param string[] $allowedAttrs
+     * @param string[] $forbiddenAttachmentAttrs
+     * @param string[] $forbiddenAttachmentFields
+     * @param string[] $forbiddenAttachmentLinks
+     * @throws Forbidden
+     */
+    private function assertAllowedAttachmentAttribute(
+        string $rawAttr,
+        string $normalized,
+        array $allowedAttrs,
+        array $forbiddenAttachmentAttrs,
+        array $forbiddenAttachmentFields,
+        array $forbiddenAttachmentLinks,
+        bool $isOrderBy,
+    ): void {
+        $label = $isOrderBy ? "Forbidden orderBy attribute '$rawAttr'." : "Forbidden attribute '$rawAttr' in where.";
+
+        if (!in_array($normalized, $allowedAttrs, true)) {
+            throw new Forbidden($label);
+        }
+
+        if (
+            in_array($normalized, $forbiddenAttachmentAttrs, true) ||
+            in_array($normalized, $forbiddenAttachmentFields, true) ||
+            in_array($normalized, $forbiddenAttachmentLinks, true)
+        ) {
+            throw new Forbidden($label);
+        }
+
+        $isCreatedByFamily =
+            in_array($normalized, ['createdBy', 'createdById', 'createdByName', 'createdByGender'], true) ||
+            str_starts_with($normalized, 'createdBy.');
+
+        if (!$isCreatedByFamily) {
+            return;
+        }
+
+        if (
+            in_array('createdBy', $forbiddenAttachmentFields, true) ||
+            in_array('createdBy', $forbiddenAttachmentLinks, true) ||
+            in_array('createdById', $forbiddenAttachmentAttrs, true)
+        ) {
+            throw new Forbidden($label);
+        }
+
+        $referencesCreatedByName =
+            in_array(
+                $normalized,
+                ['createdByName', 'createdBy.name', 'createdBy.firstName', 'createdBy.lastName'],
+                true
+            ) ||
+            ($isOrderBy && $normalized === 'createdBy');
+
+        if ($referencesCreatedByName && in_array('createdByName', $forbiddenAttachmentAttrs, true)) {
+            throw new Forbidden($label);
+        }
+    }
+
+    /**
+     * @param string[] $allowedAttrs
+     * @param string[] $forbiddenAttachmentAttrs
+     * @param string[] $forbiddenAttachmentFields
+     * @param string[] $forbiddenAttachmentLinks
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function checkAttachmentWhereItemRecursive(
+        Item $item,
+        array $allowedAttrs,
+        array $forbiddenAttachmentAttrs,
+        array $forbiddenAttachmentFields,
+        array $forbiddenAttachmentLinks,
+    ): void {
+        $type = $item->getType();
+
+        if (in_array($type, [Type::AND, Type::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                $this->checkAttachmentWhereItemRecursive(
+                    $this->normalizeSubWhereItem($subRaw),
+                    $allowedAttrs,
+                    $forbiddenAttachmentAttrs,
+                    $forbiddenAttachmentFields,
+                    $forbiddenAttachmentLinks,
+                );
+            }
+
+            return;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                $this->checkAttachmentWhereItemRecursive(
+                    $subItem,
+                    $allowedAttrs,
+                    $forbiddenAttachmentAttrs,
+                    $forbiddenAttachmentFields,
+                    $forbiddenAttachmentLinks,
+                );
+            }
+
+            return;
+        }
+
+        if ($type === Type::EXPRESSION) {
+            throw new Forbidden("Complex expressions are forbidden in attachment where.");
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($type === 'textFilter') {
+            if (
+                ($attribute !== null && $attribute !== '') ||
+                in_array('name', $forbiddenAttachmentAttrs, true) ||
+                in_array('name', $forbiddenAttachmentFields, true)
+            ) {
+                throw new Forbidden("Forbidden textFilter on 'name'.");
+            }
+
+            return;
+        }
+
+        if ($attribute === null || $attribute === '') {
+            throw new Forbidden("Forbidden attachment filter type '$type'.");
+        }
+
+        $candidates = [$attribute];
+
+        foreach (QueryComposerUtil::getAllAttributesFromComplexExpression($attribute) as $exprAttr) {
+            $candidates[] = $exprAttr;
+        }
+
+        foreach ($candidates as $candidate) {
+            $normalized = preg_replace('/^attachment\./i', '', trim($candidate));
+
+            if (!is_string($normalized) || $normalized === '') {
+                throw new Forbidden("Forbidden attribute '$attribute' in where.");
+            }
+
+            $this->assertAllowedAttachmentAttribute(
+                $attribute,
+                $normalized,
+                $allowedAttrs,
+                $forbiddenAttachmentAttrs,
+                $forbiddenAttachmentFields,
+                $forbiddenAttachmentLinks,
+                isOrderBy: false,
+            );
+        }
     }
 
     /**
@@ -715,13 +988,8 @@ class QueryHelper implements
             $this->checkUserFromTeamsWhereAccess($where, 'createdBy', 'attachment');
         }
 
-        if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
-            $noteBuilder->where([
-                Note::FIELD_TYPE . '!=' => [
-                    Note::TYPE_EMAIL_SENT,
-                    Note::TYPE_EMAIL_RECEIVED,
-                ],
-            ]);
+        if (!$this->canReadEmailFromField()) {
+            $noteBuilder->where($this->buildExcludeEmailNoteTypesWhere());
         }
 
         $this->applyUserColumnAclConstraint($attachmentBuilder, 'createdById');
@@ -730,6 +998,11 @@ class QueryHelper implements
     public function canReadEmailFromForStream(): bool
     {
         return $this->canReadEmailFrom();
+    }
+
+    public function canReadEmailFromFieldForStream(): bool
+    {
+        return $this->canReadEmailFromField();
     }
 
     public function canReadUserNameForStream(): bool
@@ -748,7 +1021,7 @@ class QueryHelper implements
         return is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId;
     }
 
-    private function isValidRdbEntityType(string $entityType): bool
+    public function isValidRdbEntityType(string $entityType): bool
     {
         if ($this->metadata?->get(['scopes', $entityType, 'skipRebuild'])) {
             return false;
@@ -969,6 +1242,16 @@ class QueryHelper implements
 
     private function canReadEmailFrom(): bool
     {
+        if (!$this->canReadEmailFromField()) {
+            return false;
+        }
+
+        return $this->acl !== null &&
+            $this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+    }
+
+    private function canReadEmailFromField(): bool
+    {
         if (!$this->acl) {
             return false;
         }
@@ -978,10 +1261,6 @@ class QueryHelper implements
                 return false;
             }
         } catch (AclNotImplemented) {
-            return false;
-        }
-
-        if ($this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
             return false;
         }
 

@@ -864,4 +864,179 @@ class RecordTest extends BaseTestCase
         );
         $this->assertSame(1, $portalRes->getTotal());
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave162FindAttachmentsLiveEmailAclWhitelistAndOwnEmailSentAuthor(): void
+    {
+        $em = $this->getEntityManager();
+
+        $viewer = $this->createUser([
+            'userName' => 'wave162_att_viewer',
+            'firstName' => 'Alice',
+            'lastName' => 'Viewer',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $other = $this->createUser([
+            'userName' => 'wave162_att_other',
+            'firstName' => 'Bob',
+            'lastName' => 'Other',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Wave162 Attachment Corp']);
+
+        // 1. Own readable EmailSent -> attachment must be visible AND preserve own author under Email READ=own.
+        $ownEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Own Sent Email',
+            'usersIds' => [$viewer->getId()],
+        ], [SaveOption::CREATED_BY_ID => $viewer->getId(), SaveOption::SILENT => true]);
+
+        $ownEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_SENT,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $ownEmail->getId(),
+            'usersIds' => [$viewer->getId()],
+            'data' => (object) ['emailId' => $ownEmail->getId()],
+        ], [SaveOption::CREATED_BY_ID => $viewer->getId(), SaveOption::SILENT => true]);
+
+        $ownEmailAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'own-sent.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $ownEmailNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $viewer->getId(), SaveOption::SILENT => true]);
+
+        // 2. Soft-deleted Email whose note_user still references $viewer -> MUST be hidden AND download denied!
+        $deletedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Soon Deleted Email',
+            'usersIds' => [$viewer->getId()],
+        ], [SaveOption::CREATED_BY_ID => $viewer->getId(), SaveOption::SILENT => true]);
+
+        $deletedEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $deletedEmail->getId(),
+            'usersIds' => [$viewer->getId()],
+            'data' => (object) ['emailId' => $deletedEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $deletedEmailAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'deleted-email.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $deletedEmailNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        $em->removeEntity($deletedEmail, [SaveOption::SILENT => true]);
+
+        // 3. Stale note_user snapshot pointing to an Email whose access was revoked from $viewer -> MUST be hidden AND download denied!
+        $revokedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Revoked Email',
+            'usersIds' => [$other->getId()],
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        $staleEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $revokedEmail->getId(),
+            'usersIds' => [$viewer->getId()],
+            'data' => (object) ['emailId' => $revokedEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $staleEmailAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'stale-acl-email.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $staleEmailNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        $this->authenticate('wave162_att_viewer');
+        $service = $this->getInjectableFactory()->create(RecordService::class);
+        $acl = $this->getApplication()->getContainer()->get('acl');
+
+        $res = $service->findAttachments($account, SearchParams::create());
+        $items = [...$res->getCollection()];
+        $ids = array_map(static fn (Attachment $a): string => $a->getId(), $items);
+
+        $this->assertSame(
+            [$ownEmailAtt->getId()],
+            $ids,
+            'QA #158 HIGH-1: findAttachments() must exclude soft-deleted and stale-ACL Email attachments.'
+        );
+        $this->assertSame(1, $res->getTotal(), 'QA #158 HIGH-1: $total must exclude hidden Email attachments.');
+        $this->assertSame(
+            $viewer->getId(),
+            $items[0]->get('createdById'),
+            'QA #158 M3: own readable EmailSent attachment must retain createdById under Email READ=own.'
+        );
+        $this->assertNotEmpty(
+            $items[0]->get('createdByName'),
+            'QA #158 M3: own readable EmailSent attachment must retain createdByName under Email READ=own.'
+        );
+
+        // Filtering by own createdById must still find own readable EmailSent attachment under Email READ=own!
+        $bySelf = $service->findAttachments(
+            $account,
+            SearchParams::fromRaw([
+                'where' => [
+                    ['type' => 'equals', 'attribute' => 'createdById', 'value' => $viewer->getId()],
+                ],
+            ])
+        );
+        $this->assertSame(
+            [$ownEmailAtt->getId()],
+            array_map(static fn (Attachment $a): string => $a->getId(), [...$bySelf->getCollection()]),
+            'QA #158 M3: createdById filter under Email READ=own must still return own readable EmailSent attachment.'
+        );
+
+        // Attachment\AccessChecker direct read check must deny deleted & revoked Email attachments and allow own Email attachment!
+        $this->assertTrue($acl->checkEntityRead($ownEmailAtt), 'Own readable Email note attachment must remain downloadable.');
+        $this->assertFalse($acl->checkEntityRead($deletedEmailAtt), 'QA #158 HIGH-1: Soft-deleted Email note attachment download must be denied.');
+        $this->assertFalse($acl->checkEntityRead($staleEmailAtt), 'QA #158 HIGH-1: Revoked-ACL Email note attachment download must be denied.');
+
+        // QA #158 M2: internal Attachment columns in where/orderBy MUST throw Forbidden!
+        foreach ([
+            SearchParams::fromRaw(['where' => [['type' => 'contains', 'attribute' => 'storageFilePath', 'value' => '/']]]),
+            SearchParams::fromRaw(['where' => [['type' => 'equals', 'attribute' => 'role', 'value' => 'Attachment']]]),
+            SearchParams::fromRaw(['orderBy' => 'storageFilePath']),
+        ] as $probe) {
+            $threw = false;
+            try {
+                $service->findAttachments($account, $probe);
+            } catch (Forbidden) {
+                $threw = true;
+            }
+            $this->assertTrue($threw, 'QA #158 M2: Non-whitelisted Attachment where/orderBy must throw Forbidden.');
+        }
+    }
 }

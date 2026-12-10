@@ -181,6 +181,7 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
         );
 
         $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('isValidRdbEntityType')->willReturn(true);
         $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(
             static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE)
         );
@@ -693,6 +694,7 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
         );
 
         $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('isValidRdbEntityType')->willReturn(true);
         $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(
             static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE)
         );
@@ -881,6 +883,7 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
         $helper->method('getIgnoreScopeList')->willReturn([]);
 
         $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('isValidRdbEntityType')->willReturn(true);
         $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(
             static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE)
         );

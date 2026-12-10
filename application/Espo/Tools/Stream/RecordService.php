@@ -49,6 +49,8 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Where\AndGroup;
+use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\NoteHelper;
@@ -101,6 +103,10 @@ class RecordService
 
         if ($this->acl->getPermissionLevel(Acl\Permission::AUDIT) !== Table::LEVEL_YES) {
             throw new Forbidden();
+        }
+
+        if (!$this->queryHelper->isValidRdbEntityType($scope)) {
+            throw new NotFound();
         }
 
         $entity = $this->entityManager->getEntityById($scope, $id);
@@ -409,10 +415,15 @@ class RecordService
         }
 
         $where[] = [
-            'type!=' => [
-                Note::TYPE_EMAIL_RECEIVED,
-                Note::TYPE_EMAIL_SENT,
-            ]
+            'OR' => [
+                ['type' => null],
+                [
+                    'type!=' => [
+                        Note::TYPE_EMAIL_RECEIVED,
+                        Note::TYPE_EMAIL_SENT,
+                    ],
+                ],
+            ],
         ];
     }
 
@@ -502,6 +513,10 @@ class RecordService
             throw new Forbidden();
         }
 
+        if (!$this->queryHelper->isValidRdbEntityType($scope)) {
+            throw new NotFound("Record not found.");
+        }
+
         $entity = $this->entityManager->getEntityById($scope, $id);
 
         if (!$entity) {
@@ -541,19 +556,6 @@ class RecordService
             return RecordCollection::create($emptyCollection, 0);
         }
 
-        $noteBuilder = $this->prepareSelectBuilder($entityType, $id, SearchParams::create());
-
-        if (!$this->canReadEmailAttachmentsField()) {
-            $noteBuilder->where([
-                Note::FIELD_TYPE . '!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ],
-            ]);
-        }
-
-        $noteBuilder->select(['id']);
-
         $forbiddenAttachmentAttrs = $this->acl->getScopeForbiddenAttributeList(
             Attachment::ENTITY_TYPE,
             Table::ACTION_READ
@@ -567,22 +569,26 @@ class RecordService
             Table::ACTION_READ
         );
 
-        $orderBy = $searchParams->getOrderBy();
+        $this->queryHelper->checkAttachmentSearchParams(
+            $searchParams,
+            $forbiddenAttachmentAttrs,
+            $forbiddenAttachmentFields,
+            $forbiddenAttachmentLinks
+        );
 
-        if ($orderBy !== null && $orderBy !== '') {
-            $normalizedOrder = preg_replace('/^attachment\./i', '', trim($orderBy));
+        $noteBuilder = $this->prepareSelectBuilder($entityType, $id, SearchParams::create());
+        $verifiedReadableEmailNoteIds = [];
 
-            if (
-                is_string($normalizedOrder) &&
-                (
-                    in_array($normalizedOrder, $forbiddenAttachmentAttrs, true) ||
-                    in_array($normalizedOrder, $forbiddenAttachmentFields, true) ||
-                    in_array($normalizedOrder, $forbiddenAttachmentLinks, true)
-                )
-            ) {
-                throw new Forbidden("Forbidden orderBy attribute '$orderBy'.");
-            }
+        if (
+            !$this->canReadEmailAttachmentsField() ||
+            !$this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE)
+        ) {
+            $noteBuilder->where($this->queryHelper->buildExcludeEmailNoteTypesWhere());
+        } else {
+            $verifiedReadableEmailNoteIds = $this->filterAccessibleEmailNotesForAttachments($noteBuilder);
         }
+
+        $noteBuilder->select(['id']);
 
         $defaultSelect = [
             'id',
@@ -630,7 +636,7 @@ class RecordService
             ->clone($query)
             ->find();
 
-        $this->scrubAttachmentsCollection($collection, $forbiddenAttachmentAttrs);
+        $this->scrubAttachmentsCollection($collection, $forbiddenAttachmentAttrs, $verifiedReadableEmailNoteIds);
 
         $total = $this->entityManager
             ->getRDBRepositoryByClass(Attachment::class)
@@ -638,6 +644,217 @@ class RecordService
             ->count();
 
         return RecordCollection::create($collection, $total);
+    }
+
+    /**
+     * Enforce live Email survival and real-time entity-level Email READ ACL (including data->emailId)
+     * on candidate Email notes with attachments before Attachment find() and count() run.
+     *
+     * @return array<string, true> Verified readable Email note IDs.
+     */
+    private function filterAccessibleEmailNotesForAttachments(SelectBuilder $noteBuilder): array
+    {
+        $readableEmailsQuery = $this->selectBuilderFactory
+            ->create()
+            ->from(Email::ENTITY_TYPE)
+            ->forUser($this->user)
+            ->withAccessControlFilter()
+            ->buildQueryBuilder()
+            ->select([Attribute::ID])
+            ->order([])
+            ->limit(null, null)
+            ->build();
+
+        $emailOrBranches = [
+            Expression::isNull(Expression::column(Note::FIELD_TYPE)),
+            Condition::notIn(
+                Expression::column(Note::FIELD_TYPE),
+                [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ]
+            ),
+            AndGroup::create(
+                Condition::equal(Expression::column('relatedType'), Expression::value(Email::ENTITY_TYPE)),
+                Condition::in(Expression::column('relatedId'), $readableEmailsQuery)
+            ),
+        ];
+
+        if (!$this->queryHelper->isEmailReadRestricted($this->user)) {
+            $emailOrBranches[] = Expression::isNull(Expression::column('relatedType'));
+            $emailOrBranches[] = Condition::notEqual(
+                Expression::column('relatedType'),
+                Expression::value(Email::ENTITY_TYPE)
+            );
+        }
+
+        $noteBuilder->where(OrGroup::create(...$emailOrBranches));
+
+        $attachmentNoteSubquery = SelectBuilder::create()
+            ->from(Attachment::ENTITY_TYPE)
+            ->select(['parentId'])
+            ->where([
+                'parentType' => Note::ENTITY_TYPE,
+                'parentId!=' => null,
+            ])
+            ->build();
+
+        $candidateBase = clone $noteBuilder;
+        $candidateBase
+            ->where([
+                Note::FIELD_TYPE => [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ],
+            ])
+            ->where(
+                Condition::in(
+                    Expression::column(Attribute::ID),
+                    $attachmentNoteSubquery
+                )
+            );
+
+        $noteRepo = $this->entityManager->getRDBRepositoryByClass(Note::class);
+        $emailRepo = $this->entityManager->getRDBRepository(Email::ENTITY_TYPE);
+
+        $verifiedReadableEmailNoteIds = [];
+        $deniedEmailNoteIds = [];
+        $batchSize = 200;
+        $lastId = null;
+
+        while (true) {
+            $pageBuilder = clone $candidateBase;
+            $pageBuilder
+                ->distinct()
+                ->select([Attribute::ID])
+                ->order(Attribute::ID, 'ASC')
+                ->limit(0, $batchSize);
+
+            if ($lastId !== null) {
+                $pageBuilder->where([Attribute::ID . '>' => $lastId]);
+            }
+
+            $idRows = [...$noteRepo->clone($pageBuilder->build())->find()];
+
+            if ($idRows === []) {
+                break;
+            }
+
+            $batchNoteIds = [];
+
+            foreach ($idRows as $row) {
+                $rowId = $row->getId();
+
+                if ($rowId !== '') {
+                    $batchNoteIds[$rowId] = true;
+                    $lastId = $rowId;
+                }
+            }
+
+            $batchNoteIdList = array_map('strval', array_keys($batchNoteIds));
+
+            if ($batchNoteIdList === []) {
+                break;
+            }
+
+            $loadedNotes = [...$noteRepo
+                ->select([Attribute::ID, Note::FIELD_TYPE, 'relatedType', 'relatedId', Note::FIELD_DATA])
+                ->where([Attribute::ID => $batchNoteIdList])
+                ->find()];
+
+            $loadedNotesById = [];
+            $batchEmailIds = [];
+
+            foreach ($loadedNotes as $note) {
+                $loadedNotesById[$note->getId()] = $note;
+
+                foreach ($this->extractEmailNoteReferencedIds($note) as $emId) {
+                    $batchEmailIds[$emId] = true;
+                }
+            }
+
+            /** @var array<string, Entity> $emailMap */
+            $emailMap = [];
+
+            if ($batchEmailIds !== []) {
+                foreach ($emailRepo->where([Attribute::ID => array_map('strval', array_keys($batchEmailIds))])->find() as $email) {
+                    $emailMap[$email->getId()] = $email;
+                }
+            }
+
+            foreach ($batchNoteIdList as $candidateId) {
+                $note = $loadedNotesById[$candidateId] ?? null;
+
+                if ($note instanceof Note && $this->canReadLiveEmailNote($note, $emailMap)) {
+                    $verifiedReadableEmailNoteIds[$candidateId] = true;
+                } else {
+                    $deniedEmailNoteIds[$candidateId] = true;
+                }
+            }
+
+            if (count($idRows) < $batchSize) {
+                break;
+            }
+        }
+
+        if ($deniedEmailNoteIds !== []) {
+            if ($verifiedReadableEmailNoteIds === []) {
+                $noteBuilder->where($this->queryHelper->buildExcludeEmailNoteTypesWhere());
+            } else {
+                foreach (array_chunk(array_map('strval', array_keys($deniedEmailNoteIds)), 500) as $chunk) {
+                    $noteBuilder->where([Attribute::ID . '!=' => $chunk]);
+                }
+            }
+        }
+
+        return $verifiedReadableEmailNoteIds;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function extractEmailNoteReferencedIds(Note $note): array
+    {
+        $ids = [];
+
+        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+            $relatedId = $note->getRelatedId();
+
+            if (is_string($relatedId) && $relatedId !== '') {
+                $ids[$relatedId] = true;
+            }
+        }
+
+        $data = $note->getData();
+        $dataEmailId = $data->emailId ?? null;
+
+        if (is_string($dataEmailId) && $dataEmailId !== '') {
+            $ids[$dataEmailId] = true;
+        }
+
+        return array_map('strval', array_keys($ids));
+    }
+
+    /**
+     * @param array<string, Entity> $emailMap
+     */
+    private function canReadLiveEmailNote(Note $note, array $emailMap): bool
+    {
+        $emailIds = $this->extractEmailNoteReferencedIds($note);
+
+        if ($emailIds === []) {
+            return false;
+        }
+
+        foreach ($emailIds as $emailId) {
+            $email = $emailMap[$emailId] ?? null;
+
+            if (!$email instanceof Entity || !$this->acl->tryCheck($email, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function canReadNoteAttachmentsField(): bool
@@ -695,9 +912,13 @@ class RecordService
     /**
      * @param Collection<Attachment> $collection
      * @param string[] $forbiddenAttachmentAttrs
+     * @param array<string, true> $verifiedReadableEmailNoteIds
      */
-    private function scrubAttachmentsCollection(Collection $collection, array $forbiddenAttachmentAttrs): void
-    {
+    private function scrubAttachmentsCollection(
+        Collection $collection,
+        array $forbiddenAttachmentAttrs,
+        array $verifiedReadableEmailNoteIds = [],
+    ): void {
         /** @var Attachment[] $items */
         $items = [...$collection];
 
@@ -722,10 +943,11 @@ class RecordService
             }
         }
 
-        $canReadEmailFrom = $this->queryHelper->canReadEmailFromForStream();
+        $canReadEmailFromField = $this->queryHelper->canReadEmailFromFieldForStream();
+        $hasAllEmailReadFrom = $this->queryHelper->canReadEmailFromForStream();
         $noteTypeMap = [];
 
-        if (!$canReadEmailFrom && $noteIds !== [] && $this->entityManager->hasRepository(Note::ENTITY_TYPE)) {
+        if (!$hasAllEmailReadFrom && $noteIds !== [] && $this->entityManager->hasRepository(Note::ENTITY_TYPE)) {
             $notes = $this->entityManager
                 ->getRDBRepositoryByClass(Note::class)
                 ->select(['id', Note::FIELD_TYPE])
@@ -782,8 +1004,22 @@ class RecordService
         foreach ($items as $att) {
             $parentId = $att->get('parentId');
             $noteType = is_string($parentId) ? ($noteTypeMap[$parentId] ?? null) : null;
+            $isEmailNote = $noteType === Note::TYPE_EMAIL_SENT || $noteType === Note::TYPE_EMAIL_RECEIVED;
 
-            if (!$canReadEmailFrom && ($noteType === null || $noteType === Note::TYPE_EMAIL_SENT)) {
+            $mustScrubEmailAuthor = false;
+
+            if (!$hasAllEmailReadFrom) {
+                if ($noteType === null) {
+                    $mustScrubEmailAuthor = true;
+                } elseif ($isEmailNote) {
+                    $mustScrubEmailAuthor =
+                        !$canReadEmailFromField ||
+                        !is_string($parentId) ||
+                        !isset($verifiedReadableEmailNoteIds[$parentId]);
+                }
+            }
+
+            if ($mustScrubEmailAuthor) {
                 $att->clear('createdById');
                 $att->clear('createdByName');
             } elseif (!$isSuperAdmin) {

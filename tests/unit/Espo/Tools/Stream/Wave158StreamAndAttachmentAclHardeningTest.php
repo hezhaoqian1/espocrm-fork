@@ -163,15 +163,15 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
         });
 
         // Case: READ=all, STREAM=own -> needs STREAM onlyOwn subquery!
-        // Opportunity: READ=own, STREAM=team -> needs READ subquery + STREAM onlyTeam subquery!
+        // Opportunity: READ=team, STREAM=own -> needs READ subquery + STREAM onlyOwn subquery!
         $aclMgr = $this->createMock(AclManager::class);
-        $aclMgr->method('checkReadOnlyTeam')->willReturn(false);
-        $aclMgr->method('checkReadOnlyOwn')->willReturnCallback(static fn (User $u, string $s): bool => $s === 'Opportunity');
+        $aclMgr->method('checkReadOnlyTeam')->willReturnCallback(static fn (User $u, string $s): bool => $s === 'Opportunity');
+        $aclMgr->method('checkReadOnlyOwn')->willReturn(false);
         $aclMgr->method('getLevel')->willReturnCallback(static fn (User $u, string $s, string $a): string => match ("$s:$a") {
             'Case:read' => Table::LEVEL_ALL,
             'Case:stream' => Table::LEVEL_OWN,
-            'Opportunity:read' => Table::LEVEL_OWN,
-            'Opportunity:stream' => Table::LEVEL_TEAM,
+            'Opportunity:read' => Table::LEVEL_TEAM,
+            'Opportunity:stream' => Table::LEVEL_OWN,
             default => Table::LEVEL_ALL,
         });
         $aclMgr->method('createUserAcl')->willReturn($this->createMock(Acl::class));
@@ -225,9 +225,9 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
         $qh->buildAccessQueries($user, SelectBuilder::create()->from(Note::ENTITY_TYPE), $queryList, super: true);
         $this->assertNotEmpty($queryList);
 
-        $this->assertContains('Opportunity', $readSubqueryScopes, 'Defect 1: Opportunity (READ=own) must build a READ ACL subquery for child recovery.');
+        $this->assertContains('Opportunity', $readSubqueryScopes, 'Defect 1: Opportunity (READ=team) must build a READ ACL subquery for child recovery.');
         $this->assertContains('Case:onlyOwn', $streamFiltersApplied, 'Defect 1: Case (READ=all, STREAM=own) must apply onlyOwn STREAM filter for child recovery.');
-        $this->assertContains('Opportunity:onlyTeam', $streamFiltersApplied, 'Defect 1: Opportunity (READ=own, STREAM=team) must apply onlyTeam STREAM filter alongside READ.');
+        $this->assertContains('Opportunity:onlyOwn', $streamFiltersApplied, 'Defect 1: Opportunity (READ=team, STREAM=own) must apply onlyOwn STREAM filter alongside READ.');
 
         $whereJson = (string) json_encode($queryList[0]->getRaw()['whereClause'] ?? []);
         $this->assertStringContainsString('IS_NULL:(relatedId):', $whereJson, 'Defect 1: Super-parent guard must preserve relatedId IS NULL notes.');
@@ -384,6 +384,7 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
         $aclRestricted->method('checkEntity')->willReturn(true);
 
         $qhMock = $this->createMock(QueryHelper::class);
+        $qhMock->method('isValidRdbEntityType')->willReturn(true);
         $qhMock->method('buildBaseQueryBuilder')->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
         $qhMock->method('buildRestrictedEmailNoteGuard')->willReturn(
             \Espo\ORM\Query\Part\Where\OrGroup::create(
@@ -625,13 +626,16 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
         $acl = $this->createMock(Acl::class);
         $acl->method('checkEntity')->willReturnCallback(static fn (Entity $e, string $action): bool => $action === Table::ACTION_STREAM);
 
+        $qhCheck = $this->createMock(QueryHelper::class);
+        $qhCheck->method('isValidRdbEntityType')->willReturn(true);
+
         $recSvc = new StreamRecordService(
             $em,
             $user,
             $acl,
             $this->createMock(NoteAccessControl::class),
             $this->createMock(StreamHelper::class),
-            $this->createMock(QueryHelper::class),
+            $qhCheck,
             $this->createMock(NoteHelper::class),
             $this->createMock(MassNotePreparator::class),
             $this->createMock(SelectBuilderFactory::class),
@@ -684,13 +688,16 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
         $emNoNoteAtt->method('getCollectionFactory')->willReturn($collFactory);
         $emNoNoteAtt->expects($this->never())->method('getRDBRepositoryByClass');
 
+        $qhNoNoteAtt = $this->createMock(QueryHelper::class);
+        $qhNoNoteAtt->method('isValidRdbEntityType')->willReturn(true);
+
         $svcNoNoteAtt = new StreamRecordService(
             $emNoNoteAtt,
             $user,
             $aclNoNoteAtt,
             $this->createMock(NoteAccessControl::class),
             $helper,
-            $this->createMock(QueryHelper::class),
+            $qhNoNoteAtt,
             $this->createMock(NoteHelper::class),
             $this->createMock(MassNotePreparator::class),
             $this->createMock(SelectBuilderFactory::class),

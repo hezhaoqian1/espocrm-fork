@@ -30,8 +30,10 @@
 namespace Espo\Classes\Acl\Attachment;
 
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Name\Field;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Settings;
 use Espo\Entities\User;
@@ -42,6 +44,7 @@ use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\AclManager;
 use Espo\Core\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\Service as StreamService;
 
 /**
@@ -115,6 +118,22 @@ class AccessChecker implements AccessEntityCREDChecker
 
     private function checkEntityReadNoteParent(User $user, Note $note): ?bool
     {
+        if ($user->isPortal() && $note->get('isInternal')) {
+            return false;
+        }
+
+        if (!$this->canReadNoteAttachmentsField($user)) {
+            return false;
+        }
+
+        $noteType = $note->getType();
+
+        if ($noteType === Note::TYPE_EMAIL_SENT || $noteType === Note::TYPE_EMAIL_RECEIVED) {
+            if (!$this->checkEmailNoteAttachmentRead($user, $note)) {
+                return false;
+            }
+        }
+
         if ($note->getTargetType() === Note::TARGET_TEAMS) {
             $intersect = array_intersect(
                 $note->getLinkMultipleIdList(Field::TEAMS),
@@ -151,16 +170,19 @@ class AccessChecker implements AccessEntityCREDChecker
         $parent = $this->entityManager->getEntityById($note->getParentType(), $note->getParentId());
 
         if (!$parent) {
-            return null;
+            return false;
         }
 
         if ($this->streamService->checkIsEnabled($parent->getEntityType())) {
             try {
-                if ($this->aclManager->checkEntityStream($user, $parent)) {
+                if (
+                    $this->aclManager->checkEntity($user, $parent, Table::ACTION_READ) &&
+                    $this->aclManager->checkEntityStream($user, $parent)
+                ) {
                     return true;
                 }
 
-                return null;
+                return false;
             } catch (NotImplemented) {}
         }
 
@@ -168,6 +190,98 @@ class AccessChecker implements AccessEntityCREDChecker
             return true;
         }
 
-        return null;
+        return false;
+    }
+
+    private function canReadNoteAttachmentsField(User $user): bool
+    {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Note::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array(Note::FIELD_ATTACHMENTS, $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ);
+    }
+
+    private function checkEmailNoteAttachmentRead(User $user, Note $note): bool
+    {
+        try {
+            if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (NotImplemented) {
+            return false;
+        }
+
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('attachments', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        if (!$this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (
+            !$this->entityManager->hasRepository(Email::ENTITY_TYPE) ||
+            !$this->entityManager->getRepository(Email::ENTITY_TYPE) instanceof RDBRepository
+        ) {
+            return false;
+        }
+
+        $emailIdList = [];
+
+        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+            $relatedId = $note->getRelatedId();
+
+            if (is_string($relatedId) && $relatedId !== '') {
+                $emailIdList[$relatedId] = true;
+            }
+        }
+
+        $data = $note->getData();
+        $dataEmailId = $data->emailId ?? null;
+
+        if (is_string($dataEmailId) && $dataEmailId !== '') {
+            $emailIdList[$dataEmailId] = true;
+        }
+
+        if ($emailIdList === []) {
+            return false;
+        }
+
+        foreach (array_map('strval', array_keys($emailIdList)) as $emailId) {
+            $email = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $emailId);
+
+            if (!$email || !$this->aclManager->tryCheck($user, $email, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
