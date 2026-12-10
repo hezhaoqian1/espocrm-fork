@@ -76,6 +76,7 @@ class DeleteFollowers implements Action
 
         try {
             if (
+                !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
                 !$this->acl->checkScope($entityType, Table::ACTION_EDIT) ||
                 !$this->acl->checkScope($entityType, Table::ACTION_STREAM)
             ) {
@@ -105,9 +106,7 @@ class DeleteFollowers implements Action
             $uniqueIdList[$userId] = $userId;
         }
 
-        foreach ($uniqueIdList as $userId) {
-            $this->service->unlink($entityType, $id, $userId);
-        }
+        $this->service->unlinkMultiple($entityType, $id, array_values($uniqueIdList));
 
         return ResponseComposer::json(true);
     }

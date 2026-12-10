@@ -76,12 +76,27 @@ class FollowerRecordService
      */
     public function link(string $entityType, string $id, string $userId): void
     {
+        $this->linkMultiple($entityType, $id, [$userId]);
+    }
+
+    /**
+     * Add multiple users to followers.
+     *
+     * @param string[] $userIdList
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    public function linkMultiple(string $entityType, string $id, array $userIdList): void
+    {
         $this->checkEditAccess($entityType);
 
         $entity = $this->getEntityForEdit($entityType, $id);
-        $user = $this->getUser($userId);
 
-        $this->follow($entity, $user);
+        foreach (array_unique($userIdList, SORT_STRING) as $userId) {
+            $user = $this->getUser($userId);
+
+            $this->follow($entity, $user);
+        }
     }
 
     /**
@@ -92,12 +107,27 @@ class FollowerRecordService
      */
     public function unlink(string $entityType, string $id, string $userId): void
     {
+        $this->unlinkMultiple($entityType, $id, [$userId]);
+    }
+
+    /**
+     * Remove multiple users from followers.
+     *
+     * @param string[] $userIdList
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    public function unlinkMultiple(string $entityType, string $id, array $userIdList): void
+    {
         $this->checkEditAccess($entityType);
 
         $entity = $this->getEntityForEdit($entityType, $id);
-        $user = $this->getUser($userId);
 
-        $this->service->unfollowEntity($entity, $user->getId());
+        foreach (array_unique($userIdList, SORT_STRING) as $userId) {
+            $user = $this->getUser($userId);
+
+            $this->service->unfollowEntity($entity, $user->getId());
+        }
     }
 
     private function hasStream(string $entityType): bool
@@ -111,7 +141,11 @@ class FollowerRecordService
      */
     private function checkReadAccess(string $entityType): void
     {
-        if (!$this->acl->check($entityType, Acl\Table::ACTION_READ)) {
+        try {
+            if (!$this->acl->check($entityType, Acl\Table::ACTION_READ)) {
+                throw new Forbidden("No 'read' access to $entityType scope.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
             throw new Forbidden("No 'read' access to $entityType scope.");
         }
 
@@ -119,7 +153,11 @@ class FollowerRecordService
             throw new NotFound("No stream.");
         }
 
-        if (!$this->acl->check($entityType, Acl\Table::ACTION_STREAM)) {
+        try {
+            if (!$this->acl->check($entityType, Acl\Table::ACTION_STREAM)) {
+                throw new Forbidden("No 'stream' access to $entityType scope.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
             throw new Forbidden("No 'stream' access to $entityType scope.");
         }
     }
@@ -130,15 +168,27 @@ class FollowerRecordService
      */
     private function checkEditAccess(string $entityType): void
     {
-        if (!$this->acl->check($entityType, Acl\Table::ACTION_EDIT)) {
-            throw new Forbidden("No 'edit' access to $entityType scope.");
+        try {
+            if (!$this->acl->check($entityType, Acl\Table::ACTION_READ)) {
+                throw new Forbidden("No 'read' access to $entityType scope.");
+            }
+
+            if (!$this->acl->check($entityType, Acl\Table::ACTION_EDIT)) {
+                throw new Forbidden("No 'edit' access to $entityType scope.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
+            throw new Forbidden("No access to $entityType scope.");
         }
 
         if (!$this->hasStream($entityType)) {
             throw new NotFound("No stream.");
         }
 
-        if (!$this->acl->check($entityType, Acl\Table::ACTION_STREAM)) {
+        try {
+            if (!$this->acl->check($entityType, Acl\Table::ACTION_STREAM)) {
+                throw new Forbidden("No 'stream' access to $entityType scope.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
             throw new Forbidden("No 'stream' access to $entityType scope.");
         }
     }
@@ -176,12 +226,16 @@ class FollowerRecordService
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->check($entity, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No 'read' access.");
-        }
+        try {
+            if (!$this->acl->check($entity, Acl\Table::ACTION_READ)) {
+                throw new Forbidden("No 'read' access.");
+            }
 
-        if (!$this->acl->check($entity, Acl\Table::ACTION_STREAM)) {
-            throw new Forbidden("No 'stream' access.");
+            if (!$this->acl->check($entity, Acl\Table::ACTION_STREAM)) {
+                throw new Forbidden("No 'stream' access.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
+            throw new Forbidden("No access.");
         }
 
         return $entity;
@@ -199,12 +253,20 @@ class FollowerRecordService
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->check($entity, Acl\Table::ACTION_EDIT)) {
-            throw new Forbidden("No 'edit' access.");
-        }
+        try {
+            if (!$this->acl->check($entity, Acl\Table::ACTION_READ)) {
+                throw new Forbidden("No 'read' access.");
+            }
 
-        if (!$this->acl->check($entity, Acl\Table::ACTION_STREAM)) {
-            throw new Forbidden("No 'stream' access.");
+            if (!$this->acl->check($entity, Acl\Table::ACTION_EDIT)) {
+                throw new Forbidden("No 'edit' access.");
+            }
+
+            if (!$this->acl->check($entity, Acl\Table::ACTION_STREAM)) {
+                throw new Forbidden("No 'stream' access.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
+            throw new Forbidden("No access.");
         }
 
         return $entity;
@@ -222,20 +284,24 @@ class FollowerRecordService
             throw new NotFound("User $userId not found.");
         }
 
-        if (!$user->isPortal() && !$this->acl->check($user, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No 'read' access to user $userId.");
-        }
+        try {
+            if (!$user->isPortal() && !$this->acl->check($user, Acl\Table::ACTION_READ)) {
+                throw new Forbidden("No 'read' access to user $userId.");
+            }
 
-        if ($user->isPortal() && $this->acl->getPermissionLevel(Acl\Permission::PORTAL) !== Acl\Table::LEVEL_YES) {
-            throw new Forbidden("No 'portal' permission.");
-        }
+            if ($user->isPortal() && $this->acl->getPermissionLevel(Acl\Permission::PORTAL) !== Acl\Table::LEVEL_YES) {
+                throw new Forbidden("No 'portal' permission.");
+            }
 
-        if (
-            !$user->isPortal() &&
-            $this->user->getId() !== $user->getId() &&
-            !$this->acl->checkUserPermission($user, Acl\Permission::FOLLOWER_MANAGEMENT)
-        ) {
-            throw new Forbidden("No 'followerManagement' permission.");
+            if (
+                !$user->isPortal() &&
+                $this->user->getId() !== $user->getId() &&
+                !$this->acl->checkUserPermission($user, Acl\Permission::FOLLOWER_MANAGEMENT)
+            ) {
+                throw new Forbidden("No 'followerManagement' permission.");
+            }
+        } catch (Acl\Exceptions\NotImplemented) {
+            throw new Forbidden("No access to user $userId.");
         }
 
         return $user;

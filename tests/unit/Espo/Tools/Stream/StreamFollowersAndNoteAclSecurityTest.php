@@ -32,6 +32,7 @@ namespace tests\unit\Espo\Tools\Stream;
 use Espo\Core\Acl;
 use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentHelper;
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
@@ -1880,7 +1881,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $acl = $this->createMock(Acl::class);
         $acl->method('check')
             ->willReturnCallback(function (string|Entity $subject, ?string $action): bool {
-                if ($subject === Account::ENTITY_TYPE && $action === Table::ACTION_EDIT) {
+                if ($subject === Account::ENTITY_TYPE && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
                     return true;
                 }
 
@@ -1925,7 +1926,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                     return true;
                 }
 
-                if ($subject === $account && $action === Table::ACTION_EDIT) {
+                if ($subject === $account && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
                     return true;
                 }
 
@@ -1965,7 +1966,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $acl = $this->createMock(Acl::class);
         $acl->method('check')
             ->willReturnCallback(function (string|Entity $subject, ?string $action): bool {
-                if ($subject === Account::ENTITY_TYPE && $action === Table::ACTION_EDIT) {
+                if ($subject === Account::ENTITY_TYPE && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
                     return true;
                 }
 
@@ -2013,7 +2014,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                     return true;
                 }
 
-                if ($subject === $account && $action === Table::ACTION_EDIT) {
+                if ($subject === $account && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
                     return true;
                 }
 
@@ -2087,6 +2088,232 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $service->unlink(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+    }
+
+    public function testFollowerRecordServiceLinkAndUnlinkRejectWhenReadForbiddenEvenIfEditAndStreamAllowed(): void
+    {
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
+            ->willReturn(true);
+
+        $streamService = $this->createMock(Service::class);
+        $streamService->expects($this->never())->method('followEntity');
+        $streamService->expects($this->never())->method('unfollowEntity');
+
+        // 1. Scope READ=false, EDIT=true, STREAM=true -> Forbidden before getEntityById.
+        $emNoLookup = $this->createMock(EntityManager::class);
+        $emNoLookup->expects($this->never())->method('getEntityById');
+
+        $aclScopeNoRead = $this->createMock(Acl::class);
+        $aclScopeNoRead->method('check')
+            ->willReturnCallback(fn (string|Entity $subject, ?string $action): bool => $action !== Table::ACTION_READ);
+
+        $serviceScopeNoRead = new FollowerRecordService(
+            $emNoLookup,
+            $this->createUserMock('user-1'),
+            $aclScopeNoRead,
+            $metadata,
+            $streamService,
+        );
+
+        foreach (['link', 'unlink'] as $method) {
+            try {
+                $serviceScopeNoRead->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+                $this->fail("Expected Forbidden when scope READ denied in $method().");
+            } catch (Forbidden) {
+                // Expected.
+            }
+        }
+
+        // 2. Scope all true, entity READ=false, EDIT=true, STREAM=true -> Forbidden.
+        $emWithAccount = $this->createMock(EntityManager::class);
+        $emWithAccount->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+
+        $aclEntityNoRead = $this->createMock(Acl::class);
+        $aclEntityNoRead->method('check')
+            ->willReturnCallback(
+                fn (string|Entity $subject, ?string $action): bool =>
+                    !($subject === $account && $action === Table::ACTION_READ)
+            );
+
+        $serviceEntityNoRead = new FollowerRecordService(
+            $emWithAccount,
+            $this->createUserMock('user-1'),
+            $aclEntityNoRead,
+            $metadata,
+            $streamService,
+        );
+
+        foreach (['link', 'unlink'] as $method) {
+            try {
+                $serviceEntityNoRead->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+                $this->fail("Expected Forbidden when entity READ denied in $method().");
+            } catch (Forbidden) {
+                // Expected.
+            }
+        }
+
+        $this->addToAssertionCount(4);
+    }
+
+    public function testFollowerRecordServiceConvertsNotImplementedToForbiddenAcrossFindLinkAndUnlink(): void
+    {
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
+            ->willReturn(true);
+
+        $streamService = $this->createMock(Service::class);
+        $streamService->expects($this->never())->method('findEntityFollowers');
+        $streamService->expects($this->never())->method('followEntity');
+        $streamService->expects($this->never())->method('unfollowEntity');
+
+        // 1. Scope check throws NotImplemented -> Forbidden before getEntityById.
+        $emScope = $this->createMock(EntityManager::class);
+        $emScope->expects($this->never())->method('getEntityById');
+
+        $aclScopeThrows = $this->createMock(Acl::class);
+        $aclScopeThrows->method('check')->willThrowException(new NotImplemented('Unsupported scope.'));
+
+        $serviceScope = new FollowerRecordService(
+            $emScope,
+            $this->createUserMock('user-1'),
+            $aclScopeThrows,
+            $metadata,
+            $streamService,
+        );
+
+        foreach ([
+            fn () => $serviceScope->find(Account::ENTITY_TYPE, 'acc-1', SearchParams::create()),
+            fn () => $serviceScope->link(Account::ENTITY_TYPE, 'acc-1', 'user-2'),
+            fn () => $serviceScope->unlink(Account::ENTITY_TYPE, 'acc-1', 'user-2'),
+        ] as $idx => $call) {
+            try {
+                $call();
+                $this->fail("Expected Forbidden on scope NotImplemented case #$idx.");
+            } catch (Forbidden) {
+                // Expected.
+            }
+        }
+
+        // 2. Entity check throws NotImplemented -> Forbidden.
+        $emEntity = $this->createMock(EntityManager::class);
+        $emEntity->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+
+        $aclEntityThrows = $this->createMock(Acl::class);
+        $aclEntityThrows->method('check')
+            ->willReturnCallback(function (string|Entity $subject): bool {
+                if ($subject instanceof Entity) {
+                    throw new NotImplemented('Unsupported entity check.');
+                }
+
+                return true;
+            });
+
+        $serviceEntity = new FollowerRecordService(
+            $emEntity,
+            $this->createUserMock('user-1'),
+            $aclEntityThrows,
+            $metadata,
+            $streamService,
+        );
+
+        foreach ([
+            fn () => $serviceEntity->find(Account::ENTITY_TYPE, 'acc-1', SearchParams::create()),
+            fn () => $serviceEntity->link(Account::ENTITY_TYPE, 'acc-1', 'user-2'),
+            fn () => $serviceEntity->unlink(Account::ENTITY_TYPE, 'acc-1', 'user-2'),
+        ] as $idx => $call) {
+            try {
+                $call();
+                $this->fail("Expected Forbidden on entity NotImplemented case #$idx.");
+            } catch (Forbidden) {
+                // Expected.
+            }
+        }
+
+        $this->addToAssertionCount(6);
+    }
+
+    public function testFollowerRecordServiceLinkMultipleAndUnlinkMultipleLoadAndAuthorizeEntityOncePerBatch(): void
+    {
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $user2 = $this->createUserMock('user-2', isPortal: false, isActive: true);
+        $user3 = $this->createUserMock('user-3', isPortal: false, isActive: true);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')
+            ->willReturnMap([
+                ['user-2', $user2],
+                ['user-3', $user3],
+            ]);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        // Must load Account/acc-1 ONCE for linkMultiple and ONCE for unlinkMultiple (total 2, not 6!).
+        $entityManager->expects($this->exactly(2))
+            ->method('getEntityById')
+            ->with(Account::ENTITY_TYPE, 'acc-1')
+            ->willReturn($account);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(User::class)
+            ->willReturn($userRepo);
+
+        $entityAclChecks = 0;
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')
+            ->willReturnCallback(function (string|Entity $subject) use ($account, &$entityAclChecks): bool {
+                if ($subject === $account) {
+                    $entityAclChecks++;
+                }
+
+                return true;
+            });
+        $acl->method('checkUserPermission')->willReturn(true);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
+            ->willReturn(true);
+
+        $followed = [];
+        $unfollowed = [];
+        $streamService = $this->createMock(Service::class);
+        $streamService->expects($this->exactly(2))
+            ->method('followEntity')
+            ->willReturnCallback(function (Entity $e, string $userId) use ($account, &$followed): bool {
+                $this->assertSame($account, $e);
+                $followed[] = $userId;
+
+                return true;
+            });
+        $streamService->expects($this->exactly(2))
+            ->method('unfollowEntity')
+            ->willReturnCallback(function (Entity $e, string $userId) use ($account, &$unfollowed): bool {
+                $this->assertSame($account, $e);
+                $unfollowed[] = $userId;
+
+                return true;
+            });
+
+        $service = new FollowerRecordService(
+            $entityManager,
+            $this->createUserMock('user-1'),
+            $acl,
+            $metadata,
+            $streamService,
+        );
+
+        $service->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3', 'user-2']);
+        $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3', 'user-2']);
+
+        $this->assertSame(['user-2', 'user-3'], $followed);
+        $this->assertSame(['user-2', 'user-3'], $unfollowed);
+        // 3 entity ACL checks (READ, EDIT, STREAM) x 2 batch calls = 6 (NOT 3 x 6 = 18!).
+        $this->assertSame(6, $entityAclChecks);
     }
 
     // ---------------------------------------------------------------------

@@ -636,10 +636,10 @@ class StreamRecordServiceSecurityTest extends TestCase
             ->willReturnMap([
                 [Note::class, $noteRepo],
             ]);
-        $entityManager->method('hasRepository')->with(Account::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->configureEntityBatchRepositories($entityManager, [
+            Account::ENTITY_TYPE => ['acc-1' => $account],
+        ]);
+        $entityManager->expects($this->never())->method('getEntityById');
         $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $entityManager->method('getQueryComposer')->willReturn($queryComposer);
         $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
@@ -1368,7 +1368,7 @@ class StreamRecordServiceSecurityTest extends TestCase
     public function testGlobalRecordServiceFiltersParentNotesWhenStreamAllowedButReadDenied(): void
     {
         $user = $this->createUserMock('user-1', isPortal: false, isEffectiveAdmin: false);
-        $account = $this->createMock(Account::class);
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
         $note = $this->createNoteMock('note-1', 10, parentType: Account::ENTITY_TYPE, parentId: 'acc-1');
 
         $metadata = $this->createMock(Metadata::class);
@@ -1406,8 +1406,10 @@ class StreamRecordServiceSecurityTest extends TestCase
             );
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Account::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->configureEntityBatchRepositories($entityManager, [
+            Account::ENTITY_TYPE => ['acc-1' => $account],
+        ]);
+        $entityManager->expects($this->never())->method('getEntityById');
         $entityManager->method('getRDBRepositoryByClass')
             ->willReturnMap([
                 [Note::class, $noteRepo],
@@ -2222,8 +2224,8 @@ class StreamRecordServiceSecurityTest extends TestCase
     {
         $user = $this->createUserMock('user-1', isPortal: false, isEffectiveAdmin: false);
 
-        $deniedAccount = $this->createMock(Account::class);
-        $allowedAccount = $this->createMock(Account::class);
+        $deniedAccount = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-secret');
+        $allowedAccount = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-ok');
 
         // Batch 1: 2 notes on denied Account/acc-secret referencing Emails (maxSize=1 -> subList count=2 >= maxSize+1 triggers batch 2)
         $deniedNote1 = $this->createNoteMock(
@@ -2290,28 +2292,20 @@ class StreamRecordServiceSecurityTest extends TestCase
                 fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
             );
 
-        $emailLookups = 0;
+        $batchQueries = [];
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturn(true);
-        $entityManager->expects($this->never())->method('getRDBRepository');
-        $entityManager->method('getEntityById')
-            ->willReturnCallback(function (string $type, string $id) use ($deniedAccount, $allowedAccount, &$emailLookups): ?Entity {
-                if ($type === Email::ENTITY_TYPE) {
-                    $emailLookups++;
-
-                    return null;
-                }
-
-                if ($type === Account::ENTITY_TYPE && $id === 'acc-secret') {
-                    return $deniedAccount;
-                }
-
-                if ($type === Account::ENTITY_TYPE && $id === 'acc-ok') {
-                    return $allowedAccount;
-                }
-
-                return null;
-            });
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => [
+                    'acc-secret' => $deniedAccount,
+                    'acc-ok' => $allowedAccount,
+                ],
+                Email::ENTITY_TYPE => [],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
         $entityManager->method('getRDBRepositoryByClass')
             ->willReturnMap([
                 [Note::class, $noteRepo],
@@ -2350,7 +2344,8 @@ class StreamRecordServiceSecurityTest extends TestCase
         $result = $service->find(SearchParams::create()->withMaxSize(1));
 
         // 1. ZERO Email DB lookups for notes belonging to denied parent acc-secret.
-        $this->assertSame(0, $emailLookups);
+        $this->assertArrayNotHasKey(Email::ENTITY_TYPE, $batchQueries);
+        $this->assertSame([['acc-secret'], ['acc-ok']], $batchQueries[Account::ENTITY_TYPE] ?? []);
         $this->assertSame([$okNote], iterator_to_array($result->getCollection()));
 
         // 2. Denied parent acc-secret was populated into $ignoreList and excluded in batch 2 SQL!
@@ -2771,12 +2766,16 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $result = $service->find('target-1', SearchParams::create()->withMaxSize(20));
 
-        // 1. Both regular and super subscription queries MUST receive $targetUser (preserving target's related-record SQL filter).
-        $this->assertCount(2, $accessQueryCalls);
+        // 1. Both regular and super subscription queries MUST intersect $targetUser AND $caller access queries.
+        $this->assertCount(4, $accessQueryCalls);
         $this->assertSame($targetUser, $accessQueryCalls[0]['user']);
         $this->assertFalse($accessQueryCalls[0]['super']);
-        $this->assertSame($targetUser, $accessQueryCalls[1]['user']);
-        $this->assertTrue($accessQueryCalls[1]['super']);
+        $this->assertSame($caller, $accessQueryCalls[1]['user']);
+        $this->assertFalse($accessQueryCalls[1]['super']);
+        $this->assertSame($targetUser, $accessQueryCalls[2]['user']);
+        $this->assertTrue($accessQueryCalls[2]['super']);
+        $this->assertSame($caller, $accessQueryCalls[3]['user']);
+        $this->assertTrue($accessQueryCalls[3]['super']);
 
         // 2. PHP access check STILL enforces caller's ACL on parent & related entities, and NoteAccessControl uses caller.
         $this->assertSame([$allowedNote], iterator_to_array($result->getCollection()));
@@ -3421,17 +3420,19 @@ class StreamRecordServiceSecurityTest extends TestCase
                 fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
             );
 
+        $batchQueries = [];
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getRDBRepositoryByClass')
             ->willReturnMap([[Note::class, $noteRepo]]);
-        $entityManager->expects($this->never())->method('getRDBRepository');
-        $entityManager->method('hasRepository')
-            ->willReturnCallback(fn (string $type): bool => $type !== 'GhostRepo');
-        // getEntityById ONLY called once for parent Account/acc-1, NEVER for related Email/email-1.
-        $entityManager->expects($this->once())
-            ->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => ['acc-1' => $account],
+                Email::ENTITY_TYPE => [],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
         $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $entityManager->method('getQueryComposer')->willReturn($queryComposer);
         $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
@@ -3465,6 +3466,9 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $result = $service->find(SearchParams::create()->withMaxSize(10));
 
+        // Parent Account/acc-1 batch-prefetched once; ZERO related DB queries for effective admin!
+        $this->assertSame([['acc-1']], $batchQueries[Account::ENTITY_TYPE] ?? []);
+        $this->assertArrayNotHasKey(Email::ENTITY_TYPE, $batchQueries);
         $this->assertSame([$emailNote, $plainNote], iterator_to_array($result->getCollection()));
     }
 
@@ -3533,22 +3537,18 @@ class StreamRecordServiceSecurityTest extends TestCase
                 fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
             );
 
+        $batchQueries = [];
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getRDBRepositoryByClass')
             ->willReturnMap([[Note::class, $noteRepo]]);
-        $entityManager->expects($this->never())->method('getRDBRepository');
-        $entityManager->method('hasRepository')
-            ->willReturnCallback(function (string $type): bool {
-                if ($type === 'CustomNonObject' || $type === 'UnsupportedRelated') {
-                    $this->fail("Must not call hasRepository for denied/NotImplemented related scope '$type'.");
-                }
-
-                return $type === Account::ENTITY_TYPE;
-            });
-        $entityManager->expects($this->once())
-            ->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => ['acc-1' => $account],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
         $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $entityManager->method('getQueryComposer')->willReturn($queryComposer);
         $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
@@ -3582,6 +3582,9 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $result = $service->find(SearchParams::create()->withMaxSize(10));
 
+        $this->assertSame([['acc-1']], $batchQueries[Account::ENTITY_TYPE] ?? []);
+        $this->assertArrayNotHasKey('CustomNonObject', $batchQueries);
+        $this->assertArrayNotHasKey('UnsupportedRelated', $batchQueries);
         $this->assertSame([$plainNote], iterator_to_array($result->getCollection()));
     }
 
@@ -3758,10 +3761,11 @@ class StreamRecordServiceSecurityTest extends TestCase
             $entityManager = $this->createMock(EntityManager::class);
             $entityManager->method('getRDBRepositoryByClass')
                 ->willReturnMap([[Note::class, $noteRepo]]);
-            $entityManager->method('hasRepository')->willReturn(true);
-            $entityManager->method('getEntityById')
-                ->with(Account::ENTITY_TYPE, 'acc-1')
-                ->willReturn($account);
+            $this->configureEntityBatchRepositories($entityManager, [
+                Account::ENTITY_TYPE => ['acc-1' => $account],
+                Email::ENTITY_TYPE => [],
+            ]);
+            $entityManager->expects($this->never())->method('getEntityById');
             $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
             $entityManager->method('getQueryComposer')->willReturn($queryComposer);
             $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
@@ -3921,6 +3925,895 @@ class StreamRecordServiceSecurityTest extends TestCase
         $serviceForUpdates->findUpdates(Account::ENTITY_TYPE, 'acc-1', SearchParams::create());
     }
 
+    public function testUserRecordServiceCrossUserNonAdminIntersectsTargetAndCallerAccessQueriesWithRealQueryHelper(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-caller']);
+        $targetUser = $this->createUserMock('target-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-target']);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('target-1')->willReturn($targetUser);
+
+        $sthEmpty = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthEmpty);
+
+        $capturedUnion = null;
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnion): string {
+                $capturedUnion = $u;
+
+                return 'SELECT 1';
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthEmpty)
+            ->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($targetUser, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->with($targetUser)->willReturn(true);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+        // Target has Account: all, Lead: team, Email: own.
+        // Caller has Account: own, Opportunity: team.
+        $helper->method('getOnlyTeamEntityTypeList')
+            ->willReturnCallback(fn (User $u): array => $u === $targetUser ? [Lead::ENTITY_TYPE] : [Opportunity::ENTITY_TYPE]);
+        $helper->method('getOnlyOwnEntityTypeList')
+            ->willReturnCallback(fn (User $u): array => $u === $targetUser ? [Email::ENTITY_TYPE] : [Account::ENTITY_TYPE]);
+
+        $realQueryHelper = new QueryHelper(
+            entityManager: $entityManager,
+            selectBuilderFactory: $this->createMock(SelectBuilderFactory::class),
+            aclManager: $this->createMock(AclManager::class),
+            helper: $helper,
+            scanner: $this->createMock(Scanner::class),
+        );
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $realQueryHelper,
+        );
+
+        $service->find('target-1', SearchParams::create()->withMaxSize(20));
+
+        $this->assertInstanceOf(Union::class, $capturedUnion);
+        /** @var Select[] $subQueries */
+        $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
+
+        // Target has 3 branches (all, team, own) and Caller has 3 branches (all, team, own).
+        // Subscription (3*3=9) + SuperSubscription (3*3=9) + PostedToUser + PostedToTeams + PostedByUser + PostedToGlobal = 22.
+        $subscriptionQueries = [];
+        $superQueries = [];
+
+        $normalizeRaw = null;
+        $normalizeRaw = function (mixed $value) use (&$normalizeRaw): mixed {
+            if ($value instanceof Select) {
+                return $normalizeRaw($value->getRaw());
+            }
+
+            if (is_array($value)) {
+                $out = [];
+                foreach ($value as $k => $v) {
+                    $out[$k] = $normalizeRaw($v);
+                }
+
+                return $out;
+            }
+
+            return $value;
+        };
+
+        foreach ($subQueries as $query) {
+            $raw = $query->getRaw();
+            $joinsJson = json_encode($normalizeRaw($raw['joins'] ?? []));
+            $whereJson = json_encode($normalizeRaw($raw['whereClause'] ?? []));
+            $this->assertIsString($joinsJson);
+            $this->assertIsString($whereJson);
+
+            if (str_contains($joinsJson, 'subscriptionExclude')) {
+                $superQueries[] = $whereJson;
+            } elseif (str_contains($joinsJson, 'subscription')) {
+                $subscriptionQueries[] = $whereJson;
+            }
+        }
+
+        $this->assertCount(9, $subscriptionQueries, 'Subscription branch must intersect target (3) x caller (3) access queries.');
+        $this->assertCount(9, $superQueries, 'Super-subscription branch must intersect target (3) x caller (3) access queries.');
+
+        // Caller's SQL pushdown (Account=own via NoteUser caller-1, Opportunity=team via NoteTeam team-caller) MUST appear!
+        $allSubJson = implode("\n", $subscriptionQueries);
+        $this->assertStringContainsString('"Account"', $allSubJson);
+        $this->assertStringContainsString('"Opportunity"', $allSubJson);
+        $this->assertStringContainsString('"caller-1"', $allSubJson);
+        $this->assertStringContainsString('"team-caller"', $allSubJson);
+        $this->assertStringContainsString('"Email"', $allSubJson);
+        $this->assertStringContainsString('"Lead"', $allSubJson);
+        $this->assertStringContainsString('"target-1"', $allSubJson);
+        $this->assertStringContainsString('"team-target"', $allSubJson);
+
+        $allSuperJson = implode("\n", $superQueries);
+        $this->assertStringContainsString('"parentType="', $allSuperJson);
+        $this->assertStringContainsString('"Account"', $allSuperJson);
+        $this->assertStringContainsString('"caller-1"', $allSuperJson);
+        $this->assertStringContainsString('"team-caller"', $allSuperJson);
+        $this->assertStringContainsString('"target-1"', $allSuperJson);
+        $this->assertStringContainsString('"team-target"', $allSuperJson);
+    }
+
+    public function testUserRecordServicePreservesValidZeroStringParentAndRelatedIds(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false);
+        $targetUser = $this->createUserMock('target-1', isPortal: false, isEffectiveAdmin: true);
+
+        $zeroAccount = $this->createEntityMock(Account::ENTITY_TYPE, '0');
+        $zeroEmail = $this->createEntityMock(Email::ENTITY_TYPE, '0');
+
+        $zeroBothNote = $this->createNoteMock(
+            id: '0',
+            number: 100,
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            parentId: '0',
+            relatedType: Email::ENTITY_TYPE,
+            relatedId: '0',
+        );
+        $zeroParentOnlyNote = $this->createNoteMock(
+            id: 'note-parent-zero',
+            number: 99,
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: '0',
+            relatedType: null,
+            relatedId: null,
+        );
+        $malformedZeroParentIdOnly = $this->createNoteMock(
+            id: 'note-bad-zero',
+            number: 98,
+            type: Note::TYPE_POST,
+            parentType: null,
+            parentId: '0',
+        );
+        $malformedZeroRelatedIdOnly = $this->createNoteMock(
+            id: 'note-bad-rel-zero',
+            number: 97,
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: '0',
+            relatedType: null,
+            relatedId: '0',
+        );
+
+        $allNotes = [$zeroBothNote, $zeroParentOnlyNote, $malformedZeroParentIdOnly, $malformedZeroRelatedIdOnly];
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('target-1')->willReturn($targetUser);
+
+        $sthCollection = $this->createSthCollectionMock($allNotes);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthCollection);
+
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')->willReturn('SELECT 1');
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthCollection)
+            ->willReturn(new EntityCollection($allNotes, Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $batchQueries = [];
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => ['0' => $zeroAccount],
+                Email::ENTITY_TYPE => ['0' => $zeroEmail],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($targetUser, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityStream')->with($zeroAccount)->willReturn(true);
+        $acl->method('checkEntityRead')
+            ->willReturnCallback(fn (Entity $e): bool => $e === $targetUser || $e === $zeroAccount || $e === $zeroEmail);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList): void {
+                $queryList[] = $baseBuilder->build();
+            });
+        $queryHelper->method('buildPostedToUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
+        $queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $queryHelper->method('buildPostedByUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $queryHelper,
+        );
+
+        $result = $service->find('target-1', SearchParams::create()->withMaxSize(20));
+
+        $this->assertSame([['0']], $batchQueries[Account::ENTITY_TYPE] ?? []);
+        $this->assertSame([['0']], $batchQueries[Email::ENTITY_TYPE] ?? []);
+        $this->assertSame([$zeroBothNote, $zeroParentOnlyNote], iterator_to_array($result->getCollection()));
+    }
+
+    public function testGlobalRecordServicePreservesValidZeroStringParentAndRelatedIds(): void
+    {
+        $user = $this->createUserMock('user-1', isPortal: false, isEffectiveAdmin: false);
+        $zeroAccount = $this->createEntityMock(Account::ENTITY_TYPE, '0');
+        $zeroEmail = $this->createEntityMock(Email::ENTITY_TYPE, '0');
+        $deniedZeroContact = $this->createEntityMock(Contact::ENTITY_TYPE, '0');
+
+        $zeroAllowedNote = $this->createNoteMock(
+            id: '0',
+            number: 100,
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            parentId: '0',
+            relatedType: Email::ENTITY_TYPE,
+            relatedId: '0',
+        );
+        $zeroAllowedSecondNote = $this->createNoteMock(
+            id: 'note-2',
+            number: 99,
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: '0',
+        );
+        $zeroDeniedParentNote = $this->createNoteMock(
+            id: 'note-3',
+            number: 98,
+            type: Note::TYPE_POST,
+            parentType: Contact::ENTITY_TYPE,
+            parentId: '0',
+        );
+        $malformedZeroParentNote = $this->createNoteMock(
+            id: 'note-bad-zero',
+            number: 97,
+            type: Note::TYPE_POST,
+            parentType: null,
+            parentId: '0',
+        );
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with('scopes')
+            ->willReturn([
+                Account::ENTITY_TYPE => ['entity' => true, 'object' => true, 'stream' => true],
+                Contact::ENTITY_TYPE => ['entity' => true, 'object' => true, 'stream' => true],
+                Email::ENTITY_TYPE => ['entity' => true, 'object' => true, 'stream' => false],
+            ]);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityStream')->willReturnCallback(fn (Entity $e): bool => $e === $zeroAccount);
+        $acl->method('checkEntityRead')->willReturnCallback(fn (Entity $e): bool => $e === $zeroAccount || $e === $zeroEmail);
+
+        $firstBatch = $this->createSthCollectionMock([
+            $zeroAllowedNote,
+            $zeroAllowedSecondNote,
+            $zeroDeniedParentNote,
+            $malformedZeroParentNote,
+        ]);
+        $emptyBatch = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturnOnConsecutiveCalls($firstBatch, $emptyBatch);
+
+        /** @var Union[] $capturedUnions */
+        $capturedUnions = [];
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnions): string {
+                $capturedUnions[] = $u;
+
+                return 'SELECT ' . count($capturedUnions);
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $batchQueries = [];
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([[Note::class, $noteRepo]]);
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => ['0' => $zeroAccount],
+                Contact::ENTITY_TYPE => ['0' => $deniedZeroContact],
+                Email::ENTITY_TYPE => ['0' => $zeroEmail],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList): void {
+                $queryList[] = $baseBuilder->build();
+            });
+        $queryHelper->method('buildPostedToUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
+        $queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $queryHelper->method('buildPostedByUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
+
+        $service = new GlobalRecordService(
+            acl: $acl,
+            user: $user,
+            metadata: $metadata,
+            entityManager: $entityManager,
+            queryHelper: $queryHelper,
+            noteAccessControl: $this->createMock(NoteAccessControl::class),
+            noteHelper: $this->createMock(NoteHelper::class),
+            massNotePreparator: $this->createMock(MassNotePreparator::class),
+        );
+
+        $result = $service->find(SearchParams::create()->withMaxSize(10));
+
+        $this->assertSame([$zeroAllowedNote, $zeroAllowedSecondNote], iterator_to_array($result->getCollection()));
+        $this->assertSame([['0']], $batchQueries[Account::ENTITY_TYPE] ?? []);
+        $this->assertSame([['0']], $batchQueries[Contact::ENTITY_TYPE] ?? []);
+        $this->assertSame([['0']], $batchQueries[Email::ENTITY_TYPE] ?? []);
+
+        // Batch 2 SQL must exclude denied Contact/'0' via $ignoreList.
+        $this->assertCount(2, $capturedUnions);
+        /** @var Select[] $secondQueries */
+        $secondQueries = $capturedUnions[1]->getRaw()['queries'] ?? [];
+        $secondWhereJson = json_encode($secondQueries[0]->getRaw()['whereClause'] ?? []);
+        $this->assertIsString($secondWhereJson);
+        $this->assertStringContainsString('"parentType!=":"Contact"', $secondWhereJson);
+        $this->assertStringContainsString('"parentId!=":"0"', $secondWhereJson);
+    }
+
+    public function testUserRecordServiceTwoPhasePrefetchSkipsRelatedQueriesForDeniedParents(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false);
+        $targetUser = $this->createUserMock('target-1', isPortal: false, isEffectiveAdmin: true);
+
+        $allowedAccount = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-ok');
+        $deniedAccount = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-denied');
+        $allowedOpp = $this->createEntityMock(Opportunity::ENTITY_TYPE, 'opp-ok');
+
+        $notes = [
+            $this->createNoteMock(
+                'n-denied-1',
+                100,
+                Note::TYPE_EMAIL_RECEIVED,
+                Account::ENTITY_TYPE,
+                'acc-denied',
+                Email::ENTITY_TYPE,
+                'email-secret',
+            ),
+            $this->createNoteMock(
+                'n-denied-2',
+                99,
+                Note::TYPE_CREATE_RELATED,
+                Account::ENTITY_TYPE,
+                'acc-denied',
+                Lead::ENTITY_TYPE,
+                'lead-secret',
+            ),
+            $this->createNoteMock(
+                'n-ok-1',
+                98,
+                Note::TYPE_CREATE_RELATED,
+                Account::ENTITY_TYPE,
+                'acc-ok',
+                Opportunity::ENTITY_TYPE,
+                'opp-ok',
+            ),
+        ];
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('target-1')->willReturn($targetUser);
+
+        $sthCollection = $this->createSthCollectionMock($notes);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthCollection);
+
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')->willReturn('SELECT 1');
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthCollection)
+            ->willReturn(new EntityCollection($notes, Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $batchQueries = [];
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => ['acc-ok' => $allowedAccount, 'acc-denied' => $deniedAccount],
+                Opportunity::ENTITY_TYPE => ['opp-ok' => $allowedOpp],
+                Email::ENTITY_TYPE => [],
+                Lead::ENTITY_TYPE => [],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($targetUser, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityStream')->willReturnCallback(fn (Entity $e): bool => $e === $allowedAccount);
+        $acl->method('checkEntityRead')
+            ->willReturnCallback(fn (Entity $e): bool => $e === $targetUser || $e === $allowedAccount || $e === $allowedOpp);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList): void {
+                $queryList[] = $baseBuilder->build();
+            });
+        $queryHelper->method('buildPostedToUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
+        $queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $queryHelper->method('buildPostedByUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $queryHelper,
+        );
+
+        $result = $service->find('target-1', SearchParams::create()->withMaxSize(20));
+
+        $this->assertCount(1, $batchQueries[Account::ENTITY_TYPE] ?? []);
+        $this->assertEqualsCanonicalizing(['acc-denied', 'acc-ok'], $batchQueries[Account::ENTITY_TYPE][0]);
+        $this->assertSame([['opp-ok']], $batchQueries[Opportunity::ENTITY_TYPE] ?? []);
+        // Two-phase prefetch MUST NOT query Email or Lead belonging solely to denied Account/acc-denied!
+        $this->assertArrayNotHasKey(Email::ENTITY_TYPE, $batchQueries);
+        $this->assertArrayNotHasKey(Lead::ENTITY_TYPE, $batchQueries);
+        $this->assertSame([$notes[2]], iterator_to_array($result->getCollection()));
+    }
+
+    public function testUserRecordServiceUnionAllDuplicatesDoNotEscalateBatchSize(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false);
+
+        // offset=200, maxSize=20 -> needed=221 -> batch 1 batchSize=200.
+        // Batch 1 has 199 unique allowed notes + 1 UNION ALL duplicate (0 denied!).
+        $batch1 = [];
+        $num = 1000;
+        for ($i = 0; $i < 199; $i++) {
+            $batch1[] = $this->createNoteMock("ok-$i", $num--);
+        }
+        $batch1[] = $this->createNoteMock('ok-0', 1000);
+
+        $batch2 = [];
+        for ($i = 199; $i < 221; $i++) {
+            $batch2[] = $this->createNoteMock("ok-$i", $num--);
+        }
+
+        $sth1 = $this->createSthCollectionMock($batch1);
+        $sth2 = $this->createSthCollectionMock($batch2);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturnOnConsecutiveCalls($sth1, $sth2);
+
+        /** @var Union[] $capturedUnions */
+        $capturedUnions = [];
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnions): string {
+                $capturedUnions[] = $u;
+
+                return 'SELECT ' . count($capturedUnions);
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->willReturnCallback(
+                fn (SthCollection $sth): EntityCollection => $sth === $sth1
+                    ? new EntityCollection($batch1, Note::ENTITY_TYPE)
+                    : new EntityCollection($batch2, Note::ENTITY_TYPE)
+            );
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([[Note::class, $noteRepo]]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkUserPermission')->with($caller, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList): void {
+                $queryList[] = $baseBuilder->build();
+            });
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $queryHelper,
+        );
+
+        $result = $service->findOwn('caller-1', SearchParams::create()->withOffset(200)->withMaxSize(20));
+
+        $limits = array_map(fn (Union $u): mixed => $u->getRaw()['limit'] ?? null, $capturedUnions);
+        // Batch 1 had 0 denied notes (only 1 UNION ALL duplicate), so batch 2 MUST shrink to remaining (221 - 199 = 22), NOT stay pinned at 200!
+        $this->assertSame([200, 22], $limits);
+        $this->assertCount(20, iterator_to_array($result->getCollection()));
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+    }
+
+    public function testGlobalRecordServiceBatchPrefetchesParentsPerTypeAndSkipsCachedAllowIgnoreLists(): void
+    {
+        $user = $this->createUserMock('user-1', isPortal: false, isEffectiveAdmin: false);
+        $acc1 = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $acc2 = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-2');
+        $accDenied = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-denied');
+        $acc3 = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-3');
+        $con1 = $this->createEntityMock(Contact::ENTITY_TYPE, 'con-1');
+        $con2 = $this->createEntityMock(Contact::ENTITY_TYPE, 'con-2');
+
+        $batch1 = [
+            $this->createNoteMock('n1', 100, Note::TYPE_POST, Account::ENTITY_TYPE, 'acc-1'),
+            $this->createNoteMock('n2', 99, Note::TYPE_POST, Account::ENTITY_TYPE, 'acc-1'),
+            $this->createNoteMock('n3', 98, Note::TYPE_POST, Account::ENTITY_TYPE, 'acc-2'),
+            $this->createNoteMock('n4', 97, Note::TYPE_POST, Account::ENTITY_TYPE, 'acc-denied'),
+            $this->createNoteMock('n5', 96, Note::TYPE_POST, Contact::ENTITY_TYPE, 'con-1'),
+            $this->createNoteMock('n6', 95, Note::TYPE_POST, Contact::ENTITY_TYPE, 'con-2'),
+        ];
+        // Batch 2 repeats acc-1 (already in $allowList) and introduces acc-3.
+        $batch2 = [
+            $this->createNoteMock('n7', 94, Note::TYPE_POST, Account::ENTITY_TYPE, 'acc-1'),
+            $this->createNoteMock('n8', 93, Note::TYPE_POST, Account::ENTITY_TYPE, 'acc-3'),
+        ];
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with('scopes')
+            ->willReturn([
+                Account::ENTITY_TYPE => ['entity' => true, 'object' => true, 'stream' => true],
+                Contact::ENTITY_TYPE => ['entity' => true, 'object' => true, 'stream' => true],
+            ]);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityStream')->willReturnCallback(fn (Entity $e): bool => $e !== $accDenied);
+        $acl->method('checkEntityRead')->willReturnCallback(fn (Entity $e): bool => $e !== $accDenied);
+
+        $sth1 = $this->createSthCollectionMock($batch1);
+        $sth2 = $this->createSthCollectionMock($batch2);
+        $sth3 = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturnOnConsecutiveCalls($sth1, $sth2, $sth3);
+
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')->willReturn('SELECT 1');
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $batchQueries = [];
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([[Note::class, $noteRepo]]);
+        $this->configureEntityBatchRepositories(
+            $entityManager,
+            [
+                Account::ENTITY_TYPE => [
+                    'acc-1' => $acc1,
+                    'acc-2' => $acc2,
+                    'acc-denied' => $accDenied,
+                    'acc-3' => $acc3,
+                ],
+                Contact::ENTITY_TYPE => [
+                    'con-1' => $con1,
+                    'con-2' => $con2,
+                ],
+            ],
+            $batchQueries,
+        );
+        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList): void {
+                $queryList[] = $baseBuilder->build();
+            });
+        $queryHelper->method('buildPostedToUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
+        $queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $queryHelper->method('buildPostedByUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
+
+        $service = new GlobalRecordService(
+            acl: $acl,
+            user: $user,
+            metadata: $metadata,
+            entityManager: $entityManager,
+            queryHelper: $queryHelper,
+            noteAccessControl: $this->createMock(NoteAccessControl::class),
+            noteHelper: $this->createMock(NoteHelper::class),
+            massNotePreparator: $this->createMock(MassNotePreparator::class),
+        );
+
+        $result = $service->find(SearchParams::create()->withMaxSize(10));
+
+        // Batch 1 prefetches Account (3 distinct IDs) and Contact (2 distinct IDs) in 1 query each.
+        // Batch 2 skips already-allowed acc-1 and prefetches ONLY acc-3.
+        $this->assertCount(2, $batchQueries[Account::ENTITY_TYPE] ?? []);
+        $this->assertEqualsCanonicalizing(['acc-1', 'acc-2', 'acc-denied'], $batchQueries[Account::ENTITY_TYPE][0]);
+        $this->assertSame(['acc-3'], $batchQueries[Account::ENTITY_TYPE][1]);
+        $this->assertCount(1, $batchQueries[Contact::ENTITY_TYPE] ?? []);
+        $this->assertEqualsCanonicalizing(['con-1', 'con-2'], $batchQueries[Contact::ENTITY_TYPE][0]);
+
+        $returnedIds = array_map(fn (Note $n): string => $n->getId(), iterator_to_array($result->getCollection()));
+        $this->assertSame(['n1', 'n2', 'n3', 'n5', 'n6', 'n7', 'n8'], $returnedIds);
+    }
+
+    public function testUserRecordServiceClampsNegativeMaxSizeForRecordCollectionHasMore(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false);
+        $note = $this->createNoteMock('note-1', 10);
+
+        $sthEmpty = $this->createSthCollectionMock([]);
+        $sthOne = $this->createSthCollectionMock([$note]);
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturnOnConsecutiveCalls($sthEmpty, $sthOne);
+
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')->willReturn('SELECT 1');
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->willReturnCallback(
+                fn (SthCollection $sth): EntityCollection => $sth === $sthEmpty
+                    ? new EntityCollection([], Note::ENTITY_TYPE)
+                    : new EntityCollection([$note], Note::ENTITY_TYPE)
+            );
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([[Note::class, $noteRepo]]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkUserPermission')->with($caller, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList): void {
+                $queryList[] = $baseBuilder->build();
+            });
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $queryHelper,
+        );
+
+        // 1. Empty result with maxSize=-1 MUST return TOTAL_HAS_NO_MORE (not TOTAL_HAS_MORE!).
+        $emptyResult = $service->findOwn('caller-1', SearchParams::create()->withMaxSize(-1));
+        $this->assertCount(0, iterator_to_array($emptyResult->getCollection()));
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $emptyResult->getTotal());
+
+        // 2. Non-empty result with maxSize=-1 (clamped to 0) returns 0 records with TOTAL_HAS_MORE.
+        $nonEmptyResult = $service->findOwn('caller-1', SearchParams::create()->withMaxSize(-1));
+        $this->assertCount(0, iterator_to_array($nonEmptyResult->getCollection()));
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $nonEmptyResult->getTotal());
+    }
+
+    public function testUserRecordServiceCrossUserPortalTargetIntersectsCallerAccessQueries(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false);
+        $portalTarget = $this->createUserMock('portal-target-1', isPortal: true, isEffectiveAdmin: false);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('portal-target-1')->willReturn($portalTarget);
+
+        $sthEmpty = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthEmpty);
+
+        $capturedUnion = null;
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnion): string {
+                $capturedUnion = $u;
+
+                return 'SELECT 1';
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthEmpty)
+            ->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($portalTarget, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->with($portalTarget)->willReturn(true);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+        $helper->method('getNotAllEntityTypeList')->with($portalTarget)->willReturn([Lead::ENTITY_TYPE]);
+
+        $accessQueryUsers = [];
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $baseBuilder, array &$queryList) use (&$accessQueryUsers): void {
+                $accessQueryUsers[] = $u;
+                $queryList[] = $baseBuilder->build();
+            });
+        $queryHelper->method('buildPostedToUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
+        $queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $queryHelper->method('buildPostedByUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $queryHelper,
+        );
+
+        $service->find('portal-target-1', SearchParams::create()->withMaxSize(10));
+
+        // Caller's SQL access queries MUST be intersected onto the portal target's subscription query.
+        $this->assertSame([$caller], $accessQueryUsers);
+        $this->assertInstanceOf(Union::class, $capturedUnion);
+        /** @var Select[] $subQueries */
+        $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
+        $this->assertNotEmpty($subQueries);
+        $firstWhereJson = json_encode($subQueries[0]->getRaw()['whereClause'] ?? []);
+        $this->assertIsString($firstWhereJson);
+        $this->assertStringContainsString('"isInternal":false', $firstWhereJson);
+    }
+
     /**
      * @param string[] $ignoreParentScopes
      * @param string[] $ignoreRelatedScopes
@@ -4003,14 +4896,21 @@ class StreamRecordServiceSecurityTest extends TestCase
         );
     }
 
-    private function createUserMock(string $id, bool $isPortal, bool $isEffectiveAdmin): User
-    {
+    /**
+     * @param string[] $teamIdList
+     */
+    private function createUserMock(
+        string $id,
+        bool $isPortal,
+        bool $isEffectiveAdmin,
+        array $teamIdList = [],
+    ): User {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn($id);
         $user->method('isPortal')->willReturn($isPortal);
         $user->method('isEffectiveAdmin')->willReturn($isEffectiveAdmin);
         $user->method('isAdmin')->willReturn($isEffectiveAdmin);
-        $user->method('getTeamIdList')->willReturn([]);
+        $user->method('getTeamIdList')->willReturn($teamIdList);
 
         return $user;
     }
@@ -4061,7 +4961,7 @@ class StreamRecordServiceSecurityTest extends TestCase
      * on a mocked EntityManager.
      *
      * @param EntityManager&\PHPUnit\Framework\MockObject\MockObject $entityManager
-     * @param array<string, array<string, Entity>> $entitiesByType
+     * @param array<string, array<int|string, Entity>> $entitiesByType
      * @param array<string, list<list<string>>> $recordedBatchQueries
      */
     private function configureEntityBatchRepositories(

@@ -2004,6 +2004,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $service = $this->createMock(FollowerRecordService::class);
         $service->expects($this->never())->method('link');
+        $service->expects($this->never())->method('linkMultiple');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('check')->willReturn(true);
@@ -2025,12 +2026,16 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $service = $this->createMock(FollowerRecordService::class);
         $service->expects($this->never())->method('link');
+        $service->expects($this->never())->method('linkMultiple');
 
-        // Scope enabled, edit allowed, stream denied -> Forbidden.
+        // Scope enabled, read & edit allowed, stream denied -> Forbidden.
         $aclNoStream = $this->createMock(Acl::class);
         $aclNoStream->method('check')->willReturn(true);
         $aclNoStream->method('checkScope')
-            ->willReturnCallback(fn (string $scope, ?string $action): bool => $action === Table::ACTION_EDIT);
+            ->willReturnCallback(
+                fn (string $scope, ?string $action): bool =>
+                    in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)
+            );
 
         $actionNoStream = new PostFollowers($service, $aclNoStream, $user);
 
@@ -2064,6 +2069,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $service = $this->createMock(FollowerRecordService::class);
         $service->expects($this->never())->method('link');
+        $service->expects($this->never())->method('linkMultiple');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('check')->willReturn(true);
@@ -2098,12 +2104,13 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
     {
         $user = $this->createUserMock('user-1');
 
-        $linked = [];
+        $linkedBatch = null;
         $service = $this->createMock(FollowerRecordService::class);
-        $service->expects($this->exactly(2))
-            ->method('link')
-            ->willReturnCallback(function (string $entityType, string $id, string $userId) use (&$linked): void {
-                $linked[] = [$entityType, $id, $userId];
+        $service->expects($this->never())->method('link');
+        $service->expects($this->once())
+            ->method('linkMultiple')
+            ->willReturnCallback(function (string $entityType, string $id, array $userIds) use (&$linkedBatch): void {
+                $linkedBatch = [$entityType, $id, $userIds];
             });
 
         $acl = $this->createMock(Acl::class);
@@ -2119,11 +2126,8 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $this->assertSame('true', (string) $response->getBody());
         $this->assertSame(
-            [
-                [Account::ENTITY_TYPE, 'acc-1', 'user-2'],
-                [Account::ENTITY_TYPE, 'acc-1', 'user-3'],
-            ],
-            $linked
+            [Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3']],
+            $linkedBatch
         );
     }
 
@@ -2133,6 +2137,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $service = $this->createMock(FollowerRecordService::class);
         $service->expects($this->never())->method('unlink');
+        $service->expects($this->never())->method('unlinkMultiple');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('check')->willReturn(true);
@@ -2154,11 +2159,15 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $service = $this->createMock(FollowerRecordService::class);
         $service->expects($this->never())->method('unlink');
+        $service->expects($this->never())->method('unlinkMultiple');
 
         $aclNoEdit = $this->createMock(Acl::class);
         $aclNoEdit->method('check')->willReturn(true);
         $aclNoEdit->method('checkScope')
-            ->willReturnCallback(fn (string $scope, ?string $action): bool => $action === Table::ACTION_STREAM);
+            ->willReturnCallback(
+                fn (string $scope, ?string $action): bool =>
+                    in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true)
+            );
 
         $actionNoEdit = new DeleteFollowers($service, $aclNoEdit, $user);
 
@@ -2191,6 +2200,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $service = $this->createMock(FollowerRecordService::class);
         $service->expects($this->never())->method('unlink');
+        $service->expects($this->never())->method('unlinkMultiple');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('check')->willReturn(true);
@@ -2225,12 +2235,13 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
     {
         $user = $this->createUserMock('user-1');
 
-        $unlinked = [];
+        $unlinkedBatch = null;
         $service = $this->createMock(FollowerRecordService::class);
-        $service->expects($this->exactly(2))
-            ->method('unlink')
-            ->willReturnCallback(function (string $entityType, string $id, string $userId) use (&$unlinked): void {
-                $unlinked[] = [$entityType, $id, $userId];
+        $service->expects($this->never())->method('unlink');
+        $service->expects($this->once())
+            ->method('unlinkMultiple')
+            ->willReturnCallback(function (string $entityType, string $id, array $userIds) use (&$unlinkedBatch): void {
+                $unlinkedBatch = [$entityType, $id, $userIds];
             });
 
         $acl = $this->createMock(Acl::class);
@@ -2246,12 +2257,43 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $this->assertSame('true', (string) $response->getBody());
         $this->assertSame(
-            [
-                [Account::ENTITY_TYPE, 'acc-1', 'user-2'],
-                [Account::ENTITY_TYPE, 'acc-1', 'user-3'],
-            ],
-            $unlinked
+            [Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3']],
+            $unlinkedBatch
         );
+    }
+
+    public function testPostAndDeleteFollowersRequireScopeReadAlongsideEditAndStream(): void
+    {
+        $user = $this->createUserMock('user-1');
+
+        $service = $this->createMock(FollowerRecordService::class);
+        $service->expects($this->never())->method('link');
+        $service->expects($this->never())->method('unlink');
+        $service->expects($this->never())->method('linkMultiple');
+        $service->expects($this->never())->method('unlinkMultiple');
+
+        $aclNoRead = $this->createMock(Acl::class);
+        $aclNoRead->method('checkScope')
+            ->willReturnCallback(fn (string $scope, ?string $action): bool => $action !== Table::ACTION_READ);
+
+        $postAction = new PostFollowers($service, $aclNoRead, $user);
+        $deleteAction = new DeleteFollowers($service, $aclNoRead, $user);
+
+        try {
+            $postAction->process($this->createRequestMock(
+                ['entityType' => Account::ENTITY_TYPE, 'id' => 'acc-1'],
+                (object) ['ids' => ['user-2']],
+            ));
+            $this->fail('Expected Forbidden in PostFollowers when scope READ is denied.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        $this->expectException(Forbidden::class);
+        $deleteAction->process($this->createRequestMock(
+            ['entityType' => Account::ENTITY_TYPE, 'id' => 'acc-1'],
+            (object) ['ids' => ['user-2']],
+        ));
     }
 
     // ---------------------------------------------------------------------

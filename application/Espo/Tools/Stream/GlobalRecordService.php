@@ -87,6 +87,8 @@ class GlobalRecordService
         $ignoreList = [];
         /** @var array{string, string}[] $allowList */
         $allowList = [];
+        /** @var array<string, bool> $parentScopeAccessCache */
+        $parentScopeAccessCache = [];
         /** @var array<string, bool> $relatedAccessCache */
         $relatedAccessCache = [];
         /** @var array<string, bool> $relatedScopeAccessCache */
@@ -133,6 +135,7 @@ class GlobalRecordService
                     $ignoreList,
                     $allowList,
                     $ignoreRelatedScopeList,
+                    $parentScopeAccessCache,
                     $relatedAccessCache,
                     $relatedScopeAccessCache,
                     $hasRepositoryCache,
@@ -174,6 +177,7 @@ class GlobalRecordService
      * @param array{string, string}[] $ignoreList
      * @param array{string, string}[] $allowList
      * @param string[] $ignoreRelatedScopeList
+     * @param array<string, bool> $parentScopeAccessCache
      * @param array<string, bool> $relatedAccessCache
      * @param array<string, bool> $relatedScopeAccessCache
      * @param array<string, bool> $hasRepositoryCache
@@ -184,10 +188,19 @@ class GlobalRecordService
         array &$ignoreList,
         array &$allowList,
         array $ignoreRelatedScopeList,
+        array &$parentScopeAccessCache,
         array &$relatedAccessCache,
         array &$relatedScopeAccessCache,
         array &$hasRepositoryCache,
     ): array {
+        $prefetchedParents = $this->prefetchParentEntities(
+            $noteList,
+            $ignoreList,
+            $allowList,
+            $parentScopeAccessCache,
+            $hasRepositoryCache,
+        );
+
         /** @var Note[] $parentAllowedList */
         $parentAllowedList = [];
 
@@ -197,13 +210,23 @@ class GlobalRecordService
             }
 
             if (!$this->checkAgainstList($note, $allowList)) {
-                if (!$this->checkAccess($note, $hasRepositoryCache)) {
+                if (
+                    !$this->checkAccess(
+                        $note,
+                        $parentScopeAccessCache,
+                        $hasRepositoryCache,
+                        $prefetchedParents,
+                    )
+                ) {
                     $this->addToList($note, $ignoreList);
 
                     continue;
                 }
 
-                if ($note->getParentType() && $note->getParentId()) {
+                if (
+                    $this->hasValue($note->getParentType()) &&
+                    $this->hasValue($note->getParentId())
+                ) {
                     $this->addToList($note, $allowList);
                 }
             }
@@ -246,6 +269,56 @@ class GlobalRecordService
 
     /**
      * @param Note[] $noteList
+     * @param array{string, string}[] $ignoreList
+     * @param array{string, string}[] $allowList
+     * @param array<string, bool> $parentScopeAccessCache
+     * @param array<string, bool> $hasRepositoryCache
+     * @return array<string, array<string, ?Entity>>
+     */
+    private function prefetchParentEntities(
+        array $noteList,
+        array $ignoreList,
+        array $allowList,
+        array &$parentScopeAccessCache,
+        array &$hasRepositoryCache,
+    ): array {
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        foreach ($noteList as $note) {
+            $parentType = $note->getParentType();
+            $parentId = $note->getParentId();
+
+            if ($this->hasValue($parentType) !== $this->hasValue($parentId)) {
+                continue;
+            }
+
+            if (!$this->hasValue($parentType) || !$this->hasValue($parentId)) {
+                continue;
+            }
+
+            if (
+                $this->checkAgainstList($note, $ignoreList) ||
+                $this->checkAgainstList($note, $allowList)
+            ) {
+                continue;
+            }
+
+            if (
+                !$this->checkParentScopeAccess($parentType, $parentScopeAccessCache) ||
+                !$this->hasRepository($parentType, $hasRepositoryCache)
+            ) {
+                continue;
+            }
+
+            $idsByType[$parentType][$parentId] = $parentId;
+        }
+
+        return $this->prefetchEntitiesByType($idsByType);
+    }
+
+    /**
+     * @param Note[] $noteList
      * @param string[] $ignoreRelatedScopeList
      * @param array<string, bool> $relatedAccessCache
      * @param array<string, bool> $relatedScopeAccessCache
@@ -266,12 +339,12 @@ class GlobalRecordService
             $relatedType = $note->getRelatedType();
             $relatedId = $note->getRelatedId();
 
-            if ((bool) $relatedType !== (bool) $relatedId) {
+            if ($this->hasValue($relatedType) !== $this->hasValue($relatedId)) {
                 continue;
             }
 
             if ($ignoreRelatedScopeList !== []) {
-                if ($relatedType && in_array($relatedType, $ignoreRelatedScopeList, true)) {
+                if ($this->hasValue($relatedType) && in_array($relatedType, $ignoreRelatedScopeList, true)) {
                     continue;
                 }
 
@@ -283,7 +356,7 @@ class GlobalRecordService
                 }
             }
 
-            if (!$relatedType || !$relatedId) {
+            if (!$this->hasValue($relatedType) || !$this->hasValue($relatedId)) {
                 continue;
             }
 
@@ -303,6 +376,15 @@ class GlobalRecordService
             $idsByType[$relatedType][$relatedId] = $relatedId;
         }
 
+        return $this->prefetchEntitiesByType($idsByType);
+    }
+
+    /**
+     * @param array<string, array<string, string>> $idsByType
+     * @return array<string, array<string, ?Entity>>
+     */
+    private function prefetchEntitiesByType(array $idsByType): array
+    {
         /** @var array<string, array<string, ?Entity>> $prefetched */
         $prefetched = [];
 
@@ -361,12 +443,12 @@ class GlobalRecordService
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
 
-        if ((bool) $relatedType !== (bool) $relatedId) {
+        if ($this->hasValue($relatedType) !== $this->hasValue($relatedId)) {
             return false;
         }
 
         if ($ignoreRelatedScopeList !== []) {
-            if ($relatedType && in_array($relatedType, $ignoreRelatedScopeList, true)) {
+            if ($this->hasValue($relatedType) && in_array($relatedType, $ignoreRelatedScopeList, true)) {
                 return false;
             }
 
@@ -378,7 +460,7 @@ class GlobalRecordService
             }
         }
 
-        if (!$relatedType || !$relatedId) {
+        if (!$this->hasValue($relatedType) || !$this->hasValue($relatedId)) {
             return true;
         }
 
@@ -427,6 +509,28 @@ class GlobalRecordService
     }
 
     /**
+     * @param array<string, bool> $parentScopeAccessCache
+     */
+    private function checkParentScopeAccess(string $parentType, array &$parentScopeAccessCache): bool
+    {
+        if (array_key_exists($parentType, $parentScopeAccessCache)) {
+            return $parentScopeAccessCache[$parentType];
+        }
+
+        try {
+            $allowed =
+                $this->acl->checkScope($parentType, Acl\Table::ACTION_READ) &&
+                $this->acl->checkScope($parentType, Acl\Table::ACTION_STREAM);
+        } catch (Acl\Exceptions\NotImplemented) {
+            $allowed = false;
+        }
+
+        $parentScopeAccessCache[$parentType] = $allowed;
+
+        return $allowed;
+    }
+
+    /**
      * @param array<string, bool> $relatedScopeAccessCache
      */
     private function checkRelatedScopeAccess(string $relatedType, array &$relatedScopeAccessCache): bool
@@ -466,11 +570,14 @@ class GlobalRecordService
      */
     private function addToList(Note $note, array &$list): void
     {
-        if (!$note->getParentType() || !$note->getParentId()) {
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+
+        if (!$this->hasValue($parentType) || !$this->hasValue($parentId)) {
             return;
         }
 
-        $list[] = [$note->getParentType(), $note->getParentId()];
+        $list[] = [$parentType, $parentId];
     }
 
     /**
@@ -478,43 +585,46 @@ class GlobalRecordService
      */
     private function checkAgainstList(Note $note, array $list): bool
     {
-        if (!$note->getParentType() || !$note->getParentId()) {
-            return false;
-        }
-
-        return
-            array_filter($list, function ($it) use ($note) {
-                return
-                    $it[0] === $note->getParentType() &&
-                    $it[1] === $note->getParentId();
-            }) !== [];
-    }
-
-    /**
-     * @param array<string, bool> $hasRepositoryCache
-     */
-    private function checkAccess(Note $note, array &$hasRepositoryCache): bool
-    {
         $parentType = $note->getParentType();
         $parentId = $note->getParentId();
 
-        if ((bool) $parentType !== (bool) $parentId) {
+        if (!$this->hasValue($parentType) || !$this->hasValue($parentId)) {
             return false;
         }
 
-        if (!$parentType || !$parentId) {
+        foreach ($list as $it) {
+            if ($it[0] === $parentType && $it[1] === $parentId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, bool> $parentScopeAccessCache
+     * @param array<string, bool> $hasRepositoryCache
+     * @param array<string, array<string, ?Entity>> $prefetchedParents
+     */
+    private function checkAccess(
+        Note $note,
+        array &$parentScopeAccessCache,
+        array &$hasRepositoryCache,
+        array $prefetchedParents,
+    ): bool {
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+
+        if ($this->hasValue($parentType) !== $this->hasValue($parentId)) {
+            return false;
+        }
+
+        if (!$this->hasValue($parentType) || !$this->hasValue($parentId)) {
             // Only proper records are fetched.
             return true;
         }
 
-        try {
-            if (
-                !$this->acl->checkScope($parentType, Acl\Table::ACTION_READ) ||
-                !$this->acl->checkScope($parentType, Acl\Table::ACTION_STREAM)
-            ) {
-                return false;
-            }
-        } catch (Acl\Exceptions\NotImplemented) {
+        if (!$this->checkParentScopeAccess($parentType, $parentScopeAccessCache)) {
             return false;
         }
 
@@ -522,7 +632,14 @@ class GlobalRecordService
             return false;
         }
 
-        $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        if (
+            isset($prefetchedParents[$parentType]) &&
+            array_key_exists($parentId, $prefetchedParents[$parentType])
+        ) {
+            $parent = $prefetchedParents[$parentType][$parentId];
+        } else {
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        }
 
         if (!$parent) {
             return false;
@@ -535,6 +652,14 @@ class GlobalRecordService
         } catch (Acl\Exceptions\NotImplemented) {
             return false;
         }
+    }
+
+    /**
+     * @phpstan-assert-if-true non-empty-string $value
+     */
+    private function hasValue(?string $value): bool
+    {
+        return $value !== null && $value !== '';
     }
 
     /**
