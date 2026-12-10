@@ -29,6 +29,7 @@
 
 namespace tests\unit\Espo\Tools\Pipeline;
 
+use Closure;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -46,11 +47,13 @@ use Espo\ORM\Metadata;
 use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\PDO\PDOProvider;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\UnionBuilder;
 use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\QueryComposer\QueryComposerFactory;
 use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RepositoryFactory;
 use Espo\ORM\Value\AttributeExtractorFactory;
@@ -88,6 +91,9 @@ class MoveServiceTest extends TestCase
     /** @var ?string[] */
     private ?array $searchMatchedIds = null;
 
+    /** @var ?Closure(SelectBuilder): SelectBuilder */
+    private ?Closure $selectBuilderCustomizer = null;
+
     private EntityManager $entityManager;
     private CacheClearer $cacheClearer;
     private MoveService $service;
@@ -113,6 +119,7 @@ class MoveServiceTest extends TestCase
         $this->failOnUpdateNumber = null;
         $this->saveEntityHookCount = 0;
         $this->searchMatchedIds = null;
+        $this->selectBuilderCustomizer = null;
 
         $ormMetadata = [
             Pipeline::ENTITY_TYPE => [
@@ -136,6 +143,13 @@ class MoveServiceTest extends TestCase
                     'order' => ['type' => Entity::INT],
                     'pipelineId' => ['type' => Entity::FOREIGN_ID],
                     'mappedStatus' => ['type' => Entity::VARCHAR],
+                ],
+                'relations' => [],
+            ],
+            'Team' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
                 ],
                 'relations' => [],
             ],
@@ -274,6 +288,10 @@ class MoveServiceTest extends TestCase
 
                     if ($this->searchMatchedIds !== null) {
                         $builder->where(['id' => $this->searchMatchedIds]);
+                    }
+
+                    if ($this->selectBuilderCustomizer !== null) {
+                        $builder = ($this->selectBuilderCustomizer)($builder);
                     }
 
                     return $builder;
@@ -469,7 +487,7 @@ class MoveServiceTest extends TestCase
         // Also test move() inside an outer tx: move p1 UP in T1 [p3(1), p1(2), p2(3)] -> [p1(1), p3(2), p2(3)].
         /** @var Pipeline $staleP1 */
         $staleP1 = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
-        $staleP1->setMultiple(['id' => 'p1', 'name' => 'p1', 'order' => 1]);
+        $staleP1->setMultiple(['id' => 'p1', 'name' => 'p1', 'order' => 1, 'entityType' => 'Opportunity']);
         $staleP1->setAsFetched();
 
         $this->entityManager->getTransactionManager()->run(function () use ($staleP1): void {
@@ -893,6 +911,177 @@ class MoveServiceTest extends TestCase
         $this->assertSame(['p2' => 1, 'p1' => 2], $this->getPipelineOrderMap());
     }
 
+    public function testOrphanedPipelineMoveAndAfterRemoveDoNotLockOrMutateOtherEntityTypes(): void
+    {
+        $this->seedPipeline('o1', 1, 'Opportunity');
+        $this->seedPipeline('o2', 2, 'Opportunity');
+        $this->seedPipeline('c1', 1, 'Case');
+        $this->seedPipeline('c2', 2, 'Case');
+        $this->seedPipeline('u1', 1, null);
+        $this->seedPipeline('u2', 2, '');
+
+        // Moving an orphaned pipeline (entityType = '') must scope lock to NULL/empty entityType only.
+        $orphan = $this->makePipelineEntity('u2', 2, '');
+        $this->events = [];
+
+        $this->service->move($orphan, MoveService::TYPE_UP, SearchParams::create());
+
+        $lockSql = $this->events[1] ?? '';
+        $this->assertStringContainsString('"entity_type" IS NULL', $lockSql);
+        $this->assertStringContainsString('"entity_type" = \'\'', $lockSql);
+
+        $this->assertSame(1, $this->tables['pipeline']['o1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['o2']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['c1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['c2']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['u2']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['u1']['order']);
+
+        // Moving an orphaned pipeline with entityType = null must likewise leave Opportunity and Case untouched.
+        $orphanNull = $this->makePipelineEntity('u1', 2, null);
+        $this->events = [];
+
+        $this->service->move($orphanNull, MoveService::TYPE_UP, SearchParams::create());
+
+        $this->assertSame(1, $this->tables['pipeline']['o1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['o2']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['c1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['c2']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['u1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['u2']['order']);
+
+        // Deleting an orphaned pipeline via Hooks\Pipeline\Order::afterRemove() must NOT lock/renumber all entity types.
+        $hook = new PipelineOrderHook($this->entityManager, $this->service);
+        foreach ([null, ''] as $emptyEntityType) {
+            $this->events = [];
+            $deletedOrphan = $this->makePipelineEntity('u1', 1, $emptyEntityType);
+            $hook->afterRemove($deletedOrphan, RemoveOptions::fromAssoc([]));
+
+            $this->assertSame([], $this->events, 'afterRemove() on orphaned pipeline must not run global reOrder().');
+            $this->assertSame(1, $this->tables['pipeline']['o1']['order']);
+            $this->assertSame(2, $this->tables['pipeline']['o2']['order']);
+            $this->assertSame(1, $this->tables['pipeline']['c1']['order']);
+            $this->assertSame(2, $this->tables['pipeline']['c2']['order']);
+        }
+    }
+
+    public function testFetchMatchedIdMapForShareLeftJoinDistinctAndWithRecursiveSkipForUpdateButKeepIdFilter(): void
+    {
+        $this->seedPipeline('o1', 1, 'Opportunity');
+        $this->seedPipeline('o2', 2, 'Opportunity');
+        $this->seedPipeline('c1', 1, 'Case');
+
+        // Case 1: forShare() query must not throw "Can't use two lock modes together",
+        // must not append FOR UPDATE, and must still restrict WHERE id IN (locked rows).
+        // Use a non-ID predicate so "pipeline"."id" IN ('o1','o2') can ONLY come from fetchMatchedIdMap().
+        $this->searchMatchedIds = null;
+        $this->selectBuilderCustomizer = fn (SelectBuilder $b): SelectBuilder => $b
+            ->where(['status' => Pipeline::STATUS_ACTIVE])
+            ->forShare();
+        $this->events = [];
+
+        $this->service->move($this->makePipelineEntity('o2', 2, 'Opportunity'), MoveService::TYPE_UP, SearchParams::create());
+
+        $matchedQueries = array_values(array_filter(
+            $this->events,
+            fn (string $e): bool => str_starts_with($e, 'SELECT ')
+        ));
+        $this->assertCount(2, $matchedQueries);
+        $this->assertStringNotContainsString('FOR UPDATE', $matchedQueries[1]);
+        $this->assertStringContainsString('FOR SHARE', $matchedQueries[1]);
+        $this->assertStringContainsString('"pipeline"."id" IN (\'o1\',\'o2\')', $matchedQueries[1]);
+        $this->assertSame(1, $this->tables['pipeline']['o2']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['o1']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['c1']['order']);
+
+        // Case 2: LEFT JOIN + DISTINCT query (e.g. teams ACL/filter) has $canLock === false;
+        // must omit FOR UPDATE while still restricting WHERE "pipeline"."id" IN ('o1','o2').
+        $this->searchMatchedIds = null;
+        $this->selectBuilderCustomizer = fn (SelectBuilder $b): SelectBuilder => $b
+            ->leftJoin('Team', 'teamAlias', ['teamAlias.id:' => 'id'])
+            ->distinct();
+        $this->events = [];
+
+        $this->service->move($this->makePipelineEntity('o1', 2, 'Opportunity'), MoveService::TYPE_UP, SearchParams::create());
+
+        $matchedQueries = array_values(array_filter(
+            $this->events,
+            fn (string $e): bool => str_starts_with($e, 'SELECT ')
+        ));
+        $this->assertCount(2, $matchedQueries);
+        $this->assertStringNotContainsString('FOR UPDATE', $matchedQueries[1]);
+        $this->assertStringContainsString('DISTINCT', $matchedQueries[1]);
+        $this->assertStringContainsString('LEFT JOIN', $matchedQueries[1]);
+        $this->assertStringContainsString('"pipeline"."id" IN (\'o2\',\'o1\')', $matchedQueries[1]);
+        $this->assertSame(1, $this->tables['pipeline']['o1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['o2']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['c1']['order']);
+
+        // Case 3: WITH RECURSIVE query (with no WHERE/JOIN) must NOT take the fast-path,
+        // must NOT append FOR UPDATE (rejected by PostgreSQL), and MUST keep WHERE id IN (locked rows).
+        $this->searchMatchedIds = null;
+        $this->selectBuilderCustomizer = static function (SelectBuilder $b): SelectBuilder {
+            $cteQuery = SelectBuilder::create()
+                ->from(Pipeline::ENTITY_TYPE)
+                ->select(['id'])
+                ->build();
+            $union = UnionBuilder::create()
+                ->query($cteQuery)
+                ->build();
+
+            return $b->withRecursive($union, 'PipelineCte');
+        };
+        $this->events = [];
+
+        $this->service->move($this->makePipelineEntity('o2', 2, 'Opportunity'), MoveService::TYPE_UP, SearchParams::create());
+
+        $cteQueries = array_values(array_filter(
+            $this->events,
+            fn (string $e): bool => str_starts_with($e, 'WITH RECURSIVE ')
+        ));
+        $this->assertCount(1, $cteQueries, 'withRecursive baseQuery must not skip execution via fast-path.');
+        $this->assertStringNotContainsString('FOR UPDATE', $cteQueries[0]);
+        $this->assertStringContainsString('"pipeline"."id" IN (\'o1\',\'o2\')', $cteQueries[0]);
+        $this->assertSame(1, $this->tables['pipeline']['o2']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['o1']['order']);
+        $this->assertSame(1, $this->tables['pipeline']['c1']['order']);
+    }
+
+    public function testPipelineOrderHookBeforeSaveUsesSingleMaxAggregateAvoidsPostgresNullsFirstCollision(): void
+    {
+        $this->seedPipeline('o1', 1, 'Opportunity');
+        $this->seedPipeline('o2', 2, 'Opportunity');
+        $this->seedPipeline('o3', null, 'Opportunity');
+        $this->seedPipeline('c1', 10, 'Case');
+
+        $hook = new PipelineOrderHook($this->entityManager, $this->service);
+
+        /** @var Pipeline $newOpp */
+        $newOpp = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
+        $newOpp->setMultiple(['name' => 'New Opp', 'entityType' => 'Opportunity']);
+
+        $this->events = [];
+        $hook->beforeSave($newOpp, SaveOptions::fromAssoc([]));
+
+        $this->assertCount(1, $this->events);
+        $this->assertStringNotContainsString('GROUP BY', $this->events[0]);
+        $this->assertStringNotContainsString('ORDER BY', $this->events[0]);
+        $this->assertStringContainsString('MAX("pipeline"."order")', $this->events[0]);
+        $this->assertSame(
+            3,
+            $newOpp->getOrder(),
+            'Single MAX(order) aggregate must ignore NULL rows instead of returning NULL first on PostgreSQL.'
+        );
+
+        // When target entityType has only NULL orders or no rows, beforeSave() assigns order = 1.
+        /** @var Pipeline $newLead */
+        $newLead = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
+        $newLead->setMultiple(['name' => 'First Lead', 'entityType' => 'Lead']);
+
+        $hook->beforeSave($newLead, SaveOptions::fromAssoc([]));
+        $this->assertSame(1, $newLead->getOrder());
+    }
+
     private function assertSingleTransactionWithLockAndPostCommitCacheClear(): void
     {
         $beginCount = count(array_filter($this->events, fn (string $e): bool => $e === 'BEGIN'));
@@ -948,7 +1137,7 @@ class MoveServiceTest extends TestCase
         return $map;
     }
 
-    private function seedPipeline(string $id, ?int $order, string $entityType = 'Opportunity'): void
+    private function seedPipeline(string $id, ?int $order, ?string $entityType = 'Opportunity'): void
     {
         $this->tables['pipeline'][$id] = [
             'id' => $id,
@@ -996,7 +1185,7 @@ class MoveServiceTest extends TestCase
             return $this->createStatementMock([]);
         }
 
-        if (str_starts_with($sql, 'SELECT ')) {
+        if (str_starts_with($sql, 'SELECT ') || str_starts_with($sql, 'WITH ')) {
             $rows = $this->handleFakeSelect($sql);
 
             return $this->createStatementMock($rows);
@@ -1060,7 +1249,14 @@ class MoveServiceTest extends TestCase
             }
         }
 
-        if (preg_match('/["`]?entity_type["`]? = \'([^\']+)\'/', $sql, $etM)) {
+        if (
+            preg_match('/["`]?entity_type["`]? IS NULL\)?\s+OR\s+\(?(?:["`]?\w+["`]?\.)?["`]?entity_type["`]? = \'\'/', $sql)
+        ) {
+            $rows = array_values(array_filter(
+                $rows,
+                fn (array $r): bool => $r['entityType'] === null || $r['entityType'] === ''
+            ));
+        } else if (preg_match('/["`]?entity_type["`]? = \'([^\']*)\'/', $sql, $etM)) {
             $rows = array_values(array_filter($rows, fn (array $r): bool => $r['entityType'] === $etM[1]));
         }
 
@@ -1084,6 +1280,48 @@ class MoveServiceTest extends TestCase
                 $rows,
                 fn (array $r): bool => $r['order'] !== null && $r['order'] > $val
             ));
+        }
+
+        if (preg_match('/SELECT\s+MAX\([^)]+\)\s+AS\s+["`]?max["`]?/i', $sql)) {
+            if (preg_match('/GROUP BY/i', $sql)) {
+                $grouped = [];
+                foreach ($rows as $row) {
+                    $grouped[] = [
+                        'id' => $row['id'],
+                        'max' => $row['order'],
+                    ];
+                }
+
+                // PostgreSQL default: ORDER BY MAX(order) DESC sorts NULLS FIRST.
+                usort($grouped, static function (array $a, array $b): int {
+                    if ($a['max'] === null && $b['max'] === null) {
+                        return 0;
+                    }
+                    if ($a['max'] === null) {
+                        return -1;
+                    }
+                    if ($b['max'] === null) {
+                        return 1;
+                    }
+
+                    return $b['max'] <=> $a['max'];
+                });
+
+                if (preg_match('/LIMIT (\d+)/', $sql, $limM)) {
+                    $grouped = array_slice($grouped, 0, (int) $limM[1]);
+                }
+
+                return $grouped;
+            }
+
+            $max = null;
+            foreach ($rows as $row) {
+                if ($row['order'] !== null && ($max === null || $row['order'] > $max)) {
+                    $max = $row['order'];
+                }
+            }
+
+            return [['max' => $max]];
         }
 
         if (preg_match('/ORDER BY (.+?)(?:\s+LIMIT|\s+FOR UPDATE|$)/', $sql, $ordM)) {

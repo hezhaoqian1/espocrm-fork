@@ -87,15 +87,28 @@ class MoveService
             ->getRDBRepositoryByClass($entity::class)
             ->getEntityType();
         $rawTargetEntityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
-        $scopeKey = is_string($rawTargetEntityType) && $rawTargetEntityType !== ''
-            ? $rawTargetEntityType
-            : null;
+        $hasTargetEntityType = is_string($rawTargetEntityType) && $rawTargetEntityType !== '';
+        $scopeKey = $hasTargetEntityType ? $rawTargetEntityType : null;
+        $scopeEmptyPipelineEntityType = !$hasTargetEntityType;
 
         /** @var array{changed: bool, newOrder: ?int} $result */
         $result = $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($entity, $entityId, $entityType, $scopeKey, $type, $baseQuery): array {
-                $rows = $this->lockAndFetchRows($entity::class, $entityType, $scopeKey);
+            ->run(function () use (
+                $entity,
+                $entityId,
+                $entityType,
+                $scopeKey,
+                $scopeEmptyPipelineEntityType,
+                $type,
+                $baseQuery
+            ): array {
+                $rows = $this->lockAndFetchRows(
+                    $entity::class,
+                    $entityType,
+                    $scopeKey,
+                    $scopeEmptyPipelineEntityType
+                );
 
                 $entityIndex = $this->findRowIndex($rows, $entityId);
 
@@ -156,8 +169,12 @@ class MoveService
      * @param class-string<Pipeline|PipelineStage> $className
      * @return list<array{id: string, order: ?int}>
      */
-    private function lockAndFetchRows(string $className, string $entityType, ?string $parentId = null): array
-    {
+    private function lockAndFetchRows(
+        string $className,
+        string $entityType,
+        ?string $parentId = null,
+        bool $scopeEmptyPipelineEntityType = false,
+    ): array {
         $builder = SelectBuilder::create()
             ->from($entityType)
             ->select([Attribute::ID, Pipeline::FIELD_ORDER])
@@ -171,6 +188,13 @@ class MoveService
         } else if ($parentId !== null) {
             $builder->where([
                 Pipeline::FIELD_ENTITY_TYPE => $parentId,
+            ]);
+        } else if ($scopeEmptyPipelineEntityType) {
+            $builder->where([
+                'OR' => [
+                    [Pipeline::FIELD_ENTITY_TYPE => null],
+                    [Pipeline::FIELD_ENTITY_TYPE => ''],
+                ],
             ]);
         }
 
@@ -216,6 +240,10 @@ class MoveService
      */
     private function fetchMatchedIdMap(Select $baseQuery, array $rows): array
     {
+        if ($rows === []) {
+            return [];
+        }
+
         $raw = $baseQuery->getRaw();
 
         if (
@@ -224,6 +252,7 @@ class MoveService
             $baseQuery->getLeftJoins() === [] &&
             $baseQuery->getHaving() === null &&
             $baseQuery->getFromQuery() === null &&
+            empty($raw['withRecursive']) &&
             empty($raw['customWhere']) &&
             empty($raw['customJoin']) &&
             empty($raw['customHaving']) &&
@@ -242,9 +271,11 @@ class MoveService
             $baseQuery->getJoins() === [] &&
             $baseQuery->getLeftJoins() === [] &&
             !$baseQuery->isDistinct() &&
+            !$baseQuery->isForShare() &&
             $baseQuery->getGroup() === [] &&
             $baseQuery->getHaving() === null &&
             $baseQuery->getFromQuery() === null &&
+            empty($raw['withRecursive']) &&
             empty($raw['customJoin']) &&
             empty($raw['customHaving']);
 
@@ -255,10 +286,13 @@ class MoveService
             $builder->from($from, lcfirst($from));
         }
 
-        if ($canLock && $rows !== []) {
+        if ($from !== null) {
+            $builder->where([Attribute::ID => array_column($rows, 'id')]);
+        }
+
+        if ($canLock) {
             $builder
-                ->where([Attribute::ID => array_column($rows, 'id')])
-                ->order(Attribute::ID)
+                ->order([Attribute::ID])
                 ->forUpdate();
         }
 
