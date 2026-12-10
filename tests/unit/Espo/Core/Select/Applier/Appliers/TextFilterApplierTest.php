@@ -378,7 +378,7 @@ class TextFilterApplierTest extends TestCase
     public static function personNameFallbackProvider(): array
     {
         return [
-            'multi-word with space' => ['John Smith', 'John Smith%', false, false, []],
+            'three-word with spaces' => ['John Paul Smith', 'John Paul Smith%', false, false, []],
             'multi-word with unicode nbsp' => ["John\u{00A0}Smith", "John\u{00A0}Smith%", false, false, []],
             'multi-word with unicode ideographic space' => ["John\u{3000}Smith", "John\u{3000}Smith%", false, false, []],
             'leading space' => [' Smith', ' Smith%', false, false, []],
@@ -550,6 +550,29 @@ class TextFilterApplierTest extends TestCase
             personNameFormat: 'firstLast',
             existingAttributes: [],
         );
+    }
+
+    public function testPersonNameTwoTokenFirstLastAndLastFirst(): void
+    {
+        foreach ([null, 'firstLast', 'lastFirst'] as $format) {
+            $this->setUp();
+            $this->assertPersonNameFilter(
+                filter: 'John Smith',
+                expectedWhere: [
+                    ['firstName*' => 'John Smith%'],
+                    ['lastName*' => 'John Smith%'],
+                    [
+                        ['firstName*' => 'John'],
+                        ['lastName*' => 'Smith%'],
+                    ],
+                    [
+                        ['lastName*' => 'John'],
+                        ['firstName*' => 'Smith%'],
+                    ],
+                ],
+                personNameFormat: $format,
+            );
+        }
     }
 
     /**

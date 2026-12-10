@@ -35,6 +35,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\Where\OrGroupBuilder;
 use Espo\ORM\Query\Part\Where\Comparison as Cmp;
@@ -252,6 +253,56 @@ class DefaultFilter implements Filter
                         )
                     );
                 }
+
+                return;
+            }
+        }
+
+        if (
+            $isDirectAttribute &&
+            $fieldType === FieldType::PERSON_NAME &&
+            !$skipWildcards &&
+            !$useContains &&
+            !in_array(
+                $this->config->getPersonNameFormat(),
+                [
+                    self::PERSON_NAME_FORMAT_FIRST_MIDDLE_LAST,
+                    self::PERSON_NAME_FORMAT_LAST_FIRST_MIDDLE,
+                ],
+                true
+            ) &&
+            preg_match('/\A([^\s\p{Z}%_\\\\]+) ([^\s\p{Z}%_\\\\]+)\z/u', $filter, $matches) === 1
+        ) {
+            $suffix = ucfirst($attribute);
+            $firstName = 'first' . $suffix;
+            $lastName = 'last' . $suffix;
+
+            if (
+                $this->metadataProvider->hasAttribute($this->entityType, $firstName) &&
+                $this->metadataProvider->hasAttribute($this->entityType, $lastName) &&
+                $this->hasStandardPersonNameTwoTokenLikeWhere($attribute, $firstName, $lastName)
+            ) {
+                $t1Expression = addslashes($matches[1]);
+                $t2PrefixExpression = addslashes($matches[2] . '%');
+
+                $orGroupBuilder->add(
+                    Cmp::like(Expr::column($firstName), $expression)
+                );
+                $orGroupBuilder->add(
+                    Cmp::like(Expr::column($lastName), $expression)
+                );
+                $orGroupBuilder->add(
+                    AndGroup::create(
+                        Cmp::like(Expr::column($firstName), $t1Expression),
+                        Cmp::like(Expr::column($lastName), $t2PrefixExpression),
+                    )
+                );
+                $orGroupBuilder->add(
+                    AndGroup::create(
+                        Cmp::like(Expr::column($lastName), $t1Expression),
+                        Cmp::like(Expr::column($firstName), $t2PrefixExpression),
+                    )
+                );
 
                 return;
             }
@@ -572,9 +623,52 @@ class DefaultFilter implements Filter
         return array_values($idMap);
     }
 
+    private function hasStandardPersonNameTwoTokenLikeWhere(
+        string $attribute,
+        string $firstName,
+        string $lastName,
+    ): bool {
+        if ($this->entityManager === null) {
+            return true;
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if (!$defs->hasEntity($this->entityType)) {
+            return true;
+        }
+
+        $entityDefs = $defs->getEntity($this->entityType);
+
+        if (!$entityDefs->hasAttribute($attribute)) {
+            return true;
+        }
+
+        $attrDefs = $entityDefs->getAttribute($attribute);
+
+        if (
+            !$attrDefs->isNotStorable() ||
+            $attrDefs->getType() === Entity::FOREIGN
+        ) {
+            return false;
+        }
+
+        return $this->matchesStandardLikeWhere(
+            $attrDefs->getParam('where'),
+            [
+                'OR' => [
+                    $firstName . '*' => '{value}',
+                    $lastName . '*' => '{value}',
+                    "CONCAT:($firstName, ' ', $lastName)*" => '{value}',
+                    "CONCAT:($lastName, ' ', $firstName)*" => '{value}',
+                ],
+            ]
+        );
+    }
+
     private function hasStandardEmailLikeWhere(mixed $whereParam): bool
     {
-        return $this->matchesStandardSubqueryLikeWhere(
+        return $this->matchesStandardLikeWhere(
             $whereParam,
             [
                 'id=s' => [
@@ -602,7 +696,7 @@ class DefaultFilter implements Filter
 
     private function hasStandardPhoneLikeWhere(mixed $whereParam, string $column): bool
     {
-        return $this->matchesStandardSubqueryLikeWhere(
+        return $this->matchesStandardLikeWhere(
             $whereParam,
             [
                 'id=s' => [
@@ -631,7 +725,7 @@ class DefaultFilter implements Filter
     /**
      * @param array<int|string, mixed> $expectedWhereClause
      */
-    private function matchesStandardSubqueryLikeWhere(
+    private function matchesStandardLikeWhere(
         mixed $whereParam,
         array $expectedWhereClause,
     ): bool {

@@ -1219,8 +1219,56 @@ class SelectBuilderTest extends BaseTestCase
         $this->assertEqualsCanonicalizing($contactBaselineIds, $contactSingleIds);
         $this->assertNotContains($c4->getId(), $contactSingleIds);
 
-        // Multi-word, leading-space, wildcard `*`, and `_` fall back to PersonName CONCAT matching.
-        foreach (['Alice Zephyr', 'Zephyr Alice', 'A*Zephyr', 'Alice_Zephyr'] as $fallbackFilter) {
+        // 2-token PersonName search: sargable sub-column LIKE predicates (no CONCAT) and full parity,
+        // including PAD SPACE parity (trailing space in firstName must not match 'Alice Zephyr').
+        $cTrailingSpace = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice ',
+            'lastName' => 'Zephyr',
+        ]);
+        $cThreeWord = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice Marie',
+            'lastName' => 'Zephyr',
+        ]);
+
+        $contactTwoTokenCases = [
+            'Alice Zephyr' => [$c1->getId()],
+            'Alice Zeph' => [$c1->getId()],
+            'Zephyr Alice' => [$c1->getId(), $cTrailingSpace->getId(), $cThreeWord->getId()],
+            'Alice Marie' => [$cThreeWord->getId()],
+        ];
+
+        foreach ($contactTwoTokenCases as $twoTokenFilter => $expectedIds) {
+            $query = $factory->create()
+                ->from(Contact::ENTITY_TYPE)
+                ->withTextFilter($twoTokenFilter)
+                ->build();
+
+            $this->assertStringNotContainsString(
+                'CONCAT(',
+                $this->extractWhereSql($em->getQueryComposer()->compose($query)),
+                "2-token filter '$twoTokenFilter' must not emit CONCAT."
+            );
+
+            $ids = $this->extractEntityIds(
+                $em->getRDBRepositoryByClass(Contact::class)->clone($query)->find()
+            );
+            $baselineIds = $this->extractEntityIds(
+                $em->getRDBRepositoryByClass(Contact::class)->where(['name*' => $twoTokenFilter . '%'])->find()
+            );
+
+            $this->assertEqualsCanonicalizing($expectedIds, $ids);
+            $this->assertEqualsCanonicalizing($baselineIds, $ids);
+        }
+
+        // Multi-token (3+ words), double-space, wildcard `*`, and `_` fall back to PersonName CONCAT matching.
+        $contactFallbackCases = [
+            'Alice Marie Zephyr' => [$cThreeWord->getId()],
+            'Alice  Zephyr' => [$cTrailingSpace->getId()],
+            'A*Zephyr' => [$c1->getId(), $cTrailingSpace->getId(), $cThreeWord->getId()],
+            'Alice_Zephyr' => [$c1->getId()],
+        ];
+
+        foreach ($contactFallbackCases as $fallbackFilter => $expectedIds) {
             $query = $factory->create()
                 ->from(Contact::ENTITY_TYPE)
                 ->withTextFilter($fallbackFilter)
@@ -1228,14 +1276,15 @@ class SelectBuilderTest extends BaseTestCase
 
             $this->assertStringContainsString(
                 'CONCAT(',
-                $this->extractWhereSql($em->getQueryComposer()->compose($query))
+                $this->extractWhereSql($em->getQueryComposer()->compose($query)),
+                "Fallback filter '$fallbackFilter' must emit CONCAT."
             );
 
             $ids = $this->extractEntityIds(
                 $em->getRDBRepositoryByClass(Contact::class)->clone($query)->find()
             );
 
-            $this->assertEqualsCanonicalizing([$c1->getId()], $ids);
+            $this->assertEqualsCanonicalizing($expectedIds, $ids);
         }
 
         // Leading-space parity with empty-string firstName (`CONCAT('', ' ', 'Zephempty')`).
@@ -1321,7 +1370,38 @@ class SelectBuilderTest extends BaseTestCase
 
         $this->assertEqualsCanonicalizing([$l1->getId(), $l5->getId()], $leadVanceIds);
 
-        foreach (['Clara Vance', 'C*Vance', 'Clara_Vance'] as $leadFallbackFilter) {
+        $leadTwoTokenCases = [
+            'Clara Vance' => [$l1->getId()],
+            'Vance Clara' => [$l1->getId()],
+            'Vance Industries' => [$l5->getId()],
+        ];
+
+        foreach ($leadTwoTokenCases as $leadTwoTokenFilter => $expectedIds) {
+            $query = $factory->create()
+                ->from(Lead::ENTITY_TYPE)
+                ->withTextFilter($leadTwoTokenFilter)
+                ->build();
+
+            $this->assertStringNotContainsString(
+                'CONCAT(',
+                $this->extractWhereSql($em->getQueryComposer()->compose($query)),
+                "Lead 2-token filter '$leadTwoTokenFilter' must not emit CONCAT."
+            );
+
+            $ids = $this->extractEntityIds(
+                $em->getRDBRepositoryByClass(Lead::class)->clone($query)->find()
+            );
+
+            $this->assertEqualsCanonicalizing($expectedIds, $ids);
+        }
+
+        $leadFallbackCases = [
+            'C*Vance' => [$l1->getId()],
+            'Clara_Vance' => [$l1->getId()],
+            'Clara  Vance' => [],
+        ];
+
+        foreach ($leadFallbackCases as $leadFallbackFilter => $expectedIds) {
             $query = $factory->create()
                 ->from(Lead::ENTITY_TYPE)
                 ->withTextFilter($leadFallbackFilter)
@@ -1329,14 +1409,15 @@ class SelectBuilderTest extends BaseTestCase
 
             $this->assertStringContainsString(
                 'CONCAT(',
-                $this->extractWhereSql($em->getQueryComposer()->compose($query))
+                $this->extractWhereSql($em->getQueryComposer()->compose($query)),
+                "Lead fallback filter '$leadFallbackFilter' must emit CONCAT."
             );
 
             $ids = $this->extractEntityIds(
                 $em->getRDBRepositoryByClass(Lead::class)->clone($query)->find()
             );
 
-            $this->assertEqualsCanonicalizing([$l1->getId()], $ids);
+            $this->assertEqualsCanonicalizing($expectedIds, $ids);
         }
     }
 

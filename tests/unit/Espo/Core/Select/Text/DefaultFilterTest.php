@@ -95,6 +95,7 @@ class DefaultFilterTest extends TestCase
 
         $this->metadataProvider->method('getUseContainsAttributeList')->willReturn([]);
         $this->metadataProvider->method('getAttributeType')->willReturnMap([
+            [self::ENTITY_TYPE, 'name', Entity::VARCHAR],
             [self::ENTITY_TYPE, 'firstName', Entity::VARCHAR],
             [self::ENTITY_TYPE, 'lastName', Entity::VARCHAR],
             [self::ENTITY_TYPE, 'emailAddress', Entity::VARCHAR],
@@ -102,10 +103,16 @@ class DefaultFilterTest extends TestCase
             [self::ENTITY_TYPE, 'phoneNumberNumeric', Entity::VARCHAR],
         ]);
         $this->metadataProvider->method('getFieldType')->willReturnMap([
+            [self::ENTITY_TYPE, 'name', FieldType::PERSON_NAME],
             [self::ENTITY_TYPE, 'firstName', FieldType::VARCHAR],
             [self::ENTITY_TYPE, 'lastName', FieldType::VARCHAR],
             [self::ENTITY_TYPE, 'emailAddress', FieldType::EMAIL],
             [self::ENTITY_TYPE, 'phoneNumber', FieldType::PHONE],
+        ]);
+        $this->metadataProvider->method('hasAttribute')->willReturnMap([
+            [self::ENTITY_TYPE, 'firstName', true],
+            [self::ENTITY_TYPE, 'middleName', true],
+            [self::ENTITY_TYPE, 'lastName', true],
         ]);
 
         $ormMetadata = $this->createOrmMetadata($this->getStandardOrmMetadataArray());
@@ -842,9 +849,33 @@ class DefaultFilterTest extends TestCase
         $this->assertCount(1, $capturedQueries);
 
         $mysqlPreSql = $this->mysqlComposer->composeSelect($capturedQueries[0]);
+        $pgsqlPreSql = $this->pgsqlComposer->composeSelect($capturedQueries[0]);
 
         $this->assertStringContainsString("phoneNumber.numeric LIKE '1555%'", $mysqlPreSql);
         $this->assertStringNotContainsString('441555%', $mysqlPreSql);
+        $this->assertStringNotContainsString('11555%', $mysqlPreSql);
+        $this->assertStringNotContainsString(' OR ', $mysqlPreSql);
+
+        $this->assertStringContainsString("\"phoneNumber\".\"numeric\" ILIKE '1555%'", $pgsqlPreSql);
+        $this->assertStringNotContainsString('441555%', $pgsqlPreSql);
+        $this->assertStringNotContainsString('11555%', $pgsqlPreSql);
+        $this->assertStringNotContainsString(' OR ', $pgsqlPreSql);
+
+        $outerQuery = $outerBuilder->build();
+
+        $this->assertSame(
+            [
+                ['firstName*' => '+1-555%'],
+                ['id=' => ['77777']],
+            ],
+            $this->getWhereClause($outerQuery)['OR']
+        );
+
+        $mysqlOuterSql = $this->mysqlComposer->composeSelect($outerQuery);
+        $pgsqlOuterSql = $this->pgsqlComposer->composeSelect($outerQuery);
+
+        $this->assertStringContainsString("contact.id IN ('77777')", $mysqlOuterSql);
+        $this->assertStringContainsString("\"contact\".\"id\" IN ('77777')", $pgsqlOuterSql);
     }
 
     public function testEmailPreResolveEscapingParityWithBackslash(): void
@@ -900,6 +931,220 @@ class DefaultFilterTest extends TestCase
         $this->assertStringContainsString($expectedPgsqlPredicate, $pgsqlPreSql);
     }
 
+    public function testEmailPreResolveEscapingParitySpecialCharsAndUppercase(): void
+    {
+        $cases = [
+            'uppercase and backslash' => [
+                'A\\B',
+                "emailAddress.lower LIKE LOWER('A\\\\\\\\B%')",
+                "\"emailAddress\".\"lower\" ILIKE LOWER('A\\\\B%')",
+            ],
+            'percent underscore apostrophe uppercase' => [
+                "50%_O'Test",
+                "emailAddress.lower LIKE LOWER('50%_O\\\\\\'Test%')",
+                "\"emailAddress\".\"lower\" ILIKE LOWER('50%_O\\''Test%')",
+            ],
+            'all special chars combined' => [
+                "A\\B%50_O'Test",
+                "emailAddress.lower LIKE LOWER('A\\\\\\\\B%50_O\\\\\\'Test%')",
+                "\"emailAddress\".\"lower\" ILIKE LOWER('A\\\\B%50_O\\''Test%')",
+            ],
+        ];
+
+        $fallbackFilter = new DefaultFilter(
+            self::ENTITY_TYPE,
+            $this->metadataProvider,
+            $this->config,
+            null
+        );
+
+        foreach ($cases as $label => [$input, $expectedMysqlPredicate, $expectedPgsqlPredicate]) {
+            $capturedQueries = [];
+
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor
+                ->expects($this->once())
+                ->method('execute')
+                ->willReturnCallback(function (Query $query) use (&$capturedQueries): PDOStatement {
+                    $this->assertInstanceOf(Select::class, $query);
+                    $capturedQueries[] = $query;
+
+                    return $this->createStatementMock([['entityId' => 'contact-email-esc-1']]);
+                });
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getDefs')->willReturn($this->entityManager->getDefs());
+            $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+            $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+
+            $filter = new DefaultFilter(
+                self::ENTITY_TYPE,
+                $this->metadataProvider,
+                $this->config,
+                $entityManager
+            );
+
+            $outerBuilder = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($outerBuilder, Data::create($input, ['firstName', 'emailAddress']));
+
+            $this->assertCount(1, $capturedQueries, "Case '$label' must execute one pre-resolve query.");
+
+            $mysqlPreSql = $this->mysqlComposer->composeSelect($capturedQueries[0]);
+            $pgsqlPreSql = $this->pgsqlComposer->composeSelect($capturedQueries[0]);
+
+            $fallbackBuilder = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $fallbackFilter->apply($fallbackBuilder, Data::create($input, ['firstName', 'emailAddress']));
+
+            $mysqlFallbackSql = $this->mysqlComposer->composeSelect($fallbackBuilder->build());
+            $pgsqlFallbackSql = $this->pgsqlComposer->composeSelect($fallbackBuilder->build());
+
+            $this->assertStringContainsString(
+                $expectedMysqlPredicate,
+                $mysqlFallbackSql,
+                "MySQL fallback SQL mismatch for email case '$label'."
+            );
+            $this->assertStringContainsString(
+                $expectedMysqlPredicate,
+                $mysqlPreSql,
+                "MySQL pre-resolve SQL mismatch for email case '$label'."
+            );
+
+            $this->assertStringContainsString(
+                $expectedPgsqlPredicate,
+                $pgsqlFallbackSql,
+                "PostgreSQL fallback SQL mismatch for email case '$label'."
+            );
+            $this->assertStringContainsString(
+                $expectedPgsqlPredicate,
+                $pgsqlPreSql,
+                "PostgreSQL pre-resolve SQL mismatch for email case '$label'."
+            );
+
+            $this->assertSame(
+                $this->extractEmailLikePredicate($mysqlFallbackSql, 'mysql'),
+                $this->extractEmailLikePredicate($mysqlPreSql, 'mysql'),
+                "MySQL email escaping parity failed for case '$label'."
+            );
+            $this->assertSame(
+                $this->extractEmailLikePredicate($pgsqlFallbackSql, 'pgsql'),
+                $this->extractEmailLikePredicate($pgsqlPreSql, 'pgsql'),
+                "PostgreSQL email escaping parity failed for case '$label'."
+            );
+        }
+    }
+
+    public function testPhoneNonNumericPreResolveEscapingParity(): void
+    {
+        $nonNumericConfig = $this->createMock(ConfigProvider::class);
+        $nonNumericConfig->method('getMinLengthForContentSearch')->willReturn(4);
+        $nonNumericConfig->method('useContainsForVarchar')->willReturn(false);
+        $nonNumericConfig->method('usePhoneNumberNumericSearch')->willReturn(false);
+
+        $cases = [
+            'formatted international with percent' => [
+                '+1 (555) %50-1234',
+                "phoneNumber.name LIKE '+1 (555) %50-1234%'",
+                "\"phoneNumber\".\"name\" ILIKE '+1 (555) %50-1234%'",
+            ],
+            'digits with internal percent' => [
+                '555%123',
+                "phoneNumber.name LIKE '555%123%'",
+                "\"phoneNumber\".\"name\" ILIKE '555%123%'",
+            ],
+            'uppercase and backslash with phone suffix' => [
+                'A\\B-555',
+                "phoneNumber.name LIKE 'A\\\\\\\\B-555%'",
+                "\"phoneNumber\".\"name\" ILIKE 'A\\\\B-555%'",
+            ],
+            'percent underscore apostrophe uppercase with phone suffix' => [
+                "50%_O'Test-555",
+                "phoneNumber.name LIKE '50%_O\\\\\\'Test-555%'",
+                "\"phoneNumber\".\"name\" ILIKE '50%_O\\''Test-555%'",
+            ],
+        ];
+
+        $fallbackFilter = new DefaultFilter(
+            self::ENTITY_TYPE,
+            $this->metadataProvider,
+            $nonNumericConfig,
+            null
+        );
+
+        foreach ($cases as $label => [$input, $expectedMysqlPredicate, $expectedPgsqlPredicate]) {
+            $capturedQueries = [];
+
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor
+                ->expects($this->once())
+                ->method('execute')
+                ->willReturnCallback(function (Query $query) use (&$capturedQueries): PDOStatement {
+                    $this->assertInstanceOf(Select::class, $query);
+                    $capturedQueries[] = $query;
+
+                    return $this->createStatementMock([['entityId' => 'contact-phone-esc-1']]);
+                });
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getDefs')->willReturn($this->entityManager->getDefs());
+            $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+            $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+
+            $filter = new DefaultFilter(
+                self::ENTITY_TYPE,
+                $this->metadataProvider,
+                $nonNumericConfig,
+                $entityManager
+            );
+
+            $outerBuilder = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($outerBuilder, Data::create($input, ['firstName', 'phoneNumber']));
+
+            $this->assertCount(1, $capturedQueries, "Case '$label' must execute one pre-resolve query.");
+
+            $mysqlPreSql = $this->mysqlComposer->composeSelect($capturedQueries[0]);
+            $pgsqlPreSql = $this->pgsqlComposer->composeSelect($capturedQueries[0]);
+
+            $fallbackBuilder = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $fallbackFilter->apply($fallbackBuilder, Data::create($input, ['firstName', 'phoneNumber']));
+
+            $mysqlFallbackSql = $this->mysqlComposer->composeSelect($fallbackBuilder->build());
+            $pgsqlFallbackSql = $this->pgsqlComposer->composeSelect($fallbackBuilder->build());
+
+            $this->assertStringContainsString(
+                $expectedMysqlPredicate,
+                $mysqlFallbackSql,
+                "MySQL fallback SQL mismatch for phone case '$label'."
+            );
+            $this->assertStringContainsString(
+                $expectedMysqlPredicate,
+                $mysqlPreSql,
+                "MySQL pre-resolve SQL mismatch for phone case '$label'."
+            );
+
+            $this->assertStringContainsString(
+                $expectedPgsqlPredicate,
+                $pgsqlFallbackSql,
+                "PostgreSQL fallback SQL mismatch for phone case '$label'."
+            );
+            $this->assertStringContainsString(
+                $expectedPgsqlPredicate,
+                $pgsqlPreSql,
+                "PostgreSQL pre-resolve SQL mismatch for phone case '$label'."
+            );
+
+            $this->assertSame(
+                $this->extractPhoneNameLikePredicate($mysqlFallbackSql, 'mysql'),
+                $this->extractPhoneNameLikePredicate($mysqlPreSql, 'mysql'),
+                "MySQL phone escaping parity failed for case '$label'."
+            );
+            $this->assertSame(
+                $this->extractPhoneNameLikePredicate($pgsqlFallbackSql, 'pgsql'),
+                $this->extractPhoneNameLikePredicate($pgsqlPreSql, 'pgsql'),
+                "PostgreSQL phone escaping parity failed for case '$label'."
+            );
+        }
+    }
+
     public function testEmailCustomWhereLikeOverridesFailClosed(): void
     {
         $standardLike = $this->getStandardEmailLikeWhere(self::ENTITY_TYPE);
@@ -928,6 +1173,32 @@ class DefaultFilterTest extends TestCase
         $wrongEntityType = $standardLike;
         $wrongEntityType['whereClause']['id=s']['whereClause']['entityType'] = 'Account';
 
+        $joinOnExtraInvalid = $standardLike;
+        $joinOnExtraInvalid['whereClause']['id=s']['joins'][0][2]['emailAddress.invalid'] = false;
+
+        $joinOnOmittedDeleted = $standardLike;
+        unset($joinOnOmittedDeleted['whereClause']['id=s']['joins'][0][2]['emailAddress.deleted']);
+
+        $subqueryExtraJoin = $standardLike;
+        $subqueryExtraJoin['whereClause']['id=s']['joins'][] = ['extraRel', 'extraRel'];
+
+        $subqueryLeftJoins = $standardLike;
+        $subqueryLeftJoins['whereClause']['id=s']['leftJoins'] = [['extraRel', 'extraRel']];
+
+        $subqueryOmittedDeleted = $standardLike;
+        unset($subqueryOmittedDeleted['whereClause']['id=s']['whereClause'][Attribute::DELETED]);
+
+        $whereClauseSiblingKey = $standardLike;
+        $whereClauseSiblingKey['whereClause']['deleted'] = false;
+
+        $mutatedLikePredicateName = $standardLike;
+        unset($mutatedLikePredicateName['whereClause']['id=s']['whereClause']['LIKE:(emailAddress.lower, LOWER:({value})):']);
+        $mutatedLikePredicateName['whereClause']['id=s']['whereClause']['emailAddress.name*'] = '{value}';
+
+        $mutatedLikePredicateEquals = $standardLike;
+        unset($mutatedLikePredicateEquals['whereClause']['id=s']['whereClause']['LIKE:(emailAddress.lower, LOWER:({value})):']);
+        $mutatedLikePredicateEquals['whereClause']['id=s']['whereClause']['emailAddress.lower='] = '{value}';
+
         $cases = [
             'extraPrimary' => ['LIKE' => $extraPrimary],
             'extraInvalid' => ['LIKE' => $extraInvalid],
@@ -937,6 +1208,14 @@ class DefaultFilterTest extends TestCase
             'customJoin' => ['LIKE' => $customJoin],
             'customTable' => ['LIKE' => $customTable],
             'wrongEntityType' => ['LIKE' => $wrongEntityType],
+            'joinOnExtraInvalid' => ['LIKE' => $joinOnExtraInvalid],
+            'joinOnOmittedDeleted' => ['LIKE' => $joinOnOmittedDeleted],
+            'subqueryExtraJoin' => ['LIKE' => $subqueryExtraJoin],
+            'subqueryLeftJoins' => ['LIKE' => $subqueryLeftJoins],
+            'subqueryOmittedDeleted' => ['LIKE' => $subqueryOmittedDeleted],
+            'whereClauseSiblingKey' => ['LIKE' => $whereClauseSiblingKey],
+            'mutatedLikePredicateName' => ['LIKE' => $mutatedLikePredicateName],
+            'mutatedLikePredicateEquals' => ['LIKE' => $mutatedLikePredicateEquals],
             'missingLike' => [],
             'missingWhere' => null,
         ];
@@ -969,36 +1248,12 @@ class DefaultFilterTest extends TestCase
     public function testPhoneCustomWhereLikeOverridesFailClosed(): void
     {
         // Non-numeric phoneNumber overrides
-        $standardNameLike = $this->getStandardPhoneLikeWhere(self::ENTITY_TYPE, 'name');
-
-        $extraPrimary = $standardNameLike;
-        $extraPrimary['whereClause']['id=s']['whereClause']['primary'] = true;
-
-        $extraInvalid = $standardNameLike;
-        $extraInvalid['whereClause']['id=s']['whereClause']['phoneNumber.invalid'] = false;
-
-        $customSql = $standardNameLike;
-        $customSql['sql'] = 'contact.id IN (SELECT entity_id FROM custom_phone)';
-
-        $customLeftJoins = $standardNameLike;
-        $customLeftJoins['leftJoins'] = [['phoneNumbers']];
-
-        $customTable = $standardNameLike;
-        $customTable['whereClause']['id=s']['from'] = 'CustomEntityPhoneNumber';
-
         $nonNumericConfig = $this->createMock(ConfigProvider::class);
         $nonNumericConfig->method('getMinLengthForContentSearch')->willReturn(4);
         $nonNumericConfig->method('useContainsForVarchar')->willReturn(false);
         $nonNumericConfig->method('usePhoneNumberNumericSearch')->willReturn(false);
 
-        $cases = [
-            'extraPrimary' => ['LIKE' => $extraPrimary],
-            'extraInvalid' => ['LIKE' => $extraInvalid],
-            'customSql' => ['LIKE' => $customSql],
-            'customLeftJoins' => ['LIKE' => $customLeftJoins],
-            'customTable' => ['LIKE' => $customTable],
-            'missingWhere' => null,
-        ];
+        $cases = $this->buildPhoneFailClosedCases('name', 'numeric');
 
         foreach ($cases as $label => $whereOverride) {
             $meta = $this->getStandardOrmMetadataArray();
@@ -1025,16 +1280,6 @@ class DefaultFilterTest extends TestCase
         }
 
         // Numeric + international phoneNumberNumeric overrides
-        $standardNumericLike = $this->getStandardPhoneLikeWhere(self::ENTITY_TYPE, 'numeric');
-
-        $numericExtraPrimary = $standardNumericLike;
-        $numericExtraPrimary['whereClause']['id=s']['whereClause']['primary'] = true;
-
-        $numericWrongColumn = $this->getStandardPhoneLikeWhere(self::ENTITY_TYPE, 'name');
-
-        $numericCustomSql = $standardNumericLike;
-        $numericCustomSql['sql'] = 'contact.id IN (SELECT entity_id FROM custom_phone)';
-
         $intlConfig = $this->createMock(ConfigProvider::class);
         $intlConfig->method('getMinLengthForContentSearch')->willReturn(4);
         $intlConfig->method('useContainsForVarchar')->willReturn(false);
@@ -1042,12 +1287,7 @@ class DefaultFilterTest extends TestCase
         $intlConfig->method('isPhoneNumberInternational')->willReturn(true);
         $intlConfig->method('getPreferredPhoneNumberCountryCodes')->willReturn(['1']);
 
-        $numericCases = [
-            'extraPrimary' => ['LIKE' => $numericExtraPrimary],
-            'wrongColumn' => ['LIKE' => $numericWrongColumn],
-            'customSql' => ['LIKE' => $numericCustomSql],
-            'missingWhere' => null,
-        ];
+        $numericCases = $this->buildPhoneFailClosedCases('numeric', 'name');
 
         foreach ($numericCases as $label => $whereOverride) {
             $meta = $this->getStandardOrmMetadataArray();
@@ -1257,6 +1497,395 @@ class DefaultFilterTest extends TestCase
         );
     }
 
+    public function testPersonNameTwoTokenFirstLastAndLastFirstEmitsConcatFreeSql(): void
+    {
+        foreach ([null, 'firstLast', 'lastFirst'] as $format) {
+            $config = $this->createMock(ConfigProvider::class);
+            $config->method('getMinLengthForContentSearch')->willReturn(4);
+            $config->method('useContainsForVarchar')->willReturn(false);
+            $config->method('getPersonNameFormat')->willReturn($format);
+
+            foreach ([$this->entityManager, null] as $em) {
+                $filter = new DefaultFilter(
+                    self::ENTITY_TYPE,
+                    $this->metadataProvider,
+                    $config,
+                    $em
+                );
+
+                $builder = SelectBuilder::create()->from(self::ENTITY_TYPE);
+                $filter->apply($builder, Data::create('John Smith', ['name']));
+                $query = $builder->build();
+
+                $label = ($format ?? 'null') . '/' . ($em === null ? 'no-em' : 'with-em');
+
+                $this->assertSame(
+                    [
+                        ['firstName*' => 'John Smith%'],
+                        ['lastName*' => 'John Smith%'],
+                        [
+                            ['firstName*' => 'John'],
+                            ['lastName*' => 'Smith%'],
+                        ],
+                        [
+                            ['lastName*' => 'John'],
+                            ['firstName*' => 'Smith%'],
+                        ],
+                    ],
+                    $this->getWhereClause($query)['OR'],
+                    "Unexpected 2-token AST for $label."
+                );
+
+                $mysqlSql = $this->mysqlComposer->composeSelect($query);
+                $pgsqlSql = $this->pgsqlComposer->composeSelect($query);
+
+                $this->assertStringContainsString(
+                    "((contact.first_name LIKE 'John Smith%') OR (contact.last_name LIKE 'John Smith%') OR ((contact.first_name LIKE 'John') AND (contact.last_name LIKE 'Smith%')) OR ((contact.last_name LIKE 'John') AND (contact.first_name LIKE 'Smith%')))",
+                    $mysqlSql,
+                    "Unexpected MySQL SQL for $label."
+                );
+                $this->assertStringNotContainsString('CONCAT(', $mysqlSql, "MySQL SQL must not use CONCAT for $label.");
+
+                $this->assertStringContainsString(
+                    "((\"contact\".\"first_name\" ILIKE 'John Smith%') OR (\"contact\".\"last_name\" ILIKE 'John Smith%') OR ((\"contact\".\"first_name\" ILIKE 'John') AND (\"contact\".\"last_name\" ILIKE 'Smith%')) OR ((\"contact\".\"last_name\" ILIKE 'John') AND (\"contact\".\"first_name\" ILIKE 'Smith%')))",
+                    $pgsqlSql,
+                    "Unexpected PostgreSQL SQL for $label."
+                );
+                $this->assertStringNotContainsString('CONCAT(', $pgsqlSql, "PostgreSQL SQL must not use CONCAT for $label.");
+            }
+        }
+    }
+
+    public function testPersonNameTwoTokenEscapingParityWithApostrophe(): void
+    {
+        $filter = $this->createFilter();
+
+        $qb1 = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $filter->apply($qb1, Data::create("O'Neil Smith", ['name']));
+        $query1 = $qb1->build();
+
+        $this->assertSame(
+            [
+                ['firstName*' => "O\\'Neil Smith%"],
+                ['lastName*' => "O\\'Neil Smith%"],
+                [
+                    ['firstName*' => "O\\'Neil"],
+                    ['lastName*' => 'Smith%'],
+                ],
+                [
+                    ['lastName*' => "O\\'Neil"],
+                    ['firstName*' => 'Smith%'],
+                ],
+            ],
+            $this->getWhereClause($query1)['OR']
+        );
+
+        $mysqlSql1 = $this->mysqlComposer->composeSelect($query1);
+        $pgsqlSql1 = $this->pgsqlComposer->composeSelect($query1);
+
+        $this->assertStringContainsString("contact.first_name LIKE 'O\\\\\\'Neil'", $mysqlSql1);
+        $this->assertStringContainsString("contact.last_name LIKE 'Smith%'", $mysqlSql1);
+        $this->assertStringNotContainsString('CONCAT(', $mysqlSql1);
+
+        $this->assertStringContainsString("\"contact\".\"first_name\" ILIKE 'O\\''Neil'", $pgsqlSql1);
+        $this->assertStringContainsString("\"contact\".\"last_name\" ILIKE 'Smith%'", $pgsqlSql1);
+        $this->assertStringNotContainsString('CONCAT(', $pgsqlSql1);
+
+        $qb2 = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $filter->apply($qb2, Data::create("John O'Neil", ['name']));
+        $query2 = $qb2->build();
+
+        $this->assertSame(
+            [
+                ['firstName*' => "John O\\'Neil%"],
+                ['lastName*' => "John O\\'Neil%"],
+                [
+                    ['firstName*' => 'John'],
+                    ['lastName*' => "O\\'Neil%"],
+                ],
+                [
+                    ['lastName*' => 'John'],
+                    ['firstName*' => "O\\'Neil%"],
+                ],
+            ],
+            $this->getWhereClause($query2)['OR']
+        );
+    }
+
+    public function testPersonNameTwoTokenLastFirstOrmMetadataOrderAndCustomField(): void
+    {
+        // ORM metadata built under personNameFormat = 'lastFirst' lists lastName* before firstName*.
+        $meta = $this->getStandardOrmMetadataArray();
+        $meta[self::ENTITY_TYPE]['attributes']['name']['where']['LIKE'] = [
+            'whereClause' => [
+                'OR' => [
+                    'lastName*' => '{value}',
+                    'firstName*' => '{value}',
+                    "CONCAT:(firstName, ' ', lastName)*" => '{value}',
+                    "CONCAT:(lastName, ' ', firstName)*" => '{value}',
+                ],
+            ],
+        ];
+        $meta[self::ENTITY_TYPE]['attributes']['contactPerson'] = [
+            'type' => Entity::VARCHAR,
+            'notStorable' => true,
+            'where' => [
+                'LIKE' => $this->getStandardPersonNameLikeWhere('firstContactPerson', 'lastContactPerson'),
+            ],
+        ];
+        $meta[self::ENTITY_TYPE]['attributes']['firstContactPerson'] = ['type' => Entity::VARCHAR];
+        $meta[self::ENTITY_TYPE]['attributes']['lastContactPerson'] = ['type' => Entity::VARCHAR];
+
+        $lastFirstConfig = $this->createMock(ConfigProvider::class);
+        $lastFirstConfig->method('getMinLengthForContentSearch')->willReturn(4);
+        $lastFirstConfig->method('useContainsForVarchar')->willReturn(false);
+        $lastFirstConfig->method('getPersonNameFormat')->willReturn('lastFirst');
+
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('getUseContainsAttributeList')->willReturn([]);
+        $metadataProvider->method('getAttributeType')->willReturnMap([
+            [self::ENTITY_TYPE, 'name', Entity::VARCHAR],
+            [self::ENTITY_TYPE, 'contactPerson', Entity::VARCHAR],
+        ]);
+        $metadataProvider->method('getFieldType')->willReturnMap([
+            [self::ENTITY_TYPE, 'name', FieldType::PERSON_NAME],
+            [self::ENTITY_TYPE, 'contactPerson', FieldType::PERSON_NAME],
+        ]);
+        $metadataProvider->method('hasAttribute')->willReturnMap([
+            [self::ENTITY_TYPE, 'firstName', true],
+            [self::ENTITY_TYPE, 'lastName', true],
+            [self::ENTITY_TYPE, 'firstContactPerson', true],
+            [self::ENTITY_TYPE, 'lastContactPerson', true],
+        ]);
+
+        $filter = $this->createFilterWithNoQueryExpected($meta, $lastFirstConfig, $metadataProvider);
+
+        $qbName = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $filter->apply($qbName, Data::create('John Smith', ['name']));
+        $this->assertSame(
+            [
+                ['firstName*' => 'John Smith%'],
+                ['lastName*' => 'John Smith%'],
+                [
+                    ['firstName*' => 'John'],
+                    ['lastName*' => 'Smith%'],
+                ],
+                [
+                    ['lastName*' => 'John'],
+                    ['firstName*' => 'Smith%'],
+                ],
+            ],
+            $this->getWhereClause($qbName->build())['OR']
+        );
+
+        $qbCustom = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $filter->apply($qbCustom, Data::create('Jane Doe', ['contactPerson']));
+        $this->assertSame(
+            [
+                ['firstContactPerson*' => 'Jane Doe%'],
+                ['lastContactPerson*' => 'Jane Doe%'],
+                [
+                    ['firstContactPerson*' => 'Jane'],
+                    ['lastContactPerson*' => 'Doe%'],
+                ],
+                [
+                    ['lastContactPerson*' => 'Jane'],
+                    ['firstContactPerson*' => 'Doe%'],
+                ],
+            ],
+            $this->getWhereClause($qbCustom->build())['OR']
+        );
+    }
+
+    public function testPersonNameTwoTokenFallbacksEmitConcat(): void
+    {
+        $filter = $this->createFilter();
+
+        $patternFallbackCases = [
+            'three tokens' => ['John Paul Smith', 'John Paul Smith%'],
+            'double space' => ['John  Smith', 'John  Smith%'],
+            'leading space' => [' John Smith', ' John Smith%'],
+            'trailing space' => ['John Smith ', 'John Smith %'],
+            'trailing newline' => ["John Smith\n", "John Smith\n%"],
+            'leading newline' => ["\nJohn Smith", "\nJohn Smith%"],
+            'tab separator' => ["John\tSmith", "John\tSmith%"],
+            'unicode nbsp' => ["John\u{00A0}Smith", "John\u{00A0}Smith%"],
+            'unicode ideographic space' => ["John\u{3000}Smith", "John\u{3000}Smith%"],
+            'percent in token 1' => ['J%hn Smith', 'J%hn Smith%'],
+            'percent in token 2' => ['John Sm%th', 'John Sm%th%'],
+            'underscore single token' => ['John_Smith', 'John_Smith%'],
+            'underscore in token 1' => ['J_hn Smith', 'J_hn Smith%'],
+            'underscore in token 2' => ['John Sm_th', 'John Sm_th%'],
+            'backslash trailing token 1' => ['John\\ Smith', 'John\\\\ Smith%'],
+            'backslash in token 1' => ['J\\hn Smith', 'J\\\\hn Smith%'],
+            'backslash in token 2' => ['John Sm\\th', 'John Sm\\\\th%'],
+        ];
+
+        foreach ($patternFallbackCases as $label => [$input, $expectedPattern]) {
+            $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($qb, Data::create($input, ['name']));
+            $query = $qb->build();
+
+            $this->assertSame(
+                ['name*' => $expectedPattern],
+                $this->getWhereClause($query)['OR'],
+                "Case '$label' must fall back to Cmp::like('name', ...)."
+            );
+
+            $mysqlSql = $this->mysqlComposer->composeSelect($query);
+            $pgsqlSql = $this->pgsqlComposer->composeSelect($query);
+
+            $this->assertStringContainsString('CONCAT(', $mysqlSql, "MySQL SQL must use CONCAT for '$label'.");
+            $this->assertStringContainsString('CONCAT(', $pgsqlSql, "PGSQL SQL must use CONCAT for '$label'.");
+        }
+
+        // skipWildcards = true
+        $qbSkip = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $filter->apply($qbSkip, Data::create('John Smith', ['name'])->withSkipWildcards(true));
+        $this->assertSame(['name*' => 'John Smith'], $this->getWhereClause($qbSkip->build())['OR']);
+        $this->assertStringContainsString('CONCAT(', $this->mysqlComposer->composeSelect($qbSkip->build()));
+
+        // useContains = true (via useContainsForVarchar)
+        $containsConfig = $this->createMock(ConfigProvider::class);
+        $containsConfig->method('getMinLengthForContentSearch')->willReturn(4);
+        $containsConfig->method('useContainsForVarchar')->willReturn(true);
+        $containsConfig->method('getPersonNameFormat')->willReturn('firstLast');
+
+        $containsFilter = new DefaultFilter(
+            self::ENTITY_TYPE,
+            $this->metadataProvider,
+            $containsConfig,
+            $this->entityManager
+        );
+        $qbContains = SelectBuilder::create()->from(self::ENTITY_TYPE);
+        $containsFilter->apply($qbContains, Data::create('John Smith', ['name']));
+        $this->assertSame(['name*' => '%John Smith%'], $this->getWhereClause($qbContains->build())['OR']);
+        $this->assertStringContainsString('CONCAT(', $this->mysqlComposer->composeSelect($qbContains->build()));
+
+        // middle-name formats: firstMiddleLast and lastFirstMiddle
+        foreach (['firstMiddleLast', 'lastFirstMiddle'] as $middleFormat) {
+            $middleConfig = $this->createMock(ConfigProvider::class);
+            $middleConfig->method('getMinLengthForContentSearch')->willReturn(4);
+            $middleConfig->method('useContainsForVarchar')->willReturn(false);
+            $middleConfig->method('getPersonNameFormat')->willReturn($middleFormat);
+
+            $middleFilter = new DefaultFilter(
+                self::ENTITY_TYPE,
+                $this->metadataProvider,
+                $middleConfig,
+                $this->entityManager
+            );
+            $qbMiddle = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $middleFilter->apply($qbMiddle, Data::create('John Smith', ['name']));
+            $this->assertSame(
+                ['name*' => 'John Smith%'],
+                $this->getWhereClause($qbMiddle->build())['OR'],
+                "Format '$middleFormat' must fall back to CONCAT."
+            );
+            $this->assertStringContainsString('CONCAT(', $this->mysqlComposer->composeSelect($qbMiddle->build()));
+        }
+    }
+
+    public function testPersonNameTwoTokenMissingSubAttributeFallsBackToConcat(): void
+    {
+        foreach ([
+            'missing firstName' => [[self::ENTITY_TYPE, 'firstName', false], [self::ENTITY_TYPE, 'lastName', true]],
+            'missing lastName' => [[self::ENTITY_TYPE, 'firstName', true], [self::ENTITY_TYPE, 'lastName', false]],
+        ] as $label => $hasAttributeMap) {
+            $metadataProvider = $this->createMock(MetadataProvider::class);
+            $metadataProvider->method('getUseContainsAttributeList')->willReturn([]);
+            $metadataProvider->method('getAttributeType')->willReturn(Entity::VARCHAR);
+            $metadataProvider->method('getFieldType')->willReturn(FieldType::PERSON_NAME);
+            $metadataProvider->method('hasAttribute')->willReturnMap($hasAttributeMap);
+
+            $filter = new DefaultFilter(
+                self::ENTITY_TYPE,
+                $metadataProvider,
+                $this->config,
+                $this->entityManager
+            );
+
+            $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($qb, Data::create('John Smith', ['name']));
+
+            $this->assertSame(
+                ['name*' => 'John Smith%'],
+                $this->getWhereClause($qb->build())['OR'],
+                "Case '$label' must fall back to Cmp::like('name', ...)."
+            );
+        }
+    }
+
+    public function testPersonNameTwoTokenCustomWhereLikeOverridesFailClosed(): void
+    {
+        $standardLike = $this->getStandardPersonNameLikeWhere();
+
+        $extraBranch = $standardLike;
+        $extraBranch['whereClause']['OR']['nickName*'] = '{value}';
+
+        $middleConcat = $standardLike;
+        $middleConcat['whereClause']['OR']["CONCAT:(firstName, ' ', middleName, ' ', lastName)*"] = '{value}';
+
+        $customSql = $standardLike;
+        $customSql['sql'] = 'contact.first_name LIKE {value}';
+
+        $customJoin = $standardLike;
+        $customJoin['customJoin'] = 'JOIN custom_tbl ON custom_tbl.id = contact.id';
+
+        $customJoins = $standardLike;
+        $customJoins['joins'] = [['account']];
+
+        $customLeftJoins = $standardLike;
+        $customLeftJoins['leftJoins'] = [['account']];
+
+        $customDistinct = $standardLike;
+        $customDistinct['distinct'] = true;
+
+        $cases = [
+            'extraBranch' => ['where' => ['LIKE' => $extraBranch]],
+            'middleConcat' => ['where' => ['LIKE' => $middleConcat]],
+            'customSql' => ['where' => ['LIKE' => $customSql]],
+            'customJoin' => ['where' => ['LIKE' => $customJoin]],
+            'customJoins' => ['where' => ['LIKE' => $customJoins]],
+            'customLeftJoins' => ['where' => ['LIKE' => $customLeftJoins]],
+            'customDistinct' => ['where' => ['LIKE' => $customDistinct]],
+            'missingLike' => ['where' => []],
+            'missingWhere' => ['where' => null],
+            'storable' => ['notStorable' => false],
+            'foreignType' => ['type' => Entity::FOREIGN],
+        ];
+
+        foreach ($cases as $label => $override) {
+            $meta = $this->getStandardOrmMetadataArray();
+
+            if (array_key_exists('where', $override)) {
+                if ($override['where'] === null) {
+                    unset($meta[self::ENTITY_TYPE]['attributes']['name']['where']);
+                } else {
+                    $meta[self::ENTITY_TYPE]['attributes']['name']['where'] = $override['where'];
+                }
+            }
+
+            if (array_key_exists('notStorable', $override)) {
+                $meta[self::ENTITY_TYPE]['attributes']['name']['notStorable'] = $override['notStorable'];
+            }
+
+            if (array_key_exists('type', $override)) {
+                $meta[self::ENTITY_TYPE]['attributes']['name']['type'] = $override['type'];
+            }
+
+            $filter = $this->createFilterWithNoQueryExpected($meta);
+            $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($qb, Data::create('John Smith', ['name']));
+
+            $this->assertSame(
+                ['name*' => 'John Smith%'],
+                $this->getWhereClause($qb->build())['OR'],
+                "Case '$label' must fail closed to Cmp::like('name', ...)."
+            );
+        }
+    }
+
     private function createFilter(): DefaultFilter
     {
         return new DefaultFilter(
@@ -1432,6 +2061,131 @@ class DefaultFilterTest extends TestCase
     }
 
     /**
+     * @return array<string, ?array<string, mixed>>
+     */
+    private function buildPhoneFailClosedCases(string $column, string $otherColumn): array
+    {
+        $standardLike = $this->getStandardPhoneLikeWhere(self::ENTITY_TYPE, $column);
+
+        $extraPrimary = $standardLike;
+        $extraPrimary['whereClause']['id=s']['whereClause']['primary'] = true;
+
+        $extraInvalid = $standardLike;
+        $extraInvalid['whereClause']['id=s']['whereClause']['phoneNumber.invalid'] = false;
+
+        $wrongColumn = $this->getStandardPhoneLikeWhere(self::ENTITY_TYPE, $otherColumn);
+
+        $customSql = $standardLike;
+        $customSql['sql'] = 'contact.id IN (SELECT entity_id FROM custom_phone)';
+
+        $customJoins = $standardLike;
+        $customJoins['joins'] = [['phoneNumbers']];
+
+        $customLeftJoins = $standardLike;
+        $customLeftJoins['leftJoins'] = [['phoneNumbers']];
+
+        $customJoin = $standardLike;
+        $customJoin['customJoin'] = 'JOIN custom_tbl ON custom_tbl.id = contact.id';
+
+        $customTable = $standardLike;
+        $customTable['whereClause']['id=s']['from'] = 'CustomEntityPhoneNumber';
+
+        $wrongEntityType = $standardLike;
+        $wrongEntityType['whereClause']['id=s']['whereClause']['entityType'] = 'Account';
+
+        $joinOnExtraOptOut = $standardLike;
+        $joinOnExtraOptOut['whereClause']['id=s']['joins'][0][2]['phoneNumber.optOut'] = false;
+
+        $joinOnOmittedDeleted = $standardLike;
+        unset($joinOnOmittedDeleted['whereClause']['id=s']['joins'][0][2]['phoneNumber.deleted']);
+
+        $subqueryExtraJoin = $standardLike;
+        $subqueryExtraJoin['whereClause']['id=s']['joins'][] = ['extraRel', 'extraRel'];
+
+        $subqueryLeftJoins = $standardLike;
+        $subqueryLeftJoins['whereClause']['id=s']['leftJoins'] = [['extraRel', 'extraRel']];
+
+        $subqueryOmittedDeleted = $standardLike;
+        unset($subqueryOmittedDeleted['whereClause']['id=s']['whereClause'][Attribute::DELETED]);
+
+        $whereClauseSiblingKey = $standardLike;
+        $whereClauseSiblingKey['whereClause']['deleted'] = false;
+
+        $mutatedLikePredicateLower = $standardLike;
+        unset($mutatedLikePredicateLower['whereClause']['id=s']['whereClause']['phoneNumber.' . $column . '*']);
+        $mutatedLikePredicateLower['whereClause']['id=s']['whereClause']['phoneNumber.lower*'] = '{value}';
+
+        $mutatedLikePredicateEquals = $standardLike;
+        unset($mutatedLikePredicateEquals['whereClause']['id=s']['whereClause']['phoneNumber.' . $column . '*']);
+        $mutatedLikePredicateEquals['whereClause']['id=s']['whereClause']['phoneNumber.' . $column . '='] = '{value}';
+
+        return [
+            'extraPrimary' => ['LIKE' => $extraPrimary],
+            'extraInvalid' => ['LIKE' => $extraInvalid],
+            'wrongColumn' => ['LIKE' => $wrongColumn],
+            'customSql' => ['LIKE' => $customSql],
+            'customJoins' => ['LIKE' => $customJoins],
+            'customLeftJoins' => ['LIKE' => $customLeftJoins],
+            'customJoin' => ['LIKE' => $customJoin],
+            'customTable' => ['LIKE' => $customTable],
+            'wrongEntityType' => ['LIKE' => $wrongEntityType],
+            'joinOnExtraOptOut' => ['LIKE' => $joinOnExtraOptOut],
+            'joinOnOmittedDeleted' => ['LIKE' => $joinOnOmittedDeleted],
+            'subqueryExtraJoin' => ['LIKE' => $subqueryExtraJoin],
+            'subqueryLeftJoins' => ['LIKE' => $subqueryLeftJoins],
+            'subqueryOmittedDeleted' => ['LIKE' => $subqueryOmittedDeleted],
+            'whereClauseSiblingKey' => ['LIKE' => $whereClauseSiblingKey],
+            'mutatedLikePredicateLower' => ['LIKE' => $mutatedLikePredicateLower],
+            'mutatedLikePredicateEquals' => ['LIKE' => $mutatedLikePredicateEquals],
+            'missingLike' => [],
+            'missingWhere' => null,
+        ];
+    }
+
+    private function extractEmailLikePredicate(string $sql, string $dialect): string
+    {
+        $pattern = $dialect === 'mysql' ?
+            "/emailAddress\\.lower LIKE LOWER\\('(?:\\\\.|[^'\\\\])*'\\)/" :
+            '/\\"emailAddress\\"\\.\\"lower\\" ILIKE LOWER\\(\'(?:\'\'|[^\'])*\'\\)/';
+
+        $matched = preg_match($pattern, $sql, $matches);
+        $this->assertSame(1, $matched, "Could not find email LIKE predicate in $dialect SQL: $sql");
+
+        return $matches[0];
+    }
+
+    private function extractPhoneNameLikePredicate(string $sql, string $dialect): string
+    {
+        $pattern = $dialect === 'mysql' ?
+            "/phoneNumber\\.name LIKE '(?:\\\\.|[^'\\\\])*'/" :
+            '/\\"phoneNumber\\"\\.\\"name\\" ILIKE \'(?:\'\'|[^\'])*\'/';
+
+        $matched = preg_match($pattern, $sql, $matches);
+        $this->assertSame(1, $matched, "Could not find phoneNumber.name LIKE predicate in $dialect SQL: $sql");
+
+        return $matches[0];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function getStandardPersonNameLikeWhere(
+        string $firstName = 'firstName',
+        string $lastName = 'lastName',
+    ): array {
+        return [
+            'whereClause' => [
+                'OR' => [
+                    $firstName . '*' => '{value}',
+                    $lastName . '*' => '{value}',
+                    "CONCAT:($firstName, ' ', $lastName)*" => '{value}',
+                    "CONCAT:($lastName, ' ', $firstName)*" => '{value}',
+                ],
+            ],
+        ];
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function getStandardOrmMetadataArray(): array
@@ -1440,6 +2194,13 @@ class DefaultFilterTest extends TestCase
             self::ENTITY_TYPE => [
                 'attributes' => [
                     'id' => ['type' => Entity::ID],
+                    'name' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'where' => [
+                            'LIKE' => $this->getStandardPersonNameLikeWhere(),
+                        ],
+                    ],
                     'firstName' => ['type' => Entity::VARCHAR],
                     'lastName' => ['type' => Entity::VARCHAR],
                     'emailAddress' => [
