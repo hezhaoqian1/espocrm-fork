@@ -324,11 +324,29 @@ class GlobalStreamTest extends BaseTestCase
 
         $validPost = $this->createPost($account);
 
+        // QA #156 test note + HIGH-1: Task has READ=own in setUp() (passes SQL pre-filter and hits PHP checkRelatedAccess!).
+        // 1. Live unreadable Task owned by otherUser arrives on the SAME Account (must drop WITHOUT poisoning Account cache!).
+        $otherTask = $this->createRecordSilently(Task::ENTITY_TYPE, [
+            'name' => 'Other User Secret Task',
+            'assignedUserId' => $this->otherUser->getId(),
+        ]);
+        $otherTaskNote = $this->createRelatedNote($account, $otherTask, [], [$this->user->getId()]);
+
+        // 2. Soft-deleted Task under Task READ=own MUST fail closed (dropped!).
+        $deletedTask = $this->createRecordSilently(Task::ENTITY_TYPE, [
+            'name' => 'Soft Deleted Secret Task',
+            'assignedUserId' => $this->otherUser->getId(),
+        ]);
+        $deletedTaskNote = $this->createRelatedNote($account, $deletedTask, [], [$this->user->getId()]);
+        $em->removeEntity($deletedTask);
+
         $ids = $this->findIds();
 
         $this->assertContains($validPost->getId(), $ids, 'Valid parent post must remain visible.');
         $this->assertNotContains($leadNote->getId(), $ids, 'GlobalStream must hide notes whose relatedType has READ=no.');
         $this->assertNotContains($emailNote->getId(), $ids, 'GlobalStream must hide EmailReceived notes when Email has READ=no.');
+        $this->assertNotContains($otherTaskNote->getId(), $ids, 'GlobalStream PHP checkRelatedAccess() must drop unreadable Task without poisoning Account parent.');
+        $this->assertNotContains($deletedTaskNote->getId(), $ids, 'QA #156 HIGH-1: GlobalStream must fail closed on soft-deleted related Task under Task READ=own.');
     }
 
     /**

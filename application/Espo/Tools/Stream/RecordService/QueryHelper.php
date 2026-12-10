@@ -29,20 +29,25 @@
 
 namespace Espo\Tools\Stream\RecordService;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\Select\AccessControl\FilterFactory as AccessControlFilterFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\Scanner;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
@@ -52,18 +57,28 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\ORM\Query\Part\Where\OrGroup;
+use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\QueryComposer\Util as QueryComposerUtil;
+use Espo\ORM\Repository\RDBRepository;
 use InvalidArgumentException;
 
-class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
+class QueryHelper implements
+    Di\AclAware,
+    Di\ConfigAware,
+    Di\InjectableFactoryAware,
+    Di\MetadataAware,
+    Di\UserAware
 {
     use Di\AclSetter;
 
     private ?Config $config = null;
     private ?User $currentUser = null;
+    private ?InjectableFactory $injectableFactory = null;
+    private ?Metadata $metadata = null;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -81,6 +96,16 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
     public function setUser(User $user): void
     {
         $this->currentUser = $user;
+    }
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
+
+    public function setMetadata(Metadata $metadata): void
+    {
+        $this->metadata = $metadata;
     }
 
     /**
@@ -405,6 +430,249 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
             ->build();
     }
 
+    public function buildRestrictedEmailNoteGuard(): OrGroup
+    {
+        return OrGroup::create(
+            Cond::notIn(
+                Expr::column(Note::FIELD_TYPE),
+                [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ]
+            ),
+            AndGroup::create(
+                Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                Expr::isNotNull(Expr::column('relatedId')),
+            ),
+        );
+    }
+
+    public function isEmailReadRestricted(User $user): bool
+    {
+        try {
+            if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return true;
+            }
+
+            return $this->aclManager->getLevel($user, Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL;
+        } catch (AclNotImplemented) {
+            return true;
+        }
+    }
+
+    public function buildSuperParentRelatedGuard(
+        User $user,
+        ?string $targetScope = null,
+        ?string $targetId = null,
+    ): ?WhereItem {
+        $restrictedParentList = array_values(array_unique(array_merge(
+            $this->helper->getOnlyTeamEntityTypeList($user, true),
+            $this->helper->getOnlyOwnEntityTypeList($user, true),
+        )));
+
+        if ($restrictedParentList === []) {
+            return null;
+        }
+
+        $orItems = [
+            Expr::isNull(Expr::column('relatedId')),
+            Expr::isNull(Expr::column('parentType')),
+            Cond::notIn(Expr::column('parentType'), $restrictedParentList),
+        ];
+
+        if ($targetScope !== null && $targetId !== null) {
+            $orItems[] = AndGroup::create(
+                Cond::equal(Expr::column('parentType'), Expr::value($targetScope)),
+                Cond::equal(Expr::column('parentId'), Expr::value($targetId)),
+            );
+        }
+
+        $filterFactory = null;
+
+        foreach ($restrictedParentList as $parentType) {
+            if (!$this->isValidRdbEntityType($parentType)) {
+                continue;
+            }
+
+            try {
+                $readLevel = $this->aclManager->getLevel($user, $parentType, Table::ACTION_READ);
+                $streamLevel = $this->aclManager->getLevel($user, $parentType, Table::ACTION_STREAM);
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            if ($readLevel === Table::LEVEL_NO || $streamLevel === Table::LEVEL_NO) {
+                continue;
+            }
+
+            $branchItems = [
+                Cond::equal(Expr::column('parentType'), Expr::value($parentType)),
+                Expr::isNotNull(Expr::column('parentId')),
+            ];
+
+            if ($readLevel !== Table::LEVEL_ALL) {
+                $readSubquery = $this->selectBuilderFactory
+                    ->create()
+                    ->from($parentType)
+                    ->forUser($user)
+                    ->withAccessControlFilter()
+                    ->buildQueryBuilder()
+                    ->select([Attribute::ID])
+                    ->order([])
+                    ->limit(null, null)
+                    ->build();
+
+                $branchItems[] = Cond::in(Expr::column('parentId'), $readSubquery);
+            }
+
+            if ($streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
+                $streamFilterName = match ($streamLevel) {
+                    Table::LEVEL_OWN => 'onlyOwn',
+                    Table::LEVEL_TEAM => 'onlyTeam',
+                    default => null,
+                };
+
+                if ($streamFilterName === null || $this->injectableFactory === null) {
+                    continue;
+                }
+
+                if ($filterFactory === null) {
+                    $userAcl = $this->aclManager->createUserAcl($user);
+                    $filterFactory = $this->injectableFactory->createWithBinding(
+                        AccessControlFilterFactory::class,
+                        BindingContainerBuilder::create()
+                            ->bindInstance(AclManager::class, $this->aclManager)
+                            ->bindInstance(Acl::class, $userAcl)
+                            ->build()
+                    );
+                }
+
+                if (!$filterFactory->has($parentType, $streamFilterName)) {
+                    continue;
+                }
+
+                $streamBuilder = SelectBuilder::create()
+                    ->from($parentType)
+                    ->select([Attribute::ID]);
+
+                if ($filterFactory->has($parentType, 'mandatory')) {
+                    $filterFactory->create($parentType, $user, 'mandatory')->apply($streamBuilder);
+                }
+
+                $filterFactory->create($parentType, $user, $streamFilterName)->apply($streamBuilder);
+
+                $streamSubquery = $streamBuilder
+                    ->select([Attribute::ID])
+                    ->order([])
+                    ->limit(null, null)
+                    ->build();
+
+                $branchItems[] = Cond::in(Expr::column('parentId'), $streamSubquery);
+            }
+
+            $orItems[] = AndGroup::create(...$branchItems);
+        }
+
+        return OrGroup::create(...$orItems);
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    public function applyAttachmentSearchAcl(
+        SelectBuilder $attachmentBuilder,
+        SelectBuilder $noteBuilder,
+        SearchParams $searchParams,
+    ): void {
+        $where = $searchParams->getWhere();
+        $orderBy = $searchParams->getOrderBy();
+
+        $createdByAttrs = [];
+
+        if ($where) {
+            $createdByAttrs = $this->collectMatchingAttributes(
+                $where,
+                ['createdBy', 'createdById', 'createdByName', 'createdByGender'],
+                ['createdBy.'],
+                'attachment',
+            );
+        }
+
+        if ($orderBy !== null && $orderBy !== '') {
+            $normalizedOrder = preg_replace('/^attachment\./i', '', trim($orderBy));
+
+            if (
+                is_string($normalizedOrder) &&
+                (
+                    in_array($normalizedOrder, ['createdBy', 'createdById', 'createdByName', 'createdByGender'], true) ||
+                    str_starts_with($normalizedOrder, 'createdBy.')
+                )
+            ) {
+                $createdByAttrs[] = $normalizedOrder;
+
+                if ($normalizedOrder === 'createdBy') {
+                    // Order\Applier sorts a link field by the linked User's name (firstName/lastName).
+                    $createdByAttrs[] = 'createdByName';
+                }
+
+                $createdByAttrs = array_values(array_unique($createdByAttrs));
+            }
+        }
+
+        if ($createdByAttrs === []) {
+            return;
+        }
+
+        $this->checkUserLinkWhereFieldAccess($createdByAttrs, 'createdBy');
+
+        if ($where) {
+            $this->checkUserFromTeamsWhereAccess($where, 'createdBy', 'attachment');
+        }
+
+        if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
+            $noteBuilder->where([
+                Note::FIELD_TYPE . '!=' => Note::TYPE_EMAIL_SENT,
+            ]);
+        }
+
+        $this->applyUserColumnAclConstraint($attachmentBuilder, 'createdById');
+    }
+
+    public function canReadEmailFromForStream(): bool
+    {
+        return $this->canReadEmailFrom();
+    }
+
+    public function canReadUserNameForStream(): bool
+    {
+        return $this->canReadUserName();
+    }
+
+    public function isConfiguredSystemUserId(?string $userId): bool
+    {
+        if ($userId === null || $userId === '') {
+            return false;
+        }
+
+        $systemUserId = $this->config?->get('systemUserId');
+
+        return is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId;
+    }
+
+    private function isValidRdbEntityType(string $entityType): bool
+    {
+        if ($this->metadata?->get(['scopes', $entityType, 'skipRebuild'])) {
+            return false;
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return false;
+        }
+
+        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
+    }
+
     /**
      * Split into tree queries for all, team and own.
      * Note that only notes with 'related' and 'superParent' are subject
@@ -436,7 +704,21 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
             $onlyOwnParentEntityTypeList,
         )));
 
-        $allBuilder = clone $baseBuilder;
+        $workingBase = clone $baseBuilder;
+
+        if ($this->isEmailReadRestricted($user)) {
+            $workingBase->where($this->buildRestrictedEmailNoteGuard());
+        }
+
+        if ($super) {
+            $superParentGuard = $this->buildSuperParentRelatedGuard($user);
+
+            if ($superParentGuard !== null) {
+                $workingBase->where($superParentGuard);
+            }
+        }
+
+        $allBuilder = clone $workingBase;
 
         $allRelatedBranch = [
             'relatedId!=' => null,
@@ -444,10 +726,6 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
 
         if ($restrictedRelatedList !== []) {
             $allRelatedBranch['relatedType!='] = $restrictedRelatedList;
-        }
-
-        if ($super && $restrictedParentList !== []) {
-            $allRelatedBranch['parentType!='] = $restrictedParentList;
         }
 
         $allNoRelatedBranch = [
@@ -468,21 +746,15 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
         $queryList[] = $allBuilder->build();
 
         if ($onlyTeamEntityTypeList !== [] || ($super && $onlyTeamParentEntityTypeList !== [])) {
-            $teamBuilder = clone $baseBuilder;
+            $teamBuilder = clone $workingBase;
 
             $orWhere = [];
 
             if ($onlyTeamEntityTypeList !== []) {
-                $teamRelated = [
+                $orWhere[] = [
                     'relatedId!=' => null,
                     'relatedType=' => $onlyTeamEntityTypeList,
                 ];
-
-                if ($super && $restrictedParentList !== []) {
-                    $teamRelated['parentType!='] = $restrictedParentList;
-                }
-
-                $orWhere[] = $teamRelated;
             }
 
             if ($super && $onlyTeamParentEntityTypeList !== []) {
@@ -520,21 +792,15 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
         }
 
         if ($onlyOwnEntityTypeList !== [] || ($super && $onlyOwnParentEntityTypeList !== [])) {
-            $ownBuilder = clone $baseBuilder;
+            $ownBuilder = clone $workingBase;
 
             $orWhere = [];
 
             if ($onlyOwnEntityTypeList !== []) {
-                $ownRelated = [
+                $orWhere[] = [
                     'relatedId!=' => null,
                     'relatedType=' => $onlyOwnEntityTypeList,
                 ];
-
-                if ($super && $restrictedParentList !== []) {
-                    $ownRelated['parentType!='] = $restrictedParentList;
-                }
-
-                $orWhere[] = $ownRelated;
             }
 
             if ($super && $onlyOwnParentEntityTypeList !== []) {
@@ -712,6 +978,8 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
                 ->withAccessControlFilter()
                 ->buildQueryBuilder()
                 ->select([Attribute::ID])
+                ->order([])
+                ->limit(null, null)
                 ->build();
 
             array_unshift($orItems, Cond::in(Expr::column($column), $readableUsersQuery));
@@ -921,8 +1189,11 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
      * @throws BadRequest
      * @throws Forbidden
      */
-    private function checkUserFromTeamsWhereAccess(Item $item, string $linkPrefix): void
-    {
+    private function checkUserFromTeamsWhereAccess(
+        Item $item,
+        string $linkPrefix,
+        string $entityPrefix = 'note',
+    ): void {
         if (!$this->acl) {
             return;
         }
@@ -937,7 +1208,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
             }
 
             foreach ($value as $subRaw) {
-                $this->checkUserFromTeamsWhereAccess($this->normalizeSubWhereItem($subRaw), $linkPrefix);
+                $this->checkUserFromTeamsWhereAccess($this->normalizeSubWhereItem($subRaw), $linkPrefix, $entityPrefix);
             }
 
             return;
@@ -945,7 +1216,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
 
         if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
             foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
-                $this->checkUserFromTeamsWhereAccess($subItem, $linkPrefix);
+                $this->checkUserFromTeamsWhereAccess($subItem, $linkPrefix, $entityPrefix);
             }
 
             return;
@@ -961,7 +1232,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
             return;
         }
 
-        $normalized = preg_replace('/^note\./i', '', trim($attribute));
+        $normalized = preg_replace('/^' . preg_quote($entityPrefix, '/') . '\./i', '', trim($attribute));
 
         if ($normalized !== $linkPrefix) {
             return;
@@ -1352,10 +1623,14 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
      * @return string[]
      * @throws BadRequest
      */
-    private function collectMatchingAttributes(Item $item, array $targets, array $prefixes = []): array
-    {
+    private function collectMatchingAttributes(
+        Item $item,
+        array $targets,
+        array $prefixes = [],
+        string $entityPrefix = 'note',
+    ): array {
         $matched = [];
-        $this->collectMatchingAttributesRecursive($item, $targets, $prefixes, $matched);
+        $this->collectMatchingAttributesRecursive($item, $targets, $prefixes, $matched, $entityPrefix);
 
         return array_values(array_unique($matched));
     }
@@ -1371,6 +1646,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
         array $targets,
         array $prefixes,
         array &$matched,
+        string $entityPrefix = 'note',
     ): void {
         $type = $item->getType();
 
@@ -1394,7 +1670,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
                     throw new BadRequest("Malformed 'where' clause.");
                 }
 
-                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched);
+                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched, $entityPrefix);
             }
 
             return;
@@ -1404,7 +1680,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
             $value = $item->getValue();
 
             if ($value instanceof Item) {
-                $this->collectMatchingAttributesRecursive($value, $targets, $prefixes, $matched);
+                $this->collectMatchingAttributesRecursive($value, $targets, $prefixes, $matched, $entityPrefix);
 
                 return;
             }
@@ -1420,7 +1696,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
                     throw new BadRequest("Malformed 'where' clause.");
                 }
 
-                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched);
+                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched, $entityPrefix);
 
                 return;
             }
@@ -1438,7 +1714,7 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
                     throw new BadRequest("Malformed 'where' clause.");
                 }
 
-                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched);
+                $this->collectMatchingAttributesRecursive($subItem, $targets, $prefixes, $matched, $entityPrefix);
             }
 
             return;
@@ -1460,8 +1736,10 @@ class QueryHelper implements Di\AclAware, Di\ConfigAware, Di\UserAware
             $candidates[] = $exprAttr;
         }
 
+        $prefixPattern = '/^' . preg_quote($entityPrefix, '/') . '\./i';
+
         foreach ($candidates as $candidate) {
-            $normalized = preg_replace('/^note\./i', '', trim($candidate));
+            $normalized = preg_replace($prefixPattern, '', trim($candidate));
 
             if (!is_string($normalized)) {
                 continue;

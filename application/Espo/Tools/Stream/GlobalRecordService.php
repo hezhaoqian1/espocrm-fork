@@ -44,6 +44,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\SthCollection;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
@@ -52,6 +53,7 @@ class GlobalRecordService
 {
     public const string SCOPE_NAME = 'GlobalStream';
     private const int ITERATION_LIMIT = 50;
+    private const int MIN_BATCH_SIZE = 50;
 
     public function __construct(
         private Acl $acl,
@@ -73,15 +75,25 @@ class GlobalRecordService
     {
         $this->preCheck($searchParams);
 
-        $maxSize = $searchParams->getMaxSize() ?? 0;
-        $hasMaxSize = $searchParams->getMaxSize() !== null && $maxSize > 0;
+        $rawMaxSize = $searchParams->getMaxSize();
+
+        if ($rawMaxSize !== null && $rawMaxSize <= 0) {
+            /** @var Collection<Note> $emptyCollection */
+            $emptyCollection = $this->entityManager->getCollectionFactory()->create(null, []);
+
+            return RecordCollection::createNoCount($emptyCollection, 0);
+        }
+
+        $hasMaxSize = $rawMaxSize !== null;
+        $maxSize = $rawMaxSize ?? 0;
+        $fetchLimit = $hasMaxSize ? max($maxSize + 1, self::MIN_BATCH_SIZE) : self::MIN_BATCH_SIZE;
         $entityTypeList = $this->getEntityTypeList();
         $ignoreRelatedScopeList = $this->getIgnoreRelatedScopeList();
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->order('number', Order::DESC)
-            ->limit(0, $maxSize + 1);
+            ->limit(0, $fetchLimit);
 
         /** @var array{string, string}[] $ignoreList */
         $ignoreList = [];
@@ -109,7 +121,7 @@ class GlobalRecordService
             $this->buildPostedByUserQuery($iterationBuilder, $queryList);
             $this->buildPostedToGlobalQuery($iterationBuilder, $queryList);
 
-            $collection = $this->fetchCollection($queryList, $maxSize);
+            $collection = $this->fetchCollection($queryList, $fetchLimit);
 
             /** @var Note[] $subList */
             $subList = iterator_to_array($collection);
@@ -126,11 +138,11 @@ class GlobalRecordService
                 $this->filter($subList, $ignoreList, $allowList),
             );
 
-            if (count($list) >= $maxSize + 1) {
+            if ($hasMaxSize && count($list) >= $maxSize + 1) {
                 break;
             }
 
-            if (count($subList) < $maxSize + 1 || $lastNumber === null) {
+            if (count($subList) < $fetchLimit || $lastNumber === null) {
                 break;
             }
 
@@ -146,7 +158,9 @@ class GlobalRecordService
             $iterationBuilder = (clone $baseBuilder)->where(['number<' => $lastNumber]);
         }
 
-        $list = array_slice($list, 0, $maxSize + 1);
+        if ($hasMaxSize) {
+            $list = array_slice($list, 0, $maxSize + 1);
+        }
 
         /** @var Collection<Note> $collection */
         $collection = $this->entityManager->getCollectionFactory()->create(null, $list);
@@ -159,11 +173,11 @@ class GlobalRecordService
 
         $this->massNotePreparator->prepare($collection);
 
-        if ($stoppedByBudget && $hasMaxSize && $list !== []) {
+        if ($stoppedByBudget && $list !== []) {
             return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_MORE);
         }
 
-        return RecordCollection::createNoCount($collection, $maxSize);
+        return RecordCollection::createNoCount($collection, $hasMaxSize ? $maxSize : null);
     }
 
     /**
@@ -250,7 +264,7 @@ class GlobalRecordService
         if (
             !$this->canReadScope($parentType) ||
             !$this->canStreamScope($parentType) ||
-            !$this->entityManager->hasRepository($parentType)
+            !$this->isValidRdbEntityType($parentType)
         ) {
             return false;
         }
@@ -269,34 +283,57 @@ class GlobalRecordService
     {
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
+        $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true);
 
-        if (in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true)) {
+        if ($isEmailNote) {
             if (!$this->canReadScope(Email::ENTITY_TYPE)) {
                 return false;
             }
 
-            if (
-                $relatedType === null ||
-                $relatedType === '' ||
-                $relatedId === null ||
-                $relatedId === ''
-            ) {
-                $rawEmailId = $note->getData()->emailId ?? null;
-                $emailId = is_string($rawEmailId) && $rawEmailId !== '' ? $rawEmailId : null;
+            $emailIdList = [];
 
-                if ($emailId !== null && $this->entityManager->hasRepository(Email::ENTITY_TYPE)) {
+            if ($relatedType === Email::ENTITY_TYPE && $relatedId !== null && $relatedId !== '') {
+                $emailIdList[] = $relatedId;
+            }
+
+            $rawEmailId = $note->getData()->emailId ?? null;
+
+            if (is_string($rawEmailId) && $rawEmailId !== '' && !in_array($rawEmailId, $emailIdList, true)) {
+                $emailIdList[] = $rawEmailId;
+            }
+
+            if ($emailIdList === []) {
+                if (!$this->hasAllReadLevel(Email::ENTITY_TYPE)) {
+                    return false;
+                }
+            } elseif (!$this->isValidRdbEntityType(Email::ENTITY_TYPE)) {
+                if (!$this->hasAllReadLevel(Email::ENTITY_TYPE)) {
+                    return false;
+                }
+            } else {
+                foreach ($emailIdList as $emailId) {
                     $email = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $emailId);
 
-                    if ($email) {
-                        return $this->acl->tryCheck($email, Acl\Table::ACTION_READ);
+                    if (!$email) {
+                        if (!$this->hasAllReadLevel(Email::ENTITY_TYPE)) {
+                            return false;
+                        }
+
+                        continue;
+                    }
+
+                    if (!$this->acl->tryCheck($email, Acl\Table::ACTION_READ)) {
+                        return false;
                     }
                 }
-
-                return $this->acl->getLevel(Email::ENTITY_TYPE, Acl\Table::ACTION_READ) === Acl\Table::LEVEL_ALL;
             }
         }
 
         if ($relatedType === null || $relatedType === '') {
+            return true;
+        }
+
+        if ($isEmailNote && $relatedType === Email::ENTITY_TYPE) {
             return true;
         }
 
@@ -305,20 +342,42 @@ class GlobalRecordService
         }
 
         if ($relatedId === null || $relatedId === '') {
-            return true;
+            return $this->hasAllReadLevel($relatedType);
         }
 
-        if (!$this->entityManager->hasRepository($relatedType)) {
-            return false;
+        if (!$this->isValidRdbEntityType($relatedType)) {
+            return $this->hasAllReadLevel($relatedType);
         }
 
         $related = $this->entityManager->getEntityById($relatedType, $relatedId);
 
-        if ($related && !$this->acl->tryCheck($related, Acl\Table::ACTION_READ)) {
+        if (!$related) {
+            return $this->hasAllReadLevel($relatedType);
+        }
+
+        return $this->acl->tryCheck($related, Acl\Table::ACTION_READ);
+    }
+
+    private function hasAllReadLevel(string $scope): bool
+    {
+        try {
+            return $this->acl->getLevel($scope, Acl\Table::ACTION_READ) === Acl\Table::LEVEL_ALL;
+        } catch (AclNotImplemented) {
+            return false;
+        }
+    }
+
+    private function isValidRdbEntityType(string $entityType): bool
+    {
+        if ($this->metadata->get(['scopes', $entityType, 'skipRebuild'])) {
             return false;
         }
 
-        return true;
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return false;
+        }
+
+        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
     }
 
     private function canReadScope(string $scope): bool
@@ -375,14 +434,16 @@ class GlobalRecordService
         foreach ($scopes as $scope => $item) {
             if (
                 !($item['entity'] ?? false) ||
-                !($item['stream'] ?? false)
+                !($item['stream'] ?? false) ||
+                !empty($item['skipRebuild'])
             ) {
                 continue;
             }
 
             if (
                 !$this->canReadScope($scope) ||
-                !$this->canStreamScope($scope)
+                !$this->canStreamScope($scope) ||
+                !$this->isValidRdbEntityType($scope)
             ) {
                 continue;
             }
@@ -410,17 +471,17 @@ class GlobalRecordService
 
     /**
      * @param Select[] $queryList
-     * @param int $maxSize
+     * @param int $limit
      * @return SthCollection<Note>
      */
-    private function fetchCollection(array $queryList, int $maxSize): SthCollection
+    private function fetchCollection(array $queryList, int $limit): SthCollection
     {
         $unionBuilder = $this->entityManager
             ->getQueryBuilder()
             ->union()
             ->all()
             ->order('number', Order::DESC)
-            ->limit(0, $maxSize + 1);
+            ->limit(0, $limit);
 
         foreach ($queryList as $query) {
             $unionBuilder->query($query);

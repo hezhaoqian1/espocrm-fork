@@ -264,6 +264,7 @@ class NoteAccessControl implements Di\EntityManagerAware
         if (!$aclManager) {
             $data = $note->getData();
             unset(
+                $data->emailId,
                 $data->emailName,
                 $data->attachmentsIds,
                 $data->hasAttachment,
@@ -282,11 +283,9 @@ class NoteAccessControl implements Di\EntityManagerAware
                 $note->clear('relatedName');
             }
 
-            if ($note->getType() === Note::TYPE_EMAIL_SENT) {
-                $note->clear('createdById');
-                $note->clear('createdByName');
-                $note->clear('createdByGender');
-            }
+            $note->clear('createdById');
+            $note->clear('createdByName');
+            $note->clear('createdByGender');
 
             return;
         }
@@ -299,6 +298,11 @@ class NoteAccessControl implements Di\EntityManagerAware
         $dataModified = false;
 
         $canReadEmail = $this->canReadEmailEntity($aclManager, $user, $note, $data);
+
+        if (!$canReadEmail && property_exists($data, 'emailId')) {
+            unset($data->emailId);
+            $dataModified = true;
+        }
 
         $canReadSubject =
             $canReadEmail &&
@@ -399,7 +403,7 @@ class NoteAccessControl implements Di\EntityManagerAware
             }
         }
 
-        if ($senderScrubbed && $note->getType() === Note::TYPE_EMAIL_SENT) {
+        if (!$canReadEmail || ($senderScrubbed && $note->getType() === Note::TYPE_EMAIL_SENT)) {
             $note->clear('createdById');
             $note->clear('createdByName');
             $note->clear('createdByGender');

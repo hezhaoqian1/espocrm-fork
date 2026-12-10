@@ -259,38 +259,44 @@ class UserRecordService
             'isInternal' => false,
         ]);
 
+        $notAllEntityTypeList = $this->helper->getNotAllEntityTypeList($user);
+
         $orGroup = [
             [
                 'relatedId' => null,
             ],
             [
                 'relatedId!=' => null,
-                'relatedType!=' => $this->helper->getNotAllEntityTypeList($user),
+                'relatedType!=' => $notAllEntityTypeList,
             ],
         ];
 
         $aclManager = $this->getUserAclManager($user);
+        $canReadEmail = $aclManager !== null && $aclManager->check($user, Email::ENTITY_TYPE, Table::ACTION_READ);
+        $isEmailRestricted = in_array(Email::ENTITY_TYPE, $notAllEntityTypeList, true);
 
-        if ($aclManager && $aclManager->check($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+        if ($canReadEmail && $isEmailRestricted) {
             $orGroup[] = [
                 'relatedId!=' => null,
                 'relatedType' => Email::ENTITY_TYPE,
-                'noteUser.userId' => $user->getId(),
+                'id=s' => SelectBuilder::create()
+                    ->from('NoteUser')
+                    ->select('noteId')
+                    ->where([
+                        'userId' => $user->getId(),
+                        'deleted' => false,
+                    ])
+                    ->build(),
             ];
-
-            $builder->leftJoin(
-                'noteUser',
-                'noteUser', [
-                    'noteUser.noteId=:' => 'id',
-                    'noteUser.deleted' => false,
-                    'note.relatedType' => Email::ENTITY_TYPE,
-                ]
-            );
         }
 
         $builder->where([
             'OR' => $orGroup,
         ]);
+
+        if ($isEmailRestricted || !$canReadEmail) {
+            $builder->where($this->queryHelper->buildRestrictedEmailNoteGuard());
+        }
 
         $queryList[] = $builder->build();
     }

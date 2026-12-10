@@ -644,6 +644,19 @@ class RecordTest extends BaseTestCase
         ]);
         $em->saveEntity($otherCaseMeetingNote);
 
+        // 3b. Wave #158 Defect 1: Own Case CreateRelated Meeting note (relatedId!=null) -> MUST BE PRESERVED!
+        $ownCaseMeetingNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $ownCaseMeetingNote->set([
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $ownCase->getId(),
+            'superParentType' => Account::ENTITY_TYPE,
+            'superParentId' => $account->getId(),
+            'relatedType' => Meeting::ENTITY_TYPE,
+            'relatedId' => $meeting->getId(),
+        ]);
+        $em->saveEntity($ownCaseMeetingNote);
+
         // 4. Direct Account CreateRelated Meeting note (parentType=Account, relatedId!=null) -> MUST stay visible!
         $directAccountMeetingNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
         $directAccountMeetingNote->set([
@@ -662,8 +675,193 @@ class RecordTest extends BaseTestCase
         $ids = array_map(static fn (Note $n): string => $n->getId(), [...$notes]);
 
         $this->assertContains($ownCasePost->getId(), $ids, 'Viewer own Case super-parent post must remain visible.');
+        $this->assertContains(
+            $ownCaseMeetingNote->getId(),
+            $ids,
+            'Wave #158 Defect 1: Viewer own Case related Meeting note must remain visible on super-parent Account stream.'
+        );
         $this->assertContains($directAccountMeetingNote->getId(), $ids, 'Direct Account related Meeting note must remain visible.');
         $this->assertNotContains($otherCasePost->getId(), $ids, 'Other owner Case super-parent post must be hidden when Case STREAM=own.');
         $this->assertNotContains($otherCaseMeetingNote->getId(), $ids, 'Other owner Case related Meeting note must not bypass Case STREAM=own on super-parent Account stream.');
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave158CheckAccessReadVsStreamPortalDedupeAndFindAttachmentsAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Att Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Att Team B']);
+
+        // 1. User with Account READ=own, STREAM=all MUST get Forbidden on another user's Account stream!
+        $readOwnStreamAll = $this->createUser([
+            'userName' => 'read_own_stream_all',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $otherUser = $this->createUser([
+            'userName' => 'other_team_att_author',
+            'teamsIds' => [$teamB->getId()],
+        ], []);
+
+        $otherAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Other Owner Account',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $this->authenticate('read_own_stream_all');
+        $svc = $this->getInjectableFactory()->create(RecordService::class);
+
+        $threwFind = false;
+        try {
+            $svc->find(Account::ENTITY_TYPE, $otherAccount->getId(), SearchParams::create());
+        } catch (Forbidden) {
+            $threwFind = true;
+        }
+        $this->assertTrue($threwFind, 'QA #156 HIGH-2: RecordService::find() must require ACTION_READ in addition to ACTION_STREAM.');
+
+        // 2. findAttachments() must exclude EmailReceived attachments when Email.attachments is READ-forbidden
+        //    and scrub unreadable other-team createdById/createdByName on Post attachments!
+        $attViewer = $this->createUser([
+            'userName' => 'att_acl_viewer',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    'attachments' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+
+        $sharedAccount = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Attachments Account'], [SaveOption::SILENT => true]);
+        $email = $em->createEntity(Email::ENTITY_TYPE, ['name' => 'Secret Attachment Email'], [SaveOption::SILENT => true]);
+
+        $postNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $sharedAccount->getId(),
+            'post' => 'Post with attachment',
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId(), SaveOption::SILENT => true]);
+
+        $postAttachment = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'public-post.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $postNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId(), SaveOption::SILENT => true]);
+
+        $emailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $sharedAccount->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $email->getId(),
+            'data' => (object) ['emailId' => $email->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $emailAttachment = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'secret-email.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $emailNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId(), SaveOption::SILENT => true]);
+
+        $this->authenticate('att_acl_viewer');
+        $attSvc = $this->getInjectableFactory()->create(RecordService::class);
+        $attResult = $attSvc->findAttachments($sharedAccount, SearchParams::create());
+        $attList = [...$attResult->getCollection()];
+        $attIds = array_map(static fn (Attachment $a): string => $a->getId(), $attList);
+
+        $this->assertContains($postAttachment->getId(), $attIds, 'Post attachment must remain visible.');
+        $this->assertNotContains($emailAttachment->getId(), $attIds, 'QA #156 MEDIUM-2: Email attachment must be hidden when Email.attachments is READ-forbidden.');
+        $this->assertCount(1, $attList);
+        $this->assertFalse($attList[0]->has('createdById'), 'findAttachments() must scrub unreadable other-team createdById.');
+        $this->assertFalse($attList[0]->has('createdByName'), 'findAttachments() must scrub unreadable other-team createdByName.');
+
+        // 3. Portal stream with multi-user Email note MUST NOT return duplicate rows (Defect 3)!
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Dedupe Portal']);
+        $portalUser = $this->createUser([
+            'userName' => 'portal_dedupe_user',
+            'portalsIds' => [$portal->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ], isPortal: true);
+
+        $portalCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Portal Dedupe Case',
+        ], [SaveOption::CREATED_BY_ID => $portalUser->getId(), SaveOption::SILENT => true]);
+
+        $portalEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Multi-User Email',
+            'usersIds' => [$portalUser->getId(), $otherUser->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $multiUserEmailNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $multiUserEmailNote->set([
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $portalCase->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $portalEmail->getId(),
+            'usersIds' => [$portalUser->getId(), $otherUser->getId()],
+            'data' => (object) ['emailId' => $portalEmail->getId()],
+        ]);
+        $em->saveEntity($multiUserEmailNote);
+
+        // Legacy EmailReceived without relatedId under Email READ=own -> MUST be blocked for Portal!
+        $legacyPortalEmailNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $legacyPortalEmailNote->set([
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $portalCase->getId(),
+            'post' => 'Legacy orphan email body',
+        ]);
+        $em->saveEntity($legacyPortalEmailNote);
+
+        $this->auth(userName: 'portal_dedupe_user', portalId: $portal->getId());
+        $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
+        $this->setApplication($portalApp);
+
+        $portalRecSvc = $this->getInjectableFactory()->create(RecordService::class);
+        $portalRes = $portalRecSvc->find(CaseObj::ENTITY_TYPE, $portalCase->getId(), SearchParams::create());
+        $portalIds = array_map(static fn (Note $n): string => $n->getId(), [...$portalRes->getCollection()]);
+
+        $this->assertSame(
+            [$multiUserEmailNote->getId()],
+            $portalIds,
+            'Defect 2 & 3: Portal stream must return multi-user Email note exactly once (no LEFT JOIN duplicates) and exclude legacy Email note without relatedId.'
+        );
+        $this->assertSame(1, $portalRes->getTotal());
     }
 }

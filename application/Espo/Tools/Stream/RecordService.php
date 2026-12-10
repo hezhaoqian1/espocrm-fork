@@ -43,6 +43,7 @@ use Espo\Entities\User;
 use Espo\Entities\Note;
 use Espo\Entities\Email;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\ORM\Query\Part\Condition;
@@ -145,7 +146,7 @@ class RecordService
         }
 
         $this->applyPortalAccess($builder, $where);
-        $this->applyAccess($builder, $id, $scope, $where);
+        $this->applyAccess($builder, $id, $scope, $where, withSuperParent: false);
         $this->applyIgnore($where);
 
         $builder->where($where);
@@ -218,17 +219,26 @@ class RecordService
         SelectBuilder $builder,
         string $id,
         string $scope,
-        array &$where
+        array &$where,
+        bool $withSuperParent = true,
     ): void {
 
         if ($this->user->isPortal()) {
             return;
         }
 
+        if ($this->queryHelper->isEmailReadRestricted($this->user)) {
+            $builder->where($this->queryHelper->buildRestrictedEmailNoteGuard());
+        }
+
         $onlyTeamEntityTypeList = $this->helper->getOnlyTeamEntityTypeList($this->user);
         $onlyOwnEntityTypeList = $this->helper->getOnlyOwnEntityTypeList($this->user);
-        $onlyTeamParentEntityTypeList = $this->helper->getOnlyTeamEntityTypeList($this->user, true);
-        $onlyOwnParentEntityTypeList = $this->helper->getOnlyOwnEntityTypeList($this->user, true);
+        $onlyTeamParentEntityTypeList = $withSuperParent
+            ? $this->helper->getOnlyTeamEntityTypeList($this->user, true)
+            : [];
+        $onlyOwnParentEntityTypeList = $withSuperParent
+            ? $this->helper->getOnlyOwnEntityTypeList($this->user, true)
+            : [];
 
         if (
             $onlyTeamEntityTypeList === [] &&
@@ -249,17 +259,13 @@ class RecordService
             $onlyOwnParentEntityTypeList,
         )));
 
-        $relatedParentGuard = $restrictedParentList !== [] ? [
-            'OR' => [
-                [
-                    'parentType=' => $scope,
-                    'parentId=' => $id,
-                ],
-                [
-                    'parentType!=' => $restrictedParentList,
-                ],
-            ],
-        ] : null;
+        if ($withSuperParent && $restrictedParentList !== []) {
+            $superParentGuard = $this->queryHelper->buildSuperParentRelatedGuard($this->user, $scope, $id);
+
+            if ($superParentGuard !== null) {
+                $builder->where($superParentGuard);
+            }
+        }
 
         $builder
             ->distinct()
@@ -272,10 +278,6 @@ class RecordService
 
         if ($restrictedRelatedList !== []) {
             $allRelatedBranch['relatedType!='] = $restrictedRelatedList;
-        }
-
-        if ($relatedParentGuard !== null) {
-            $allRelatedBranch[] = $relatedParentGuard;
         }
 
         $allSuperParentBranch = [
@@ -307,16 +309,10 @@ class RecordService
             $teamOr = [];
 
             if ($onlyTeamEntityTypeList !== []) {
-                $teamRelated = [
+                $teamOr[] = [
                     'relatedId!=' => null,
                     'relatedType=' => $onlyTeamEntityTypeList,
                 ];
-
-                if ($relatedParentGuard !== null) {
-                    $teamRelated[] = $relatedParentGuard;
-                }
-
-                $teamOr[] = $teamRelated;
             }
 
             if ($onlyTeamParentEntityTypeList !== []) {
@@ -341,16 +337,10 @@ class RecordService
             $ownOr = [];
 
             if ($onlyOwnEntityTypeList !== []) {
-                $ownRelated = [
+                $ownOr[] = [
                     'relatedId!=' => null,
                     'relatedType=' => $onlyOwnEntityTypeList,
                 ];
-
-                if ($relatedParentGuard !== null) {
-                    $ownRelated[] = $relatedParentGuard;
-                }
-
-                $ownOr[] = $ownRelated;
             }
 
             if ($onlyOwnParentEntityTypeList !== []) {
@@ -434,37 +424,43 @@ class RecordService
             return;
         }
 
+        $notAllEntityTypeList = $this->helper->getNotAllEntityTypeList($this->user);
+
         $orGroup = [
             [
                 'relatedId' => null,
             ],
             [
                 'relatedId!=' => null,
-                'relatedType!=' => $this->helper->getNotAllEntityTypeList($this->user),
+                'relatedType!=' => $notAllEntityTypeList,
             ],
         ];
 
-        if ($this->acl->check(Email::ENTITY_TYPE, Table::ACTION_READ)) {
-            $builder->leftJoin(
-                'noteUser',
-                'noteUser',
-                [
-                    'noteUser.noteId=:' => 'id',
-                    'noteUser.deleted' => false,
-                    'note.relatedType' => Email::ENTITY_TYPE,
-                ]
-            );
+        $canReadEmail = $this->acl->check(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $isEmailRestricted = in_array(Email::ENTITY_TYPE, $notAllEntityTypeList, true);
 
+        if ($canReadEmail && $isEmailRestricted) {
             $orGroup[] = [
                 'relatedId!=' => null,
                 'relatedType' => Email::ENTITY_TYPE,
-                'noteUser.userId' => $this->user->getId(),
+                'id=s' => SelectBuilder::create()
+                    ->from('NoteUser')
+                    ->select('noteId')
+                    ->where([
+                        'userId' => $this->user->getId(),
+                        'deleted' => false,
+                    ])
+                    ->build(),
             ];
         }
 
         $where[] = [
             'OR' => $orGroup,
         ];
+
+        if ($isEmailRestricted || !$canReadEmail) {
+            $builder->where($this->queryHelper->buildRestrictedEmailNoteGuard());
+        }
     }
 
     private function prepareNote(Note $note, string $scope, string $id): void
@@ -511,6 +507,10 @@ class RecordService
             throw new NotFound("Record not found.");
         }
 
+        if (!$this->acl->checkEntity($entity, Table::ACTION_READ)) {
+            throw new Forbidden("No read access.");
+        }
+
         if (!$this->acl->checkEntity($entity, Table::ACTION_STREAM)) {
             throw new Forbidden("No stream access.");
         }
@@ -531,11 +531,59 @@ class RecordService
 
         $this->checkAccess($entityType, $id);
 
+        if (!$this->canReadNoteAttachmentsField()) {
+            /** @var Collection<Attachment> $emptyCollection */
+            $emptyCollection = $this->entityManager
+                ->getCollectionFactory()
+                ->create(Attachment::ENTITY_TYPE, []);
+
+            return RecordCollection::create($emptyCollection, 0);
+        }
+
         $noteBuilder = $this->prepareSelectBuilder($entityType, $id, SearchParams::create());
+
+        if (!$this->canReadEmailAttachmentsField()) {
+            $noteBuilder->where([
+                Note::FIELD_TYPE . '!=' => [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ],
+            ]);
+        }
 
         $noteBuilder->select(['id']);
 
-        $searchParams = $searchParams->withSelect([
+        $forbiddenAttachmentAttrs = $this->acl->getScopeForbiddenAttributeList(
+            Attachment::ENTITY_TYPE,
+            Table::ACTION_READ
+        );
+        $forbiddenAttachmentFields = $this->acl->getScopeForbiddenFieldList(
+            Attachment::ENTITY_TYPE,
+            Table::ACTION_READ
+        );
+        $forbiddenAttachmentLinks = $this->acl->getScopeForbiddenLinkList(
+            Attachment::ENTITY_TYPE,
+            Table::ACTION_READ
+        );
+
+        $orderBy = $searchParams->getOrderBy();
+
+        if ($orderBy !== null && $orderBy !== '') {
+            $normalizedOrder = preg_replace('/^attachment\./i', '', trim($orderBy));
+
+            if (
+                is_string($normalizedOrder) &&
+                (
+                    in_array($normalizedOrder, $forbiddenAttachmentAttrs, true) ||
+                    in_array($normalizedOrder, $forbiddenAttachmentFields, true) ||
+                    in_array($normalizedOrder, $forbiddenAttachmentLinks, true)
+                )
+            ) {
+                throw new Forbidden("Forbidden orderBy attribute '$orderBy'.");
+            }
+        }
+
+        $defaultSelect = [
             'id',
             'name',
             'type',
@@ -545,15 +593,28 @@ class RecordService
             'createdAt',
             'createdById',
             'createdByName',
-        ]);
+        ];
 
-        $query = $this->selectBuilderFactory
+        $selectList = array_values(array_filter(
+            $defaultSelect,
+            static fn (string $attr): bool => $attr === 'id' ||
+                $attr === 'parentId' ||
+                !in_array($attr, $forbiddenAttachmentAttrs, true)
+        ));
+
+        $searchParams = $searchParams->withSelect($selectList);
+
+        $attachmentBuilder = $this->selectBuilderFactory
             ->create()
             ->from(Attachment::ENTITY_TYPE)
             ->withSearchParams($searchParams)
             ->withComplexExpressionsForbidden()
             ->withWherePermissionCheck()
-            ->buildQueryBuilder()
+            ->buildQueryBuilder();
+
+        $this->queryHelper->applyAttachmentSearchAcl($attachmentBuilder, $noteBuilder, $searchParams);
+
+        $query = $attachmentBuilder
             ->where(
                 Condition::in(
                     Expression::column('parentId'),
@@ -568,12 +629,183 @@ class RecordService
             ->clone($query)
             ->find();
 
+        $this->scrubAttachmentsCollection($collection, $forbiddenAttachmentAttrs);
+
         $total = $this->entityManager
             ->getRDBRepositoryByClass(Attachment::class)
             ->clone($query)
             ->count();
 
         return RecordCollection::create($collection, $total);
+    }
+
+    private function canReadNoteAttachmentsField(): bool
+    {
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Note::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array(Note::FIELD_ATTACHMENTS, $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->acl->checkField(Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ);
+    }
+
+    private function canReadEmailAttachmentsField(): bool
+    {
+        try {
+            if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('attachments', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->acl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
+    }
+
+    /**
+     * @param Collection<Attachment> $collection
+     * @param string[] $forbiddenAttachmentAttrs
+     */
+    private function scrubAttachmentsCollection(Collection $collection, array $forbiddenAttachmentAttrs): void
+    {
+        /** @var Attachment[] $items */
+        $items = [...$collection];
+
+        if ($items === []) {
+            return;
+        }
+
+        $noteIds = [];
+        $userIds = [];
+
+        foreach ($items as $att) {
+            $parentId = $att->get('parentId');
+
+            if (is_string($parentId) && $parentId !== '') {
+                $noteIds[$parentId] = true;
+            }
+
+            $createdById = $att->get('createdById');
+
+            if (is_string($createdById) && $createdById !== '') {
+                $userIds[$createdById] = true;
+            }
+        }
+
+        $canReadEmailFrom = $this->queryHelper->canReadEmailFromForStream();
+        $noteTypeMap = [];
+
+        if (!$canReadEmailFrom && $noteIds !== [] && $this->entityManager->hasRepository(Note::ENTITY_TYPE)) {
+            $notes = $this->entityManager
+                ->getRDBRepositoryByClass(Note::class)
+                ->select(['id', Note::FIELD_TYPE])
+                ->where(['id' => array_keys($noteIds)])
+                ->find();
+
+            foreach ($notes as $note) {
+                $noteTypeMap[$note->getId()] = $note->getType();
+            }
+        }
+
+        $isSuperAdmin = $this->user->isSuperAdmin();
+        $canReadUserScope = false;
+
+        if (!$isSuperAdmin) {
+            try {
+                $canReadUserScope = $this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $canReadUserScope = false;
+            }
+        }
+
+        /** @var array<string, User> $userMap */
+        $userMap = [];
+
+        if (
+            !$isSuperAdmin &&
+            $userIds !== [] &&
+            $this->entityManager->hasRepository(User::ENTITY_TYPE)
+        ) {
+            $users = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->where(['id' => array_keys($userIds)])
+                ->find();
+
+            foreach ($users as $author) {
+                $userMap[$author->getId()] = $author;
+            }
+        }
+
+        $canReadUserName = $isSuperAdmin || $this->queryHelper->canReadUserNameForStream();
+
+        foreach ($items as $att) {
+            $parentId = $att->get('parentId');
+            $noteType = is_string($parentId) ? ($noteTypeMap[$parentId] ?? null) : null;
+
+            if (!$canReadEmailFrom && ($noteType === null || $noteType === Note::TYPE_EMAIL_SENT)) {
+                $att->clear('createdById');
+                $att->clear('createdByName');
+            } elseif (!$isSuperAdmin) {
+                $createdById = $att->get('createdById');
+
+                if (is_string($createdById) && $createdById !== '') {
+                    $isSystemAuthor = $this->queryHelper->isConfiguredSystemUserId($createdById);
+                    $author = $userMap[$createdById] ?? null;
+
+                    if (!$isSystemAuthor && $author instanceof User && $author->isSystem()) {
+                        $isSystemAuthor = true;
+                    }
+
+                    if (!$isSystemAuthor) {
+                        if (
+                            !$canReadUserScope ||
+                            !$author instanceof User ||
+                            !$this->acl->tryCheck($author, Table::ACTION_READ)
+                        ) {
+                            $att->clear('createdById');
+                            $att->clear('createdByName');
+                        } elseif (!$canReadUserName) {
+                            $att->clear('createdByName');
+                        }
+                    }
+                }
+            }
+
+            foreach ($forbiddenAttachmentAttrs as $attr) {
+                if ($attr !== 'id') {
+                    $att->clear($attr);
+                }
+            }
+        }
     }
 
     /**

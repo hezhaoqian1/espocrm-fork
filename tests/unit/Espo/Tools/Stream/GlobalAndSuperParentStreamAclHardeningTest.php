@@ -165,9 +165,10 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
                 return false; // Opportunity & Email have READ=no
             }
         );
-        $acl->method('checkEntityStream')->willReturnCallback(static fn (Entity $e): bool => $e->getId() === 'acc-1');
-        $acl->method('checkEntityRead')->willReturnCallback(static fn (Entity $e): bool => $e->getId() === 'acc-1');
-        $acl->method('tryCheck')->willReturnCallback(static fn (Entity $e): bool => $e->getId() === 'acc-1');
+        $acl->method('tryCheck')->willReturnCallback(
+            static fn (Entity $e, string $action): bool => $e->getId() === 'acc-1' &&
+                in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true)
+        );
 
         $meta = $this->createMock(Metadata::class);
         $meta->method('get')->willReturnCallback(static function (mixed $key): mixed {
@@ -223,6 +224,7 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
 
         $em = $this->createMock(EntityManager::class);
         $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($noteRepo);
         $em->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): ?Entity => match ("$t:$id") {
             'Account:acc-1' => $account,
             'Task:task-secret' => $forbiddenTask,
@@ -312,14 +314,15 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
             static fn (string $scope, string $action): string => $scope === Email::ENTITY_TYPE ? Table::LEVEL_OWN : Table::LEVEL_ALL
         );
         $acl->method('tryCheck')->willReturnCallback(
-            static fn (Entity $e): bool => in_array($e->getId(), ['acc-1', 'em-ok'], true)
+            static fn (Entity $e, string $action): bool => in_array($e->getId(), ['acc-1', 'em-ok'], true) &&
+                in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true)
         );
 
         $meta = $this->createMock(Metadata::class);
-        $meta->method('get')->willReturn([
+        $meta->method('get')->willReturnCallback(static fn (mixed $k): mixed => $k === 'scopes' ? [
             'Account' => ['entity' => true, 'object' => true, 'stream' => true],
             Email::ENTITY_TYPE => ['entity' => true, 'object' => true, 'stream' => false],
-        ]);
+        ] : null);
 
         $queryHelper = $this->createMock(QueryHelper::class);
         $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
@@ -355,6 +358,7 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
 
         $em = $this->createMock(EntityManager::class);
         $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($noteRepo);
         $em->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): ?Entity => match ("$t:$id") {
             'Account:acc-1' => $account,
             'Email:em-ok' => $readableEmail,
@@ -402,12 +406,15 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
-        $acl->method('checkEntityStream')->willReturnCallback(static fn (Entity $e): bool => $e->getId() === 'acc-ok');
-        $acl->method('checkEntityRead')->willReturnCallback(static fn (Entity $e): bool => $e->getId() === 'acc-ok');
-        $acl->method('tryCheck')->willReturnCallback(static fn (Entity $e): bool => $e->getId() === 'acc-ok');
+        $acl->method('tryCheck')->willReturnCallback(
+            static fn (Entity $e, string $action): bool => $e->getId() === 'acc-ok' &&
+                in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true)
+        );
 
         $meta = $this->createMock(Metadata::class);
-        $meta->method('get')->willReturn(['Account' => ['entity' => true, 'object' => true, 'stream' => true]]);
+        $meta->method('get')->willReturnCallback(static fn (mixed $k): mixed => $k === 'scopes'
+            ? ['Account' => ['entity' => true, 'object' => true, 'stream' => true]]
+            : null);
 
         $queryHelper = $this->createMock(QueryHelper::class);
         $queryHelper->method('buildBaseQueryBuilder')->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
@@ -418,15 +425,15 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
         $queryHelper->method('buildPostedToUserQuery')->willReturnCallback(static fn (User $u, SelectBuilder $b): Select => $b->build());
         $queryHelper->method('buildPostedByUserQuery')->willReturnCallback(static fn (User $u, SelectBuilder $b): Select => $b->build());
 
-        // 50 full batches of size maxSize+1 (6): batch 1 has 1 allowed + 5 denied; batches 2..50 have 6 denied each.
+        // 50 full batches of MIN_BATCH_SIZE (50): batch 1 has 1 allowed + 49 denied; batches 2..50 have 50 denied each.
         // Hitting ITERATION_LIMIT=50 with 1 kept item (< maxSize=5) MUST return TOTAL_HAS_MORE (-1)!
         $batchNum = 0;
         $noteRepo = $this->createMock(RDBRepository::class);
         $noteRepo->method('findBySql')->willReturnCallback(function () use (&$batchNum): SthCollection {
             $batchNum++;
-            $base = 10000 - ($batchNum * 10);
+            $base = 100000 - ($batchNum * 100);
             $items = [];
-            for ($k = 0; $k < 6; $k++) {
+            for ($k = 0; $k < 50; $k++) {
                 $isOk = ($batchNum === 1 && $k === 0);
                 $items[] = $this->makeNote("n-$batchNum-$k", Note::TYPE_POST, [
                     'number' => $base - $k,
@@ -450,6 +457,7 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
 
         $em = $this->createMock(EntityManager::class);
         $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($noteRepo);
         $em->method('getEntityById')->willReturnCallback(
             static fn (string $t, string $id): Entity => $id === 'acc-ok' ? $allowedAcc : $deniedAcc
         );
