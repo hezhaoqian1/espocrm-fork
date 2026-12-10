@@ -47,6 +47,7 @@ use Espo\ORM\EntityFactory;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Metadata as OrmMetadata;
 use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
@@ -917,7 +918,8 @@ class StringDataLoaderTest extends TestCase
         $this->assertSame(['ea1', 'ea2'], $mysqlParams);
         $this->assertStringContainsString('ROW_NUMBER() OVER (', $mysqlSql);
         $this->assertStringContainsString('PARTITION BY `eea`.`email_address_id`', $mysqlSql);
-        $this->assertStringContainsString('ORDER BY `eea`.`primary` DESC', $mysqlSql);
+        $this->assertStringContainsString('ORDER BY `eea`.`primary` DESC,', $mysqlSql);
+        $this->assertStringNotContainsString('NULLS LAST', $mysqlSql);
         $this->assertStringContainsString("CASE `eea`.`entity_type` WHEN 'User' THEN 1 WHEN 'Contact' THEN 2 WHEN 'Lead' THEN 3 WHEN 'Account' THEN 4 ELSE 5 END", $mysqlSql);
         $this->assertStringContainsString('FROM `entity_email_address` AS `eea`', $mysqlSql);
         $this->assertStringContainsString('WHERE `eea`.`email_address_id` IN (?, ?) AND `eea`.`deleted` = 0', $mysqlSql);
@@ -945,7 +947,7 @@ class StringDataLoaderTest extends TestCase
         $this->assertSame(['ea3', 'ea4'], $pgParams);
         $this->assertStringContainsString('ROW_NUMBER() OVER (', $pgSql);
         $this->assertStringContainsString('PARTITION BY "eea"."email_address_id"', $pgSql);
-        $this->assertStringContainsString('ORDER BY "eea"."primary" DESC', $pgSql);
+        $this->assertStringContainsString('ORDER BY "eea"."primary" DESC NULLS LAST,', $pgSql);
         $this->assertStringContainsString("CASE \"eea\".\"entity_type\" WHEN 'User' THEN 1 WHEN 'Contact' THEN 2 WHEN 'Lead' THEN 3 WHEN 'Account' THEN 4 ELSE 5 END", $pgSql);
         $this->assertStringContainsString('FROM "entity_email_address" AS "eea"', $pgSql);
         $this->assertStringContainsString('WHERE "eea"."email_address_id" IN (?, ?) AND "eea"."deleted" = FALSE', $pgSql);
@@ -1074,9 +1076,14 @@ class StringDataLoaderTest extends TestCase
             $this->createForeignEntity('Contact', 'cLowerPriority', 'Lower Priority Contact'),
         ]);
         $leadRepo = $makeRepo('Lead', ['id', 'name'], []);
-        $noNameRepo = $makeRepo('NoNameEntity', ['id'], [
+        $noNameBuilder = $this->createMock(RDBSelectBuilder::class);
+        $noNameBuilder->method('sth')->willReturnSelf();
+        $noNameBuilder->method('find')->willReturn(new EntityCollection([
             $this->createNoNameEntity('nnExisting'),
-        ]);
+        ], 'NoNameEntity'));
+        $noNameRepo = $this->createMock(RDBRepository::class);
+        $noNameRepo->expects($this->never())->method('select');
+        $noNameRepo->expects($this->once())->method('where')->willReturn($noNameBuilder);
         $accountRepo = $makeRepo('Account', ['id', 'name'], [
             $this->createForeignEntity('Account', 'acc1', 'Acme Corp'),
             $this->createForeignEntity('Account', 'accShouldNotWin', 'Should Not Win'),
@@ -1147,13 +1154,13 @@ class StringDataLoaderTest extends TestCase
         $contactRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($contactBuilder);
 
         $noNameBuilder = $this->createMock(RDBSelectBuilder::class);
-        $noNameBuilder->method('where')->willReturnSelf();
         $noNameBuilder->method('sth')->willReturnSelf();
         $noNameBuilder->method('find')->willReturn(new EntityCollection([
             $this->createNoNameEntity('nn1'),
         ], 'NoNameEntity'));
         $noNameRepo = $this->createMock(RDBRepository::class);
-        $noNameRepo->expects($this->once())->method('select')->with(['id'])->willReturn($noNameBuilder);
+        $noNameRepo->expects($this->never())->method('select');
+        $noNameRepo->expects($this->once())->method('where')->willReturn($noNameBuilder);
 
         $this->entityManager
             ->method('hasRepository')
@@ -1642,13 +1649,13 @@ class StringDataLoaderTest extends TestCase
         $contactRepo->method('select')->with(['id', 'name'])->willReturn($contactBuilder);
 
         $noNameBuilder = $this->createMock(RDBSelectBuilder::class);
-        $noNameBuilder->method('where')->willReturnSelf();
         $noNameBuilder->method('sth')->willReturnSelf();
         $noNameBuilder->method('find')->willReturn(new EntityCollection([
             $this->createNoNameEntity('nn1'),
         ], 'NoNameEntity'));
         $noNameRepo = $this->createMock(RDBRepository::class);
-        $noNameRepo->method('select')->with(['id'])->willReturn($noNameBuilder);
+        $noNameRepo->expects($this->never())->method('select');
+        $noNameRepo->expects($this->once())->method('where')->willReturn($noNameBuilder);
 
         $this->entityManager
             ->method('hasRepository')
@@ -1696,5 +1703,208 @@ class StringDataLoaderTest extends TestCase
         $this->assertSame($singleRecvNullName->get('personStringData'), $batchRecvNullName->get('personStringData'));
         $this->assertSame($singleRecvNoName->get('personStringData'), $batchRecvNoName->get('personStringData'));
         $this->assertSame($singleRecvFallback->get('personStringData'), $batchRecvFallback->get('personStringData'));
+    }
+
+    public function testProcessBatchLoadsFullEntityForPhpComputedNotStorableOrNoNameEntityAndNarrowsSqlOrRelationName(): void
+    {
+        $this->rebuildDefs([
+            'PhpComputedPerson' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'firstName' => ['type' => AttributeType::VARCHAR],
+                    'lastName' => ['type' => AttributeType::VARCHAR],
+                    'name' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'SqlComputedPerson' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => [
+                        'type' => AttributeType::VARCHAR,
+                        'notStorable' => true,
+                        'select' => ['select' => 'CONCAT:(firstName, \' \', lastName)'],
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'RelationComputedPerson' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => [
+                        'type' => AttributeType::FOREIGN,
+                        'notStorable' => true,
+                        'relation' => 'account',
+                        'foreign' => 'name',
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'CustomNoNamePerson' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'code' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+        ]);
+
+        $this->mockUserEmailAddresses([], expectedCalls: 1);
+
+        $ePhp = $this->createEmail('e1', ['fromEmailAddressId' => 'eaPhp', 'fromEmailAddressName' => 'php@test.com']);
+        $eNoName = $this->createEmail('e2', ['fromEmailAddressId' => 'eaNoName', 'fromEmailAddressName' => 'noname@test.com']);
+        $eSql = $this->createEmail('e3', ['fromEmailAddressId' => 'eaSql', 'fromEmailAddressName' => 'sql@test.com']);
+        $eRel = $this->createEmail('e4', ['fromEmailAddressId' => 'eaRel', 'fromEmailAddressName' => 'rel@test.com']);
+
+        $this->mockRankedEntityEmailAddressPdo([
+            ['email_address_id' => 'eaPhp', 'entity_type' => 'PhpComputedPerson', 'entity_id' => 'p1'],
+            ['email_address_id' => 'eaNoName', 'entity_type' => 'CustomNoNamePerson', 'entity_id' => 'cn1'],
+            ['email_address_id' => 'eaSql', 'entity_type' => 'SqlComputedPerson', 'entity_id' => 's1'],
+            ['email_address_id' => 'eaRel', 'entity_type' => 'RelationComputedPerson', 'entity_id' => 'r1'],
+        ]);
+
+        $phpEntity = new class ('PhpComputedPerson', ['attributes' => $this->rawDefsMap['PhpComputedPerson']['attributes']]) extends BaseEntity {
+            public function get(string $attribute): mixed
+            {
+                if ($attribute === 'name') {
+                    return trim((string) parent::get('firstName') . ' ' . (string) parent::get('lastName'));
+                }
+
+                return parent::get($attribute);
+            }
+        };
+        $phpEntity->set(['id' => 'p1', 'firstName' => 'Ada', 'lastName' => 'Lovelace']);
+
+        $customNoNameEntity = new class ('CustomNoNamePerson', ['attributes' => $this->rawDefsMap['CustomNoNamePerson']['attributes']]) extends BaseEntity {
+            public function get(string $attribute): mixed
+            {
+                if ($attribute === 'name') {
+                    return 'Code-' . (string) parent::get('code');
+                }
+
+                return parent::get($attribute);
+            }
+        };
+        $customNoNameEntity->set(['id' => 'cn1', 'code' => '42']);
+
+        $makeFullRepo = function (string $type, array $expectedIds, array $entities): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->expects($this->once())->method('sth')->willReturnSelf();
+            $builder->expects($this->once())->method('find')->willReturn(new EntityCollection($entities, $type));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->never())->method('select');
+            $repo->expects($this->once())->method('where')->with(['id' => $expectedIds])->willReturn($builder);
+
+            return $repo;
+        };
+
+        $makeNarrowRepo = function (string $type, array $expectedSelect, array $entities): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('where')->willReturnSelf();
+            $builder->expects($this->once())->method('sth')->willReturnSelf();
+            $builder->expects($this->once())->method('find')->willReturn(new EntityCollection($entities, $type));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->once())->method('select')->with($expectedSelect)->willReturn($builder);
+
+            return $repo;
+        };
+
+        $repos = [
+            'PhpComputedPerson' => $makeFullRepo('PhpComputedPerson', ['p1'], [$phpEntity]),
+            'CustomNoNamePerson' => $makeFullRepo('CustomNoNamePerson', ['cn1'], [$customNoNameEntity]),
+            'SqlComputedPerson' => $makeNarrowRepo('SqlComputedPerson', ['id', 'name'], [
+                $this->createForeignEntity('SqlComputedPerson', 's1', 'Grace Hopper'),
+            ]),
+            'RelationComputedPerson' => $makeNarrowRepo('RelationComputedPerson', ['id', 'name'], [
+                $this->createForeignEntity('RelationComputedPerson', 'r1', 'Foreign Corp'),
+            ]),
+        ];
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => isset($repos[$type]));
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnCallback(fn (string $type): RDBRepository => $repos[$type]);
+
+        $this->loader->processBatch([$ePhp, $eNoName, $eSql, $eRel], Params::create());
+
+        $this->assertSame('Ada Lovelace', $ePhp->get('personStringData'));
+        $this->assertSame('Code-42', $eNoName->get('personStringData'));
+        $this->assertSame('Grace Hopper', $eSql->get('personStringData'));
+        $this->assertSame('Foreign Corp', $eRel->get('personStringData'));
+    }
+
+    public function testProcessBatchToEmailAddressesPrefixRelationConditionsHandlesWhitespaceOrExpressionAndArrayValues(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['relations']['toEmailAddresses']['conditions'] = [
+            'addressType' => 'to',
+            'OR' => [
+                ['scope' => 'primary'],
+                ['scope' => 'secondary'],
+            ],
+            'OR ' => [
+                ['tag' => 'vip'],
+                ['@relation.tag' => 'internal'],
+            ],
+            'NOT ' => [
+                'archived' => true,
+            ],
+            'colA' => Expression::column('@relation.colB'),
+            'emailAddressId=s' => [
+                'from' => 'EmailAddress',
+                'select' => ['id'],
+                'whereClause' => [
+                    'id:' => '@relation.emailAddressId',
+                ],
+            ],
+        ];
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+
+        /** @var Select[] $executedQueries */
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedQueries[] = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $email = $this->createEmail('e1', ['fromEmailAddressId' => 'userEa1']);
+        $this->loader->processBatch([$email], Params::create());
+
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers();
+
+        $mysqlSql = $mysqlComposer->composeSelect($executedQueries[0]);
+        $pgSql = $pgComposer->composeSelect($executedQueries[0]);
+
+        $this->assertStringContainsString("(emailEmailAddress.scope = 'primary' OR emailEmailAddress.scope = 'secondary')", $mysqlSql);
+        $this->assertStringContainsString("(emailEmailAddress.tag = 'vip' OR emailEmailAddress.tag = 'internal')", $mysqlSql);
+        $this->assertStringContainsString('NOT (emailEmailAddress.archived = 1)', $mysqlSql);
+        $this->assertStringContainsString('emailEmailAddress.col_a = emailEmailAddress.col_b', $mysqlSql);
+        $this->assertStringContainsString('email_address.id = emailEmailAddress.email_address_id', $mysqlSql);
+        $this->assertStringNotContainsString('emailEmailAddress.OR', $mysqlSql);
+        $this->assertStringNotContainsString('emailEmailAddress.o_r', $mysqlSql);
+        $this->assertStringNotContainsString('emailEmailAddress.n_o_t', $mysqlSql);
+        $this->assertStringNotContainsString('@relation.', $mysqlSql);
+
+        $this->assertStringContainsString('("emailEmailAddress"."scope" = \'primary\' OR "emailEmailAddress"."scope" = \'secondary\')', $pgSql);
+        $this->assertStringContainsString('("emailEmailAddress"."tag" = \'vip\' OR "emailEmailAddress"."tag" = \'internal\')', $pgSql);
+        $this->assertStringContainsString('NOT ("emailEmailAddress"."archived" = true)', $pgSql);
+        $this->assertStringContainsString('"emailEmailAddress"."col_a" = "emailEmailAddress"."col_b"', $pgSql);
+        $this->assertStringContainsString('"email_address"."id" = "emailEmailAddress"."email_address_id"', $pgSql);
+        $this->assertStringNotContainsString('"emailEmailAddress"."OR"', $pgSql);
+        $this->assertStringNotContainsString('"emailEmailAddress"."o_r"', $pgSql);
+        $this->assertStringNotContainsString('"emailEmailAddress"."n_o_t"', $pgSql);
+        $this->assertStringNotContainsString('@relation.', $pgSql);
     }
 }

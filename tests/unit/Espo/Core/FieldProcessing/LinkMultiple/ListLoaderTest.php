@@ -43,6 +43,7 @@ use Espo\ORM\EntityFactory;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Metadata as OrmMetadata;
 use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
@@ -418,6 +419,7 @@ class ListLoaderTest extends TestCase
         $this->assertSame('EntityTeam', $join->getTarget());
         $this->assertSame('entityTeam', $join->getAlias());
         $joinCond = $join->getConditions()?->getRaw();
+        $this->assertIsArray($joinCond);
         $this->assertSame('id', $joinCond['teamId:']);
         $this->assertSame(['a1', '42', 'a3'], $joinCond['entityId']);
         $this->assertFalse($joinCond['deleted']);
@@ -621,6 +623,7 @@ class ListLoaderTest extends TestCase
             ->willReturnCallback(function (Query $query) use (&$chunkSizes): PDOStatement {
                 $this->assertInstanceOf(Select::class, $query);
                 $joinCond = $query->getJoins()[0]->getConditions()?->getRaw();
+                $this->assertIsArray($joinCond);
                 $chunkSizes[] = count($joinCond['entityId']);
 
                 return $this->createStatement([]);
@@ -883,6 +886,7 @@ class ListLoaderTest extends TestCase
 
         $select = $executedQueries[0];
         $joinCond = $select->getJoins()[0]->getConditions()?->getRaw();
+        $this->assertIsArray($joinCond);
 
         // Base join keys MUST NOT be overwritten by relationConditions
         $this->assertSame('id', $joinCond['teamId:']);
@@ -1016,6 +1020,7 @@ class ListLoaderTest extends TestCase
         );
 
         $joinCond = $executedQueries[0]->getJoins()[0]->getConditions()?->getRaw();
+        $this->assertIsArray($joinCond);
         $this->assertSame(['k1', '99'], $joinCond['entityId']);
         $this->assertSame(['t1'], $aValid->get('teamsIds'));
         $this->assertSame(['t2'], $aValidInt->get('teamsIds'));
@@ -1059,6 +1064,7 @@ class ListLoaderTest extends TestCase
         );
 
         $joinCond = $executedQueries[0]->getJoins()[0]->getConditions()?->getRaw();
+        $this->assertIsArray($joinCond);
         $prefixed = $joinCond[0];
 
         $this->assertArrayHasKey('entityTeam.entityType', $prefixed);
@@ -1392,5 +1398,84 @@ class ListLoaderTest extends TestCase
         $this->assertSame(2.5, $cols->a2->score);
         $this->assertSame([], $cols->a2->tags);
         $this->assertNull($cols->a2->meta);
+    }
+
+    public function testProcessBatchPrefixRelationConditionsHandlesWhitespaceDisambiguatedLogicalKeysExpressionAndArrayValues(): void
+    {
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['relations']['teams']['conditions'] = [
+            'entityType' => 'Account',
+            'OR' => [
+                ['role' => 'primary'],
+                ['role' => 'lead'],
+            ],
+            'OR ' => [
+                ['scope' => 'global'],
+                ['@relation.scope' => 'regional'],
+            ],
+            'AND ' => [
+                ['isActive' => true],
+                ['team.name!=' => 'Excluded'],
+            ],
+            'NOT ' => [
+                'status' => 'disabled',
+            ],
+            'colA' => Expression::column('@relation.colB'),
+            'teamId=s' => [
+                'from' => 'Team',
+                'select' => ['id'],
+                'whereClause' => [
+                    'id:' => '@relation.teamId',
+                ],
+            ],
+        ];
+        $this->rebuildDefs(['Account' => $accountRaw]);
+
+        /** @var Select[] $executedQueries */
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedQueries[] = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $this->loader->processBatch(
+            [$this->createEntity('Account', 'a1')],
+            Params::create()->withSelect(['id', 'teamsIds']),
+        );
+
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers();
+
+        $mysqlSql = $mysqlComposer->composeSelect($executedQueries[0]);
+        $pgSql = $pgComposer->composeSelect($executedQueries[0]);
+
+        $this->assertStringContainsString("(entityTeam.role = 'primary' OR entityTeam.role = 'lead')", $mysqlSql);
+        $this->assertStringContainsString("(entityTeam.scope = 'global' OR entityTeam.scope = 'regional')", $mysqlSql);
+        $this->assertStringContainsString("(entityTeam.is_active = 1 AND team.name <> 'Excluded')", $mysqlSql);
+        $this->assertStringContainsString("NOT (entityTeam.status = 'disabled')", $mysqlSql);
+        $this->assertStringContainsString('entityTeam.col_a = entityTeam.col_b', $mysqlSql);
+        $this->assertStringContainsString('team.id = entityTeam.team_id', $mysqlSql);
+        $this->assertStringNotContainsString('entityTeam.OR', $mysqlSql);
+        $this->assertStringNotContainsString('entityTeam.o_r', $mysqlSql);
+        $this->assertStringNotContainsString('entityTeam.a_n_d', $mysqlSql);
+        $this->assertStringNotContainsString('entityTeam.n_o_t', $mysqlSql);
+        $this->assertStringNotContainsString('@relation.', $mysqlSql);
+
+        $this->assertStringContainsString('("entityTeam"."role" = \'primary\' OR "entityTeam"."role" = \'lead\')', $pgSql);
+        $this->assertStringContainsString('("entityTeam"."scope" = \'global\' OR "entityTeam"."scope" = \'regional\')', $pgSql);
+        $this->assertStringContainsString('("entityTeam"."is_active" = true AND "team"."name" <> \'Excluded\')', $pgSql);
+        $this->assertStringContainsString('NOT ("entityTeam"."status" = \'disabled\')', $pgSql);
+        $this->assertStringContainsString('"entityTeam"."col_a" = "entityTeam"."col_b"', $pgSql);
+        $this->assertStringContainsString('"team"."id" = "entityTeam"."team_id"', $pgSql);
+        $this->assertStringNotContainsString('"entityTeam"."OR"', $pgSql);
+        $this->assertStringNotContainsString('"entityTeam"."o_r"', $pgSql);
+        $this->assertStringNotContainsString('"entityTeam"."a_n_d"', $pgSql);
+        $this->assertStringNotContainsString('"entityTeam"."n_o_t"', $pgSql);
+        $this->assertStringNotContainsString('@relation.', $pgSql);
     }
 }

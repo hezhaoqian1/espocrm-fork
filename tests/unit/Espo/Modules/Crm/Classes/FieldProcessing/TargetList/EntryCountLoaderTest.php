@@ -44,6 +44,7 @@ use Espo\ORM\EventDispatcher;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Metadata as OrmMetadata;
 use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
@@ -218,7 +219,7 @@ class EntryCountLoaderTest extends TestCase
         $pdo = new class extends PDO {
             public function __construct() {}
 
-            public function quote(string $string, int $type = PDO::PARAM_STR): string|false
+            public function quote(string $string, int $type = PDO::PARAM_STR): string
             {
                 return "'" . str_replace("'", "''", $string) . "'";
             }
@@ -449,5 +450,135 @@ class EntryCountLoaderTest extends TestCase
         $this->assertSame(5, $tl1->get('entryCount'));
         $this->assertSame(5, $tl1Dup->get('entryCount'));
         $this->assertSame(5, $tl2->get('entryCount'));
+    }
+
+    public function testProcessBatchPrefixRelationConditionsHandlesWhitespaceOrExpressionAndArrayValues(): void
+    {
+        $this->targetLinkList = ['accounts'];
+        $this->rawDefsMap['TargetList']['relations']['accounts']['conditions'] = [
+            'OR' => [
+                ['source' => 'import'],
+                ['source' => 'manual'],
+            ],
+            'OR ' => [
+                ['tier' => 'gold'],
+                ['@relation.tier' => 'silver'],
+            ],
+            'NOT ' => [
+                'excluded' => true,
+            ],
+            'colA' => Expression::column('@relation.colB'),
+            'accountId=s' => [
+                'from' => 'Account',
+                'select' => ['id'],
+                'whereClause' => [
+                    'id:' => '@relation.accountId',
+                ],
+            ],
+        ];
+        $this->rebuildLoader();
+
+        $tl1 = $this->createTargetList('tl1');
+        $capturedQuery = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $capturedQuery = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $this->loader->processBatch([$tl1], Params::create()->withSelect(['entryCount']));
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        [$mysql, $pg] = $this->createComposers();
+
+        $mysqlSql = $mysql->composeSelect($capturedQuery);
+        $pgSql = $pg->composeSelect($capturedQuery);
+
+        $this->assertStringContainsString("(accountTargetList.source = 'import' OR accountTargetList.source = 'manual')", $mysqlSql);
+        $this->assertStringContainsString("(accountTargetList.tier = 'gold' OR accountTargetList.tier = 'silver')", $mysqlSql);
+        $this->assertStringContainsString('NOT (accountTargetList.excluded = 1)', $mysqlSql);
+        $this->assertStringContainsString('accountTargetList.col_a = accountTargetList.col_b', $mysqlSql);
+        $this->assertStringContainsString('account.id = accountTargetList.account_id', $mysqlSql);
+        $this->assertStringNotContainsString('accountTargetList.OR', $mysqlSql);
+        $this->assertStringNotContainsString('accountTargetList.o_r', $mysqlSql);
+        $this->assertStringNotContainsString('accountTargetList.n_o_t', $mysqlSql);
+        $this->assertStringNotContainsString('@relation.', $mysqlSql);
+
+        $this->assertStringContainsString('("accountTargetList"."source" = \'import\' OR "accountTargetList"."source" = \'manual\')', $pgSql);
+        $this->assertStringContainsString('("accountTargetList"."tier" = \'gold\' OR "accountTargetList"."tier" = \'silver\')', $pgSql);
+        $this->assertStringContainsString('NOT ("accountTargetList"."excluded" = true)', $pgSql);
+        $this->assertStringContainsString('"accountTargetList"."col_a" = "accountTargetList"."col_b"', $pgSql);
+        $this->assertStringContainsString('"account"."id" = "accountTargetList"."account_id"', $pgSql);
+        $this->assertStringNotContainsString('"accountTargetList"."OR"', $pgSql);
+        $this->assertStringNotContainsString('"accountTargetList"."o_r"', $pgSql);
+        $this->assertStringNotContainsString('"accountTargetList"."n_o_t"', $pgSql);
+        $this->assertStringNotContainsString('@relation.', $pgSql);
+    }
+
+    public function testPrefixRelationConditionsPreservesAtRelationLiteralsInInArrayValues(): void
+    {
+        $this->targetLinkList = ['accounts'];
+        $this->rawDefsMap['TargetList']['relations']['accounts']['conditions'] = [
+            'tag' => ['@relation.literal', 'other'],
+            'colA:' => '@relation.colB',
+            'colC' => Expression::column('@relation.colB'),
+            'accountId=s' => [
+                'from' => 'Account',
+                'select' => ['id'],
+                'whereClause' => [
+                    'id:' => '@relation.accountId',
+                    'id!=' => ['@relation.literalInSubqueryIn', 'other'],
+                    'EXISTS' => [
+                        'from' => 'Account',
+                        'select' => ['id'],
+                        'whereClause' => [
+                            'id:' => '@relation.accountId',
+                            'id!=' => ['@relation.literalInExistsIn', 'other'],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+        $this->rebuildLoader();
+
+        $tl1 = $this->createTargetList('tl1');
+        $capturedQuery = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $capturedQuery = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $this->loader->processBatch([$tl1], Params::create()->withSelect(['entryCount']));
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        [$mysql, $pg] = $this->createComposers();
+
+        $mysqlSql = $mysql->composeSelect($capturedQuery);
+        $pgSql = $pg->composeSelect($capturedQuery);
+
+        $this->assertStringContainsString("accountTargetList.tag IN ('@relation.literal','other')", $mysqlSql);
+        $this->assertStringContainsString('accountTargetList.col_a = accountTargetList.col_b', $mysqlSql);
+        $this->assertStringContainsString('accountTargetList.col_c = accountTargetList.col_b', $mysqlSql);
+        $this->assertStringContainsString('account.id = accountTargetList.account_id', $mysqlSql);
+        $this->assertStringContainsString("account.id NOT IN ('@relation.literalInSubqueryIn','other')", $mysqlSql);
+        $this->assertStringContainsString("account.id NOT IN ('@relation.literalInExistsIn','other')", $mysqlSql);
+
+        $this->assertStringContainsString("\"accountTargetList\".\"tag\" IN ('@relation.literal','other')", $pgSql);
+        $this->assertStringContainsString('"accountTargetList"."col_a" = "accountTargetList"."col_b"', $pgSql);
+        $this->assertStringContainsString('"accountTargetList"."col_c" = "accountTargetList"."col_b"', $pgSql);
+        $this->assertStringContainsString('"account"."id" = "accountTargetList"."account_id"', $pgSql);
+        $this->assertStringContainsString("\"account\".\"id\" NOT IN ('@relation.literalInSubqueryIn','other')", $pgSql);
+        $this->assertStringContainsString("\"account\".\"id\" NOT IN ('@relation.literalInExistsIn','other')", $pgSql);
     }
 }

@@ -123,10 +123,7 @@ class TargetLoader implements LoaderInterface, BatchLoader
             }
 
             if (!array_key_exists($targetType, $validTypes)) {
-                $validTypes[$targetType] =
-                    $this->entityManager->hasRepository($targetType) &&
-                    $defs->hasEntity($targetType) &&
-                    $defs->getEntity($targetType)->hasAttribute(Field::NAME);
+                $validTypes[$targetType] = $this->entityManager->hasRepository($targetType);
             }
 
             if (!$validTypes[$targetType]) {
@@ -148,16 +145,33 @@ class TargetLoader implements LoaderInterface, BatchLoader
 
         foreach ($idsByType as $targetType => $idMap) {
             $repository = $this->entityManager->getRDBRepository($targetType);
+            $canSelectNameOnly = false;
+
+            if ($defs->hasEntity($targetType)) {
+                $entityDefs = $defs->getEntity($targetType);
+
+                if ($entityDefs->hasAttribute(Field::NAME)) {
+                    $nameAttr = $entityDefs->getAttribute(Field::NAME);
+                    $canSelectNameOnly =
+                        !$nameAttr->isNotStorable() ||
+                        $nameAttr->getParam('select') !== null ||
+                        $nameAttr->getParam('relation') !== null;
+                }
+            }
 
             foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
-                $query = SelectBuilder::create()
+                $selectBuilder = SelectBuilder::create()
                     ->from($targetType)
-                    ->select([Attribute::ID, Field::NAME])
                     ->withDeleted()
                     ->where([
                         Attribute::ID => $chunk,
-                    ])
-                    ->build();
+                    ]);
+
+                if ($canSelectNameOnly) {
+                    $selectBuilder->select([Attribute::ID, Field::NAME]);
+                }
+
+                $query = $selectBuilder->build();
 
                 $collection = $repository
                     ->clone($query)

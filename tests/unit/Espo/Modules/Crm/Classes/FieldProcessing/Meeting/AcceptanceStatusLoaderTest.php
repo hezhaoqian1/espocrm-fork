@@ -43,6 +43,7 @@ use Espo\ORM\EventDispatcher;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Metadata as OrmMetadata;
 use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
@@ -232,7 +233,7 @@ class AcceptanceStatusLoaderTest extends TestCase
         $pdo = new class extends PDO {
             public function __construct() {}
 
-            public function quote(string $string, int $type = PDO::PARAM_STR): string|false
+            public function quote(string $string, int $type = PDO::PARAM_STR): string
             {
                 return "'" . str_replace("'", "''", $string) . "'";
             }
@@ -289,11 +290,16 @@ class AcceptanceStatusLoaderTest extends TestCase
         $alreadySet = $this->createEventEntity('Meeting', 'm1', ['acceptanceStatus' => 'Tentative']);
         $noId = $this->createEventEntity('Meeting', null);
         $emptyId = $this->createEventEntity('Meeting', '');
-        $badId = $this->createMock(Entity::class);
-        $badId->method('has')->with('acceptanceStatus')->willReturn(false);
-        $badId->method('get')->with('id')->willReturn(['not-scalar']);
-        $badId->method('getEntityType')->willReturn('Meeting');
-        $badId->expects($this->never())->method('set');
+        $badId = new class ('Meeting', $this->rawDefsMap['Meeting']) extends CoreEntity {
+            public function get(string $attribute): mixed
+            {
+                if ($attribute === 'id') {
+                    return ['not-scalar'];
+                }
+
+                return parent::get($attribute);
+            }
+        };
 
         $this->queryExecutor->expects($this->never())->method('execute');
 
@@ -343,7 +349,7 @@ class AcceptanceStatusLoaderTest extends TestCase
                     ]);
                 }
 
-                $this->fail("Unexpected join target: $target");
+                $this->fail('Unexpected join target: ' . (is_string($target) ? $target : 'subquery'));
             });
 
         $this->loader->processBatch(
@@ -521,5 +527,73 @@ class AcceptanceStatusLoaderTest extends TestCase
         $this->assertStringContainsString('"meetingUser"."attendee_type" = \'internal\'', $pgSql);
 
         $this->assertSame('Accepted', $m1->get('acceptanceStatus'));
+    }
+
+    public function testProcessBatchPrefixRelationConditionsHandlesWhitespaceOrExpressionAndArrayValues(): void
+    {
+        $this->rawDefsMap['Meeting']['relations']['users']['conditions'] = [
+            'OR' => [
+                ['attendeeType' => 'internal'],
+                ['attendeeType' => 'external'],
+            ],
+            'OR ' => [
+                ['role' => 'host'],
+                ['@relation.role' => 'guest'],
+            ],
+            'NOT ' => [
+                'isMuted' => true,
+            ],
+            'colA' => Expression::column('@relation.colB'),
+            'userId=s' => [
+                'from' => 'User',
+                'select' => ['id'],
+                'whereClause' => [
+                    'id:' => '@relation.userId',
+                ],
+            ],
+        ];
+
+        $this->rebuildLoader('u1');
+
+        $m1 = $this->createEventEntity('Meeting', 'm1');
+        $capturedQuery = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $capturedQuery = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $this->loader->processBatch([$m1], Params::create()->withSelect(['id', 'acceptanceStatus']));
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        [$mysql, $pg] = $this->createComposers();
+
+        $mysqlSql = $mysql->composeSelect($capturedQuery);
+        $pgSql = $pg->composeSelect($capturedQuery);
+
+        $this->assertStringContainsString("(meetingUser.attendee_type = 'internal' OR meetingUser.attendee_type = 'external')", $mysqlSql);
+        $this->assertStringContainsString("(meetingUser.role = 'host' OR meetingUser.role = 'guest')", $mysqlSql);
+        $this->assertStringContainsString('NOT (meetingUser.is_muted = 1)', $mysqlSql);
+        $this->assertStringContainsString('meetingUser.col_a = meetingUser.col_b', $mysqlSql);
+        $this->assertStringContainsString('user.id = meetingUser.user_id', $mysqlSql);
+        $this->assertStringNotContainsString('meetingUser.OR', $mysqlSql);
+        $this->assertStringNotContainsString('meetingUser.o_r', $mysqlSql);
+        $this->assertStringNotContainsString('meetingUser.n_o_t', $mysqlSql);
+        $this->assertStringNotContainsString('@relation.', $mysqlSql);
+
+        $this->assertStringContainsString('("meetingUser"."attendee_type" = \'internal\' OR "meetingUser"."attendee_type" = \'external\')', $pgSql);
+        $this->assertStringContainsString('("meetingUser"."role" = \'host\' OR "meetingUser"."role" = \'guest\')', $pgSql);
+        $this->assertStringContainsString('NOT ("meetingUser"."is_muted" = true)', $pgSql);
+        $this->assertStringContainsString('"meetingUser"."col_a" = "meetingUser"."col_b"', $pgSql);
+        $this->assertStringContainsString('"user"."id" = "meetingUser"."user_id"', $pgSql);
+        $this->assertStringNotContainsString('"meetingUser"."OR"', $pgSql);
+        $this->assertStringNotContainsString('"meetingUser"."o_r"', $pgSql);
+        $this->assertStringNotContainsString('"meetingUser"."n_o_t"', $pgSql);
+        $this->assertStringNotContainsString('@relation.', $pgSql);
     }
 }

@@ -261,32 +261,49 @@ class EntryCountLoader implements Loader, BatchLoader
             if (is_int($key)) {
                 $prefixed[] = is_array($value)
                     ? $this->prefixRelationConditions($value, $middleAlias)
-                    : $value;
+                    : $this->rewriteRelationAliasValue($value, $middleAlias, true);
 
                 continue;
             }
 
-            if (in_array($key, ['AND', 'OR', 'NOT'], true)) {
-                $prefixed[$key] = is_array($value)
+            $trimmedKey = trim($key);
+
+            if (in_array($trimmedKey, ['AND', 'OR', 'NOT'], true)) {
+                $nestedValue = is_array($value)
                     ? $this->prefixRelationConditions($value, $middleAlias)
-                    : $value;
+                    : $this->rewriteRelationAliasValue($value, $middleAlias, false);
+
+                if (array_key_exists($trimmedKey, $prefixed)) {
+                    $prefixed[] = [$trimmedKey => $nestedValue];
+
+                    continue;
+                }
+
+                $prefixed[$trimmedKey] = $nestedValue;
 
                 continue;
             }
 
-            if ($key === 'EXISTS') {
-                $prefixed[$key] = $value;
+            if ($trimmedKey === 'EXISTS') {
+                $rewrittenValue = $this->rewriteRelationAliasSubquery($value, $middleAlias);
+
+                if (array_key_exists($trimmedKey, $prefixed)) {
+                    $prefixed[] = [$trimmedKey => $rewrittenValue];
+
+                    continue;
+                }
+
+                $prefixed[$trimmedKey] = $rewrittenValue;
 
                 continue;
             }
 
-            $trimmedKey = ltrim($key);
-            $rtrimmedKey = rtrim($trimmedKey);
+            $ltrimmedKey = ltrim($key);
+            $rtrimmedKey = rtrim($ltrimmedKey);
             $newKey = $key;
-            $newValue = $value;
 
-            if (str_contains($trimmedKey, '@relation.')) {
-                $newKey = str_replace('@relation.', $middleAlias . '.', $trimmedKey);
+            if (str_contains($ltrimmedKey, '@relation.')) {
+                $newKey = str_replace('@relation.', $middleAlias . '.', $ltrimmedKey);
             } else {
                 $keyWithoutColon = str_ends_with($rtrimmedKey, ':')
                     ? substr($rtrimmedKey, 0, -1)
@@ -299,17 +316,13 @@ class EntryCountLoader implements Loader, BatchLoader
                     !str_contains($expr, '.') &&
                     !QueryComposerUtil::isComplexExpression($expr)
                 ) {
-                    $newKey = $middleAlias . '.' . $trimmedKey;
+                    $newKey = $middleAlias . '.' . $ltrimmedKey;
                 }
             }
 
-            if (
-                str_ends_with($rtrimmedKey, ':') &&
-                is_string($newValue) &&
-                str_contains($newValue, '@relation.')
-            ) {
-                $newValue = str_replace('@relation.', $middleAlias . '.', $newValue);
-            }
+            $newValue = str_ends_with($rtrimmedKey, '=s')
+                ? $this->rewriteRelationAliasSubquery($value, $middleAlias)
+                : $this->rewriteRelationAliasValue($value, $middleAlias, str_ends_with($rtrimmedKey, ':'));
 
             if (array_key_exists($newKey, $prefixed)) {
                 $prefixed[] = [$newKey => $newValue];
@@ -321,5 +334,109 @@ class EntryCountLoader implements Loader, BatchLoader
         }
 
         return $prefixed;
+    }
+
+    private function rewriteRelationAliasValue(mixed $value, string $middleAlias, bool $rewriteStrings): mixed
+    {
+        if ($value instanceof Expression) {
+            $expr = $value->getValue();
+
+            return str_contains($expr, '@relation.')
+                ? Expression::create(str_replace('@relation.', $middleAlias . '.', $expr))
+                : $value;
+        }
+
+        if (is_string($value)) {
+            return $rewriteStrings && str_contains($value, '@relation.')
+                ? str_replace('@relation.', $middleAlias . '.', $value)
+                : $value;
+        }
+
+        if (is_array($value)) {
+            $rewritten = [];
+
+            foreach ($value as $k => $v) {
+                $rewritten[$k] = $this->rewriteRelationAliasValue($v, $middleAlias, $rewriteStrings);
+            }
+
+            return $rewritten;
+        }
+
+        return $value;
+    }
+
+    private function rewriteRelationAliasSubquery(mixed $value, string $middleAlias): mixed
+    {
+        if (!is_array($value)) {
+            return $this->rewriteRelationAliasValue($value, $middleAlias, false);
+        }
+
+        $rewritten = [];
+
+        foreach ($value as $k => $v) {
+            if (!is_string($k)) {
+                $rewritten[$k] = is_array($v)
+                    ? $this->rewriteRelationAliasSubquery($v, $middleAlias)
+                    : $this->rewriteRelationAliasValue($v, $middleAlias, true);
+
+                continue;
+            }
+
+            $trimmedK = trim($k);
+            $rtrimmedK = rtrim($k);
+            $newK = str_contains($k, '@relation.')
+                ? str_replace('@relation.', $middleAlias . '.', $k)
+                : $k;
+
+            if ($trimmedK === 'joinConditions' && is_array($v)) {
+                $rewrittenConds = [];
+
+                foreach ($v as $joinAlias => $joinCond) {
+                    $rewrittenConds[$joinAlias] = $this->rewriteRelationAliasSubquery($joinCond, $middleAlias);
+                }
+
+                $rewritten[$newK] = $rewrittenConds;
+
+                continue;
+            }
+
+            if (
+                $trimmedK === 'EXISTS' ||
+                str_ends_with($rtrimmedK, '=s') ||
+                in_array(
+                    $trimmedK,
+                    [
+                        'whereClause',
+                        'havingClause',
+                        'conditions',
+                        'selectParams',
+                        'fromQuery',
+                        'joins',
+                        'leftJoins',
+                        'AND',
+                        'OR',
+                        'NOT',
+                    ],
+                    true,
+                )
+            ) {
+                $rewritten[$newK] = $this->rewriteRelationAliasSubquery($v, $middleAlias);
+
+                continue;
+            }
+
+            if (
+                str_ends_with($rtrimmedK, ':') ||
+                in_array($trimmedK, ['select', 'groupBy', 'orderBy'], true)
+            ) {
+                $rewritten[$newK] = $this->rewriteRelationAliasValue($v, $middleAlias, true);
+
+                continue;
+            }
+
+            $rewritten[$newK] = $this->rewriteRelationAliasValue($v, $middleAlias, false);
+        }
+
+        return $rewritten;
     }
 }

@@ -94,6 +94,40 @@ class TargetLoaderTest extends TestCase
                     'deleted' => ['type' => AttributeType::BOOL],
                 ],
             ],
+            'PhpComputedName' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'firstName' => ['type' => AttributeType::VARCHAR],
+                    'lastName' => ['type' => AttributeType::VARCHAR],
+                    'name' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'SqlComputedName' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'firstName' => ['type' => AttributeType::VARCHAR],
+                    'lastName' => ['type' => AttributeType::VARCHAR],
+                    'name' => [
+                        'type' => AttributeType::VARCHAR,
+                        'notStorable' => true,
+                        'select' => ['select' => 'CONCAT:(firstName, \' \', lastName)'],
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+            'RelationComputedName' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => [
+                        'type' => AttributeType::FOREIGN,
+                        'notStorable' => true,
+                        'relation' => 'parent',
+                        'foreign' => 'name',
+                    ],
+                    'deleted' => ['type' => AttributeType::BOOL],
+                ],
+            ],
         ];
 
         $raw = $this->rawDefsMap;
@@ -145,7 +179,7 @@ class TargetLoaderTest extends TestCase
         $pdo = new class extends PDO {
             public function __construct() {}
 
-            public function quote(string $string, int $type = PDO::PARAM_STR): string|false
+            public function quote(string $string, int $type = PDO::PARAM_STR): string
             {
                 return "'" . str_replace("'", "''", $string) . "'";
             }
@@ -237,12 +271,17 @@ class TargetLoaderTest extends TestCase
             $this->createTargetEntity('Contact', 'con1', 'Jane Doe'),
         ]);
 
+        $noNameEntity = new BaseEntity('NoName', $this->rawDefsMap['NoName']);
+        $noNameEntity->set(['id' => 'nn1']);
+        $noNameRepo = $makeRepo('NoName', [$noNameEntity]);
+
         $this->entityManager
             ->method('getRDBRepository')
-            ->willReturnCallback(function (string $type) use ($accountRepo, $contactRepo): RDBRepository {
+            ->willReturnCallback(function (string $type) use ($accountRepo, $contactRepo, $noNameRepo): RDBRepository {
                 return match ($type) {
                     'Account' => $accountRepo,
                     'Contact' => $contactRepo,
+                    'NoName' => $noNameRepo,
                     default => $this->fail("Unexpected repository call for $type"),
                 };
             });
@@ -268,7 +307,8 @@ class TargetLoaderTest extends TestCase
 
         $this->assertArrayHasKey('Account', $capturedQueries);
         $this->assertArrayHasKey('Contact', $capturedQueries);
-        $this->assertArrayNotHasKey('NoName', $capturedQueries);
+        $this->assertArrayHasKey('NoName', $capturedQueries);
+        $this->assertSame([], $capturedQueries['NoName'][0]->getSelect());
         $this->assertArrayNotHasKey('UnknownType', $capturedQueries);
 
         $accountRaw = $capturedQueries['Account'][0]->getRaw();
@@ -342,5 +382,96 @@ class TargetLoaderTest extends TestCase
         $this->loader->processBatch($records, Params::create());
 
         $this->assertSame([1000, 5], $chunkSizes);
+    }
+
+    public function testProcessBatchLoadsFullEntityForPhpComputedNotStorableOrNoNameAttributeAndNarrowsSqlOrRelationName(): void
+    {
+        $rPhp = $this->createHistoryRecord(['id' => 'h1', 'targetType' => 'PhpComputedName', 'targetId' => 'php1']);
+        $rNoName = $this->createHistoryRecord(['id' => 'h2', 'targetType' => 'NoName', 'targetId' => 'nn1']);
+        $rSql = $this->createHistoryRecord(['id' => 'h3', 'targetType' => 'SqlComputedName', 'targetId' => 'sql1']);
+        $rRel = $this->createHistoryRecord(['id' => 'h4', 'targetType' => 'RelationComputedName', 'targetId' => 'rel1']);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => in_array(
+                $type,
+                ['PhpComputedName', 'NoName', 'SqlComputedName', 'RelationComputedName'],
+                true,
+            ));
+
+        $phpEntity = new class ('PhpComputedName', $this->rawDefsMap['PhpComputedName']) extends BaseEntity {
+            public function get(string $attribute): mixed
+            {
+                if ($attribute === 'name') {
+                    return trim((string) parent::get('firstName') . ' ' . (string) parent::get('lastName'));
+                }
+
+                return parent::get($attribute);
+            }
+        };
+        $phpEntity->set(['id' => 'php1', 'firstName' => 'Ada', 'lastName' => 'Lovelace']);
+
+        $noNameEntity = new class ('NoName', $this->rawDefsMap['NoName']) extends BaseEntity {
+            public function get(string $attribute): mixed
+            {
+                if ($attribute === 'name') {
+                    return 'Dynamic NoName Title';
+                }
+
+                return parent::get($attribute);
+            }
+        };
+        $noNameEntity->set(['id' => 'nn1']);
+
+        $sqlEntity = $this->createTargetEntity('SqlComputedName', 'sql1', 'Grace Hopper');
+        $relEntity = $this->createTargetEntity('RelationComputedName', 'rel1', 'Foreign Corp');
+
+        /** @var array<string, Select> $capturedQueries */
+        $capturedQueries = [];
+
+        $makeRepo = function (string $type, array $entities) use (&$capturedQueries): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->expects($this->once())->method('sth')->willReturnSelf();
+            $builder->expects($this->once())->method('find')->willReturn(new EntityCollection($entities, $type));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->once())->method('clone')->willReturnCallback(
+                function (Select $query) use ($type, &$capturedQueries, $builder): RDBSelectBuilder {
+                    $capturedQueries[$type] = $query;
+
+                    return $builder;
+                }
+            );
+
+            return $repo;
+        };
+
+        $repos = [
+            'PhpComputedName' => $makeRepo('PhpComputedName', [$phpEntity]),
+            'NoName' => $makeRepo('NoName', [$noNameEntity]),
+            'SqlComputedName' => $makeRepo('SqlComputedName', [$sqlEntity]),
+            'RelationComputedName' => $makeRepo('RelationComputedName', [$relEntity]),
+        ];
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnCallback(fn (string $type): RDBRepository => $repos[$type]);
+
+        $this->loader->processBatch([$rPhp, $rNoName, $rSql, $rRel], Params::create());
+
+        // PHP-computed notStorable name and entity without name attr MUST omit ->select(...)
+        $this->assertArrayHasKey('PhpComputedName', $capturedQueries);
+        $this->assertSame([], $capturedQueries['PhpComputedName']->getSelect());
+        $this->assertArrayHasKey('NoName', $capturedQueries);
+        $this->assertSame([], $capturedQueries['NoName']->getSelect());
+
+        // SQL-computed ('select') and foreign ('relation') name attrs STILL narrow to [id, name]
+        $this->assertSame(['id', 'name'], $capturedQueries['SqlComputedName']->getRaw()['select'] ?? null);
+        $this->assertSame(['id', 'name'], $capturedQueries['RelationComputedName']->getRaw()['select'] ?? null);
+
+        $this->assertSame('Ada Lovelace', $rPhp->get('targetName'));
+        $this->assertSame('Dynamic NoName Title', $rNoName->get('targetName'));
+        $this->assertSame('Grace Hopper', $rSql->get('targetName'));
+        $this->assertSame('Foreign Corp', $rRel->get('targetName'));
     }
 }
