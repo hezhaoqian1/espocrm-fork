@@ -29,17 +29,19 @@
 
 namespace Espo\Tools\Stream\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
-use Espo\Core\AclManager;
-use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Note;
-use Espo\ORM\EntityManager;
-use Espo\Tools\Notification\HookProcessor\Params;
-use Espo\Tools\Stream\Service as Service;
-use Espo\Tools\Notification\Service as NotificationService;
 use Espo\Entities\User;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\Tools\Notification\HookProcessor\Params;
+use Espo\Tools\Notification\Service as NotificationService;
+use Espo\Tools\Stream\Service as Service;
 
 /**
  * Handles auto-follow.
@@ -49,18 +51,39 @@ class AutoFollow implements Job
     public function __construct(
         private Service $service,
         private NotificationService $notificationService,
-        private AclManager $aclManager,
+        private UserAclManagerProvider $userAclManagerProvider,
         private EntityManager $entityManager,
     ) {}
 
     public function run(Data $data): void
     {
-        /** @var string[] $userIdList */
-        $userIdList = $data->get('userIdList') ?? [];
+        $rawUserIdList = $data->get('userIdList');
+
+        if (!is_array($rawUserIdList)) {
+            return;
+        }
+
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!$entityId || !$entityType) {
+        if (!is_string($entityId) || $entityId === '' || !is_string($entityType) || $entityType === '') {
+            return;
+        }
+
+        $userIdList = array_values(
+            array_unique(
+                array_filter(
+                    $rawUserIdList,
+                    static fn (mixed $id): bool => is_string($id) && $id !== ''
+                )
+            )
+        );
+
+        if ($userIdList === []) {
+            return;
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
             return;
         }
 
@@ -70,18 +93,24 @@ class AutoFollow implements Job
             return;
         }
 
-        foreach ($userIdList as $i => $userId) {
-            $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+        $usersById = $this->loadActiveUsersById($userIdList);
 
-            if (!$user) {
+        foreach ($userIdList as $i => $userId) {
+            $user = $usersById[$userId] ?? null;
+
+            if (!$user || !$user->isActive() || $user->isSystem()) {
                 unset($userIdList[$i]);
 
                 continue;
             }
 
             try {
-                $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-            } catch (AclNotImplemented) {
+                $aclManager = $this->userAclManagerProvider->get($user);
+
+                $hasAccess =
+                    $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity);
+            } catch (AclNotImplemented | NotAvailable) {
                 $hasAccess = false;
             }
 
@@ -121,5 +150,28 @@ class AutoFollow implements Job
         foreach ($notes as $note) {
             $this->notificationService->notifyAboutNote($userIdList, $note, $params);
         }
+    }
+
+    /**
+     * @param string[] $userIdList
+     * @return array<string, User>
+     */
+    private function loadActiveUsersById(array $userIdList): array
+    {
+        $userList = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->where([
+                Attribute::ID => $userIdList,
+                User::ATTR_IS_ACTIVE => true,
+            ])
+            ->find();
+
+        $usersById = [];
+
+        foreach ($userList as $user) {
+            $usersById[$user->getId()] = $user;
+        }
+
+        return $usersById;
     }
 }

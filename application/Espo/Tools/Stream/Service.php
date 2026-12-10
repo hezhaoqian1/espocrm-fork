@@ -67,7 +67,6 @@ use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\AclManager;
-use Espo\Core\Acl\Table;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Record\Collection as RecordCollection;
@@ -148,38 +147,43 @@ class Service
         $userIdList = [];
 
         foreach ($sourceUserIdList as $id) {
-            if ($id === $this->systemUser->getId()) {
+            if (!is_string($id) || $id === '' || $id === $this->systemUser->getId()) {
                 continue;
             }
 
             $userIdList[] = $id;
         }
 
-        $userIdList = array_unique($userIdList);
+        $userIdList = array_values(array_unique($userIdList));
+
+        if ($userIdList === []) {
+            return;
+        }
 
         if (!$skipAclCheck) {
-            foreach ($userIdList as $i => $userId) {
-                $user = $this->entityManager
-                    ->getRDBRepositoryByClass(User::class)
-                    ->select([
-                        Attribute::ID,
-                        User::FIELD_TYPE,
-                        User::ATTR_IS_ACTIVE,
-                    ])
-                    ->where([
-                        Attribute::ID => $userId,
-                        User::ATTR_IS_ACTIVE => true,
-                    ])
-                    ->findOne();
+            $usersById = $this->loadActiveUsersById($userIdList);
 
-                if (!$user) {
+            foreach ($userIdList as $i => $userId) {
+                $user = $usersById[$userId] ?? null;
+
+                if (!$user || !$user->isActive() || $user->isSystem()) {
+                    unset($userIdList[$i]);
+
+                    continue;
+                }
+
+                $aclManager = $this->getUserAclManager($user);
+
+                if (!$aclManager) {
                     unset($userIdList[$i]);
 
                     continue;
                 }
 
                 try {
-                    $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
+                    $hasAccess =
+                        $aclManager->checkEntityStream($user, $entity) &&
+                        $aclManager->checkEntityRead($user, $entity);
                 } catch (AclNotImplemented) {
                     $hasAccess = false;
                 }
@@ -227,7 +231,7 @@ class Service
 
     public function followEntity(Entity $entity, string $userId, bool $skipAclCheck = false): bool
     {
-        if ($userId === $this->systemUser->getId()) {
+        if ($userId === '' || $userId === $this->systemUser->getId()) {
             return false;
         }
 
@@ -240,11 +244,11 @@ class Service
                 ->getRDBRepositoryByClass(User::class)
                 ->where([
                     Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE,
+                    User::ATTR_IS_ACTIVE => true,
                 ])
                 ->findOne();
 
-            if (!$user) {
+            if (!$user || !$user->isActive() || $user->isSystem()) {
                 return false;
             }
 
@@ -254,7 +258,15 @@ class Service
                 return false;
             }
 
-            if (!$aclManager->check($user, $entity, Table::ACTION_STREAM)) {
+            try {
+                $hasAccess =
+                    $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity);
+            } catch (AclNotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
                 return false;
             }
         }
@@ -1076,6 +1088,29 @@ class Service
         }
 
         return $data;
+    }
+
+    /**
+     * @param string[] $userIdList
+     * @return array<string, User>
+     */
+    private function loadActiveUsersById(array $userIdList): array
+    {
+        $userList = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->where([
+                Attribute::ID => $userIdList,
+                User::ATTR_IS_ACTIVE => true,
+            ])
+            ->find();
+
+        $usersById = [];
+
+        foreach ($userList as $user) {
+            $usersById[$user->getId()] = $user;
+        }
+
+        return $usersById;
     }
 
     private function getUserAclManager(User $user): ?AclManager

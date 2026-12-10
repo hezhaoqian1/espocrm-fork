@@ -29,28 +29,28 @@
 
 namespace Espo\Tools\Stream\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
-
-use Espo\Core\AclManager;
-use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
-
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\StreamSubscription;
+use Espo\Entities\User;
 use Espo\ORM\EntityManager;
-
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as Service;
-use Espo\Entities\User;
 
 /**
  * Unfollows users that don't have access.
  */
 class ControlFollowers implements Job
 {
+    public const int CHUNK_SIZE = 200;
 
     public function __construct(
         private Service $service,
-        private AclManager $aclManager,
-        private EntityManager $entityManager
+        private UserAclManagerProvider $userAclManagerProvider,
+        private EntityManager $entityManager,
     ) {}
 
     public function run(Data $data): void
@@ -58,7 +58,11 @@ class ControlFollowers implements Job
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!$entityId || !$entityType) {
+        if (!is_string($entityId) || $entityId === '' || !is_string($entityType) || $entityType === '') {
+            return;
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
             return;
         }
 
@@ -68,38 +72,112 @@ class ControlFollowers implements Job
             return;
         }
 
-        $idList = $this->service->getEntityFollowerIdList($entity);
+        $lastSubscriptionId = null;
 
+        while (true) {
+            $previousLastId = $lastSubscriptionId;
+
+            $where = [
+                'entityType' => $entityType,
+                'entityId' => $entityId,
+            ];
+
+            if ($lastSubscriptionId !== null) {
+                $where[Attribute::ID . '>'] = $lastSubscriptionId;
+            }
+
+            $subscriptionList = $this->entityManager
+                ->getRDBRepositoryByClass(StreamSubscription::class)
+                ->select([Attribute::ID, 'userId'])
+                ->where($where)
+                ->order(Attribute::ID)
+                ->limit(0, self::CHUNK_SIZE)
+                ->find();
+
+            $chunkCount = 0;
+            $userIdList = [];
+
+            foreach ($subscriptionList as $subscription) {
+                $chunkCount++;
+
+                if ($subscription->hasId()) {
+                    $lastSubscriptionId = $subscription->getId();
+                }
+
+                $userId = $subscription->get('userId');
+
+                if (!is_string($userId) || $userId === '') {
+                    continue;
+                }
+
+                $userIdList[] = $userId;
+            }
+
+            if ($chunkCount === 0) {
+                break;
+            }
+
+            $userIdList = array_values(array_unique($userIdList));
+
+            if ($userIdList !== []) {
+                $usersById = $this->loadUsersById($userIdList);
+
+                foreach ($userIdList as $userId) {
+                    $user = $usersById[$userId] ?? null;
+
+                    if (!$user || !$user->isActive() || $user->isSystem()) {
+                        $this->service->unfollowEntity($entity, $userId);
+
+                        continue;
+                    }
+
+                    try {
+                        $aclManager = $this->userAclManagerProvider->get($user);
+
+                        $hasAccess =
+                            $aclManager->checkEntityStream($user, $entity) &&
+                            $aclManager->checkEntityRead($user, $entity);
+                    } catch (AclNotImplemented | NotAvailable) {
+                        $hasAccess = false;
+                    }
+
+                    if ($hasAccess) {
+                        continue;
+                    }
+
+                    $this->service->unfollowEntity($entity, $userId);
+                }
+            }
+
+            if (
+                $chunkCount < self::CHUNK_SIZE ||
+                $lastSubscriptionId === null ||
+                $lastSubscriptionId === $previousLastId
+            ) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * @param string[] $userIdList
+     * @return array<string, User>
+     */
+    private function loadUsersById(array $userIdList): array
+    {
         $userList = $this->entityManager
-            ->getRDBRepository(User::ENTITY_TYPE)
-            ->where([Attribute::ID => $idList])
+            ->getRDBRepositoryByClass(User::class)
+            ->where([
+                Attribute::ID => $userIdList,
+            ])
             ->find();
 
+        $usersById = [];
+
         foreach ($userList as $user) {
-            /** @var string $userId */
-            $userId = $user->getId();
-
-            if (!$user->isActive()) {
-                $this->service->unfollowEntity($entity, $userId);
-
-                continue;
-            }
-
-            if ($user->isPortal()) {
-                continue;
-            }
-
-            try {
-                $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-            } catch (AclNotImplemented) {
-                $hasAccess = false;
-            }
-
-            if ($hasAccess) {
-                continue;
-            }
-
-            $this->service->unfollowEntity($entity, $userId);
+            $usersById[$user->getId()] = $user;
         }
+
+        return $usersById;
     }
 }

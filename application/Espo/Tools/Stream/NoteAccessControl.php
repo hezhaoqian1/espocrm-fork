@@ -29,71 +29,380 @@
 
 namespace Espo\Tools\Stream;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Name\Field;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
-use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\ORM\EntityManager;
+use stdClass;
 
 class NoteAccessControl
 {
+    private const int PERSON_CACHE_MAX_SIZE = 512;
+
+    /** @var array<string, bool> */
+    private array $personReadAccessCache = [];
+
     public function __construct(
         private UserAclManagerProvider $userAclManagerProvider,
         private Metadata $metadata,
+        private EntityManager $entityManager,
     ) {}
 
     public function apply(Note $note, User $user): void
     {
-        if ($note->getType() === Note::TYPE_UPDATE && $note->getParentType()) {
-            $data = $note->getData();
+        $type = $note->getType();
+        $parentType = $note->getParentType();
 
-            $fields = $data->fields ?? [];
+        if ($type === Note::TYPE_UPDATE && $parentType) {
+            $this->applyUpdate($note, $user, $parentType);
 
-            $data->attributes = $data->attributes ?? (object) [];
-            $data->attributes->was = $data->attributes->was ?? (object) [];
-            $data->attributes->became = $data->attributes->became ?? (object) [];
+            return;
+        }
 
-            $forbiddenFieldList = $this->userAclManagerProvider
-                ->get($user)
-                ->getScopeForbiddenFieldList($user, $note->getParentType());
+        if ($type === Note::TYPE_STATUS && $parentType) {
+            $this->applyStatus($note, $user, $parentType);
 
-            $aclManager = $this->userAclManagerProvider->get($user);
+            return;
+        }
 
-            $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $note->getParentType());
+        if ($type === Note::TYPE_ASSIGN && $parentType) {
+            $this->applyAssign($note, $user, $parentType);
 
-            $data->fields = array_values(array_diff($fields, $forbiddenFieldList));
+            return;
+        }
 
-            foreach ($forbiddenAttributeList as $attribute) {
-                unset($data->attributes->was->$attribute);
-                unset($data->attributes->became->$attribute);
-            }
+        if ($type === Note::TYPE_CREATE && $parentType) {
+            $this->applyCreate($note, $user, $parentType);
 
-            $statusField = $this->metadata->get("scopes.{$note->getParentType()}.statusField");
+            return;
+        }
 
-            if (
-                $statusField &&
-                !$aclManager->checkField($user, $note->getParentType(), $statusField)
-            ) {
+        if (
+            $type === Note::TYPE_EMAIL_RECEIVED ||
+            $type === Note::TYPE_EMAIL_SENT
+        ) {
+            $this->applyEmail($note, $user);
+        }
+    }
+
+    private function applyUpdate(Note $note, User $user, string $parentType): void
+    {
+        $data = clone $note->getData();
+
+        $fields = is_array($data->fields ?? null) ? $data->fields : [];
+
+        $attributes = isset($data->attributes) && $data->attributes instanceof stdClass
+            ? clone $data->attributes
+            : (object) [];
+        $attributes->was = isset($attributes->was) && $attributes->was instanceof stdClass
+            ? clone $attributes->was
+            : (object) [];
+        $attributes->became = isset($attributes->became) && $attributes->became instanceof stdClass
+            ? clone $attributes->became
+            : (object) [];
+
+        $data->attributes = $attributes;
+
+        $aclManager = $this->getAclManager($user);
+
+        if (!$aclManager) {
+            $data->fields = [];
+            $data->attributes->was = (object) [];
+            $data->attributes->became = (object) [];
+            unset($data->value);
+            unset($data->style);
+
+            $note->setData($data);
+
+            return;
+        }
+
+        $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
+        $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
+
+        $data->fields = array_values(array_diff($fields, $forbiddenFieldList));
+
+        foreach ($forbiddenAttributeList as $attribute) {
+            unset($data->attributes->was->$attribute);
+            unset($data->attributes->became->$attribute);
+        }
+
+        foreach ($this->getStatusFieldList($parentType) as $statusField) {
+            if (!$aclManager->checkField($user, $parentType, $statusField, Table::ACTION_READ)) {
                 unset($data->value);
-            }
+                unset($data->style);
 
-            $note->setData($data);
+                break;
+            }
         }
 
-        if ($note->getType() === Note::TYPE_CREATE && $note->getParentType()) {
-            $forbiddenFieldList = $this->userAclManagerProvider
-                ->get($user)
-                ->getScopeForbiddenFieldList($user, $note->getParentType());
+        $note->setData($data);
+    }
 
-            $data = $note->getData();
+    private function applyStatus(Note $note, User $user, string $parentType): void
+    {
+        $data = clone $note->getData();
+        $aclManager = $this->getAclManager($user);
 
-            $field = $data->statusField ?? null;
+        $statusFieldList = $this->getStatusFieldList($parentType, $data->field ?? null);
 
-            if (in_array($field, $forbiddenFieldList)) {
-                $data->statusValue = null;
-                $data->statusStyle = null; // Legacy.
-            }
+        if (!$aclManager) {
+            unset($data->field);
+            unset($data->value);
+            unset($data->style);
 
             $note->setData($data);
+
+            return;
         }
+
+        foreach ($statusFieldList as $statusField) {
+            if (!$aclManager->checkField($user, $parentType, $statusField, Table::ACTION_READ)) {
+                unset($data->field);
+                unset($data->value);
+                unset($data->style);
+
+                break;
+            }
+        }
+
+        $note->setData($data);
+    }
+
+    private function applyAssign(Note $note, User $user, string $parentType): void
+    {
+        $data = clone $note->getData();
+        $aclManager = $this->getAclManager($user);
+
+        if (
+            (
+                property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_ID) ||
+                property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_NAME)
+            ) &&
+            (
+                !$aclManager ||
+                !$aclManager->checkField($user, $parentType, Field::ASSIGNED_USER, Table::ACTION_READ)
+            )
+        ) {
+            unset($data->{Note::DATA_ATTR_ASSIGNED_USER_ID});
+            unset($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME});
+        }
+
+        if (
+            (
+                property_exists($data, Note::DATA_ATTR_ADDED_ASSIGNED_USERS) ||
+                property_exists($data, Note::DATA_ATTR_REMOVED_ASSIGNED_USERS)
+            ) &&
+            (
+                !$aclManager ||
+                !$aclManager->checkField($user, $parentType, Field::ASSIGNED_USERS, Table::ACTION_READ)
+            )
+        ) {
+            unset($data->{Note::DATA_ATTR_ADDED_ASSIGNED_USERS});
+            unset($data->{Note::DATA_ATTR_REMOVED_ASSIGNED_USERS});
+        }
+
+        $note->setData($data);
+    }
+
+    private function applyCreate(Note $note, User $user, string $parentType): void
+    {
+        $data = clone $note->getData();
+        $aclManager = $this->getAclManager($user);
+
+        $statusFieldList = $this->getStatusFieldList($parentType, $data->{Note::DATA_ATTR_STATUS_FIELD} ?? null);
+
+        if (!$aclManager) {
+            unset($data->{Note::DATA_ATTR_STATUS_VALUE});
+            unset($data->{Note::DATA_ATTR_STATUS_FIELD});
+            unset($data->statusStyle); // Legacy.
+        } else {
+            foreach ($statusFieldList as $statusField) {
+                if (!$aclManager->checkField($user, $parentType, $statusField, Table::ACTION_READ)) {
+                    unset($data->{Note::DATA_ATTR_STATUS_VALUE});
+                    unset($data->{Note::DATA_ATTR_STATUS_FIELD});
+                    unset($data->statusStyle); // Legacy.
+
+                    break;
+                }
+            }
+        }
+
+        if (
+            (
+                property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_ID) ||
+                property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_NAME)
+            ) &&
+            (
+                !$aclManager ||
+                !$aclManager->checkField($user, $parentType, Field::ASSIGNED_USER, Table::ACTION_READ)
+            )
+        ) {
+            unset($data->{Note::DATA_ATTR_ASSIGNED_USER_ID});
+            unset($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME});
+        }
+
+        $assignedUsersIdsAttr = Field::ASSIGNED_USERS . 'Ids';
+        $assignedUsersNamesAttr = Field::ASSIGNED_USERS . 'Names';
+
+        if (
+            (
+                property_exists($data, Note::DATA_ATTR_ASSIGNED_USERS) ||
+                property_exists($data, $assignedUsersIdsAttr) ||
+                property_exists($data, $assignedUsersNamesAttr)
+            ) &&
+            (
+                !$aclManager ||
+                !$aclManager->checkField($user, $parentType, Field::ASSIGNED_USERS, Table::ACTION_READ)
+            )
+        ) {
+            unset($data->{Note::DATA_ATTR_ASSIGNED_USERS});
+            unset($data->{$assignedUsersIdsAttr});
+            unset($data->{$assignedUsersNamesAttr});
+        }
+
+        $note->setData($data);
+    }
+
+    private function applyEmail(Note $note, User $user): void
+    {
+        $data = clone $note->getData();
+
+        if (
+            !property_exists($data, Note::DATA_ATTR_PERSON_TYPE) &&
+            !property_exists($data, Note::DATA_ATTR_PERSON_ID) &&
+            !property_exists($data, Note::DATA_ATTR_PERSON_NAME)
+        ) {
+            return;
+        }
+
+        $personEntityType = $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
+        $personEntityId = $data->{Note::DATA_ATTR_PERSON_ID} ?? null;
+
+        if (!is_string($personEntityType) || $personEntityType === '') {
+            unset($data->{Note::DATA_ATTR_PERSON_TYPE});
+            unset($data->{Note::DATA_ATTR_PERSON_ID});
+            unset($data->{Note::DATA_ATTR_PERSON_NAME});
+
+            $note->setData($data);
+
+            return;
+        }
+
+        if ($user->isEffectiveAdmin()) {
+            return;
+        }
+
+        $aclManager = $this->getAclManager($user);
+
+        if (!$aclManager) {
+            unset($data->{Note::DATA_ATTR_PERSON_TYPE});
+            unset($data->{Note::DATA_ATTR_PERSON_ID});
+            unset($data->{Note::DATA_ATTR_PERSON_NAME});
+
+            $note->setData($data);
+
+            return;
+        }
+
+        $hasReadAccess = $aclManager->tryCheck($user, $personEntityType, Table::ACTION_READ);
+
+        if ($hasReadAccess) {
+            if (!$this->entityManager->hasRepository($personEntityType)) {
+                $hasReadAccess = false;
+            } else if (is_string($personEntityId) && $personEntityId !== '') {
+                $hasReadAccess = $this->checkPersonEntityReadAccess(
+                    $user,
+                    $aclManager,
+                    $personEntityType,
+                    $personEntityId
+                );
+            } else {
+                $hasReadAccess = $aclManager->checkReadAll($user, $personEntityType);
+            }
+        }
+
+        if (!$hasReadAccess) {
+            unset($data->{Note::DATA_ATTR_PERSON_TYPE});
+            unset($data->{Note::DATA_ATTR_PERSON_ID});
+            unset($data->{Note::DATA_ATTR_PERSON_NAME});
+        } else if (!$aclManager->checkField($user, $personEntityType, Field::NAME, Table::ACTION_READ)) {
+            unset($data->{Note::DATA_ATTR_PERSON_NAME});
+        }
+
+        $note->setData($data);
+    }
+
+    private function checkPersonEntityReadAccess(
+        User $user,
+        AclManager $aclManager,
+        string $personEntityType,
+        string $personEntityId
+    ): bool {
+        $userKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $scopes = $user->getScopes();
+        $scopeKey = '';
+
+        if ($scopes !== null) {
+            $normalized = array_values(array_unique($scopes, SORT_STRING));
+            sort($normalized, SORT_STRING);
+            $scopeKey = "\0" . count($normalized) . "\0" . implode("\0", $normalized);
+        }
+
+        $cacheKey =
+            spl_object_id($aclManager) . "\0" .
+            $userKey . $scopeKey . "\0" .
+            $personEntityType . "\0" .
+            $personEntityId;
+
+        if (array_key_exists($cacheKey, $this->personReadAccessCache)) {
+            return $this->personReadAccessCache[$cacheKey];
+        }
+
+        $personEntity = $this->entityManager->getEntityById($personEntityType, $personEntityId);
+
+        $hasReadAccess = $personEntity
+            ? $aclManager->tryCheck($user, $personEntity, Table::ACTION_READ)
+            : $aclManager->checkReadAll($user, $personEntityType);
+
+        if (count($this->personReadAccessCache) >= self::PERSON_CACHE_MAX_SIZE) {
+            $this->personReadAccessCache = [];
+        }
+
+        $this->personReadAccessCache[$cacheKey] = $hasReadAccess;
+
+        return $hasReadAccess;
+    }
+
+    private function getAclManager(User $user): ?AclManager
+    {
+        try {
+            return $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return null;
+        }
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getStatusFieldList(string $parentType, mixed $dataField = null): array
+    {
+        if (is_string($dataField) && $dataField !== '') {
+            return [$dataField];
+        }
+
+        $metaStatusField = $this->metadata->get("scopes.{$parentType}.statusField");
+
+        if (is_string($metaStatusField) && $metaStatusField !== '') {
+            return [$metaStatusField];
+        }
+
+        return [];
     }
 }

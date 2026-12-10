@@ -112,11 +112,15 @@ class FollowerRecordService
     private function checkReadAccess(string $entityType): void
     {
         if (!$this->acl->check($entityType, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No 'read'' access to $entityType scope.");
+            throw new Forbidden("No 'read' access to $entityType scope.");
         }
 
         if (!$this->hasStream($entityType)) {
             throw new NotFound("No stream.");
+        }
+
+        if (!$this->acl->check($entityType, Acl\Table::ACTION_STREAM)) {
+            throw new Forbidden("No 'stream' access to $entityType scope.");
         }
     }
 
@@ -132,6 +136,10 @@ class FollowerRecordService
 
         if (!$this->hasStream($entityType)) {
             throw new NotFound("No stream.");
+        }
+
+        if (!$this->acl->check($entityType, Acl\Table::ACTION_STREAM)) {
+            throw new Forbidden("No 'stream' access to $entityType scope.");
         }
     }
 
@@ -170,6 +178,10 @@ class FollowerRecordService
 
         if (!$this->acl->check($entity, Acl\Table::ACTION_READ)) {
             throw new Forbidden("No 'read' access.");
+        }
+
+        if (!$this->acl->check($entity, Acl\Table::ACTION_STREAM)) {
+            throw new Forbidden("No 'stream' access.");
         }
 
         return $entity;
