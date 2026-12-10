@@ -37,6 +37,7 @@ use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\User;
@@ -55,6 +56,7 @@ class PostImportEml implements Action
         private User $user,
         private ImportEmlService $service,
         private EntityManager $entityManager,
+        private FileStorageManager $fileStorageManager,
     ) {}
 
     public function process(Request $request): Response
@@ -63,7 +65,7 @@ class PostImportEml implements Action
 
         $fileId = $request->getParsedBody()->fileId ?? null;
 
-        if (!is_string($fileId)) {
+        if (!is_string($fileId) || trim($fileId) === '') {
             throw new BadRequest("No 'fileId'.");
         }
 
@@ -98,6 +100,14 @@ class PostImportEml implements Action
             throw new Forbidden("Attachment is not for import EML.");
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is being uploaded.");
+        }
+
+        if (!$this->fileStorageManager->exists($attachment)) {
+            throw new NotFound("Attachment file not found.");
+        }
+
         return $attachment;
     }
 
@@ -106,6 +116,10 @@ class PostImportEml implements Action
      */
     private function checkAccess(): void
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden("Portal users are not allowed to import EML.");
+        }
+
         if (!$this->acl->checkScope(Email::ENTITY_TYPE, Acl\Table::ACTION_CREATE)) {
             throw new Forbidden("No 'create' access.");
         }

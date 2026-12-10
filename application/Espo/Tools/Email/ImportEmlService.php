@@ -29,18 +29,24 @@
 
 namespace Espo\Tools\Email;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FileStorage\Manager;
 use Espo\Core\Mail\Exceptions\ImapError;
 use Espo\Core\Mail\Importer;
 use Espo\Core\Mail\Importer\Data;
 use Espo\Core\Mail\MessageWrapper;
 use Espo\Core\Mail\Parsers\MailMimeParser;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
+use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use RuntimeException;
+use Throwable;
 
 class ImportEmlService
 {
@@ -50,6 +56,9 @@ class ImportEmlService
         private EntityManager $entityManager,
         private Manager $fileStorageManager,
         private MailMimeParser $parser,
+        private Acl $acl,
+        private User $user,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     /**
@@ -59,10 +68,25 @@ class ImportEmlService
      * @return Email An Email.
      * @throws Error
      * @throws Conflict
+     * @throws NotFound
      */
     public function import(Attachment $attachment, ?string $userId = null): Email
     {
-        $contents = $this->fileStorageManager->getContents($attachment);
+        try {
+            $contents = $this->fileStorageManager->getContents($attachment);
+        } catch (Throwable $e) {
+            try {
+                $exists = $this->fileStorageManager->exists($attachment);
+            } catch (Throwable) {
+                throw $e;
+            }
+
+            if (!$exists) {
+                throw new NotFound("Attachment file not found.");
+            }
+
+            throw $e;
+        }
 
         try {
             $message = new MessageWrapper(1, null, $this->parser, $contents);
@@ -70,7 +94,7 @@ class ImportEmlService
             throw new RuntimeException(previous: $e);
         }
 
-        $this->checkDuplicate($message);
+        $this->checkDuplicate($message, $userId);
 
         $email = $this->importer->import($message, Data::create());
 
@@ -92,7 +116,7 @@ class ImportEmlService
     /**
      * @throws Conflict
      */
-    private function checkDuplicate(MessageWrapper $message): void
+    private function checkDuplicate(MessageWrapper $message, ?string $userId): void
     {
         $messageId = $this->parser->getMessageId($message);
 
@@ -109,12 +133,47 @@ class ImportEmlService
             return;
         }
 
-        throw Conflict::createWithBody(
-            'Email is already imported.',
-            Error\Body::create()->withMessageTranslation('alreadyImported', Email::ENTITY_TYPE, [
-                'id' => $duplicate->getId(),
-                'link' => '#Email/view/' . $duplicate->getId(),
-            ])
-        );
+        if ($this->canReadDuplicate($duplicate, $userId)) {
+            throw Conflict::createWithBody(
+                'Email is already imported.',
+                Error\Body::create()->withMessageTranslation('alreadyImported', Email::ENTITY_TYPE, [
+                    'id' => $duplicate->getId(),
+                    'link' => '#Email/view/' . $duplicate->getId(),
+                ])
+            );
+        }
+
+        throw new Conflict('Email is already imported.');
+    }
+
+    private function canReadDuplicate(Email $duplicate, ?string $userId): bool
+    {
+        $fullDuplicate = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->getById($duplicate->getId());
+
+        if (!$fullDuplicate) {
+            return false;
+        }
+
+        if ($userId === null || ($this->user->hasId() && $userId === $this->user->getId())) {
+            return $this->acl->checkEntityRead($fullDuplicate);
+        }
+
+        $targetUser = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getById($userId);
+
+        if (!$targetUser || !$targetUser->isActive() || $targetUser->isPortal()) {
+            return false;
+        }
+
+        try {
+            return $this->userAclManagerProvider
+                ->get($targetUser)
+                ->checkEntityRead($targetUser, $fullDuplicate);
+        } catch (NotAvailable) {
+            return false;
+        }
     }
 }

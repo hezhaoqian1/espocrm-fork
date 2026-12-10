@@ -29,8 +29,13 @@
 
 namespace Espo\Tools\Export\Jobs;
 
+use Espo\Core\Acl\Permission;
+use Espo\Core\Acl\Table;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data as JobData;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Tools\Export\Factory;
 use Espo\Tools\Export\Result;
 use Espo\Core\Utils\Language;
@@ -50,6 +55,9 @@ class Process implements Job
         private EntityManager $entityManager,
         private Factory $factory,
         private Language $language,
+        private Config $config,
+        private Metadata $metadata,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function run(JobData $data): void
@@ -66,20 +74,23 @@ class Process implements Job
             throw new RuntimeException("Export '$id' not found.");
         }
 
-        $user = $this->getUser($entity, $data);
-
         try {
+            $user = $this->getUser($entity, $data);
+            $params = $entity->getParams();
+
+            $this->checkAccess($user, $params->getEntityType());
+
             $export = $this->factory->createForUser($user);
 
             $this->setRunning($entity);
 
             $result = $export
-                ->setParams($entity->getParams())
+                ->setParams($params->withAccessControl(true))
                 ->run();
         } catch (Throwable $e) {
             $this->setFailed($entity);
 
-            throw new RuntimeException("Export job error: " . $e->getMessage());
+            throw new RuntimeException("Export job error: " . $e->getMessage(), previous: $e);
         }
 
         $this->setSuccess($entity, $result);
@@ -149,5 +160,38 @@ class Process implements Job
         }
 
         return $user;
+    }
+
+    private function checkAccess(User $user, string $entityType): void
+    {
+        if (!$user->isActive()) {
+            throw new RuntimeException("User '{$user->getId()}' is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("Export job is not allowed for portal users.");
+        }
+
+        if ($user->isSystem()) {
+            throw new RuntimeException("Export job is not allowed for system user.");
+        }
+
+        if ($this->config->get('exportDisabled') && !$user->isEffectiveAdmin()) {
+            throw new RuntimeException("Export disabled for non-admin users.");
+        }
+
+        if ($this->metadata->get(['recordDefs', $entityType, 'exportDisabled'])) {
+            throw new RuntimeException("Export disabled for '$entityType'.");
+        }
+
+        $aclManager = $this->userAclManagerProvider->get($user);
+
+        if ($aclManager->getPermissionLevel($user, Permission::EXPORT) !== Table::LEVEL_YES) {
+            throw new RuntimeException("No 'export' permission.");
+        }
+
+        if (!$aclManager->check($user, $entityType, Table::ACTION_READ)) {
+            throw new RuntimeException("No 'read' access to '$entityType'.");
+        }
     }
 }

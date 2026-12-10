@@ -32,7 +32,9 @@ namespace Espo\Tools\Export;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item as WhereItem;
 
+use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 /**
  * Immutable.
@@ -60,23 +62,65 @@ class Params
     /**
      * @param array<string, mixed> $params
      * @throws RuntimeException
+     * @throws InvalidArgumentException
      */
     public static function fromRaw(array $params): self
     {
         $entityType = $params['entityType'] ?? null;
 
-        if (!$entityType) {
+        if (!is_string($entityType) || $entityType === '') {
             throw new RuntimeException("No entityType.");
         }
 
         $obj = new self($entityType);
 
-        $obj->name = $params['name'] ?? $params['exportName'] ?? null;
+        $name = $params['name'] ?? $params['exportName'] ?? null;
+        $fileName = $params['fileName'] ?? null;
+        $format = $params['format'] ?? null;
+        $attributeList = $params['attributeList'] ?? null;
+        $fieldList = $params['fieldList'] ?? null;
 
-        $obj->fileName = $params['fileName'] ?? null;
-        $obj->format = $params['format'] ?? null;
-        $obj->attributeList = $params['attributeList'] ?? null;
-        $obj->fieldList = $params['fieldList'] ?? null;
+        if ($name !== null && !is_string($name)) {
+            throw new RuntimeException("Bad 'name'.");
+        }
+
+        if ($fileName !== null && !is_string($fileName)) {
+            throw new RuntimeException("Bad 'fileName'.");
+        }
+
+        if ($format !== null && !is_string($format)) {
+            throw new RuntimeException("Bad 'format'.");
+        }
+
+        if ($attributeList !== null) {
+            if (!is_array($attributeList)) {
+                throw new RuntimeException("Bad 'attributeList'.");
+            }
+
+            foreach ($attributeList as $item) {
+                if (!is_string($item)) {
+                    throw new RuntimeException("Bad 'attributeList'.");
+                }
+            }
+        }
+
+        if ($fieldList !== null) {
+            if (!is_array($fieldList)) {
+                throw new RuntimeException("Bad 'fieldList'.");
+            }
+
+            foreach ($fieldList as $item) {
+                if (!is_string($item)) {
+                    throw new RuntimeException("Bad 'fieldList'.");
+                }
+            }
+        }
+
+        $obj->name = $name;
+        $obj->fileName = $fileName;
+        $obj->format = $format;
+        $obj->attributeList = $attributeList;
+        $obj->fieldList = $fieldList;
 
         $where = $params['where'] ?? null;
         $ids = $params['ids'] ?? null;
@@ -108,6 +152,12 @@ class Params
         } else if ($ids) {
             if (!is_array($ids)) {
                 throw new RuntimeException("Bad 'ids'.");
+            }
+
+            foreach ($ids as $id) {
+                if (!is_string($id)) {
+                    throw new RuntimeException("Bad 'ids'.");
+                }
             }
 
             $obj->searchParams = SearchParams
@@ -324,16 +374,34 @@ class Params
 
     /**
      * @internal
+     * @throws RuntimeException
      */
     public static function fromSerializedRaw(string $raw): self
     {
-        /** @var Params $params */
-        $params = unserialize(base64_decode($raw), [
-            'allowed_classes' => [
-                Params::class,
-                SearchParams::class,
-            ],
-        ]);
+        $decoded = base64_decode($raw, true);
+
+        if ($decoded === false) {
+            throw new RuntimeException("Invalid base64 in serialized export params.");
+        }
+
+        try {
+            $params = @unserialize($decoded, [
+                'allowed_classes' => [
+                    self::class,
+                    SearchParams::class,
+                ],
+            ]);
+        } catch (Throwable $e) {
+            throw new RuntimeException("Could not unserialize export params.", previous: $e);
+        }
+
+        if (!$params instanceof self) {
+            throw new RuntimeException("Invalid serialized export params.");
+        }
+
+        if (!isset($params->entityType) || $params->entityType === '') {
+            throw new RuntimeException("Invalid serialized export params: missing entityType.");
+        }
 
         return $params;
     }

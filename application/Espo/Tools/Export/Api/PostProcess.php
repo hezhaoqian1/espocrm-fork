@@ -39,6 +39,8 @@ use Espo\Tools\Export\Params;
 use Espo\Tools\Export\Service;
 use Espo\Tools\Export\ServiceParams;
 
+use InvalidArgumentException;
+use RuntimeException;
 use stdClass;
 
 class PostProcess implements Action
@@ -50,8 +52,15 @@ class PostProcess implements Action
     {
         $params = $this->fetchRawParamsFromRequest($request);
 
+        $body = $request->getParsedBody();
+        $idle = $body->idle ?? false;
+
+        if (!is_bool($idle)) {
+            throw new BadRequest("Bad 'idle'.");
+        }
+
         $serviceParams = ServiceParams::create()
-            ->withIsIdle($request->getParsedBody()->idle ?? false);
+            ->withIsIdle($idle);
 
         $result = $this->service->process($params, $serviceParams);
 
@@ -79,7 +88,7 @@ class PostProcess implements Action
 
         $entityType = $data->entityType ?? null;
 
-        if (!$entityType) {
+        if (!is_string($entityType) || trim($entityType) === '') {
             throw new BadRequest("No entityType.");
         }
 
@@ -98,22 +107,60 @@ class PostProcess implements Action
                 $params['searchParams'] = json_decode(Json::encode($searchParams), true);
             }
         } else if (!is_null($ids)) {
+            if (!is_array($ids)) {
+                throw new BadRequest("Bad 'ids'.");
+            }
+
+            foreach ($ids as $id) {
+                if (!is_string($id)) {
+                    throw new BadRequest("Bad 'ids'.");
+                }
+            }
+
             $params['ids'] = $ids;
         }
 
         if (isset($data->attributeList)) {
+            if (!is_array($data->attributeList)) {
+                throw new BadRequest("Bad 'attributeList'.");
+            }
+
+            foreach ($data->attributeList as $attribute) {
+                if (!is_string($attribute)) {
+                    throw new BadRequest("Bad 'attributeList'.");
+                }
+            }
+
             $params['attributeList'] = $data->attributeList;
         }
 
         if (isset($data->fieldList)) {
+            if (!is_array($data->fieldList)) {
+                throw new BadRequest("Bad 'fieldList'.");
+            }
+
+            foreach ($data->fieldList as $field) {
+                if (!is_string($field)) {
+                    throw new BadRequest("Bad 'fieldList'.");
+                }
+            }
+
             $params['fieldList'] = $data->fieldList;
         }
 
         if (isset($data->format)) {
+            if (!is_string($data->format)) {
+                throw new BadRequest("Bad 'format'.");
+            }
+
             $params['format'] = $data->format;
         }
 
-        $obj = Params::fromRaw($params);
+        try {
+            $obj = Params::fromRaw($params);
+        } catch (RuntimeException | InvalidArgumentException $e) {
+            throw new BadRequest($e->getMessage());
+        }
 
         if (isset($data->params) && $data->params instanceof stdClass) {
             foreach (get_object_vars($data->params) as $key => $value) {

@@ -41,10 +41,13 @@ use Espo\ORM\BaseEntity;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\GlobalRestriction;
+use Espo\Core\Acl\Table;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\FieldUtil;
@@ -54,6 +57,7 @@ use Espo\ORM\EntityManager;
 
 use RuntimeException;
 use LogicException;
+use Throwable;
 
 class Export
 {
@@ -158,7 +162,17 @@ class Export
             SaveOption::CREATED_BY_ID => $this->user->getId(),
         ]);
 
-        $this->fileStorageManager->putStream($attachment, $stream);
+        try {
+            $this->fileStorageManager->putStream($attachment, $stream);
+        } catch (Throwable $e) {
+            try {
+                $this->entityManager->removeEntity($attachment);
+            } catch (Throwable) {
+                // Preserve the original storage failure exception.
+            }
+
+            throw $e;
+        }
 
         return new Result($attachment->getId());
     }
@@ -198,7 +212,7 @@ class Export
         $entityDefs = $defs->getEntity($entity->getEntityType());
 
         [$relation, $foreign] = str_contains($attribute, '_') ?
-            explode('_', $attribute) :
+            explode('_', $attribute, 2) :
             [
                 $this->getAttributeParam($entity, $attribute, OrmAttributeParam::RELATION),
                 $this->getAttributeParam($entity, $attribute, 'foreign')
@@ -242,8 +256,17 @@ class Export
     private function checkAttributeIsAllowedForExport(
         Entity $entity,
         string $attribute,
-        bool $exportAllFields = false
+        bool $exportAllFields = false,
+        bool $applyAccessControl = false
     ): bool {
+        $entityType = $entity->getEntityType();
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (!$entityDefs->hasAttribute($attribute) && (str_contains($attribute, '_') || str_contains($attribute, '.'))) {
+            if (!$this->checkForeignReferenceAttributeIsAllowedForExport($entityType, $attribute, $applyAccessControl)) {
+                return false;
+            }
+        }
 
         $type = $entity->getAttributeType($attribute);
 
@@ -273,6 +296,176 @@ class Export
 
         // Revise.
         if ($this->getAttributeParam($entity, $attribute, 'isLinkStub')) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function checkForeignReferenceAttributeIsAllowedForExport(
+        string $entityType,
+        string $attribute,
+        bool $applyAccessControl
+    ): bool {
+        $isDot = str_contains($attribute, '.');
+        $separator = $isDot ? '.' : '_';
+
+        [$relation, $foreign] = explode($separator, $attribute, 2);
+
+        if ($relation === '' || $foreign === '') {
+            return !$isDot;
+        }
+
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return !$isDot;
+        }
+
+        if ($applyAccessControl) {
+            if (!$this->acl->checkLink($entityType, $relation)) {
+                return false;
+            }
+
+            if ($entityDefs->hasField($relation) && !$this->acl->checkField($entityType, $relation)) {
+                return false;
+            }
+        }
+
+        $relationDefs = $entityDefs->getRelation($relation);
+
+        if (!$relationDefs->hasForeignEntityType()) {
+            return false;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$defs->hasEntity($foreignEntityType)) {
+            return false;
+        }
+
+        if ($applyAccessControl && !$this->hasForeignScopeFullReadAccess($foreignEntityType)) {
+            return false;
+        }
+
+        if ($foreign === Attribute::DELETED) {
+            return false;
+        }
+
+        $foreignAttributeListToSkip = $applyAccessControl ?
+            $this->acl->getScopeForbiddenAttributeList($foreignEntityType) :
+            $this->acl->getScopeRestrictedAttributeList($foreignEntityType, [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+            ]);
+
+        if (in_array($foreign, $foreignAttributeListToSkip)) {
+            return false;
+        }
+
+        $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+
+        if (!$foreignEntityDefs->hasAttribute($foreign)) {
+            return false;
+        }
+
+        $foreignAttributeDefs = $foreignEntityDefs->getAttribute($foreign);
+
+        if ($foreignAttributeDefs->getType() === Entity::PASSWORD) {
+            return false;
+        }
+
+        if ($foreignAttributeDefs->getParam(AttributeParam::NOT_EXPORTABLE)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function checkForeignFieldIsAllowedForExport(
+        string $entityType,
+        string $field,
+        bool $applyAccessControl
+    ): bool {
+        $isDot = str_contains($field, '.');
+        $separator = $isDot ? '.' : '_';
+
+        [$relation, $foreignField] = explode($separator, $field, 2);
+
+        if ($relation === '' || $foreignField === '') {
+            return !$isDot;
+        }
+
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return !$isDot;
+        }
+
+        if ($applyAccessControl) {
+            if (!$this->acl->checkLink($entityType, $relation)) {
+                return false;
+            }
+
+            if ($entityDefs->hasField($relation) && !$this->acl->checkField($entityType, $relation)) {
+                return false;
+            }
+        }
+
+        $relationDefs = $entityDefs->getRelation($relation);
+
+        if (!$relationDefs->hasForeignEntityType()) {
+            return false;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$defs->hasEntity($foreignEntityType)) {
+            return false;
+        }
+
+        if ($applyAccessControl && !$this->hasForeignScopeFullReadAccess($foreignEntityType)) {
+            return false;
+        }
+
+        if ($foreignField === Attribute::DELETED) {
+            return false;
+        }
+
+        if ($applyAccessControl) {
+            if (!$this->acl->checkField($foreignEntityType, $foreignField)) {
+                return false;
+            }
+        } else {
+            $restrictedFieldList = $this->acl->getScopeRestrictedFieldList($foreignEntityType, [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+            ]);
+
+            if (in_array($foreignField, $restrictedFieldList)) {
+                return false;
+            }
+        }
+
+        $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+
+        if ($foreignField === Attribute::ID) {
+            return true;
+        }
+
+        if (!$foreignEntityDefs->hasField($foreignField)) {
+            return false;
+        }
+
+        $foreignFieldDefs = $foreignEntityDefs->getField($foreignField);
+
+        if ($foreignFieldDefs->getType() === FieldType::PASSWORD) {
+            return false;
+        }
+
+        if ($foreignFieldDefs->getParam('exportDisabled')) {
             return false;
         }
 
@@ -362,7 +555,14 @@ class Export
                 continue;
             }
 
-            if (!$this->checkAttributeIsAllowedForExport($seed, $attribute, $params->allFields())) {
+            if (
+                !$this->checkAttributeIsAllowedForExport(
+                    $seed,
+                    $attribute,
+                    $params->allFields(),
+                    $params->applyAccessControl()
+                )
+            ) {
                 continue;
             }
 
@@ -403,9 +603,10 @@ class Export
      */
     private function getFieldList(Params $params): ?array
     {
+        $entityType = $params->getEntityType();
         $entityDefs = $this->entityManager
             ->getDefs()
-            ->getEntity($params->getEntityType());
+            ->getEntity($entityType);
 
         $fieldList = $params->getFieldList();
 
@@ -419,23 +620,43 @@ class Export
             return null;
         }
 
+        $applyAccessControl = $params->applyAccessControl();
+
         foreach ($fieldList as $i => $field) {
             if ($field === 'id') {
                 continue;
             }
 
-            if (!$entityDefs->hasField($field)) {
+            if ($entityDefs->hasField($field)) {
+                if ($entityDefs->getField($field)->getParam('exportDisabled')) {
+                    unset($fieldList[$i]);
+                }
+
                 continue;
             }
 
-            if ($entityDefs->getField($field)->getParam('exportDisabled')) {
+            if (
+                (str_contains($field, '_') || str_contains($field, '.')) &&
+                !$this->checkForeignFieldIsAllowedForExport($entityType, $field, $applyAccessControl)
+            ) {
                 unset($fieldList[$i]);
             }
         }
 
-        $fieldList = array_filter($fieldList, function ($item) use ($params) {
-            return $this->acl->checkField($params->getEntityType(), $item);
-        });
+        if ($applyAccessControl) {
+            $fieldList = array_filter($fieldList, function ($item) use ($entityType) {
+                return $this->acl->checkField($entityType, $item);
+            });
+        } else {
+            $restrictedFieldList = $this->acl->getScopeRestrictedFieldList($entityType, [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+            ]);
+
+            $fieldList = array_filter($fieldList, static function ($item) use ($restrictedFieldList) {
+                return !in_array($item, $restrictedFieldList);
+            });
+        }
 
         return array_values($fieldList);
     }
@@ -455,5 +676,20 @@ class Export
         }
 
         return $entityDefs->getAttribute($attribute)->getParam($param);
+    }
+
+    private function hasForeignScopeFullReadAccess(string $foreignEntityType): bool
+    {
+        if (!$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ)) {
+            return false;
+        }
+
+        try {
+            $level = $this->acl->getLevel($foreignEntityType, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
+
+        return in_array($level, [Table::LEVEL_ALL, Table::LEVEL_YES], true);
     }
 }
