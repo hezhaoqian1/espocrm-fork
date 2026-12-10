@@ -120,7 +120,11 @@ class RecordService
             throw new NotFound();
         }
 
-        if (!$this->acl->checkEntityRead($entity)) {
+        try {
+            if (!$this->acl->checkEntityRead($entity)) {
+                throw new Forbidden();
+            }
+        } catch (NotImplemented) {
             throw new Forbidden();
         }
 
@@ -439,10 +443,14 @@ class RecordService
             throw new NotFound("Record not found.");
         }
 
-        if (
-            !$this->acl->checkEntityRead($entity) ||
-            !$this->acl->checkEntity($entity, Table::ACTION_STREAM)
-        ) {
+        try {
+            if (
+                !$this->acl->checkEntityRead($entity) ||
+                !$this->acl->checkEntity($entity, Table::ACTION_STREAM)
+            ) {
+                throw new Forbidden("No stream access.");
+            }
+        } catch (NotImplemented) {
             throw new Forbidden("No stream access.");
         }
     }

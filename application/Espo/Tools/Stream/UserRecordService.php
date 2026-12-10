@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Select\SearchParams;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\Entities\StreamSubscription;
@@ -52,6 +53,7 @@ use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
+use RuntimeException;
 
 class UserRecordService
 {
@@ -61,6 +63,7 @@ class UserRecordService
     private const int ACCESS_CHECK_MIN_BATCH_SIZE = 20;
     private const int ACCESS_CHECK_MAX_BATCH_SIZE = 200;
     private const int ACCESS_CHECK_UNBOUNDED_BATCH_SIZE = 200;
+    private const int ACCESS_CHECK_MAX_OFFSET = 5000;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -122,16 +125,49 @@ class UserRecordService
         $maxSize = $searchParams->getMaxSize();
 
         if (!$isSelf && !$this->user->isEffectiveAdmin()) {
+            $callerIgnoreWhereClause = null;
+            $targetIgnoreWhereClause = null;
+
             return $this->processQueryListWithAccessCheck(
-                fn (int $batchSize, ?int $beforeNumber, array $ignoreParentWhere): array =>
-                    $this->buildUserQueryList($user, $searchParams, $batchSize, $beforeNumber, $ignoreParentWhere),
+                function (int $batchSize, ?int $beforeNumber, array $ignoreParentWhere) use (
+                    $user,
+                    $searchParams,
+                    &$callerIgnoreWhereClause,
+                    &$targetIgnoreWhereClause,
+                ): array {
+                    $callerIgnoreWhereClause ??= $this->getSubscriptionIgnoreWhereClause($this->user);
+                    $targetIgnoreWhereClause ??= $this->getSubscriptionIgnoreWhereClause($user);
+
+                    return $this->buildUserQueryList(
+                        $user,
+                        $searchParams,
+                        $batchSize,
+                        $beforeNumber,
+                        $ignoreParentWhere,
+                        $callerIgnoreWhereClause,
+                        $targetIgnoreWhereClause,
+                    );
+                },
                 $offset,
                 $maxSize,
             );
         }
 
+        $callerIgnoreWhereClause = $this->getSubscriptionIgnoreWhereClause($this->user);
+        $targetIgnoreWhereClause = !$isSelf ?
+            $this->getSubscriptionIgnoreWhereClause($user) :
+            [];
+
         $limit = $maxSize !== null ? $offset + $maxSize + 1 : null;
-        $queryList = $this->buildUserQueryList($user, $searchParams, $limit);
+        $queryList = $this->buildUserQueryList(
+            $user,
+            $searchParams,
+            $limit,
+            null,
+            [],
+            $callerIgnoreWhereClause,
+            $targetIgnoreWhereClause,
+        );
 
         return $this->processQueryList($queryList, $offset, $maxSize);
     }
@@ -183,22 +219,48 @@ class UserRecordService
         $maxSize = $searchParams->getMaxSize();
 
         if (!$this->user->isEffectiveAdmin()) {
+            $callerIgnoreWhereClause = null;
+
             return $this->processQueryListWithAccessCheck(
-                fn (int $batchSize, ?int $beforeNumber, array $ignoreParentWhere): array =>
-                    $this->buildOwnQueryList($user, $searchParams, $batchSize, $beforeNumber, $ignoreParentWhere),
+                function (int $batchSize, ?int $beforeNumber, array $ignoreParentWhere) use (
+                    $user,
+                    $searchParams,
+                    &$callerIgnoreWhereClause,
+                ): array {
+                    $callerIgnoreWhereClause ??= $this->getSubscriptionIgnoreWhereClause($this->user);
+
+                    return $this->buildOwnQueryList(
+                        $user,
+                        $searchParams,
+                        $batchSize,
+                        $beforeNumber,
+                        $ignoreParentWhere,
+                        $callerIgnoreWhereClause,
+                    );
+                },
                 $offset,
                 $maxSize,
             );
         }
 
+        $callerIgnoreWhereClause = $this->getSubscriptionIgnoreWhereClause($this->user);
         $limit = $maxSize !== null ? $offset + $maxSize + 1 : null;
-        $queryList = $this->buildOwnQueryList($user, $searchParams, $limit);
+        $queryList = $this->buildOwnQueryList(
+            $user,
+            $searchParams,
+            $limit,
+            null,
+            [],
+            $callerIgnoreWhereClause,
+        );
 
         return $this->processQueryList($queryList, $offset, $maxSize);
     }
 
     /**
      * @param array<int, array<string, mixed>> $ignoreParentWhere
+     * @param array<string|int, mixed> $callerIgnoreWhereClause
+     * @param array<string|int, mixed> $targetIgnoreWhereClause
      * @return Select[]
      */
     private function buildUserQueryList(
@@ -207,13 +269,31 @@ class UserRecordService
         ?int $limit,
         ?int $beforeNumber = null,
         array $ignoreParentWhere = [],
+        array $callerIgnoreWhereClause = [],
+        array $targetIgnoreWhereClause = [],
     ): array {
-        $baseBuilder = $this->createBaseBuilder($searchParams, $limit, $beforeNumber, $ignoreParentWhere);
+        $baseBuilder = $this->createBaseBuilder($searchParams, $limit, $beforeNumber);
 
         $queryList = [];
 
-        $this->buildSubscriptionQueries($user, $baseBuilder, $queryList, $searchParams);
-        $this->buildSubscriptionSuperQuery($user, $baseBuilder, $queryList, $searchParams);
+        $this->buildSubscriptionQueries(
+            $user,
+            $baseBuilder,
+            $queryList,
+            $searchParams,
+            $callerIgnoreWhereClause,
+            $targetIgnoreWhereClause,
+            $ignoreParentWhere,
+        );
+        $this->buildSubscriptionSuperQuery(
+            $user,
+            $baseBuilder,
+            $queryList,
+            $searchParams,
+            $callerIgnoreWhereClause,
+            $targetIgnoreWhereClause,
+            $ignoreParentWhere,
+        );
         $this->buildPostedToUserQuery($user, $baseBuilder, $queryList);
         $this->buildPostedToPortalQuery($user, $baseBuilder, $queryList);
         $this->buildPostedToTeamsQuery($user, $baseBuilder, $queryList);
@@ -225,6 +305,7 @@ class UserRecordService
 
     /**
      * @param array<int, array<string, mixed>> $ignoreParentWhere
+     * @param array<string|int, mixed> $callerIgnoreWhereClause
      * @return Select[]
      */
     private function buildOwnQueryList(
@@ -233,16 +314,19 @@ class UserRecordService
         ?int $limit,
         ?int $beforeNumber = null,
         array $ignoreParentWhere = [],
+        array $callerIgnoreWhereClause = [],
     ): array {
-        $baseBuilder = $this->createBaseBuilder($searchParams, $limit, $beforeNumber, $ignoreParentWhere);
+        $baseBuilder = $this->createBaseBuilder($searchParams, $limit, $beforeNumber);
 
         $builder = (clone $baseBuilder)
             ->where(['createdById' => $user->getId()]);
 
-        $ignoreWhereClause = $this->getSubscriptionIgnoreWhereClause($this->user);
+        if ($callerIgnoreWhereClause !== []) {
+            $builder->where($callerIgnoreWhereClause);
+        }
 
-        if ($ignoreWhereClause !== []) {
-            $builder->where($ignoreWhereClause);
+        if ($ignoreParentWhere !== []) {
+            $builder->where($ignoreParentWhere);
         }
 
         $queryList = [];
@@ -260,14 +344,10 @@ class UserRecordService
         return $queryList;
     }
 
-    /**
-     * @param array<int, array<string, mixed>> $ignoreParentWhere
-     */
     private function createBaseBuilder(
         SearchParams $searchParams,
         ?int $limit,
         ?int $beforeNumber = null,
-        array $ignoreParentWhere = [],
     ): SelectBuilder {
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
@@ -280,10 +360,6 @@ class UserRecordService
 
         if ($beforeNumber !== null) {
             $baseBuilder->where(['number<' => $beforeNumber]);
-        }
-
-        if ($ignoreParentWhere !== []) {
-            $baseBuilder->where($ignoreParentWhere);
         }
 
         return $baseBuilder;
@@ -399,16 +475,19 @@ class UserRecordService
     /**
      * @param SearchParams $searchParams
      * @param Select[] $queryList
+     * @param array<string|int, mixed> $callerIgnoreWhereClause
+     * @param array<string|int, mixed> $targetIgnoreWhereClause
+     * @param array<int, array<string, mixed>> $ignoreParentWhere
      */
     private function buildSubscriptionQueries(
         User $user,
         SelectBuilder $baseBuilder,
         array &$queryList,
-        SearchParams $searchParams
+        SearchParams $searchParams,
+        array $callerIgnoreWhereClause = [],
+        array $targetIgnoreWhereClause = [],
+        array $ignoreParentWhere = [],
     ): void {
-
-        $ignoreWhereClause = $this->getSubscriptionIgnoreWhereClause($this->user);
-
         $builder = clone $baseBuilder;
 
         $builder
@@ -422,16 +501,16 @@ class UserRecordService
                 ]
             );
 
-        if ($ignoreWhereClause !== []) {
-            $builder->where($ignoreWhereClause);
+        if ($callerIgnoreWhereClause !== []) {
+            $builder->where($callerIgnoreWhereClause);
         }
 
-        if ($user->getId() !== $this->user->getId()) {
-            $targetIgnoreWhereClause = $this->getSubscriptionIgnoreWhereClause($user);
+        if ($targetIgnoreWhereClause !== []) {
+            $builder->where($targetIgnoreWhereClause);
+        }
 
-            if ($targetIgnoreWhereClause !== []) {
-                $builder->where($targetIgnoreWhereClause);
-            }
+        if ($ignoreParentWhere !== []) {
+            $builder->where($ignoreParentWhere);
         }
 
         if ($user->isPortal()) {
@@ -447,7 +526,9 @@ class UserRecordService
             return;
         }
 
-        $accessUser = $this->user->isEffectiveAdmin() ? $user : $this->user;
+        $accessUser = (!$this->user->isEffectiveAdmin() && $user->isEffectiveAdmin()) ?
+            $this->user :
+            $user;
 
         $this->queryHelper->buildAccessQueries(
             user: $accessUser,
@@ -459,14 +540,19 @@ class UserRecordService
     /**
      * @param SearchParams $searchParams
      * @param Select[] $queryList
+     * @param array<string|int, mixed> $callerIgnoreWhereClause
+     * @param array<string|int, mixed> $targetIgnoreWhereClause
+     * @param array<int, array<string, mixed>> $ignoreParentWhere
      */
     private function buildSubscriptionSuperQuery(
         User $user,
         SelectBuilder $baseBuilder,
         array &$queryList,
-        SearchParams $searchParams
+        SearchParams $searchParams,
+        array $callerIgnoreWhereClause = [],
+        array $targetIgnoreWhereClause = [],
+        array $ignoreParentWhere = [],
     ): void {
-
         if ($user->isPortal()) {
             return;
         }
@@ -477,8 +563,6 @@ class UserRecordService
             // Bypassing for a performance reason.
             return;
         }
-
-        $ignoreWhereClause = $this->getSubscriptionIgnoreWhereClause($this->user);
 
         $builder = clone $baseBuilder;
 
@@ -513,19 +597,21 @@ class UserRecordService
             ])
             ->where(['superParentType' => Account::ENTITY_TYPE]);
 
-        if ($ignoreWhereClause !== []) {
-            $builder->where($ignoreWhereClause);
+        if ($callerIgnoreWhereClause !== []) {
+            $builder->where($callerIgnoreWhereClause);
         }
 
-        if ($user->getId() !== $this->user->getId()) {
-            $targetIgnoreWhereClause = $this->getSubscriptionIgnoreWhereClause($user);
-
-            if ($targetIgnoreWhereClause !== []) {
-                $builder->where($targetIgnoreWhereClause);
-            }
+        if ($targetIgnoreWhereClause !== []) {
+            $builder->where($targetIgnoreWhereClause);
         }
 
-        $accessUser = $this->user->isEffectiveAdmin() ? $user : $this->user;
+        if ($ignoreParentWhere !== []) {
+            $builder->where($ignoreParentWhere);
+        }
+
+        $accessUser = (!$this->user->isEffectiveAdmin() && $user->isEffectiveAdmin()) ?
+            $this->user :
+            $user;
 
         $this->queryHelper->buildAccessQueries(
             user: $accessUser,
@@ -655,34 +741,51 @@ class UserRecordService
     /**
      * @param callable(int, ?int, array<int, array<string, mixed>>): Select[] $queryListProvider
      * @return RecordCollection<Note>
+     * @throws BadRequest
      */
     private function processQueryListWithAccessCheck(
         callable $queryListProvider,
         int $offset,
         ?int $maxSize,
     ): RecordCollection {
-        $needed = $maxSize !== null ? $offset + $maxSize + 1 : null;
+        if ($offset < 0) {
+            $offset = 0;
+        }
+
+        if ($offset > self::ACCESS_CHECK_MAX_OFFSET) {
+            throw new BadRequest("Offset is too large.");
+        }
+
+        $effectiveMaxSize = $maxSize !== null ? max(0, $maxSize) : null;
+        $needed = $effectiveMaxSize !== null ? $offset + $effectiveMaxSize + 1 : null;
+        $pageLimit = $effectiveMaxSize !== null ? $effectiveMaxSize + 1 : null;
+
+        $currentBatchSize = min(
+            max($needed ?? self::ACCESS_CHECK_UNBOUNDED_BATCH_SIZE, self::ACCESS_CHECK_MIN_BATCH_SIZE),
+            self::ACCESS_CHECK_MAX_BATCH_SIZE,
+        );
 
         $beforeNumber = null;
+        $skipped = 0;
         /** @var array<string, bool> $parentAccessCache */
         $parentAccessCache = [];
         /** @var array<string, bool> $relatedAccessCache */
         $relatedAccessCache = [];
+        /** @var array<string, bool> $parentScopeAccessCache */
+        $parentScopeAccessCache = [];
+        /** @var array<string, bool> $relatedScopeAccessCache */
+        $relatedScopeAccessCache = [];
+        /** @var array<string, bool> $hasRepositoryCache */
+        $hasRepositoryCache = [];
         /** @var array<string, true> $seenNoteIds */
         $seenNoteIds = [];
         /** @var array<int, array<string, mixed>> $ignoreParentWhere */
         $ignoreParentWhere = [];
-        /** @var Note[] $filteredList */
-        $filteredList = [];
+        /** @var Note[] $pageList */
+        $pageList = [];
 
         for ($iteration = 0; $iteration < self::ACCESS_CHECK_ITERATION_LIMIT; $iteration++) {
-            $remaining = $needed !== null
-                ? max(0, $needed - count($filteredList))
-                : self::ACCESS_CHECK_UNBOUNDED_BATCH_SIZE;
-            $batchSize = min(
-                max($remaining, self::ACCESS_CHECK_MIN_BATCH_SIZE),
-                self::ACCESS_CHECK_MAX_BATCH_SIZE,
-            );
+            $batchSize = $currentBatchSize;
 
             $queryList = $queryListProvider($batchSize, $beforeNumber, $ignoreParentWhere);
 
@@ -721,7 +824,19 @@ class UserRecordService
                 break;
             }
 
+            $idsByType = $this->collectBatchEntityIds(
+                $batch,
+                $parentAccessCache,
+                $relatedAccessCache,
+                $seenNoteIds,
+                $parentScopeAccessCache,
+                $relatedScopeAccessCache,
+                $hasRepositoryCache,
+            );
+            $prefetchedEntities = $this->prefetchEntitiesByType($idsByType);
+
             $minNumber = null;
+            $allowedInBatch = 0;
 
             foreach ($batch as $e) {
                 $number = $this->getNoteNumber($e);
@@ -743,7 +858,7 @@ class UserRecordService
                 $parentType = $e->getParentType();
                 $parentId = $e->getParentId();
 
-                if ($parentId && !$parentType) {
+                if ((bool) $parentType !== (bool) $parentId) {
                     continue;
                 }
 
@@ -751,7 +866,13 @@ class UserRecordService
                     $cacheKey = $parentType . "\0" . $parentId;
 
                     if (!array_key_exists($cacheKey, $parentAccessCache)) {
-                        $parentAllowed = $this->checkParentAccess($parentType, $parentId);
+                        $parentAllowed = $this->checkParentAccess(
+                            $parentType,
+                            $parentId,
+                            $parentScopeAccessCache,
+                            $hasRepositoryCache,
+                            $prefetchedEntities,
+                        );
                         $parentAccessCache[$cacheKey] = $parentAllowed;
 
                         if (!$parentAllowed && count($ignoreParentWhere) < self::ACCESS_CHECK_IGNORE_PARENT_LIMIT) {
@@ -769,11 +890,23 @@ class UserRecordService
                     $allowed = $parentAccessCache[$cacheKey];
 
                     if ($allowed) {
-                        $allowed = $this->checkRelatedAccess($e, $relatedAccessCache);
+                        $allowed = $this->checkRelatedAccess(
+                            $e,
+                            $relatedAccessCache,
+                            $relatedScopeAccessCache,
+                            $hasRepositoryCache,
+                            $prefetchedEntities,
+                        );
                     }
                 } else {
                     $allowed =
-                        $this->checkRelatedAccess($e, $relatedAccessCache) &&
+                        $this->checkRelatedAccess(
+                            $e,
+                            $relatedAccessCache,
+                            $relatedScopeAccessCache,
+                            $hasRepositoryCache,
+                            $prefetchedEntities,
+                        ) &&
                         $this->checkNoteEntityRead($e);
                 }
 
@@ -781,9 +914,17 @@ class UserRecordService
                     continue;
                 }
 
-                $filteredList[] = $e;
+                $allowedInBatch++;
 
-                if ($needed !== null && count($filteredList) >= $needed) {
+                if ($skipped < $offset) {
+                    $skipped++;
+
+                    continue;
+                }
+
+                $pageList[] = $e;
+
+                if ($pageLimit !== null && count($pageList) >= $pageLimit) {
                     break 2;
                 }
             }
@@ -793,11 +934,17 @@ class UserRecordService
             }
 
             $beforeNumber = $minNumber;
-        }
 
-        $pageList = $maxSize !== null
-            ? array_slice($filteredList, $offset, $maxSize + 1)
-            : array_slice($filteredList, $offset);
+            if ($allowedInBatch < $batchCount) {
+                $currentBatchSize = min($currentBatchSize * 2, self::ACCESS_CHECK_MAX_BATCH_SIZE);
+            } elseif ($needed !== null) {
+                $remaining = max(0, $needed - ($skipped + count($pageList)));
+                $currentBatchSize = min(
+                    max($remaining, self::ACCESS_CHECK_MIN_BATCH_SIZE),
+                    self::ACCESS_CHECK_MAX_BATCH_SIZE,
+                );
+            }
+        }
 
         foreach ($pageList as $e) {
             $this->loadNoteAdditionalFields($e);
@@ -813,6 +960,196 @@ class UserRecordService
         $this->massNotePreparator->prepare($collection);
 
         return RecordCollection::createNoCount($collection, $maxSize);
+    }
+
+    /**
+     * @param iterable<Note> $batch
+     * @param array<string, bool> $parentAccessCache
+     * @param array<string, bool> $relatedAccessCache
+     * @param array<string, true> $seenNoteIds
+     * @param array<string, bool> $parentScopeAccessCache
+     * @param array<string, bool> $relatedScopeAccessCache
+     * @param array<string, bool> $hasRepositoryCache
+     * @return array<string, array<string, string>>
+     */
+    private function collectBatchEntityIds(
+        iterable $batch,
+        array $parentAccessCache,
+        array $relatedAccessCache,
+        array $seenNoteIds,
+        array &$parentScopeAccessCache,
+        array &$relatedScopeAccessCache,
+        array &$hasRepositoryCache,
+    ): array {
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        foreach ($batch as $e) {
+            $noteId = $e->getId();
+
+            if ($noteId !== '' && isset($seenNoteIds[$noteId])) {
+                continue;
+            }
+
+            $parentType = $e->getParentType();
+            $parentId = $e->getParentId();
+
+            if ((bool) $parentType !== (bool) $parentId) {
+                continue;
+            }
+
+            $parentKnownDenied = false;
+
+            if ($parentType && $parentId) {
+                $parentCacheKey = $parentType . "\0" . $parentId;
+
+                if (array_key_exists($parentCacheKey, $parentAccessCache)) {
+                    if (!$parentAccessCache[$parentCacheKey]) {
+                        $parentKnownDenied = true;
+                    }
+                } elseif (
+                    $this->checkParentScopeAccess($parentType, $parentScopeAccessCache) &&
+                    $this->hasRepository($parentType, $hasRepositoryCache)
+                ) {
+                    $idsByType[$parentType][$parentId] = $parentId;
+                } else {
+                    $parentKnownDenied = true;
+                }
+            }
+
+            if ($parentKnownDenied) {
+                continue;
+            }
+
+            $relatedType = $e->getRelatedType();
+            $relatedId = $e->getRelatedId();
+
+            if ((bool) $relatedType !== (bool) $relatedId) {
+                continue;
+            }
+
+            if (!$relatedType || !$relatedId) {
+                continue;
+            }
+
+            $relatedCacheKey = $relatedType . "\0" . $relatedId;
+
+            if (array_key_exists($relatedCacheKey, $relatedAccessCache)) {
+                continue;
+            }
+
+            if (
+                $this->checkRelatedScopeAccess($relatedType, $relatedScopeAccessCache) &&
+                $this->hasRepository($relatedType, $hasRepositoryCache)
+            ) {
+                $idsByType[$relatedType][$relatedId] = $relatedId;
+            }
+        }
+
+        return $idsByType;
+    }
+
+    /**
+     * @param array<string, array<string, string>> $idsByType
+     * @return array<string, array<string, ?Entity>>
+     */
+    private function prefetchEntitiesByType(array $idsByType): array
+    {
+        /** @var array<string, array<string, ?Entity>> $prefetched */
+        $prefetched = [];
+
+        foreach ($idsByType as $entityType => $idMap) {
+            $ids = array_values($idMap);
+
+            if ($ids === []) {
+                continue;
+            }
+
+            try {
+                $collection = $this->entityManager
+                    ->getRDBRepository($entityType)
+                    ->where(['id' => $ids])
+                    ->find();
+            } catch (RuntimeException) {
+                continue;
+            }
+
+            /** @var array<string, ?Entity> $map */
+            $map = [];
+
+            foreach ($ids as $id) {
+                $map[$id] = null;
+            }
+
+            foreach ($collection as $entity) {
+                $entityId = $entity->getId();
+
+                if ($entityId !== '') {
+                    $map[$entityId] = $entity;
+                }
+            }
+
+            $prefetched[$entityType] = $map;
+        }
+
+        return $prefetched;
+    }
+
+    /**
+     * @param array<string, bool> $parentScopeAccessCache
+     */
+    private function checkParentScopeAccess(string $parentType, array &$parentScopeAccessCache): bool
+    {
+        if (array_key_exists($parentType, $parentScopeAccessCache)) {
+            return $parentScopeAccessCache[$parentType];
+        }
+
+        try {
+            $allowed =
+                $this->acl->checkScope($parentType, Table::ACTION_READ) &&
+                $this->acl->checkScope($parentType, Table::ACTION_STREAM);
+        } catch (Acl\Exceptions\NotImplemented) {
+            $allowed = false;
+        }
+
+        $parentScopeAccessCache[$parentType] = $allowed;
+
+        return $allowed;
+    }
+
+    /**
+     * @param array<string, bool> $relatedScopeAccessCache
+     */
+    private function checkRelatedScopeAccess(string $relatedType, array &$relatedScopeAccessCache): bool
+    {
+        if (array_key_exists($relatedType, $relatedScopeAccessCache)) {
+            return $relatedScopeAccessCache[$relatedType];
+        }
+
+        try {
+            $allowed = $this->acl->checkScope($relatedType, Table::ACTION_READ);
+        } catch (Acl\Exceptions\NotImplemented) {
+            $allowed = false;
+        }
+
+        $relatedScopeAccessCache[$relatedType] = $allowed;
+
+        return $allowed;
+    }
+
+    /**
+     * @param array<string, bool> $hasRepositoryCache
+     */
+    private function hasRepository(string $entityType, array &$hasRepositoryCache): bool
+    {
+        if (array_key_exists($entityType, $hasRepositoryCache)) {
+            return $hasRepositoryCache[$entityType];
+        }
+
+        $has = $this->entityManager->hasRepository($entityType);
+        $hasRepositoryCache[$entityType] = $has;
+
+        return $has;
     }
 
     private function getNoteNumber(Note $note): ?int
@@ -834,24 +1171,34 @@ class UserRecordService
         return null;
     }
 
-    private function checkParentAccess(string $parentType, string $parentId): bool
-    {
-        try {
-            if (
-                !$this->acl->checkScope($parentType, Table::ACTION_READ) ||
-                !$this->acl->checkScope($parentType, Table::ACTION_STREAM)
-            ) {
-                return false;
-            }
-        } catch (Acl\Exceptions\NotImplemented) {
+    /**
+     * @param array<string, bool> $parentScopeAccessCache
+     * @param array<string, bool> $hasRepositoryCache
+     * @param array<string, array<string, ?Entity>> $prefetchedEntities
+     */
+    private function checkParentAccess(
+        string $parentType,
+        string $parentId,
+        array &$parentScopeAccessCache,
+        array &$hasRepositoryCache,
+        array $prefetchedEntities,
+    ): bool {
+        if (!$this->checkParentScopeAccess($parentType, $parentScopeAccessCache)) {
             return false;
         }
 
-        if (!$this->entityManager->hasRepository($parentType)) {
+        if (!$this->hasRepository($parentType, $hasRepositoryCache)) {
             return false;
         }
 
-        $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        if (
+            isset($prefetchedEntities[$parentType]) &&
+            array_key_exists($parentId, $prefetchedEntities[$parentType])
+        ) {
+            $parent = $prefetchedEntities[$parentType][$parentId];
+        } else {
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        }
 
         if (!$parent) {
             return false;
@@ -868,13 +1215,21 @@ class UserRecordService
 
     /**
      * @param array<string, bool> $relatedAccessCache
+     * @param array<string, bool> $relatedScopeAccessCache
+     * @param array<string, bool> $hasRepositoryCache
+     * @param array<string, array<string, ?Entity>> $prefetchedEntities
      */
-    private function checkRelatedAccess(Note $note, array &$relatedAccessCache): bool
-    {
+    private function checkRelatedAccess(
+        Note $note,
+        array &$relatedAccessCache,
+        array &$relatedScopeAccessCache,
+        array &$hasRepositoryCache,
+        array $prefetchedEntities,
+    ): bool {
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
 
-        if ($relatedId && !$relatedType) {
+        if ((bool) $relatedType !== (bool) $relatedId) {
             return false;
         }
 
@@ -888,25 +1243,26 @@ class UserRecordService
             return $relatedAccessCache[$cacheKey];
         }
 
-        try {
-            if (!$this->acl->checkScope($relatedType, Table::ACTION_READ)) {
-                $relatedAccessCache[$cacheKey] = false;
-
-                return false;
-            }
-        } catch (Acl\Exceptions\NotImplemented) {
+        if (!$this->checkRelatedScopeAccess($relatedType, $relatedScopeAccessCache)) {
             $relatedAccessCache[$cacheKey] = false;
 
             return false;
         }
 
-        if (!$this->entityManager->hasRepository($relatedType)) {
+        if (!$this->hasRepository($relatedType, $hasRepositoryCache)) {
             $relatedAccessCache[$cacheKey] = false;
 
             return false;
         }
 
-        $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+        if (
+            isset($prefetchedEntities[$relatedType]) &&
+            array_key_exists($relatedId, $prefetchedEntities[$relatedType])
+        ) {
+            $related = $prefetchedEntities[$relatedType][$relatedId];
+        } else {
+            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+        }
 
         try {
             $allowed = $related !== null ?
