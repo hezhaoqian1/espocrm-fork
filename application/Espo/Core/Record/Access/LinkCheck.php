@@ -135,7 +135,11 @@ class LinkCheck
                 continue;
             }
 
-            $rawIds = $entity->get($attribute) ?? [];
+            $rawIds = $entity->get($attribute);
+
+            if ($rawIds === null) {
+                continue;
+            }
 
             if (!is_array($rawIds)) {
                 throw new ForbiddenSilent("Invalid ID list for link '$name'.");
@@ -158,8 +162,8 @@ class LinkCheck
                 ? array_values(array_filter($rawOldIds, static fn (mixed $v): bool => is_string($v)))
                 : [];
 
-            $setIds = $ids;
-            $ids = array_values(array_diff($ids, $oldIds));
+            $setIds = array_values(array_unique($ids));
+            $ids = array_values(array_diff($setIds, $oldIds));
             $removedIds = array_values(array_diff($oldIds, $setIds));
 
             if ($ids === [] && $removedIds === []) {
@@ -250,6 +254,14 @@ class LinkCheck
 
         if ($defs->getType() === RelationType::BELONGS_TO_PARENT) {
             $foreignEntityType = $entity->get($link . 'Type');
+
+            if (
+                !is_string($foreignEntityType) ||
+                $foreignEntityType === '' ||
+                !$this->entityManager->hasRepository($foreignEntityType)
+            ) {
+                throw new ForbiddenSilent("Invalid foreign entity type for link '$link'.");
+            }
         }
 
         if (!$foreignEntityType && !$defs->hasForeignEntityType()) {
@@ -616,10 +628,14 @@ class LinkCheck
             $attribute = $name . 'Id';
             $nameAttribute = $name . 'Name';
 
+            $isBelongsToParent = $relationDefs->getType() === RelationType::BELONGS_TO_PARENT;
+            $isChanged = $entity->isAttributeChanged($attribute) ||
+                ($isBelongsToParent && $entity->isAttributeChanged($name . 'Type'));
+
             if (
                 !in_array($relationDefs->getType(), $typeList) ||
                 !$entityDefs->hasAttribute($attribute) ||
-                !$entity->isAttributeChanged($attribute) ||
+                !$isChanged ||
                 $entity->get($attribute) === null
             ) {
                 continue;

@@ -343,4 +343,213 @@ class LinkCheckTest extends TestCase
 
         $this->linkCheck->processFields($entity);
     }
+
+    public function testBelongsToParentRejectsNonNullParentIdWithNullOrEmptyParentType(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'parent' => ['type' => FieldType::LINK_PARENT],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Task');
+        $this->ormDefs->method('getEntity')->with('Task')->willReturn($entityDefs);
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        foreach ([null, ''] as $badParentType) {
+            $entity = new CoreEntity('Task', $rawDefs, $this->entityManager);
+            $entity->setMultiple(['id' => 'task-step1']);
+            $entity->setAsFetched();
+            $entity->setMultiple([
+                'parentId' => 'secret-case-1',
+                'parentType' => $badParentType,
+            ]);
+
+            try {
+                $this->linkCheck->processFields($entity);
+                $this->fail('Expected ForbiddenSilent when parentId is set with empty/null parentType.');
+            } catch (ForbiddenSilent) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testBelongsToParentEnforcesAclWhenOnlyParentTypeChanges(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'parent' => ['type' => FieldType::LINK_PARENT],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Task');
+        $this->ormDefs->method('getEntity')->with('Task')->willReturn($entityDefs);
+
+        // Existing record already has parentId stored in DB; attacker updates ONLY parentType!
+        $entity = new CoreEntity('Task', $rawDefs, $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'task-step2',
+            'parentId' => 'secret-case-1',
+            'parentType' => null,
+        ]);
+        $entity->setAsFetched();
+        $entity->set('parentType', 'Case');
+
+        $secretCase = new CoreEntity('Case', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $secretCase->setMultiple(['id' => 'secret-case-1', 'name' => 'Secret Case']);
+
+        $this->entityManager->method('hasRepository')->with('Case')->willReturn(true);
+        $this->entityManager->expects($this->once())
+            ->method('getEntityById')
+            ->with('Case', 'secret-case-1')
+            ->willReturn($secretCase);
+
+        $this->acl->method('check')->willReturn(false);
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $this->linkCheck->processFields($entity);
+    }
+
+    public function testBelongsToParentRejectsUnknownParentEntityTypeWithout500(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'parent' => ['type' => FieldType::LINK_PARENT],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Task');
+        $this->ormDefs->method('getEntity')->with('Task')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('Task', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'task-bad-type']);
+        $entity->setAsFetched();
+        $entity->setMultiple([
+            'parentId' => 'any-id',
+            'parentType' => 'NoSuchEntityType',
+        ]);
+
+        $this->entityManager->method('hasRepository')->with('NoSuchEntityType')->willReturn(false);
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $this->linkCheck->processFields($entity);
+    }
+
+    public function testProcessLinkMultipleFieldsWithNullIdsDoesNotCorruptExistingNames(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'teams' => ['type' => FieldType::LINK_MULTIPLE],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'teamsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+                'teamsNames' => [
+                    'type' => Entity::JSON_OBJECT,
+                    'notStorable' => true,
+                    'isLinkMultipleNameMap' => true,
+                ],
+            ],
+            'relations' => [
+                'teams' => ['type' => Entity::MANY_MANY, 'entity' => 'Team'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+        $this->ormDefs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'acc-null-ids',
+            'teamsIds' => ['team-1'],
+            'teamsNames' => (object) ['team-1' => 'Sales'],
+        ]);
+        $entity->setAsFetched();
+
+        // Submitting null (or non-array coerced to null by BaseEntity) is a no-op in LinkMultipleSaver;
+        // LinkCheck must not overwrite teamsNames with {}.
+        $entity->set('teamsIds', null);
+
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $this->linkCheck->processFields($entity);
+
+        $this->assertEquals((object) ['team-1' => 'Sales'], $entity->get('teamsNames'));
+    }
+
+    public function testProcessLinkMultipleFieldsDeduplicatesRepeatedAddedIds(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'teams' => ['type' => FieldType::LINK_MULTIPLE],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'teamsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+                'teamsNames' => [
+                    'type' => Entity::JSON_OBJECT,
+                    'notStorable' => true,
+                    'isLinkMultipleNameMap' => true,
+                ],
+            ],
+            'relations' => [
+                'teams' => ['type' => Entity::MANY_MANY, 'entity' => 'Team'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+        $this->ormDefs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'acc-dup-ids', 'teamsIds' => []]);
+        $entity->setAsFetched();
+        $entity->set('teamsIds', ['team-1', 'team-1', 'team-1']);
+
+        $team = new CoreEntity('Team', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $team->setMultiple(['id' => 'team-1', 'name' => 'Sales']);
+
+        $this->entityManager->expects($this->once())
+            ->method('getEntityById')
+            ->with('Team', 'team-1')
+            ->willReturn($team);
+        $this->acl->method('check')->willReturn(true);
+
+        $this->linkCheck->processFields($entity);
+
+        $this->assertEquals((object) ['team-1' => 'Sales'], $entity->get('teamsNames'));
+    }
 }
