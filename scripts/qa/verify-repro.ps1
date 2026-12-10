@@ -260,6 +260,62 @@ function Test-QaFixedRunsDeterministic {
     }).Count -eq 0)
 }
 
+function Test-QaUnfixedFaultsCoveredByFixed {
+    param(
+        [Parameter(Mandatory = $true)][AllowNull()][AllowEmptyCollection()][object[]]$UnfixedFailures,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$FixedSignature
+    )
+
+    if ($null -eq $UnfixedFailures) {
+        return $false
+    }
+    $failArr = @($UnfixedFailures)
+    if ($failArr.Count -eq 0 -or [string]::IsNullOrWhiteSpace($FixedSignature)) {
+        return $false
+    }
+    if ($FixedSignature -cne $FixedSignature.Trim() -or $FixedSignature -match '[\r\n]' -or $FixedSignature -ieq 'parse-error') {
+        return $false
+    }
+
+    $idCorePat = '(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;"\r\n]*=)[^"\r\n]|"(?!\s*=[^;"\r\n]*(?:;|\z)))*"))?'
+    $strictFailTestIdPat = '\A' + $idCorePat + '\z'
+    $sigEntryPat = '(?:\A|(?!\A)\G;)(?<id>' + $idCorePat + ')=P'
+
+    $sigMatches = [regex]::Matches($FixedSignature, $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
+    if ($sigMatches.Count -eq 0) {
+        return $false
+    }
+    $lastMatch = $sigMatches[$sigMatches.Count - 1]
+    if (($lastMatch.Index + $lastMatch.Length) -ne $FixedSignature.Length) {
+        return $false
+    }
+
+    $fixedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($m in $sigMatches) {
+        if (-not $fixedIds.Add($m.Groups['id'].Value)) {
+            return $false
+        }
+    }
+
+    $checkedCount = 0
+    foreach ($fr in $failArr) {
+        if ($null -eq $fr -or $fr -isnot [PSCustomObject]) {
+            return $false
+        }
+        $frKind = if ($fr.PSObject.Properties['kind'] -and ($fr.kind -is [string])) { $fr.kind } else { '' }
+        $frTest = if ($fr.PSObject.Properties['test'] -and ($fr.test -is [string])) { $fr.test } else { '' }
+        if ($frKind -notin @('failure', 'error') -or $frTest -cnotmatch $strictFailTestIdPat) {
+            return $false
+        }
+        if (-not $fixedIds.Contains($frTest)) {
+            return $false
+        }
+        $checkedCount++
+    }
+
+    return ($checkedCount -gt 0)
+}
+
 function Parse-QaJunitFile {
     param([string]$JunitFile)
 
@@ -1001,7 +1057,12 @@ try {
     if (-not $testCountParity) {
         Write-Host "WARNING: Test count mismatch between unfixed ($($unfixedRun.Parsed.Total)) and fixed ($($fixedRuns[0].total)) runs." -ForegroundColor Red
     }
-    $verified = $unfixedFailed -and $testCountParity -and $allFixedPassed -and $fixedDeterministic
+    $firstFixedSig = if ($fixedRuns.Count -gt 0 -and $null -ne $fixedRuns[0].signature) { [string]$fixedRuns[0].signature } else { '' }
+    $unfixedFaultsCovered = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @($unfixedRun.Parsed.Failures) -FixedSignature $firstFixedSig
+    if (-not $unfixedFaultsCovered) {
+        Write-Host 'WARNING: One or more unfixed failure/error test IDs are not covered by passing tests in fixed run 1.' -ForegroundColor Red
+    }
+    $verified = $unfixedFailed -and $testCountParity -and $allFixedPassed -and $fixedDeterministic -and $unfixedFaultsCovered
 
     $proofObj = [ordered]@{
         verified                = $verified
@@ -1017,6 +1078,7 @@ try {
         allowUnfixedError       = [bool]$AllowUnfixedError
         expectedErrorPattern    = $ExpectedErrorPattern
         testCountParity         = $testCountParity
+        unfixedFaultsCovered    = $unfixedFaultsCovered
         phpVersion              = $phpVersion
         mariaDbVersion          = $mariaDbVersion
         unfixed                 = [ordered]@{

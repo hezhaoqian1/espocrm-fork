@@ -712,7 +712,7 @@ foreach ($pf in $validProofFiles) {
         $unfixedFailedTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $unfixedErrorTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $unfixedAllFaultTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:[^"\r\n]|"(?!=[^;\r\n]*(?:\z|;)))*"))?\z'
+        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;"\r\n]*=)[^"\r\n]|"(?!\s*=[^;"\r\n]*(?:;|\z)))*"))?\z'
         if ($uObj.PSObject.Properties['failures'] -and ($uObj.failures -is [System.Array])) {
             $allFailRecsWellFormed = $true
             foreach ($frItem in $uObj.failures) {
@@ -813,7 +813,7 @@ foreach ($pf in $validProofFiles) {
                     $runSigOk = $false
                 }
                 else {
-                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:[^"\r\n]|"(?!=[^;\r\n]*(?:\z|;)))*"))?)=P'
+                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;"\r\n]*=)[^"\r\n]|"(?!\s*=[^;"\r\n]*(?:;|\z)))*"))?)=P'
                     $sigMatches = [regex]::Matches($sigVal, '(?:\A|(?!\A)\G;)' + $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
                     if ($sigMatches.Count -ne [int]$runItem.total) {
                         $runSigOk = $false

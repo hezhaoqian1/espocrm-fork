@@ -297,7 +297,7 @@ use Symfony\Component\Mime\Email as SymfonyMimeEmail;
 use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 53 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 58 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -25756,6 +25756,9 @@ try {
     }
     if (preg_match('/\A[A-Za-z0-9_]+\z/', $dbName) !== 1) {
         throw new InvalidArgumentException("Invalid --db-name value '{$dbName}': only [A-Za-z0-9_] characters are allowed.");
+    }
+    if (preg_match('/\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z/', $dbHost) !== 1) {
+        throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a non-flag ASCII hostname/IPv4/IPv6 address.");
     }
 
     $realTargetDir = realpath($targetDir);

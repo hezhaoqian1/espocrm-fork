@@ -100,7 +100,8 @@ function qaIsSafeDbName(string $name): bool
 }
 
 /**
- * Pure-ASCII DB host guard (`[A-Za-z0-9.:\-\[\]]+`) that does not rely on `preg_match`.
+ * Pure-ASCII DB host guard (bracketed IPv6 `[...]` with at least one hex digit and `:`,
+ * or non-flag `[A-Za-z0-9.:\-]+` containing at least one `[A-Za-z0-9]`) without `preg_match`.
  */
 function qaIsSafeDbHost(string $host): bool
 {
@@ -108,17 +109,377 @@ function qaIsSafeDbHost(string $host): bool
     if ($len === 0) {
         return false;
     }
+    if ($host[0] === '[') {
+        if ($len < 3 || $host[$len - 1] !== ']') {
+            return false;
+        }
+        $hasHex = false;
+        $hasColon = false;
+        for ($i = 1; $i < $len - 1; $i++) {
+            $ch = $host[$i];
+            if ($ch === ':') {
+                $hasColon = true;
+            } elseif (
+                ($ch >= '0' && $ch <= '9')
+                || ($ch >= 'a' && $ch <= 'f')
+                || ($ch >= 'A' && $ch <= 'F')
+            ) {
+                $hasHex = true;
+            } else {
+                return false;
+            }
+        }
+
+        return $hasHex && $hasColon;
+    }
+
+    if ($host[0] === '-') {
+        return false;
+    }
+    $hasAlnum = false;
     for ($i = 0; $i < $len; $i++) {
         $ch = $host[$i];
-        $isValid = ($ch >= 'a' && $ch <= 'z')
+        $isAlnum = ($ch >= 'a' && $ch <= 'z')
             || ($ch >= 'A' && $ch <= 'Z')
-            || ($ch >= '0' && $ch <= '9')
-            || $ch === '.'
-            || $ch === ':'
-            || $ch === '-'
-            || $ch === '['
-            || $ch === ']';
-        if (!$isValid) {
+            || ($ch >= '0' && $ch <= '9');
+        if ($isAlnum) {
+            $hasAlnum = true;
+        } elseif ($ch !== '.' && $ch !== ':' && $ch !== '-') {
+            return false;
+        }
+    }
+
+    return $hasAlnum;
+}
+
+function qaIsAsciiWhitespace(string $ch): bool
+{
+    return $ch === ' ' || $ch === "\t" || $ch === "\n" || $ch === "\r" || $ch === "\f" || $ch === "\v";
+}
+
+function qaStripParenthesizedBlocks(string $text): string
+{
+    $len = strlen($text);
+    $out = '';
+    for ($i = 0; $i < $len; $i++) {
+        if ($text[$i] === '(') {
+            $close = qaFindSubstringOffset($text, ')', $i + 1);
+            if ($close !== false) {
+                $i = $close;
+                continue;
+            }
+        }
+        $out .= $text[$i];
+    }
+
+    return $out;
+}
+
+function qaCollapseAsciiWhitespace(string $text, string $replacement = ' '): string
+{
+    $len = strlen($text);
+    $out = '';
+    $inWs = false;
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $text[$i];
+        if (qaIsAsciiWhitespace($ch)) {
+            if (!$inWs) {
+                $out .= $replacement;
+                $inWs = true;
+            }
+        } else {
+            $out .= $ch;
+            $inWs = false;
+        }
+    }
+
+    return $out;
+}
+
+/**
+ * Pure-PHP parser matching `/^(GRANT|REVOKE)\s+(.+?)\s+ON\s+(.+?)\s+(TO|FROM)\s+/i` without PCRE.
+ *
+ * @return array{isRevoke: bool, privSection: string, targetSection: string}|null
+ */
+function qaParseGrantOrRevokeLine(string $line): ?array
+{
+    $len = strlen($line);
+    $isRevoke = false;
+    $pos = 0;
+    if ($len > 6 && qaStrcasecmpSafe(substr($line, 0, 5), 'GRANT') === 0 && qaIsAsciiWhitespace($line[5])) {
+        $isRevoke = false;
+        $pos = 6;
+    } elseif ($len > 7 && qaStrcasecmpSafe(substr($line, 0, 6), 'REVOKE') === 0 && qaIsAsciiWhitespace($line[6])) {
+        $isRevoke = true;
+        $pos = 7;
+    } else {
+        return null;
+    }
+
+    while ($pos < $len && qaIsAsciiWhitespace($line[$pos])) {
+        $pos++;
+    }
+    $privStart = $pos;
+
+    $onPos = -1;
+    $onEnd = -1;
+    for ($i = $privStart + 1; $i + 3 <= $len; $i++) {
+        if (
+            qaIsAsciiWhitespace($line[$i - 1])
+            && qaStrcasecmpSafe(substr($line, $i, 2), 'ON') === 0
+            && ($i + 2) < $len
+            && qaIsAsciiWhitespace($line[$i + 2])
+        ) {
+            $onPos = $i;
+            $onEnd = $i + 3;
+            break;
+        }
+    }
+    if ($onPos < 0) {
+        return null;
+    }
+    $privSection = trim(substr($line, $privStart, $onPos - $privStart), " \t\n\r\f\v");
+    if ($privSection === '') {
+        return null;
+    }
+
+    $targetStart = $onEnd;
+    while ($targetStart < $len && qaIsAsciiWhitespace($line[$targetStart])) {
+        $targetStart++;
+    }
+
+    $kw = $isRevoke ? 'FROM' : 'TO';
+    $kwLen = strlen($kw);
+    $kwPos = -1;
+    for ($i = $targetStart + 1; $i + $kwLen + 1 <= $len; $i++) {
+        if (
+            qaIsAsciiWhitespace($line[$i - 1])
+            && qaStrcasecmpSafe(substr($line, $i, $kwLen), $kw) === 0
+            && ($i + $kwLen) < $len
+            && qaIsAsciiWhitespace($line[$i + $kwLen])
+        ) {
+            $kwPos = $i;
+            break;
+        }
+    }
+    if ($kwPos < 0) {
+        return null;
+    }
+    $targetSection = trim(substr($line, $targetStart, $kwPos - $targetStart), " \t\n\r\f\v");
+    if ($targetSection === '') {
+        return null;
+    }
+
+    return [
+        'isRevoke' => $isRevoke,
+        'privSection' => $privSection,
+        'targetSection' => $targetSection,
+    ];
+}
+
+/**
+ * Closure-free helper reading a backtick-quoted, single-quoted, or unquoted SQL identifier token.
+ */
+function qaReadGrantTargetIdent(string $s, int &$idx, int $n): ?string
+{
+    if ($idx >= $n) {
+        return null;
+    }
+    $ch = $s[$idx];
+    if ($ch === '`' || $ch === '\'') {
+        $quote = $ch;
+        $end = qaFindSubstringOffset($s, $quote, $idx + 1);
+        if ($end === false || $end === $idx + 1) {
+            return null;
+        }
+        $val = substr($s, $idx + 1, $end - ($idx + 1));
+        $idx = $end + 1;
+
+        return $val;
+    }
+    $start = $idx;
+    while ($idx < $n) {
+        $c = $s[$idx];
+        if (qaIsAsciiWhitespace($c) || $c === '.' || $c === '`' || $c === '\'') {
+            break;
+        }
+        $idx++;
+    }
+    if ($idx === $start) {
+        return null;
+    }
+
+    return substr($s, $start, $idx - $start);
+}
+
+/**
+ * Pure-PHP parser for GRANT/REVOKE target `<db>.<table>` where each part is backtick-quoted,
+ * single-quoted, or unquoted non-whitespace/non-dot/non-quote (closure-free for `disable_classes=Closure`).
+ *
+ * @return array{db: string, table: string}|null
+ */
+function qaParseGrantTargetSpec(string $targetSection): ?array
+{
+    $len = strlen($targetSection);
+    $pos = 0;
+
+    $dbPart = qaReadGrantTargetIdent($targetSection, $pos, $len);
+    if ($dbPart === null) {
+        return null;
+    }
+    while ($pos < $len && qaIsAsciiWhitespace($targetSection[$pos])) {
+        $pos++;
+    }
+    if ($pos >= $len || $targetSection[$pos] !== '.') {
+        return null;
+    }
+    $pos++;
+    while ($pos < $len && qaIsAsciiWhitespace($targetSection[$pos])) {
+        $pos++;
+    }
+    $tablePart = qaReadGrantTargetIdent($targetSection, $pos, $len);
+    if ($tablePart === null || $pos !== $len) {
+        return null;
+    }
+
+    return ['db' => $dbPart, 'table' => $tablePart];
+}
+
+/**
+ * Pure-PHP iterative case-insensitive SQL LIKE matcher supporting `%`, `_`, and `\%`/`\_`/`\\` escapes.
+ */
+function qaMatchSqlLikeAsciiCI(string $pattern, string $subject): bool
+{
+    $pLow = strtolower($pattern);
+    $sLow = strtolower($subject);
+    $pLen = strlen($pLow);
+    /** @var list<array{kind: string, ch: string}> $tokens */
+    $tokens = [];
+    for ($i = 0; $i < $pLen; $i++) {
+        $ch = $pLow[$i];
+        if ($ch === '\\' && ($i + 1) < $pLen) {
+            $nextCh = $pLow[$i + 1];
+            if ($nextCh === '_' || $nextCh === '%' || $nextCh === '\\') {
+                $tokens[] = ['kind' => 'lit', 'ch' => $nextCh];
+                $i++;
+                continue;
+            }
+        }
+        if ($ch === '%') {
+            $tokens[] = ['kind' => 'star', 'ch' => '%'];
+        } elseif ($ch === '_') {
+            $tokens[] = ['kind' => 'any', 'ch' => '_'];
+        } else {
+            $tokens[] = ['kind' => 'lit', 'ch' => $ch];
+        }
+    }
+
+    $tCount = count($tokens);
+    $sLen = strlen($sLow);
+    $ti = 0;
+    $si = 0;
+    $starTi = -1;
+    $starSi = 0;
+
+    while ($si < $sLen) {
+        if ($ti < $tCount && $tokens[$ti]['kind'] === 'star') {
+            $starTi = $ti;
+            $starSi = $si;
+            $ti++;
+        } elseif (
+            $ti < $tCount
+            && ($tokens[$ti]['kind'] === 'any' || $tokens[$ti]['ch'] === $sLow[$si])
+        ) {
+            $ti++;
+            $si++;
+        } elseif ($starTi !== -1) {
+            $starSi++;
+            $si = $starSi;
+            $ti = $starTi + 1;
+        } else {
+            return false;
+        }
+    }
+    while ($ti < $tCount && $tokens[$ti]['kind'] === 'star') {
+        $ti++;
+    }
+
+    return $ti === $tCount;
+}
+
+function qaIsSignedAsciiDigits(string $s): bool
+{
+    $len = strlen($s);
+    if ($len === 0) {
+        return false;
+    }
+    $start = ($s[0] === '+' || $s[0] === '-') ? 1 : 0;
+    if ($start >= $len) {
+        return false;
+    }
+    for ($i = $start; $i < $len; $i++) {
+        if ($s[$i] < '0' || $s[$i] > '9') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * Closure-free helper reading a contiguous span of ASCII digits `[0-9]*`.
+ */
+function qaReadAsciiDigitsSpan(string $s, int &$idx, int $n): string
+{
+    $start = $idx;
+    while ($idx < $n && $s[$idx] >= '0' && $s[$idx] <= '9') {
+        $idx++;
+    }
+
+    return substr($s, $start, $idx - $start);
+}
+
+function qaExtractLeadingVersionTuple(string $verRaw): string
+{
+    $len = strlen($verRaw);
+    $i = 0;
+
+    $major = qaReadAsciiDigitsSpan($verRaw, $i, $len);
+    if ($major === '' || $i >= $len || $verRaw[$i] !== '.') {
+        return '0.0.0';
+    }
+    $i++;
+    $minor = qaReadAsciiDigitsSpan($verRaw, $i, $len);
+    if ($minor === '') {
+        return '0.0.0';
+    }
+    if ($i < $len && $verRaw[$i] === '.') {
+        $j = $i + 1;
+        $patch = qaReadAsciiDigitsSpan($verRaw, $j, $len);
+        if ($patch !== '') {
+            return $major . '.' . $minor . '.' . $patch;
+        }
+    }
+
+    return $major . '.' . $minor;
+}
+
+function qaIsZeroTimeDiff(string $s): bool
+{
+    $len = strlen($s);
+    $pos = ($len > 0 && $s[0] === '-') ? 1 : 0;
+    if ($len - $pos < 8 || substr($s, $pos, 8) !== '00:00:00') {
+        return false;
+    }
+    $pos += 8;
+    if ($pos === $len) {
+        return true;
+    }
+    if ($s[$pos] !== '.' || $pos + 1 >= $len) {
+        return false;
+    }
+    for ($i = $pos + 1; $i < $len; $i++) {
+        if ($s[$i] !== '0') {
             return false;
         }
     }
@@ -186,22 +547,18 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
         if ($line === '') {
             continue;
         }
-        $isRevoke = false;
-        if (preg_match('/^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+/i', $line, $m) === 1) {
-            $isRevoke = false;
-        } elseif (preg_match('/^REVOKE\s+(.+?)\s+ON\s+(.+?)\s+FROM\s+/i', $line, $m) === 1) {
-            $isRevoke = true;
-        } else {
+        $parsedLine = qaParseGrantOrRevokeLine($line);
+        if ($parsedLine === null) {
             continue;
         }
-
-        $privSection = preg_replace('/\([^)]*\)/', '', $m[1]) ?? $m[1];
-        $targetSection = trim($m[2]);
+        $isRevoke = $parsedLine['isRevoke'];
+        $privSection = qaStripParenthesizedBlocks($parsedLine['privSection']);
+        $targetSection = $parsedLine['targetSection'];
 
         $grantedPrivs = [];
         foreach (explode(',', $privSection) as $rawTok) {
             $trimmedTok = strtoupper(trim($rawTok));
-            $tok = preg_replace('/\s+/', ' ', $trimmedTok) ?? $trimmedTok;
+            $tok = qaCollapseAsciiWhitespace($trimmedTok, ' ');
             if ($tok === 'ALL PRIVILEGES' || $tok === 'ALL') {
                 foreach ($requiredPrivileges as $rp) {
                     $grantedPrivs[$rp] = true;
@@ -214,22 +571,13 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
             continue;
         }
 
-        if (
-            preg_match(
-                '/^(?:`([^`]+)`|\'([^\']+)\'|([^\s.`\']+))\s*\.\s*(?:`([^`]+)`|\'([^\']+)\'|([^\s.`\']+))$/',
-                $targetSection,
-                $tm
-            ) !== 1
-        ) {
+        $parsedTarget = qaParseGrantTargetSpec($targetSection);
+        if ($parsedTarget === null) {
             continue;
         }
 
-        $dbPattern = ($tm[1] ?? '') !== ''
-            ? $tm[1]
-            : (($tm[2] ?? '') !== '' ? $tm[2] : ($tm[3] ?? ''));
-        $tablePart = ($tm[4] ?? '') !== ''
-            ? $tm[4]
-            : (($tm[5] ?? '') !== '' ? $tm[5] : ($tm[6] ?? ''));
+        $dbPattern = $parsedTarget['db'];
+        $tablePart = $parsedTarget['table'];
 
         if ($tablePart !== '*') {
             continue;
@@ -239,30 +587,8 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
         if ($dbPattern === '*') {
             $matchedSchemas = $effectiveSchemas;
         } else {
-            $regex = '/^';
-            $len = strlen($dbPattern);
-            for ($i = 0; $i < $len; $i++) {
-                $ch = $dbPattern[$i];
-                if ($ch === '\\' && ($i + 1) < $len) {
-                    $nextCh = $dbPattern[$i + 1];
-                    if ($nextCh === '_' || $nextCh === '%' || $nextCh === '\\') {
-                        $regex .= qaPregQuoteSafe($nextCh, '/');
-                        $i++;
-                        continue;
-                    }
-                }
-                if ($ch === '%') {
-                    $regex .= '.*';
-                } elseif ($ch === '_') {
-                    $regex .= '.';
-                } else {
-                    $regex .= qaPregQuoteSafe($ch, '/');
-                }
-            }
-            $regex .= '$/i';
-
             foreach ($effectiveSchemas as $schema) {
-                if (preg_match($regex, $schema) === 1) {
+                if (qaMatchSqlLikeAsciiCI($dbPattern, $schema)) {
                     $matchedSchemas[] = $schema;
                 }
             }
@@ -340,7 +666,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
         } elseif (is_string($rawOffset)) {
             $trimmedOffset = trim($rawOffset);
             if ($trimmedOffset !== '') {
-                if (preg_match('/^[+-]?\d+$/', $trimmedOffset) === 1) {
+                if (qaIsSignedAsciiDigits($trimmedOffset)) {
                     $tzOffsetSec = (int) $trimmedOffset;
                 } else {
                     $tzOffsetInvalid = true;
@@ -361,7 +687,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $innoDbOk = $innoDbSupport === 'DEFAULT' && $defaultEngineOk;
 
     $txIsolationRaw = trim((string) ($probe['transaction_isolation'] ?? ''));
-    $txIsolationNorm = strtoupper((string) preg_replace('/\s+/', '-', $txIsolationRaw));
+    $txIsolationNorm = strtoupper(qaCollapseAsciiWhitespace($txIsolationRaw, '-'));
     $txIsolationOk = in_array($txIsolationNorm, ['REPEATABLE-READ', 'READ-COMMITTED'], true);
 
     $sqlModeRaw = trim((string) ($probe['sql_mode'] ?? ''));
@@ -404,7 +730,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $grantTargetsHint = implode(', ', $grantTargetParts);
 
     $isMariaDb = qaStriposSafe($verRaw, 'mariadb') !== false;
-    $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
+    $verNum = qaExtractLeadingVersionTuple($verRaw);
     $verNumNormalized = count(explode('.', $verNum)) === 2 ? $verNum . '.0' : $verNum;
     $minVer = $isMariaDb ? '10.6.0' : '8.0.0';
     $engine = $isMariaDb ? 'MariaDB' : 'MySQL';
@@ -416,7 +742,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $zoneIsFixedUtc = in_array($tzUpper, $fixedUtcZones, true)
         || ($tzUpper === 'SYSTEM' && in_array($sysTzUpper, $fixedUtcZones, true));
     $diffTrim = trim($tzDiff);
-    $diffIsZero = preg_match('/^-?00:00:00(?:\.0+)?$/', $diffTrim) === 1;
+    $diffIsZero = qaIsZeroTimeDiff($diffTrim);
     $offsetIsZero = !$tzOffsetInvalid
         && ($tzOffsetSec !== null
             ? ($tzOffsetSec === 0 && ($diffTrim === '' || $diffIsZero))
@@ -1301,7 +1627,7 @@ for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
         }
         if ($optName === 'db-host') {
             if (!qaIsSafeDbHost($optVal)) {
-                $cliArgIssues[] = "Invalid --db-host value '{$optVal}': only ASCII [A-Za-z0-9.:-[]] characters are allowed.";
+                $cliArgIssues[] = "Invalid --db-host value '{$optVal}': must be a non-flag ASCII hostname/IPv4/IPv6 address.";
                 continue;
             }
         }

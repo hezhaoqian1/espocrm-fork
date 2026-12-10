@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -18475,7 +18475,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         $winDoc77 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $docs77Ok = ($qaDoc77 -match '(?:7[7-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[7-9]|[8-9][0-9])`?') -and ($qaDoc77 -notmatch '76\s*项\s*`?T1\.\.T76`?') `
             -and ($qaDoc77 -match '(?:89|9[0-9]|1[0-9]{2})\s*项') -and ($qaDoc77 -notmatch '88\s*项') `
-            -and ($qaDoc77 -match '(?:9[6-9]|1[0-9]{2})\s*项') -and ($qaDoc77 -notmatch '87\s*项') `
+            -and ($qaDoc77 -match '(?:9[6-9]|1[0-9]{2})\s*项') -and ($qaDoc77 -notmatch '87\s*项核心运行期') `
             -and ($qaDoc77 -match '\bRecursiveRegexIterator\b') -and ($qaDoc77 -match '\bvar_export\b') -and ($qaDoc77 -match '\bgmdate\b') `
             -and ($winDoc77 -match '(?:89|9[0-9]|1[0-9]{2})\s*项核心类') -and ($winDoc77 -notmatch '88\s*项核心类') `
             -and ($winDoc77 -match '(?:9[6-9]|1[0-9]{2})\s*项') -and ($winDoc77 -notmatch '87\s*项') `
@@ -20774,6 +20774,328 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
 }
 catch {
     Add-HarnessTestResult -Id 'T86-AUDIT-4701' -Name 'AUDIT-4701 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T87-AUDIT-4801: check-env crash-free DB evaluators under disabled preg_match/preg_replace (Q48-01), uniform strict --db-host/-DbHost guards across all 5 files rejecting leading-dash/punct-only/newlines (Q48-02), verify-repro unfixedFaultsCovered parity with generate-report (Q48-03), http-smoke JSON/quoted Authorization short-secret redaction (Q48-04), generate-report valid "a"=1 dataset acceptance & space-before-=/unquoted-;Class::m= smuggling rejection (Q48-05), and docs87 + verify-live-bugs docblock parity
+try {
+    $t87Dir = Join-Path $tmpRoot ("qa-harness-t87-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t87Dir -Force | Out-Null
+    try {
+        $phpExe87   = $toolchain.PhpBin
+        $cePhp87    = Join-Path $PSScriptRoot 'check-env.php'
+        $cePs87     = Join-Path $PSScriptRoot 'check-env.ps1'
+        $iaPhp87    = Join-Path $PSScriptRoot 'install-app.php'
+        $vlbPhp87   = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $vrPs87     = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $hsPs87     = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $grPs87     = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $pwshExe87  = (Get-Process -Id $PID).Path
+
+        $runPhp87 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $allArgs = @('-d', 'opcache.enable_cli=0') + @($IniArgs) + @($ScriptPath) + @($ScriptArgs)
+            $out87 = (& $phpExe87 @allArgs 2>&1 | Out-String).Trim()
+            $ec87 = $LASTEXITCODE
+            $obj87 = $null
+            $clean87 = $false
+            if ($out87.StartsWith('{') -and $out87.EndsWith('}')) {
+                try { $obj87 = $out87 | ConvertFrom-Json -ErrorAction Stop; $clean87 = ($null -ne $obj87) } catch { $obj87 = $null }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec87; Raw = $out87; Obj = $obj87; JsonClean = $clean87 }
+        }
+
+        # Q48-01: evaluateDbCreateDropGrants & evaluateLiveDbRequirements crash-free when preg_match & preg_replace are disabled
+        $q4801Fail = [System.Collections.Generic.List[string]]::new()
+        $probe4801 = Join-Path $t87Dir 'probe-q4801.php'
+        @'
+<?php
+declare(strict_types=1);
+define('QA_CHECK_ENV_LIB_ONLY', true);
+require $argv[1];
+
+$gAll = evaluateDbCreateDropGrants(['GRANT ALL PRIVILEGES ON *.* TO `root`@`127.0.0.1`'], ['espocrm_qa_test']);
+$gWild = evaluateDbCreateDropGrants(['GRANT SELECT (id), INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX ON `espocrm_qa_%`.* TO `u`@`127.0.0.1`'], ['espocrm_qa_test']);
+$gMultiSp = evaluateDbCreateDropGrants(['GRANT ALL   PRIVILEGES ON `espocrm\_qa\_test`.* TO `u`@`127.0.0.1`'], ['espocrm_qa_test']);
+$gEscNoMatch = !evaluateDbCreateDropGrants(['GRANT ALL PRIVILEGES ON `espocrm\_qa\_test`.* TO `u`@`127.0.0.1`'], ['espocrmXqaXtest']);
+$gRevoked = !evaluateDbCreateDropGrants([
+    'GRANT ALL PRIVILEGES ON `espocrm_qa_test`.* TO `u`@`127.0.0.1`',
+    'REVOKE DROP ON `espocrm_qa_test`.* FROM `u`@`127.0.0.1`',
+], ['espocrm_qa_test']);
+
+$baseProbe = [
+    'ver' => '11.4.14-MariaDB',
+    'tz' => '+00:00',
+    'tz_diff' => '00:00:00.000',
+    'tz_offset_sec' => '0',
+    'cs' => 'utf8mb4',
+    'col' => 'utf8mb4_unicode_ci',
+    'max_packet' => 67108864,
+    'innoDbSupport' => 'DEFAULT',
+    'default_storage_engine' => 'InnoDB',
+    'transaction_isolation' => "REPEATABLE   READ",
+    'sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
+    'grants' => ['GRANT ALL PRIVILEGES ON *.* TO `root`@`127.0.0.1`'],
+];
+$evalOk = evaluateLiveDbRequirements($baseProbe, 'tools', ['espocrm_qa_test']);
+$allPass = true;
+foreach ($evalOk['checks'] as $chk) {
+    if (($chk['status'] ?? '') !== 'PASS') {
+        $allPass = false;
+    }
+}
+$evalBadOff = evaluateLiveDbRequirements(array_merge($baseProbe, ['tz_offset_sec' => 'abc']), 'tools', ['espocrm_qa_test']);
+$badOffFails = false;
+foreach ($evalBadOff['checks'] as $chk) {
+    if (str_contains((string) ($chk['name'] ?? ''), 'Timezone') && ($chk['status'] ?? '') === 'FAIL') {
+        $badOffFails = true;
+    }
+}
+$evalBadVer = evaluateLiveDbRequirements(array_merge($baseProbe, ['ver' => '10.5.9-MariaDB']), 'tools', ['espocrm_qa_test']);
+$badVerFails = false;
+foreach ($evalBadVer['checks'] as $chk) {
+    if (str_contains((string) ($chk['name'] ?? ''), 'Version') && ($chk['status'] ?? '') === 'FAIL') {
+        $badVerFails = true;
+    }
+}
+$evalBadDiff = evaluateLiveDbRequirements(array_merge($baseProbe, ['tz_offset_sec' => null, 'tz_diff' => '01:00:00']), 'tools', ['espocrm_qa_test']);
+$badDiffFails = false;
+foreach ($evalBadDiff['checks'] as $chk) {
+    if (str_contains((string) ($chk['name'] ?? ''), 'Timezone') && ($chk['status'] ?? '') === 'FAIL') {
+        $badDiffFails = true;
+    }
+}
+echo json_encode([
+    'gAll' => $gAll, 'gWild' => $gWild, 'gMultiSp' => $gMultiSp, 'gEscNoMatch' => $gEscNoMatch, 'gRevoked' => $gRevoked,
+    'allPass' => $allPass, 'badOffFails' => $badOffFails, 'badVerFails' => $badVerFails, 'badDiffFails' => $badDiffFails,
+]);
+'@ | Set-Content -LiteralPath $probe4801 -Encoding UTF8 -NoNewline
+        $res4801 = & $runPhp87 @('-d', 'disable_functions=preg_match,preg_replace', '-d', 'disable_classes=Closure') $probe4801 @($cePhp87)
+        if ($res4801.ExitCode -ne 0 -or -not $res4801.JsonClean) {
+            $q4801Fail.Add("dis-preg-closure(ec=$($res4801.ExitCode),raw=$($res4801.Raw.Substring(0, [Math]::Min(140, $res4801.Raw.Length))))")
+        }
+        else {
+            foreach ($k87 in @('gAll','gWild','gMultiSp','gEscNoMatch','gRevoked','allPass','badOffFails','badVerFails','badDiffFails')) {
+                if (-not [bool]$res4801.Obj.$k87) { $q4801Fail.Add("eval:$k87=False") }
+            }
+        }
+        $q4801Ok = ($q4801Fail.Count -eq 0)
+
+        # Q48-02: uniform strict --db-host/-DbHost validation in install-app.php, verify-live-bugs.php, check-env.php, check-env.ps1 & common.ps1 Resolve-QaManagedDbHost
+        $q4802Fail = [System.Collections.Generic.List[string]]::new()
+        $badHosts87 = @('127.0.0.1;unix_socket=/tmp/pwn', '--skip-ssl', '...', '[:::]', '[127.0.0.1')
+        foreach ($bh in $badHosts87) {
+            $iaRes = & $runPhp87 @() $iaPhp87 @('--target-dir=__qa_nonexistent_t87__', "--db-host=$bh")
+            if ($iaRes.ExitCode -eq 0 -or $iaRes.Raw -notmatch 'Invalid --db-host') {
+                $q4802Fail.Add("ia-reject:$bh(ec=$($iaRes.ExitCode))")
+            }
+            $vlbOut87 = (& $phpExe87 -d opcache.enable_cli=0 $vlbPhp87 '--target-dir=__qa_nonexistent_t87__' "--db-host=$bh" 2>$null | Out-String).Trim()
+            $vlbEc87 = $LASTEXITCODE
+            $vlbObj87 = $null
+            if ($vlbOut87.StartsWith('{') -and $vlbOut87.EndsWith('}')) {
+                try { $vlbObj87 = $vlbOut87 | ConvertFrom-Json -ErrorAction Stop } catch { $vlbObj87 = $null }
+            }
+            $vlbErr = if ($null -ne $vlbObj87) { [string]$vlbObj87.error } else { $vlbOut87 }
+            $vlbEx  = if ($null -ne $vlbObj87) { [string]$vlbObj87.exception } else { '' }
+            if ($vlbEc87 -eq 0 -or $null -eq $vlbObj87 -or [bool]$vlbObj87.ok -or $vlbEx -ne 'InvalidArgumentException' -or $vlbErr -notmatch 'Invalid --db-host') {
+                $q4802Fail.Add("vlb-reject:$bh(ec=$vlbEc87,ex=$vlbEx)")
+            }
+            $ceRes = & $runPhp87 @() $cePhp87 @('--json', "--db-host=$bh")
+            $ceHostFail = $false
+            if ($ceRes.JsonClean -and (-not [bool]$ceRes.Obj.ok)) {
+                $ceHostFail = @($ceRes.Obj.checks | Where-Object { $_.name -eq 'PHP CLI Arguments' -and $_.status -eq 'FAIL' }).Count -gt 0
+            }
+            if (-not $ceHostFail) { $q4802Fail.Add("ce-php-reject:$bh") }
+
+            $psErrOut = (& $pwshExe87 -NoProfile -ExecutionPolicy Bypass -File $cePs87 -Json -DbHost $bh 2>&1 | Out-String)
+            if ($LASTEXITCODE -eq 0 -or $psErrOut -notmatch 'Invalid -DbHost') {
+                $q4802Fail.Add("ce-ps-reject:$bh(ec=$LASTEXITCODE)")
+            }
+        }
+        # Positive IPv6 host control on check-env.php & check-env.ps1
+        $cePosV6 = & $runPhp87 @() $cePhp87 @('--json', '--db-host=[::1]')
+        if ($cePosV6.ExitCode -ne 0 -or -not $cePosV6.JsonClean -or -not [bool]$cePosV6.Obj.ok) {
+            $q4802Fail.Add("ce-php-pos-v6(ec=$($cePosV6.ExitCode))")
+        }
+        $psPosV6Out = (& $pwshExe87 -NoProfile -ExecutionPolicy Bypass -File $cePs87 -Json -DbHost '[::1]' 2>$null | Out-String).Trim()
+        $psPosV6Ok = $false
+        if ($LASTEXITCODE -eq 0 -and $psPosV6Out.StartsWith('{')) {
+            try { $psPosV6Ok = [bool]($psPosV6Out | ConvertFrom-Json).ok } catch { $psPosV6Ok = $false }
+        }
+        if (-not $psPosV6Ok) { $q4802Fail.Add('ce-ps-pos-v6') }
+
+        # Resolve-QaManagedDbHost rejects newline/flag/punct/bad-v6 while keeping spaced LOCALHOST & [::1] working
+        foreach ($badCommonHost in @("127.0.0.1`n", "127.0.0.1`r`n", '--skip-ssl', '...', '[:::]', '[127.0.0.1')) {
+            $threw87 = $false
+            try { $null = Resolve-QaManagedDbHost -DbHost $badCommonHost -UseExistingDb } catch { $threw87 = $true }
+            if (-not $threw87) { $q4802Fail.Add("common-accepts:$($badCommonHost -replace '\r','\r' -replace '\n','\n')") }
+        }
+        if ((Resolve-QaManagedDbHost -DbHost '  LOCALHOST  ') -ne '127.0.0.1') { $q4802Fail.Add('common-pos-localhost') }
+        if ((Resolve-QaManagedDbHost -DbHost '[::1]' -UseExistingDb) -ne '[::1]') { $q4802Fail.Add('common-pos-v6') }
+        $q4802Ok = ($q4802Fail.Count -eq 0)
+
+        # Q48-03: verify-repro.ps1 Test-QaUnfixedFaultsCoveredByFixed & $verified/$proofObj parity with generate-report.ps1
+        $q4803Fail = [System.Collections.Generic.List[string]]::new()
+        $vrCovFn87 = Get-AstFunctionDefinition -ScriptPath $vrPs87 -FunctionName 'Test-QaUnfixedFaultsCoveredByFixed'
+        if ($null -eq $vrCovFn87) {
+            $q4803Fail.Add('vr:missing-Test-QaUnfixedFaultsCoveredByFixed')
+        }
+        else {
+            $vrEval87 = & {
+                Invoke-Expression $vrCovFn87.Extent.Text
+                $disjoint = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures @([PSCustomObject]@{ test = 'Foo::testOld'; kind = 'failure' }) `
+                    -FixedSignature 'Foo::testNew=P'
+                $smuggled = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures @([PSCustomObject]@{ test = 'Foo::testOld with data set "x;Bar::testB=F"'; kind = 'failure' }) `
+                    -FixedSignature 'Foo::testOld with data set "x;Bar::testB=F"=P'
+                $emptyFail = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures @() `
+                    -FixedSignature 'Foo::testOld=P'
+                $nullFail = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures $null `
+                    -FixedSignature 'Foo::testOld=P'
+                $nullArrFail = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures @($null) `
+                    -FixedSignature 'Foo::testOld=P'
+                $hashFail = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures @(@{ test = 'Foo::testOld'; kind = 'failure' }) `
+                    -FixedSignature 'Foo::testOld=P'
+                $matched = Test-QaUnfixedFaultsCoveredByFixed `
+                    -UnfixedFailures @([PSCustomObject]@{ test = 'CsvTest::testParse with data set "expr "a"=1"'; kind = 'failure' }) `
+                    -FixedSignature 'CsvTest::testParse with data set "expr "a"=1"=P;CsvTest::testOther=P'
+                return [PSCustomObject]@{ Disjoint = $disjoint; Smuggled = $smuggled; EmptyFail = $emptyFail; NullFail = $nullFail; NullArrFail = $nullArrFail; HashFail = $hashFail; Matched = $matched }
+            }
+            if ($vrEval87.Disjoint) { $q4803Fail.Add('vr:disjoint-true') }
+            if ($vrEval87.Smuggled) { $q4803Fail.Add('vr:smuggled-true') }
+            if ($vrEval87.EmptyFail) { $q4803Fail.Add('vr:empty-true') }
+            if ($vrEval87.NullFail) { $q4803Fail.Add('vr:null-true') }
+            if ($vrEval87.NullArrFail) { $q4803Fail.Add('vr:null-arr-true') }
+            if ($vrEval87.HashFail) { $q4803Fail.Add('vr:hashtable-true') }
+            if (-not $vrEval87.Matched) { $q4803Fail.Add('vr:matched-false') }
+        }
+        $vrSrc87 = Get-Content -LiteralPath $vrPs87 -Raw -Encoding UTF8
+        if ($vrSrc87 -notmatch '\$unfixedFaultsCovered\s*=\s*Test-QaUnfixedFaultsCoveredByFixed') { $q4803Fail.Add('vr:not-called') }
+        if ($vrSrc87 -notmatch '\$verified\s*=\s*[^\r\n]*\$unfixedFaultsCovered') { $q4803Fail.Add('vr:not-in-verified') }
+        if ($vrSrc87 -notmatch 'unfixedFaultsCovered\s*=\s*\$unfixedFaultsCovered') { $q4803Fail.Add('vr:not-in-proofObj') }
+        $q4803Ok = ($q4803Fail.Count -eq 0)
+
+        # Q48-04: http-smoke.ps1 Protect-QaSecretText redacts JSON/quoted Authorization Bearer/Basic short secrets
+        $q4804Fail = [System.Collections.Generic.List[string]]::new()
+        $hsRegFn87 = Get-AstFunctionDefinition -ScriptPath $hsPs87 -FunctionName 'Register-QaSecretValue'
+        $hsProFn87 = Get-AstFunctionDefinition -ScriptPath $hsPs87 -FunctionName 'Protect-QaSecretText'
+        if ($null -eq $hsRegFn87 -or $null -eq $hsProFn87) {
+            $q4804Fail.Add('hs:missing-secret-helpers')
+        }
+        else {
+            $hsEval87 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $hsRegFn87.Extent.Text
+                Invoke-Expression $hsProFn87.Extent.Text
+                Register-QaSecretValue -Value 'a' -MinLength 1
+                Register-QaSecretValue -Value 'x9' -MinLength 1
+                return [PSCustomObject]@{
+                    JsonBearer  = Protect-QaSecretText -Text '{"Authorization": "Bearer a"}'
+                    JsonBasic   = Protect-QaSecretText -Text '{"Authorization":"Basic x9"}'
+                    SingleQuot  = Protect-QaSecretText -Text "'Authorization': 'Bearer a'"
+                    RawHeader   = Protect-QaSecretText -Text 'Authorization: Bearer a'
+                    BenignProse = Protect-QaSecretText -Text 'Authorization info: Bear a and x9bar'
+                }
+            }
+            if ($hsEval87.JsonBearer -cne '{"Authorization": "Bearer [REDACTED]"}') { $q4804Fail.Add("json-bearer=$($hsEval87.JsonBearer)") }
+            if ($hsEval87.JsonBasic -cne '{"Authorization":"Basic [REDACTED]"}') { $q4804Fail.Add("json-basic=$($hsEval87.JsonBasic)") }
+            if ($hsEval87.SingleQuot -cne "'Authorization': 'Bearer [REDACTED]'") { $q4804Fail.Add("single-quot=$($hsEval87.SingleQuot)") }
+            if ($hsEval87.RawHeader -cne 'Authorization: Bearer [REDACTED]') { $q4804Fail.Add("raw-hdr=$($hsEval87.RawHeader)") }
+            if ($hsEval87.BenignProse -cne 'Authorization info: Bear a and x9bar') { $q4804Fail.Add("mangled-prose=$($hsEval87.BenignProse)") }
+        }
+        $q4804Ok = ($q4804Fail.Count -eq 0)
+
+        # Q48-05: generate-report.ps1 ProofJson accepts valid "expr "a"=1" & "a;b" datasets while rejecting space-before-= & unquoted ;Class::m= smuggling
+        $q4805Fail = [System.Collections.Generic.List[string]]::new()
+        $j87Path = Join-Path $t87Dir 'q4805-pass.xml'
+        @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Q4805" tests="1" assertions="1" errors="0" warnings="0" failures="0" skipped="0" time="0.01">
+    <testcase name="testOk" classname="Q4805Test" assertions="1" time="0.01"/>
+  </testsuite>
+</testsuites>
+'@ | Set-Content -LiteralPath $j87Path -Encoding UTF8 -NoNewline
+
+        $cases4805 = @(
+            @{ Tag = 'valid-eq-in-ds';   Test = 'CsvTest::testParse with data set "expr "a"=1"'; ExpectPass = $true },
+            @{ Tag = 'valid-semi-in-ds'; Test = 'Foo::testA with data set "a;b"';               ExpectPass = $true },
+            @{ Tag = 'smug-space-eq';    Test = 'Foo::testA with data set "x" =F;Bar::testB with data set "y"'; ExpectPass = $false },
+            @{ Tag = 'smug-unquot-semi'; Test = 'Foo::testA with data set "x;Bar::testB=F"';    ExpectPass = $false }
+        )
+        foreach ($c87 in $cases4805) {
+            $p87Path = Join-Path $t87Dir ("proof-$($c87.Tag).json")
+            $r87Path = Join-Path $t87Dir ("report-$($c87.Tag).md")
+            $p87Obj = [ordered]@{
+                verified                = $true
+                fixShortSha             = 'a1b2c3d4e5'
+                fixSubject              = 'Q4805 test'
+                testPath                = 't.php'
+                filter                  = ''
+                parentCommit            = 'a1b2c3d4e5~1'
+                touchedApplicationFiles = @('a.php')
+                repeatFixed             = 1
+                allowUnfixedError       = $false
+                expectedErrorPattern    = ''
+                testCountParity         = $true
+                unfixed                 = [ordered]@{
+                    exitCode        = 1
+                    expectedFailure = $true
+                    actualFailed    = $true
+                    total           = 1
+                    passed          = 0
+                    failed          = 1
+                    errors          = 0
+                    skipped         = 0
+                    durationSec     = 0.1
+                    parseError      = $false
+                    failures        = @(
+                        [ordered]@{ test = $c87.Test; kind = 'failure'; type = 'AssertionFailedError'; message = 'fail' }
+                    )
+                }
+                fixed                   = [ordered]@{
+                    allPassed     = $true
+                    deterministic = $true
+                    runs          = @(
+                        [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$($c87.Test)=P" }
+                    )
+                }
+            }
+            [System.IO.File]::WriteAllText($p87Path, ($p87Obj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
+            & $grPs87 -JunitFiles @($j87Path) -ProofJson @($p87Path) -OutputPath $r87Path *> $null
+            $repTxt87 = if (Test-Path -LiteralPath $r87Path) { Get-Content -LiteralPath $r87Path -Raw -Encoding UTF8 } else { '' }
+            $isPass87 = $repTxt87 -match 'Overall Status \| \*\*PASS\*\*'
+            if ($isPass87 -ne $c87.ExpectPass) {
+                $q4805Fail.Add("$($c87.Tag)(gotPass=$isPass87,exp=$($c87.ExpectPass))")
+            }
+        }
+        $q4805Ok = ($q4805Fail.Count -eq 0)
+
+        # Docs87 parity: 87 harness checks (T1..T87) & verify-live-bugs docblock updated beyond stale 53
+        $qaDoc87  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $vlbSrc87 = Get-Content -LiteralPath $vlbPhp87 -Raw -Encoding UTF8
+        $docs87Ok = ($qaDoc87 -match '(?:8[7-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[7-9]|9[0-9])`?') -and ($qaDoc87 -notmatch '86\s*项\s*`?T1\.\.T86`?') `
+            -and ($vlbSrc87 -notmatch 'for the 53 confirmed live HEAD bugs') `
+            -and ($vlbSrc87 -match 'for the (?:5[89]|6[0-9]) confirmed live HEAD bugs')
+
+        $ok87 = $q4801Ok -and $q4802Ok -and $q4803Ok -and $q4804Ok -and $q4805Ok -and $docs87Ok
+        Add-HarnessTestResult `
+            -Id 'T87-AUDIT-4801' `
+            -Name 'AUDIT-4801 Q48-01..Q48-05 (check-env preg_match/preg_replace-free DB evaluators, uniform strict --db-host/-DbHost guards across all 5 files, verify-repro unfixedFaultsCovered parity, http-smoke JSON/quoted Authorization redaction, ProofJson valid "a"=1 & smuggling guard, docs87)' `
+            -Passed $ok87 `
+            -Detail "q4801=$q4801Ok([$($q4801Fail -join ';')]), q4802=$q4802Ok([$($q4802Fail -join ';')]), q4803=$q4803Ok([$($q4803Fail -join ';')]), q4804=$q4804Ok([$($q4804Fail -join ';')]), q4805=$q4805Ok([$($q4805Fail -join ';')]), docs87=$docs87Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t87Dir) { Remove-QaDirectorySafe -Path $t87Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T87-AUDIT-4801' -Name 'AUDIT-4801 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

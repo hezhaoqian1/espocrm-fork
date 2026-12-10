@@ -17,8 +17,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ([string]::IsNullOrWhiteSpace($DbHost) -or $DbHost -cnotmatch '\A[A-Za-z0-9.:\-\[\]]+\z') {
-    throw "Invalid -DbHost value '$DbHost': only ASCII [A-Za-z0-9.:-[]] characters are allowed."
+if ([string]::IsNullOrWhiteSpace($DbHost) -or $DbHost -cnotmatch '\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z') {
+    throw "Invalid -DbHost value '$DbHost': must be a non-flag ASCII hostname/IPv4/IPv6 address."
 }
 
 $validatedDbNames = [System.Collections.Generic.List[string]]::new()

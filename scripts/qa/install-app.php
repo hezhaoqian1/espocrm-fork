@@ -294,6 +294,9 @@ try {
     if (preg_match('/\A[A-Za-z0-9_]+\z/', $dbName) !== 1) {
         throw new InvalidArgumentException("Invalid --db-name value '{$dbName}': only [A-Za-z0-9_] characters are allowed.");
     }
+    if (preg_match('/\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z/', $dbHost) !== 1) {
+        throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a non-flag ASCII hostname/IPv4/IPv6 address.");
+    }
 
     $realTargetDir = realpath($targetDir);
     if ($realTargetDir === false || !is_dir($realTargetDir)) {

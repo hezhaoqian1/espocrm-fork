@@ -268,11 +268,24 @@ function Protect-QaSecretText {
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)((?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword)|Authorization\s*:\s*(?:Bearer|Basic))\s+)(?:(["''])' + $esc + '\2|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"])))',
+            '(?i)((?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))\s+)(?:(["''])' + $esc + '\2|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"])))',
             {
                 param($m)
                 $q = $m.Groups[2].Value
                 return $m.Groups[1].Value + $q + '[REDACTED]' + $q
+            }
+        )
+        $sanitized = [regex]::Replace(
+            $sanitized,
+            '(?i)(["'']?Authorization["'']?\s*:\s*)(?:(["''])((?:Bearer|Basic)\s+)' + $esc + '\2|((?:Bearer|Basic)\s+)(?:(["''])' + $esc + '\5|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"]))))',
+            {
+                param($m)
+                if ($m.Groups[2].Success) {
+                    $q = $m.Groups[2].Value
+                    return $m.Groups[1].Value + $q + $m.Groups[3].Value + '[REDACTED]' + $q
+                }
+                $tq = $m.Groups[5].Value
+                return $m.Groups[1].Value + $m.Groups[4].Value + $tq + '[REDACTED]' + $tq
             }
         )
         $sanitized = [regex]::Replace(

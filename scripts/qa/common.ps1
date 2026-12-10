@@ -86,11 +86,14 @@ function Resolve-QaManagedDbHost {
         [switch]$UseExistingDb
     )
 
-    $trimmed = if ($null -eq $DbHost) { '' } else { $DbHost.Trim() }
+    if ($null -ne $DbHost -and $DbHost -match '[\r\n]') {
+        throw "Invalid -DbHost '$DbHost'."
+    }
+    $trimmed = if ($null -eq $DbHost) { '' } else { $DbHost.Trim(' ', "`t") }
     if ([string]::IsNullOrWhiteSpace($trimmed)) {
         throw 'Parameter -DbHost must not be empty.'
     }
-    if ($trimmed -notmatch '^[A-Za-z0-9.:\-\[\]]+$') {
+    if ($trimmed -cnotmatch '\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z') {
         throw "Invalid -DbHost '$DbHost'."
     }
     if (-not $UseExistingDb) {
