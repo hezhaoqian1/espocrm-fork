@@ -266,6 +266,14 @@ class RecordService
             $onlyOwnParentEntityTypeList,
         )));
 
+        if ($restrictedRelatedList !== []) {
+            $liveRelatedGuard = $this->queryHelper->buildLiveRelatedRecordGuard($this->user, $restrictedRelatedList);
+
+            if ($liveRelatedGuard !== null) {
+                $builder->where($liveRelatedGuard);
+            }
+        }
+
         if ($withSuperParent && $restrictedParentList !== []) {
             $superParentGuard = $this->queryHelper->buildSuperParentRelatedGuard($this->user, $scope, $id);
 
@@ -438,37 +446,51 @@ class RecordService
 
         $notAllEntityTypeList = $this->helper->getNotAllEntityTypeList($this->user);
 
-        $orGroup = [
-            [
-                'relatedId' => null,
-            ],
-            [
-                'relatedId!=' => null,
-                'relatedType!=' => $notAllEntityTypeList,
-            ],
-        ];
-
         $canReadEmail = $this->acl->check(Email::ENTITY_TYPE, Table::ACTION_READ);
         $isEmailRestricted = in_array(Email::ENTITY_TYPE, $notAllEntityTypeList, true);
 
-        if ($canReadEmail && $isEmailRestricted) {
-            $orGroup[] = [
-                'relatedId!=' => null,
-                'relatedType' => Email::ENTITY_TYPE,
-                'id=s' => SelectBuilder::create()
-                    ->from('NoteUser')
-                    ->select('noteId')
-                    ->where([
-                        'userId' => $this->user->getId(),
-                        'deleted' => false,
-                    ])
-                    ->build(),
+        if ($notAllEntityTypeList !== []) {
+            $orGroup = [
+                [
+                    'relatedId' => null,
+                ],
+                [
+                    'relatedId!=' => null,
+                    'relatedType!=' => $notAllEntityTypeList,
+                ],
+            ];
+
+            if ($canReadEmail && $isEmailRestricted && $this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE)) {
+                $readableEmailsQuery = $this->selectBuilderFactory
+                    ->create()
+                    ->from(Email::ENTITY_TYPE)
+                    ->forUser($this->user)
+                    ->withAccessControlFilter()
+                    ->buildQueryBuilder()
+                    ->select([Attribute::ID])
+                    ->order([])
+                    ->limit(null, null)
+                    ->build();
+
+                $orGroup[] = [
+                    'relatedId!=' => null,
+                    'relatedType' => Email::ENTITY_TYPE,
+                    'relatedId=s' => $readableEmailsQuery,
+                    'id=s' => SelectBuilder::create()
+                        ->from('NoteUser')
+                        ->select('noteId')
+                        ->where([
+                            'userId' => $this->user->getId(),
+                            'deleted' => false,
+                        ])
+                        ->build(),
+                ];
+            }
+
+            $where[] = [
+                'OR' => $orGroup,
             ];
         }
-
-        $where[] = [
-            'OR' => $orGroup,
-        ];
 
         if ($isEmailRestricted || !$canReadEmail) {
             $builder->where($this->queryHelper->buildRestrictedEmailNoteGuard());

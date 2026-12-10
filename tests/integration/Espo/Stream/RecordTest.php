@@ -1078,4 +1078,172 @@ class RecordTest extends BaseTestCase
             $this->assertTrue($threw, 'QA #158 M2: Non-whitelisted Attachment where/orderBy must throw Forbidden.');
         }
     }
+
+    public function testWave165AuditIsUserFromTeamsOrderByCreatedByAndStaleChildCaseLeak(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity('Team', ['name' => 'Wave165 Team A']);
+        $teamB = $em->createEntity('Team', ['name' => 'Wave165 Team B']);
+
+        $viewer = $this->createUser(
+            [
+                'userName' => 'wave165_viewer',
+                'teamsIds' => [$teamA->getId()],
+            ],
+            [
+                'data' => [
+                    'Account' => [
+                        'read' => Table::LEVEL_ALL,
+                        'stream' => Table::LEVEL_ALL,
+                    ],
+                    'Case' => [
+                        'read' => Table::LEVEL_TEAM,
+                        'stream' => Table::LEVEL_TEAM,
+                    ],
+                    'Team' => [
+                        'read' => Table::LEVEL_TEAM,
+                    ],
+                    'User' => [
+                        'read' => Table::LEVEL_TEAM,
+                    ],
+                ],
+                'fieldData' => [],
+            ]
+        );
+
+        $other = $this->createUser(
+            [
+                'userName' => 'wave165_other',
+                'teamsIds' => [$teamB->getId()],
+            ],
+            [
+                'data' => ['Account' => ['read' => Table::LEVEL_ALL, 'stream' => Table::LEVEL_ALL]],
+                'fieldData' => [],
+            ]
+        );
+
+        $account = $em->createEntity('Account', ['name' => 'Wave165 Account']);
+
+        // Child Case initially in Team A (so NoteTeam records Team A), then reassigned to Team B!
+        $case = $em->createEntity('Case', [
+            'name' => 'Wave165 Secret Case',
+            'accountId' => $account->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        // 1. TYPE_POST note on child Case (relatedId IS NULL) with stale NoteTeam=Team A + attachment
+        $childPostNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Secret post on reassigned child Case',
+            'parentType' => 'Case',
+            'parentId' => $case->getId(),
+            'superParentType' => 'Account',
+            'superParentId' => $account->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        $childPostAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'secret-child-case.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $childPostNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        // 2. Non-Email related note on Account pointing to Case (stale NoteTeam=Team A) + attachment
+        $relatedCaseNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Related Case note with stale NoteTeam',
+            'parentType' => 'Account',
+            'parentId' => $account->getId(),
+            'relatedType' => 'Case',
+            'relatedId' => $case->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        $relatedCaseAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'secret-related-case.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $relatedCaseNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $other->getId(), SaveOption::SILENT => true]);
+
+        // 3. Direct readable Post note on Account (positive control)
+        $directNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Direct Account post',
+            'parentType' => 'Account',
+            'parentId' => $account->getId(),
+        ], [SaveOption::CREATED_BY_ID => $viewer->getId(), SaveOption::SILENT => true]);
+
+        $directAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'direct-account.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $directNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $viewer->getId(), SaveOption::SILENT => true]);
+
+        // Reassign Case from Team A -> Team B (leaving stale NoteTeam=Team A rows intact!)
+        $case->set('teamsIds', [$teamB->getId()]);
+        $em->saveEntity($case, [SaveOption::SILENT => true]);
+
+        $this->authenticate('wave165_viewer');
+        $service = $this->getInjectableFactory()->create(RecordService::class);
+
+        // Audit #7: Both stale child Case TYPE_POST (relatedId IS NULL) and stale related Case note MUST be hidden!
+        $streamIds = array_map(
+            static fn (Note $n): string => $n->getId(),
+            [...$service->find('Account', $account->getId(), SearchParams::create())->getCollection()]
+        );
+        $this->assertContains($directNote->getId(), $streamIds, 'Positive control: direct Account note must remain visible.');
+        $this->assertNotContains($childPostNote->getId(), $streamIds, 'Audit #7: Reassigned child Case TYPE_POST note (relatedId IS NULL) must NOT leak via stale NoteTeam.');
+        $this->assertNotContains($relatedCaseNote->getId(), $streamIds, 'Audit #7: Reassigned related Case note must NOT leak via stale NoteTeam.');
+
+        $attRes = $service->findAttachments($account, SearchParams::create());
+        $attIds = array_map(static fn (Attachment $a): string => $a->getId(), [...$attRes->getCollection()]);
+        $this->assertSame([$directAtt->getId()], $attIds, 'Audit #7: findAttachments() must exclude reassigned child/related Case attachments despite stale NoteTeam.');
+        $this->assertSame(1, $attRes->getTotal());
+
+        // Audit #1: isUserFromTeams with unreadable Team B MUST throw Forbidden, and numeric [0] MUST be rejected (BadRequest/Forbidden).
+        $threwTeamB = false;
+        try {
+            $service->find('Account', $account->getId(), SearchParams::fromRaw([
+                'where' => [['type' => 'isUserFromTeams', 'attribute' => 'createdBy', 'value' => [$teamB->getId()]]],
+            ]));
+        } catch (Forbidden) {
+            $threwTeamB = true;
+        }
+        $this->assertTrue($threwTeamB, 'Audit #1: isUserFromTeams(unreadable Team B) MUST throw Forbidden.');
+
+        $threwNumeric = false;
+        try {
+            $service->find('Account', $account->getId(), SearchParams::fromRaw([
+                'where' => [['type' => 'isUserFromTeams', 'attribute' => 'createdBy', 'value' => [0]]],
+            ]));
+        } catch (Forbidden|\Espo\Core\Exceptions\BadRequest) {
+            $threwNumeric = true;
+        }
+        $this->assertTrue($threwNumeric, 'Audit #1: isUserFromTeams(numeric [0]) MUST be rejected.');
+
+        $teamARes = $service->find('Account', $account->getId(), SearchParams::fromRaw([
+            'where' => [['type' => 'isUserFromTeams', 'attribute' => 'createdBy', 'value' => [$teamA->getId()]]],
+        ]));
+        $this->assertContains(
+            $directNote->getId(),
+            array_map(static fn (Note $n): string => $n->getId(), [...$teamARes->getCollection()]),
+            'Audit #1 positive control: isUserFromTeams(readable Team A) must return viewer note.'
+        );
+
+        // Audit #2: findAttachments() orderBy=createdById under User READ=team MUST throw Forbidden!
+        $threwOrder = false;
+        try {
+            $service->findAttachments($account, SearchParams::fromRaw(['orderBy' => 'createdById']));
+        } catch (Forbidden) {
+            $threwOrder = true;
+        }
+        $this->assertTrue($threwOrder, 'Audit #2: findAttachments orderBy=createdById under User READ=team MUST throw Forbidden.');
+    }
 }

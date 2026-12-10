@@ -583,7 +583,6 @@ class QueryHelper implements
         }
 
         $orItems = [
-            Expr::isNull(Expr::column('relatedId')),
             Expr::isNull(Expr::column('parentType')),
             Cond::notIn(Expr::column('parentType'), $restrictedParentList),
         ];
@@ -686,6 +685,62 @@ class QueryHelper implements
             }
 
             $orItems[] = AndGroup::create(...$branchItems);
+        }
+
+        return OrGroup::create(...$orItems);
+    }
+
+    /**
+     * Enforce live existence (deleted = 0) and real-time entity-level ACTION_READ ACL
+     * on notes referencing restricted relatedType scopes (preventing stale NoteTeam/NoteUser leaks).
+     *
+     * @param string[] $restrictedRelatedList
+     */
+    public function buildLiveRelatedRecordGuard(User $user, array $restrictedRelatedList): ?WhereItem
+    {
+        $restrictedRelatedList = array_values(array_unique(array_filter(
+            $restrictedRelatedList,
+            static fn (string $v): bool => $v !== ''
+        )));
+
+        if ($restrictedRelatedList === []) {
+            return null;
+        }
+
+        $orItems = [
+            Expr::isNull(Expr::column('relatedId')),
+            Expr::isNull(Expr::column('relatedType')),
+            Cond::notIn(Expr::column('relatedType'), $restrictedRelatedList),
+        ];
+
+        foreach ($restrictedRelatedList as $relatedType) {
+            if (!$this->isValidRdbEntityType($relatedType)) {
+                continue;
+            }
+
+            try {
+                if (!$this->aclManager->checkScope($user, $relatedType, Table::ACTION_READ)) {
+                    continue;
+                }
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            $readableSubquery = $this->selectBuilderFactory
+                ->create()
+                ->from($relatedType)
+                ->forUser($user)
+                ->withAccessControlFilter()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->order([])
+                ->limit(null, null)
+                ->build();
+
+            $orItems[] = AndGroup::create(
+                Cond::equal(Expr::column('relatedType'), Expr::value($relatedType)),
+                Cond::in(Expr::column('relatedId'), $readableSubquery),
+            );
         }
 
         return OrGroup::create(...$orItems);
@@ -979,16 +1034,18 @@ class QueryHelper implements
         $where = $searchParams->getWhere();
         $orderBy = $searchParams->getOrderBy();
 
-        $createdByAttrs = [];
+        $whereCreatedByAttrs = [];
 
         if ($where) {
-            $createdByAttrs = $this->collectMatchingAttributes(
+            $whereCreatedByAttrs = $this->collectMatchingAttributes(
                 $where,
                 ['createdBy', 'createdById', 'createdByName', 'createdByGender'],
                 ['createdBy.'],
                 'attachment',
             );
         }
+
+        $orderCreatedByAttrs = [];
 
         if ($orderBy !== null && $orderBy !== '') {
             $normalizedOrder = preg_replace('/^attachment\./i', '', trim($orderBy));
@@ -1000,22 +1057,38 @@ class QueryHelper implements
                     str_starts_with($normalizedOrder, 'createdBy.')
                 )
             ) {
-                $createdByAttrs[] = $normalizedOrder;
+                $orderCreatedByAttrs[] = $normalizedOrder;
 
                 if ($normalizedOrder === 'createdBy') {
                     // Order\Applier sorts a link field by the linked User's name (firstName/lastName).
-                    $createdByAttrs[] = 'createdByName';
+                    $orderCreatedByAttrs[] = 'createdByName';
                 }
 
-                $createdByAttrs = array_values(array_unique($createdByAttrs));
+                $orderCreatedByAttrs = array_values(array_unique($orderCreatedByAttrs));
             }
         }
 
-        if ($createdByAttrs === []) {
+        $allCreatedByAttrs = array_values(array_unique(array_merge($whereCreatedByAttrs, $orderCreatedByAttrs)));
+
+        if ($allCreatedByAttrs === []) {
             return;
         }
 
-        $this->checkUserLinkWhereFieldAccess($createdByAttrs, 'createdBy');
+        $this->checkUserLinkWhereFieldAccess($allCreatedByAttrs, 'createdBy');
+
+        if (
+            $orderCreatedByAttrs !== [] &&
+            (
+                (!$this->isCurrentUserSuperAdmin() && !$this->canReadAllUsers()) ||
+                !$this->canReadEmailFromField()
+            )
+        ) {
+            throw new Forbidden("Forbidden orderBy '$orderBy' under restricted User or Email.from access.");
+        }
+
+        if ($whereCreatedByAttrs === []) {
+            return;
+        }
 
         if ($where) {
             $this->checkUserFromTeamsWhereAccess($where, 'createdBy', 'attachment');
@@ -1110,6 +1183,14 @@ class QueryHelper implements
 
         if ($this->isEmailReadRestricted($user)) {
             $workingBase->where($this->buildRestrictedEmailNoteGuard());
+        }
+
+        if ($restrictedRelatedList !== []) {
+            $liveRelatedGuard = $this->buildLiveRelatedRecordGuard($user, $restrictedRelatedList);
+
+            if ($liveRelatedGuard !== null) {
+                $workingBase->where($liveRelatedGuard);
+            }
         }
 
         if ($super) {
@@ -2416,10 +2497,6 @@ class QueryHelper implements
         string $linkPrefix,
         string $entityPrefix = 'note',
     ): void {
-        if (!$this->acl) {
-            return;
-        }
-
         $type = $item->getType();
 
         if (in_array($type, [Type::AND, Type::OR], true)) {
@@ -2460,6 +2537,10 @@ class QueryHelper implements
             return;
         }
 
+        if (!$this->acl) {
+            throw new Forbidden("Forbidden link '$linkPrefix' in where.");
+        }
+
         $userForbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
         $userForbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
         $userForbiddenLinks = $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE, Table::ACTION_READ);
@@ -2476,6 +2557,58 @@ class QueryHelper implements
             !$this->acl->checkField(User::ENTITY_TYPE, 'teams', Table::ACTION_READ)
         ) {
             throw new Forbidden("Forbidden link '$linkPrefix' in where.");
+        }
+
+        $val = $item->getValue();
+        /** @var array<string, true> $teamIdSet */
+        $teamIdSet = [];
+
+        if (is_string($val)) {
+            if ($val === '') {
+                throw new Forbidden("Invalid 'isUserFromTeams' team ID value.");
+            }
+
+            $teamIdSet[$val] = true;
+        } elseif (is_array($val) && $val !== []) {
+            foreach ($val as $entry) {
+                if (!is_string($entry) || $entry === '') {
+                    throw new Forbidden("Invalid 'isUserFromTeams' team ID value.");
+                }
+
+                $teamIdSet[$entry] = true;
+            }
+        } else {
+            throw new Forbidden("Invalid 'isUserFromTeams' team ID value.");
+        }
+
+        if ($this->acl->getLevel(Team::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            if (!$this->isValidRdbEntityType(Team::ENTITY_TYPE)) {
+                throw new Forbidden("No read access to team in 'isUserFromTeams'.");
+            }
+
+            $uniqueTeamIds = array_map('strval', array_keys($teamIdSet));
+            $readableQuery = $this->selectBuilderFactory
+                ->create()
+                ->from(Team::ENTITY_TYPE)
+                ->withAccessControlFilter()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->where([Attribute::ID => $uniqueTeamIds])
+                ->order([])
+                ->limit(null, null)
+                ->build();
+
+            $readableSet = [];
+
+            foreach ($this->entityManager->getRDBRepository(Team::ENTITY_TYPE)->clone($readableQuery)->find() as $row) {
+                $readableSet[$row->getId()] = true;
+            }
+
+            foreach ($uniqueTeamIds as $tid) {
+                if (!isset($readableSet[$tid])) {
+                    throw new Forbidden("No read access to team in 'isUserFromTeams'.");
+                }
+            }
         }
     }
 
@@ -2581,7 +2714,7 @@ class QueryHelper implements
     private function checkUserLinkWhereFieldAccess(array $attributes, string $linkPrefix): void
     {
         if (!$this->acl) {
-            return;
+            throw new Forbidden("Forbidden link '$linkPrefix' in where.");
         }
 
         $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
