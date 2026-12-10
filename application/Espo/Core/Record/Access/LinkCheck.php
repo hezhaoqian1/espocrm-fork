@@ -457,9 +457,9 @@ class LinkCheck
         }
 
         // Check parent and related IDs instead?
-        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity)) {
+        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity, $link)) {
             throw ForbiddenSilent::createWithBody(
-                "Cannot link an already linked attachment ($entityType:$link).",
+                "Cannot link attachment ($entityType:$link).",
                 ErrorBody::create()
             );
         }
@@ -705,9 +705,9 @@ class LinkCheck
             }
         }
 
-        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity)) {
+        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity, $link)) {
             throw ForbiddenSilent::createWithBody(
-                "Cannot link an already linked attachment ($entityType:$link).",
+                "Cannot link attachment ($entityType:$link).",
                 ErrorBody::create()
             );
         }
@@ -813,8 +813,18 @@ class LinkCheck
         );
     }
 
-    private function checkAttachment(Entity $entity, Attachment $attachment): bool
+    private function checkAttachment(Entity $entity, Attachment $attachment, string $link): bool
     {
+        if ($attachment->isBeingUploaded()) {
+            return false;
+        }
+
+        $role = $attachment->getRole();
+
+        if ($role !== null && $role !== '' && $role !== Attachment::ROLE_ATTACHMENT) {
+            return false;
+        }
+
         $parentType = $attachment->getParentType();
         $parentId = $attachment->getParentId();
 
@@ -841,6 +851,20 @@ class LinkCheck
             if (!$toSame) {
                 return false;
             }
+        }
+
+        if ($parentType !== null && $parentType !== '' && $parentType !== $entity->getEntityType()) {
+            return false;
+        }
+
+        if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entity->getEntityType()) {
+            return false;
+        }
+
+        $targetField = $attachment->getTargetField();
+
+        if ($targetField !== null && $targetField !== '' && $targetField !== $link) {
+            return false;
         }
 
         return true;

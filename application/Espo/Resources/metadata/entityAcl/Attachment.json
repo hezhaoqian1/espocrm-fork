@@ -3,6 +3,12 @@
         "storage": {
             "readOnly": true
         },
+        "storageFilePath": {
+            "readOnly": true
+        },
+        "global": {
+            "readOnly": true
+        },
         "source": {
             "readOnly": true
         },

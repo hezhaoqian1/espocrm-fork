@@ -60,6 +60,8 @@ class CreateInputFilter implements Filter
     {
         $data->clear('parentId');
         $data->clear('relatedId');
+        $data->clear('storageFilePath');
+        $data->clear('global');
 
         $contents = $this->handleContents($data);
 

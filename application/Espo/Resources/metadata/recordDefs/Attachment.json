@@ -15,5 +15,8 @@
     ],
     "afterCreateHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Attachment\\AfterCreate"
+    ],
+    "beforeUpdateHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Attachment\\BeforeUpdate"
     ]
 }

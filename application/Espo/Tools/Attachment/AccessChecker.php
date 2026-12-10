@@ -61,8 +61,11 @@ class AccessChecker
         Attachment::ROLE_INLINE_ATTACHMENT,
     ];
 
+    /**
+     * @phpstan-ignore constructor.unusedParameter
+     */
     public function __construct(
-        private User $user,
+        User $user,
         private Acl $acl,
         private Metadata $metadata
     ) {}
@@ -86,7 +89,7 @@ class AccessChecker
         }
 
         if (
-            $this->user->isEffectiveAdmin() &&
+            $this->acl->checkAdmin() &&
             $role === Attachment::ROLE_INLINE_ATTACHMENT &&
             in_array($relatedEntityType, $this->adminOnlyHavingInlineAttachmentsEntityTypeList)
         ) {
@@ -107,7 +110,7 @@ class AccessChecker
             throw new Forbidden("Field type '$fieldType' is not allowed for $role.");
         }
 
-        if ($this->user->isEffectiveAdmin() && $relatedEntityType === Settings::ENTITY_TYPE) {
+        if ($this->acl->checkAdmin() && $relatedEntityType === Settings::ENTITY_TYPE) {
             return;
         }
 

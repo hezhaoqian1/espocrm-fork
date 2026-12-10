@@ -107,6 +107,10 @@ class WysiwygCheck
                 throw new Forbidden("Not allowed inline attachment '$id'. Not inline attachment record.");
             }
 
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Inline attachment '$id' is still being uploaded.");
+            }
+
             if (!$this->acl->checkEntityRead($attachment)) {
                 throw new Forbidden("No access to inline attachment '$id'.");
             }

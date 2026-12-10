@@ -30,6 +30,7 @@
 namespace Espo\Classes\AclPortal\Attachment;
 
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Entities\Attachment;
 use Espo\Entities\Note;
 use Espo\Entities\Settings;
@@ -66,6 +67,13 @@ class AccessChecker implements AccessEntityCREDChecker
             return true;
         }
 
+        if (
+            $entity->getRelatedType() === Settings::ENTITY_TYPE ||
+            $entity->getParentType() === Settings::ENTITY_TYPE
+        ) {
+            return false;
+        }
+
         $parent = null;
 
         $parentType = $entity->getParentType();
@@ -81,92 +89,162 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if (!$parent) {
-            if ($entity->getCreatedBy()?->getId() === $user->getId()) {
-                return true;
-            }
-
-            return false;
-        }
-
-        if ($parent instanceof Note) {
-            $result = $this->checkEntityReadNoteParent($user, $parent);
-
-            if ($result !== null) {
-                return $result;
-            }
-        } else if ($this->aclManager->checkEntity($user, $parent)) {
-            if (
-                $entity->getTargetField() &&
-                !$this->aclManager->checkField($user, $parent->getEntityType(), $entity->getTargetField())
-            ) {
+            if ($parentId || $relatedId) {
                 return false;
             }
 
-            return true;
+            return $this->defaultAccessChecker->checkEntityRead($user, $entity, $data);
         }
 
-        if ($this->defaultAccessChecker->checkEntityRead($user, $entity, $data)) {
-            return true;
+        if ($parent instanceof Note) {
+            return $this->checkEntityReadNoteParent($user, $parent);
         }
 
-        return false;
+        if (!$this->aclManager->checkEntity($user, $parent)) {
+            return false;
+        }
+
+        if (
+            $entity->getTargetField() &&
+            !$this->aclManager->checkField($user, $parent->getEntityType(), $entity->getTargetField())
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
-    private function checkEntityReadNoteParent(User $user, Note $note): ?bool
+    public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->checkEntityEditOrDelete($user, $entity, $data, false);
+    }
+
+    public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->checkEntityEditOrDelete($user, $entity, $data, true);
+    }
+
+    private function checkEntityEditOrDelete(
+        User $user,
+        Attachment $entity,
+        ScopeData $data,
+        bool $isDelete,
+    ): bool {
+        if (
+            $entity->getRelatedType() === Settings::ENTITY_TYPE ||
+            $entity->getParentType() === Settings::ENTITY_TYPE
+        ) {
+            return false;
+        }
+
+        $parent = null;
+
+        $parentType = $entity->getParentType();
+        $parentId = $entity->getParentId();
+
+        $relatedType = $entity->getRelatedType();
+        $relatedId = $entity->getRelatedId();
+
+        if ($parentId && $parentType) {
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        } else if ($relatedId && $relatedType) {
+            $parent = $this->entityManager->getEntityById($relatedType, $relatedId);
+        }
+
+        if (!$parent) {
+            if ($parentId || $relatedId) {
+                return false;
+            }
+
+            return $isDelete
+                ? $this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)
+                : $this->defaultAccessChecker->checkEntityEdit($user, $entity, $data);
+        }
+
+        if ($parent instanceof Note) {
+            return $this->checkEntityReadNoteParent($user, $parent) &&
+                $this->aclManager->checkEntityEdit($user, $parent);
+        }
+
+        if (!$this->aclManager->checkEntityEdit($user, $parent)) {
+            return false;
+        }
+
+        if (
+            $entity->getTargetField() &&
+            !$this->aclManager->checkField($user, $parent->getEntityType(), $entity->getTargetField(), Table::ACTION_EDIT)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function checkEntityReadNoteParent(User $user, Note $note): bool
     {
         if ($note->isInternal()) {
             return false;
         }
 
-        if ($note->getTargetType() === Note::TARGET_PORTALS) {
-            $intersect = array_intersect(
-                $note->getLinkMultipleIdList(Note::LINK_PORTALS),
-                $user->getLinkMultipleIdList(User::LINK_PORTALS)
-            );
+        $noteRelated = $note->getRelated();
 
-            if (count($intersect)) {
-                return true;
-            }
-
+        if ($noteRelated && !$this->aclManager->tryCheck($user, $noteRelated)) {
             return false;
         }
 
-        if ($note->getTargetType() === Note::TARGET_USERS) {
-            $isRelated = $this->entityManager
-                ->getRelation($note, Note::LINK_USERS)
-                ->isRelated($user);
+        $noteParentId = $note->getParentId();
+        $noteParentType = $note->getParentType();
 
-            if ($isRelated) {
-                return true;
+        if ($noteParentId && $noteParentType) {
+            $noteParent = $this->entityManager->getEntityById($noteParentType, $noteParentId);
+
+            if (!$noteParent) {
+                return false;
             }
 
+            if ($this->streamService->checkIsEnabled($noteParent->getEntityType())) {
+                try {
+                    return $this->aclManager->checkEntityStream($user, $noteParent);
+                } catch (NotImplemented) {}
+            }
+
+            return $this->aclManager->checkEntity($user, $noteParent);
+        }
+
+        if ($noteParentId) {
             return false;
         }
 
-        if (!$note->getParentId() || !$note->getParentType()) {
-            return null;
-        }
-
-        $parent = $this->entityManager->getEntityById($note->getParentType(), $note->getParentId());
-
-        if (!$parent) {
-            return null;
-        }
-
-        if ($this->streamService->checkIsEnabled($parent->getEntityType())) {
-            try {
-                if ($this->aclManager->checkEntityStream($user, $parent)) {
-                    return true;
-                }
-
-                return null;
-            } catch (NotImplemented) {}
-        }
-
-        if ($this->aclManager->checkEntity($user, $parent)) {
+        if (
+            $note->getType() === Note::TYPE_POST &&
+            $note->getCreatedById() !== null &&
+            $note->getCreatedById() === $user->getId()
+        ) {
             return true;
         }
 
-        return null;
+        if ($note->getTargetType() === Note::TARGET_PORTALS) {
+            $notePortalIdList = $note->getLinkMultipleIdList(Note::LINK_PORTALS);
+            $portalId = $user->getPortalId();
+
+            if ($portalId !== null && $portalId !== '') {
+                return in_array($portalId, $notePortalIdList);
+            }
+
+            $intersect = array_intersect(
+                $notePortalIdList,
+                $user->getLinkMultipleIdList(User::LINK_PORTALS)
+            );
+
+            return count($intersect) > 0;
+        }
+
+        if ($note->getTargetType() === Note::TARGET_USERS) {
+            return $this->entityManager
+                ->getRelation($note, Note::LINK_USERS)
+                ->isRelated($user);
+        }
+
+        return false;
     }
 }
