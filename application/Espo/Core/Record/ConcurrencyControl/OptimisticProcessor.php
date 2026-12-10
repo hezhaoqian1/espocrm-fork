@@ -29,13 +29,19 @@
 
 namespace Espo\Core\Record\ConcurrencyControl;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\ConcurrencyControl\Optimistic\Result;
+use Espo\Core\Record\Output\FilterProvider as OutputFilterProvider;
 use Espo\Core\Utils\FieldUtil;
 use Espo\ORM\BaseEntity;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Util as EntityUtil;
 
 /**
  * @internal
@@ -45,6 +51,8 @@ class OptimisticProcessor
     public function __construct(
         private EntityManager $entityManager,
         private FieldUtil $fieldUtil,
+        private Acl $acl,
+        private OutputFilterProvider $outputFilterProvider,
     ) {}
 
     public function process(Entity $entity, int $versionNumber): ?Result
@@ -59,11 +67,34 @@ class OptimisticProcessor
             return null;
         }
 
-        $changedFieldList = [];
+        $entityType = $entity->getEntityType();
+
+        if (!$this->acl->tryCheck($entityType, AclTable::ACTION_READ)) {
+            return null;
+        }
 
         $entityDefs = $this->entityManager
             ->getDefs()
-            ->getEntity($entity->getEntityType());
+            ->getEntity($entityType);
+
+        $fetchedEntity = $this->createFetchedSnapshot($entity, $entityDefs);
+
+        if (!$this->acl->tryCheck($fetchedEntity, AclTable::ACTION_READ)) {
+            return null;
+        }
+
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, AclTable::ACTION_READ);
+        $forbiddenAttributeMap = array_fill_keys($forbiddenAttributeList, true);
+
+        foreach ($forbiddenAttributeList as $attribute) {
+            $fetchedEntity->clear($attribute);
+        }
+
+        foreach ($this->outputFilterProvider->get($entityType) as $filter) {
+            $filter->filter($fetchedEntity);
+        }
+
+        $changedFieldList = [];
 
         foreach ($entityDefs->getFieldList() as $fieldDefs) {
             $field = $fieldDefs->getName();
@@ -75,7 +106,11 @@ class OptimisticProcessor
                 continue;
             }
 
-            foreach ($this->fieldUtil->getActualAttributeList($entityDefs->getName(), $field) as $attribute) {
+            foreach ($this->fieldUtil->getActualAttributeList($entityType, $field) as $attribute) {
+                if (isset($forbiddenAttributeMap[$attribute])) {
+                    continue;
+                }
+
                 if (
                     $entity instanceof BaseEntity &&
                     !$entity->isAttributeWritten($attribute)
@@ -87,7 +122,11 @@ class OptimisticProcessor
                     continue;
                 }
 
-                if ($entity->isAttributeChanged($attribute)) {
+                if (!$fetchedEntity->has($attribute)) {
+                    continue;
+                }
+
+                if ($this->isAttributeChangedAgainstFiltered($entity, $fetchedEntity, $attribute)) {
                     $changedFieldList[] = $field;
 
                     continue 2;
@@ -100,17 +139,91 @@ class OptimisticProcessor
         }
 
         $values = (object) [];
+        $filteredFieldList = [];
 
         foreach ($changedFieldList as $field) {
-            foreach ($this->fieldUtil->getAttributeList($entityDefs->getName(), $field) as $attribute) {
-                $values->$attribute = $entity->getFetched($attribute);
+            $fieldHasReadableAttribute = false;
+
+            foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+                if (isset($forbiddenAttributeMap[$attribute])) {
+                    continue;
+                }
+
+                if ($entity->hasFetched($attribute) && !$fetchedEntity->has($attribute)) {
+                    continue;
+                }
+
+                $values->$attribute = $fetchedEntity->has($attribute)
+                    ? $fetchedEntity->get($attribute)
+                    : null;
+
+                $fieldHasReadableAttribute = true;
+            }
+
+            if ($fieldHasReadableAttribute) {
+                $filteredFieldList[] = $field;
             }
         }
 
+        if ($filteredFieldList === [] || get_object_vars($values) === []) {
+            return null;
+        }
+
         return new Result(
-            fieldList: $changedFieldList,
+            fieldList: $filteredFieldList,
             values: $values,
             versionNumber: $previousVersionNumber,
+        );
+    }
+
+    private function createFetchedSnapshot(Entity $entity, EntityDefs $entityDefs): Entity
+    {
+        $fetchedEntity = $this->entityManager
+            ->getEntityFactory()
+            ->create($entity->getEntityType());
+
+        $fetchedValues = [];
+
+        if ($entity->hasId()) {
+            $fetchedValues[Attribute::ID] = $entity->getId();
+        }
+
+        foreach ($entityDefs->getAttributeNameList() as $attribute) {
+            if ($entity->hasFetched($attribute)) {
+                $fetchedValues[$attribute] = $entity->getFetched($attribute);
+            }
+        }
+
+        $fetchedEntity->setMultiple($fetchedValues);
+        $fetchedEntity->setAsFetched();
+
+        return $fetchedEntity;
+    }
+
+    private function isAttributeChangedAgainstFiltered(
+        Entity $entity,
+        Entity $fetchedEntity,
+        string $attribute,
+    ): bool {
+
+        if (!$fetchedEntity->isAttributeChanged($attribute)) {
+            return $entity->isAttributeChanged($attribute);
+        }
+
+        $type = $entity->getAttributeType($attribute);
+
+        if ($type === null) {
+            return $entity->get($attribute) !== $fetchedEntity->get($attribute);
+        }
+
+        $isUnordered = $entity instanceof BaseEntity &&
+            (bool) $entity->getAttributeParam($attribute, 'isUnordered');
+
+        return !EntityUtil::areValuesEqual(
+            type: $type,
+            v1: $entity->get($attribute),
+            v2: $fetchedEntity->get($attribute),
+            isUnordered: $isUnordered,
         );
     }
 }

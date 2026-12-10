@@ -584,7 +584,10 @@ class Service implements Crud,
     private function processConcurrencyControl(Entity $entity, int $versionNumber): void
     {
         // @todo Use a bound interface.
-        $processor = $this->injectableFactory->create(OptimisticProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(
+            OptimisticProcessor::class,
+            $this->createBinding()
+        );
 
         $result = $processor->process($entity, $versionNumber);
 
@@ -1467,8 +1470,9 @@ class Service implements Crud,
     private function getOutputFilterList(): array
     {
         if ($this->outputFilterList === null) {
-            $this->outputFilterList =
-                $this->injectableFactory->create(Output\FilterProvider::class)->get($this->entityType);
+            $this->outputFilterList = $this->injectableFactory
+                ->createWithBinding(Output\FilterProvider::class, $this->createBinding())
+                ->get($this->entityType);
         }
 
         return $this->outputFilterList;
