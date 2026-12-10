@@ -36,11 +36,13 @@ use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\Core\Acl\AccessEntityCREDChecker;
 use Espo\Core\Acl\ScopeData;
+use Espo\Core\Acl\Table;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\Portal\AclManager;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 
 use DateTime;
 use Exception;
@@ -60,6 +62,7 @@ class AccessChecker implements AccessEntityCREDChecker
         private AclManager $aclManager,
         private EntityManager $entityManager,
         private Config $config,
+        private Metadata $metadata,
     ) {}
 
     /**
@@ -71,16 +74,23 @@ class AccessChecker implements AccessEntityCREDChecker
         $parentType = $entity->getParentType();
 
         if (!$parentId || !$parentType) {
-            return $this->defaultAccessChecker->checkEntityCreate($user, $entity, $data);
+            return false;
+        }
+
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->metadata->get(['scopes', $parentType, 'stream'])
+        ) {
+            return false;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if ($parent && $this->aclManager->checkEntityStream($user, $parent)) {
+        if ($parent && $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM)) {
             return true;
         }
 
-        return $this->defaultAccessChecker->checkEntityCreate($user, $entity, $data);
+        return false;
     }
 
     /**
@@ -97,11 +107,13 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if ($entity->getParentId() && $entity->getParentType()) {
-            if (!$entity->getParent()) {
+            $parent = $entity->getParent();
+
+            if (!$parent) {
                 return false;
             }
 
-            return $this->aclManager->checkEntityStream($user, $entity->getParent());
+            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
         }
 
         if ($entity->getType() !== Note::TYPE_POST) {
@@ -161,6 +173,10 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
+        if (!$this->checkEntityRead($user, $entity, $data)) {
+            return false;
+        }
+
         $createdAt = $entity->get(Field::CREATED_AT);
 
         if (!$createdAt) {
@@ -195,6 +211,10 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if (!$this->aclManager->checkOwnershipOwn($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkEntityRead($user, $entity, $data)) {
             return false;
         }
 

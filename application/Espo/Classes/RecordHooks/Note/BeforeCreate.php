@@ -137,17 +137,35 @@ class BeforeCreate implements SaveHook
      */
     private function checkParent(Note $entity): void
     {
-        if (!$entity->getParentType() || !$entity->getParentId()) {
+        $parentType = $entity->getParentType();
+        $parentId = $entity->getParentId();
+
+        if (!$parentType && !$parentId) {
+            if ($this->user->isPortal()) {
+                throw new Forbidden("Portal users cannot create notes without a parent.");
+            }
+
             return;
+        }
+
+        if (!$parentType || !$parentId) {
+            throw new BadRequest("Parent type and ID must both be provided.");
         }
 
         if ($entity->getTargetType()) {
             throw new BadRequest("Target type is not allowed for notes with a parent.");
         }
 
-        $parent = $this->entityManager->getEntityById($entity->getParentType(), $entity->getParentId());
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->metadata->get(['scopes', $parentType, 'stream'])
+        ) {
+            throw new Forbidden("No access to parent.");
+        }
 
-        if ($parent && $this->acl->check($parent, AclTable::ACTION_READ)) {
+        $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+        if ($parent && $this->acl->tryCheck($parent, AclTable::ACTION_STREAM)) {
             return;
         }
 
