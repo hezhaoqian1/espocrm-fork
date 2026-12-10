@@ -51,7 +51,6 @@ class NoteRemove implements AfterRemove
     {
         $notes = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
-            ->sth()
             ->where([
                 'relatedId' => $entity->getId(),
                 'relatedType' => $entity->getEntityType(),
@@ -60,7 +59,7 @@ class NoteRemove implements AfterRemove
                     Note::TYPE_EMAIL_SENT,
                 ],
             ])
-            ->limit(self::LIMIT)
+            ->limit(0, self::LIMIT)
             ->find();
 
         foreach ($notes as $note) {

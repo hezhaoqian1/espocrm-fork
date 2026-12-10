@@ -33,6 +33,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\Mapper\BaseMapper;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\SelectBuilder;
 
 /**
  * @template TEntity of Entity
@@ -78,18 +79,23 @@ class CategoryTree extends Database
 
     private function lockPathEntries(Entity $entity): void
     {
-        $this->entityManager
-            ->getRDBRepository($this->getPathEntityType())
-            ->sth()
-            ->select(Attribute::ID)
+        $query = SelectBuilder::create()
+            ->from($this->getPathEntityType())
+            ->select([Attribute::ID])
             ->where([
                 'OR' => [
                     self::PATH_ATTR_ASCENDOR_ID => $entity->getId(),
                     self::PATH_ATTR_DESCENDOR_ID => $entity->getId(),
-                ]
+                ],
             ])
+            ->order(Attribute::ID)
             ->forUpdate()
-            ->find();
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        while ($sth->fetch() !== false) {
+        }
     }
 
     protected function beforeSave(Entity $entity, array $options = [])

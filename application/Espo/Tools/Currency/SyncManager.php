@@ -37,6 +37,7 @@ use Espo\Core\Utils\Event\EventDispatcher;
 use Espo\Entities\CurrencyRecord;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
 use Espo\Tools\Currency\Exceptions\NotEnabled;
@@ -116,12 +117,17 @@ class SyncManager
 
     private function lock(): void
     {
-        $this->entityManager
-            ->getRDBRepositoryByClass(CurrencyRecord::class)
+        $query = SelectBuilder::create()
+            ->from(CurrencyRecord::ENTITY_TYPE)
+            ->select([Attribute::ID])
+            ->order(Attribute::ID)
             ->forUpdate()
-            ->sth()
-            ->select(Attribute::ID)
-            ->find();
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        while ($sth->fetch() !== false) {
+        }
     }
 
     public function refreshCache(): void

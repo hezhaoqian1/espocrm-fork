@@ -34,7 +34,6 @@ use Espo\Core\Utils\Crypt;
 use Espo\Entities\OAuthAccount;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\OAuth\Exceptions\NoToken;
 use Espo\Tools\OAuth\Exceptions\ProviderNotAvailable;
 use Espo\Tools\OAuth\Exceptions\AccountNotFound;
@@ -64,13 +63,7 @@ class TokensProvider
     {
         $account = $this->fetch($id);
 
-        if (
-            $account->getRefreshToken() &&
-            $account->getExpiresAt() &&
-            $account->getExpiresAt()->isLessThan(
-                DateTime::createNow()->addSeconds(self::EXPIRATION_LEAD_TIME)
-            )
-        ) {
+        if ($this->isRefreshNeeded($account)) {
             $this->refresh($account);
         }
 
@@ -99,15 +92,16 @@ class TokensProvider
     private function fetch(string $id): OAuthAccount
     {
         // Ensuring the token is not being refreshed.
-        $this->entityManager->getTransactionManager()->start();
-
+        /** @var ?OAuthAccount $account */
         $account = $this->entityManager
-            ->getRDBRepositoryByClass(OAuthAccount::class)
-            ->forShare()
-            ->where([Attribute::ID => $id])
-            ->findOne();
-
-        $this->entityManager->getTransactionManager()->commit();
+            ->getTransactionManager()
+            ->run(
+                fn (): ?OAuthAccount => $this->entityManager
+                    ->getRDBRepositoryByClass(OAuthAccount::class)
+                    ->forShare()
+                    ->where([Attribute::ID => $id])
+                    ->findOne()
+            );
 
         if (!$account) {
             throw new AccountNotFound();
@@ -125,6 +119,7 @@ class TokensProvider
     }
 
     /**
+     * @throws AccountNotFound
      * @throws TokenObtainingFailure
      */
     private function refresh(OAuthAccount $account): void
@@ -137,11 +132,28 @@ class TokensProvider
     }
 
     /**
+     * @throws AccountNotFound
      * @throws TokenObtainingFailure
      */
     private function refreshInTransaction(OAuthAccount $account): void
     {
-        $refreshToken = $account->getRefreshToken();
+        $freshAccount = $this->entityManager
+            ->getRDBRepositoryByClass(OAuthAccount::class)
+            ->forUpdate()
+            ->where([Attribute::ID => $account->getId()])
+            ->findOne();
+
+        if (!$freshAccount) {
+            throw new AccountNotFound();
+        }
+
+        if (!$this->isRefreshNeeded($freshAccount)) {
+            $this->syncTokens($account, $freshAccount);
+
+            return;
+        }
+
+        $refreshToken = $freshAccount->getRefreshToken();
 
         if (!$refreshToken) {
             throw new LogicException();
@@ -149,15 +161,7 @@ class TokensProvider
 
         $refreshToken = $this->crypt->decrypt($refreshToken);
 
-        $this->entityManager
-            ->getRDBRepositoryByClass(OAuthAccount::class)
-            ->forUpdate()
-            ->sth()
-            ->select(Attribute::ID)
-            ->where([Attribute::ID => $account->getId()])
-            ->find();
-
-        $genericProvider = $this->genericProviderFactory->create($account->getProvider());
+        $genericProvider = $this->genericProviderFactory->create($freshAccount->getProvider());
 
         try {
             $tokens = $genericProvider->getAccessToken('refresh_token', ['refresh_token' => $refreshToken]);
@@ -165,8 +169,26 @@ class TokensProvider
             throw new TokenObtainingFailure($e->getMessage(), $e->getCode(), $e);
         }
 
-        $this->tokenSetter->set($account, $tokens);
+        $this->tokenSetter->set($freshAccount, $tokens);
 
-        $this->entityManager->saveEntity($account);
+        $this->entityManager->saveEntity($freshAccount);
+
+        $this->syncTokens($account, $freshAccount);
+    }
+
+    private function isRefreshNeeded(OAuthAccount $account): bool
+    {
+        return $account->getRefreshToken() &&
+            $account->getExpiresAt() &&
+            $account->getExpiresAt()->isLessThan(
+                DateTime::createNow()->addSeconds(self::EXPIRATION_LEAD_TIME)
+            );
+    }
+
+    private function syncTokens(OAuthAccount $target, OAuthAccount $source): void
+    {
+        $target->setAccessToken($source->getAccessToken());
+        $target->setRefreshToken($source->getRefreshToken());
+        $target->setExpiresAt($source->getExpiresAt());
     }
 }
