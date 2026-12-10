@@ -35,6 +35,7 @@ use Espo\Core\FieldProcessing\PhoneNumber\Loader;
 use Espo\Core\FieldProcessing\PhoneNumber\Saver;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Repositories\Database;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\PhoneNumber;
@@ -166,6 +167,13 @@ class SaverTest extends TestCase
         return $entity;
     }
 
+    private function createGeneratedIdParams(string $id): Params
+    {
+        return Params::create()->withRawOptions([
+            Database::OPTION_GENERATED_ID => $id,
+        ]);
+    }
+
     private function createEntityPhoneNumberStub(): BaseEntity
     {
         return new BaseEntity(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER, [
@@ -227,7 +235,7 @@ class SaverTest extends TestCase
 
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame('+10001', $contact->get('phoneNumber'));
         $this->assertSame([
@@ -273,7 +281,7 @@ class SaverTest extends TestCase
                 ['primary', Attribute::DELETED]
             );
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame('+1555', $contact->get('phoneNumber'));
     }
@@ -315,7 +323,7 @@ class SaverTest extends TestCase
         $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame('Mobile', $existing->getType());
     }
@@ -510,7 +518,7 @@ class SaverTest extends TestCase
         $this->loader->expects($this->never())->method('process');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $expected = [
             (object) [
@@ -566,7 +574,7 @@ class SaverTest extends TestCase
         $this->loader->expects($this->never())->method('process');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertTrue($existing->isOptedOut());
         $this->assertTrue($existing->isInvalid());
@@ -592,7 +600,7 @@ class SaverTest extends TestCase
         $this->entityManager->expects($this->never())->method('saveEntity');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame([], $contact->get('phoneNumberData'));
         $this->assertSame([], $contact->getFetched('phoneNumberData'));
@@ -696,7 +704,7 @@ class SaverTest extends TestCase
         $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $data = $contact->get('phoneNumberData');
         $this->assertSame('Office', $data[0]->type);
@@ -785,7 +793,7 @@ class SaverTest extends TestCase
         $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
         $this->loader->expects($this->never())->method('process');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
     }
 
     public function testStorePrimaryExistingEntityChangedNumberReplacesPrimaryViaUpsert(): void
@@ -1039,14 +1047,14 @@ class SaverTest extends TestCase
             });
 
         // Save #1 (first new save): must NOT run update1.
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
         $this->assertCount(0, $executedQueries);
 
         // Save #2 (KEEP_NEW / re-entrant while $contact->isNew() is still true): MUST demote prior primary.
         $contact->set('phoneNumberData', [
             (object) ['phoneNumber' => '+10002', 'type' => 'Mobile', 'primary' => true, 'optOut' => false, 'invalid' => false],
         ]);
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $executedQueries);
         $this->assertInstanceOf(Update::class, $executedQueries[0]);
@@ -1107,14 +1115,14 @@ class SaverTest extends TestCase
             });
 
         // Save #1 via scalar phoneNumber (KEEP_NEW keeps isNew() === true).
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
         $this->assertCount(0, $executedQueries);
 
         // Save #2 via phoneNumberData while still isNew() === true.
         $contact->set('phoneNumberData', [
             (object) ['phoneNumber' => '+10002', 'type' => 'Mobile', 'primary' => true, 'optOut' => false, 'invalid' => false],
         ]);
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $executedQueries);
         $this->assertInstanceOf(Update::class, $executedQueries[0]);
@@ -1169,13 +1177,13 @@ class SaverTest extends TestCase
             });
 
         // Save #1 via scalar phoneNumber (KEEP_NEW keeps isNew() === true).
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
         $this->assertCount(0, $executedQueries);
 
         // Save #2 via scalar phoneNumber while still isNew() === true.
         $contact->clear('phoneNumberData');
         $contact->set('phoneNumber', '+10002');
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $executedQueries);
         $this->assertInstanceOf(Update::class, $executedQueries[0]);
@@ -1230,12 +1238,12 @@ class SaverTest extends TestCase
             });
 
         // Save #1 via scalar phoneNumber (KEEP_NEW keeps isNew() === true).
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         // Save #2 clears scalar phoneNumber while KEEP_NEW keeps isNew() === true and fetched phoneNumber is unset.
         $contact->clear('phoneNumberData');
         $contact->set('phoneNumber', '');
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $contact->get('phoneNumberData'));
         $this->assertSame('+10001', $contact->get('phoneNumberData')[0]->phoneNumber);
@@ -1444,5 +1452,215 @@ class SaverTest extends TestCase
         $this->loader->expects($this->exactly(2))->method('process');
 
         $this->saver->process($contact, Params::create());
+    }
+
+    public function testStoreDataNewEntityWithCallerSuppliedIdDemotesPriorPrimary(): void
+    {
+        $contact = $this->createContact('reused-id', true);
+        $contact->set('phoneNumberData', [
+            (object) ['phoneNumber' => '+15559999', 'type' => 'Mobile', 'primary' => true, 'optOut' => false, 'invalid' => false],
+        ]);
+
+        $this->phoneNumberRepo
+            ->expects($this->once())
+            ->method('getByNumber')
+            ->with('+15559999')
+            ->willReturn(null);
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->willReturnCallback(function (string $entityType): Entity {
+                if ($entityType === PhoneNumber::ENTITY_TYPE) {
+                    return $this->createPhoneNumberEntity();
+                }
+
+                return $this->createEntityPhoneNumberStub();
+            });
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'pn-new');
+            });
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+        $raw = $executedQueries[0]->getRaw();
+        $this->assertSame(['primary' => false], $raw['set']);
+        $this->assertSame('reused-id', $raw['whereClause']['entityId']);
+        $this->assertSame('Contact', $raw['whereClause']['entityType']);
+        $this->assertTrue($raw['whereClause']['primary']);
+        $this->assertSame('pn-new', $raw['whereClause']['phoneNumberId!=']);
+        $this->assertFalse($raw['whereClause'][Attribute::DELETED]);
+    }
+
+    public function testStorePrimaryNewEntityWithCallerSuppliedIdDemotesPriorPrimaryAndReloadsData(): void
+    {
+        $contact = $this->createContact('reused-id', true);
+        $contact->set('phoneNumber', '+15559999');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $this->phoneNumberRepo
+            ->expects($this->once())
+            ->method('where')
+            ->with(['name' => '+15559999'])
+            ->willReturn($selectBuilder);
+        $this->phoneNumberRepo->method('getNew')->willReturnCallback(fn () => $this->createPhoneNumberEntity());
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(PhoneNumber::class)
+            ->willReturn($this->phoneNumberRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'pn-new');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->willReturnCallback(fn () => $this->createEntityPhoneNumberStub());
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->loader
+            ->expects($this->once())
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('phoneNumberData', [
+                    (object) [
+                        'phoneNumber' => '+15559999',
+                        'type' => 'Mobile',
+                        'primary' => true,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                    (object) [
+                        'phoneNumber' => '+15550000',
+                        'type' => 'Office',
+                        'primary' => false,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                ]);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+        $raw = $executedQueries[0]->getRaw();
+        $this->assertSame(['primary' => false], $raw['set']);
+        $this->assertSame('reused-id', $raw['whereClause']['entityId']);
+        $this->assertSame('pn-new', $raw['whereClause']['phoneNumberId!=']);
+
+        $data = $contact->get('phoneNumberData');
+        $this->assertCount(2, $data);
+        $this->assertSame('+15559999', $data[0]->phoneNumber);
+        $this->assertTrue($data[0]->primary);
+        $this->assertSame('+15550000', $data[1]->phoneNumber);
+        $this->assertFalse($data[1]->primary);
+        $this->assertSame([], $contact->getFetched('phoneNumberData'));
+    }
+
+    public function testStorePrimaryNewEntityWithCallerSuppliedIdAndEmptyNumberReloadsData(): void
+    {
+        $contact = $this->createContact('reused-id', true);
+        $contact->set('phoneNumber', '   ');
+
+        $this->mapper->expects($this->never())->method('insertOnDuplicateUpdate');
+        $this->entityManager->expects($this->never())->method('saveEntity');
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader
+            ->expects($this->once())
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('phoneNumberData', [
+                    (object) [
+                        'phoneNumber' => '+15550000',
+                        'type' => 'Office',
+                        'primary' => true,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                ]);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $contact->get('phoneNumberData'));
+        $this->assertSame('+15550000', $contact->get('phoneNumberData')[0]->phoneNumber);
+        $this->assertSame([], $contact->getFetched('phoneNumberData'));
+    }
+
+    public function testStorePrimaryNewEntityWithMismatchedGeneratedIdDemotesAndReloads(): void
+    {
+        $contact = $this->createContact('overridden-id', true);
+        $contact->set('phoneNumber', '+15559999');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $this->phoneNumberRepo->method('where')->with(['name' => '+15559999'])->willReturn($selectBuilder);
+        $this->phoneNumberRepo->method('getNew')->willReturnCallback(fn () => $this->createPhoneNumberEntity());
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(PhoneNumber::class)
+            ->willReturn($this->phoneNumberRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'pn-new');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->willReturnCallback(fn () => $this->createEntityPhoneNumberStub());
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+        $this->queryExecutor->expects($this->once())->method('execute')->willReturn($this->createMock(PDOStatement::class));
+        $this->loader->expects($this->once())->method('process');
+
+        $this->saver->process(
+            $contact,
+            Params::create()->withRawOptions([Database::OPTION_GENERATED_ID => 'original-generated-id'])
+        );
     }
 }

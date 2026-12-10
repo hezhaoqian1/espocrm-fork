@@ -42,6 +42,7 @@ use Espo\ORM\EntityManager;
 use Espo\Core\ApplicationState;
 use Espo\Core\FieldProcessing\Saver as SaverInterface;
 use Espo\Core\FieldProcessing\Saver\Params;
+use Espo\Core\Repositories\Database;
 use Espo\Core\Utils\Metadata;
 use WeakMap;
 
@@ -89,17 +90,17 @@ class Saver implements SaverInterface
         }
 
         if ($phoneNumberData !== null && $entity->isAttributeChanged(self::ATTR_PHONE_NUMBER_DATA)) {
-            $this->storeData($entity);
+            $this->storeData($entity, $params);
 
             return;
         }
 
         if ($entity->has(self::ATTR_PHONE_NUMBER)) {
-            $this->storePrimaryAndPrepareData($entity);
+            $this->storePrimaryAndPrepareData($entity, $params);
         }
     }
 
-    private function storeData(Entity $entity): void
+    private function storeData(Entity $entity, Params $params): void
     {
         if (!$entity->has(self::ATTR_PHONE_NUMBER_DATA)) {
             return;
@@ -117,7 +118,7 @@ class Saver implements SaverInterface
             return;
         }
 
-        $isFirstNewSave = $entity->isNew() && !isset($this->processedNewEntities[$entity]);
+        $isFirstNewSave = $this->isFirstNewSaveWithGeneratedId($entity, $params);
 
         if ($entity->isNew()) {
             $this->processedNewEntities[$entity] = true;
@@ -434,8 +435,11 @@ class Saver implements SaverInterface
     /**
      * @param ?array<int, mixed> $previousData
      */
-    private function storePrimary(Entity $entity, ?array $previousData = null): ?PhoneNumber
-    {
+    private function storePrimary(
+        Entity $entity,
+        ?array $previousData = null,
+        bool $isFirstNewSave = false
+    ): ?PhoneNumber {
         if (!$entity->has(self::ATTR_PHONE_NUMBER)) {
             return null;
         }
@@ -444,7 +448,7 @@ class Saver implements SaverInterface
 
         if ($number) {
             if ($number !== $entity->getFetched(self::ATTR_PHONE_NUMBER)) {
-                return $this->storePrimaryNotEmpty($number, $entity, $previousData);
+                return $this->storePrimaryNotEmpty($number, $entity, $previousData, $isFirstNewSave);
             }
 
             $this->storePrimaryNotChanged($entity, $number);
@@ -500,10 +504,9 @@ class Saver implements SaverInterface
     private function storePrimaryNotEmpty(
         string $phoneNumberValue,
         Entity $entity,
-        ?array $previousData = null
+        ?array $previousData = null,
+        bool $isFirstNewSave = false
     ): PhoneNumber {
-        $isReprocessedNew = $entity->isNew() && isset($this->processedNewEntities[$entity]);
-
         if ($entity->isNew()) {
             $this->processedNewEntities[$entity] = true;
         }
@@ -571,7 +574,7 @@ class Saver implements SaverInterface
             Attribute::DELETED,
         ]);
 
-        $needsDemote = $isReprocessedNew;
+        $needsDemote = $entity->isNew() && !$isFirstNewSave;
 
         if (!$needsDemote && !$entity->isNew()) {
             if ($previousData === null) {
@@ -666,11 +669,24 @@ class Saver implements SaverInterface
             );
     }
 
-    private function storePrimaryAndPrepareData(Entity $entity): void
+    private function isFirstNewSaveWithGeneratedId(Entity $entity, Params $params): bool
+    {
+        if (!$entity->isNew() || isset($this->processedNewEntities[$entity])) {
+            return false;
+        }
+
+        $generatedId = $params->getOption(Database::OPTION_GENERATED_ID);
+
+        return is_string($generatedId) &&
+            $generatedId !== '' &&
+            $entity->get(Attribute::ID) === $generatedId;
+    }
+
+    private function storePrimaryAndPrepareData(Entity $entity, Params $params): void
     {
         if ($entity->isNew()) {
-            $isFirstNewSave = !isset($this->processedNewEntities[$entity]);
-            $stored = $this->storePrimary($entity);
+            $isFirstNewSave = $this->isFirstNewSaveWithGeneratedId($entity, $params);
+            $stored = $this->storePrimary($entity, null, $isFirstNewSave);
 
             if ($stored !== null) {
                 if ($isFirstNewSave) {

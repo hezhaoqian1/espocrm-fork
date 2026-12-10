@@ -34,9 +34,15 @@ use Espo\Core\FieldProcessing\EmailAddress\AccessChecker;
 use Espo\Core\FieldProcessing\EmailAddress\Loader;
 use Espo\Core\FieldProcessing\EmailAddress\Saver;
 use Espo\Core\FieldProcessing\Saver\Params;
+use Espo\Core\HookManager;
+use Espo\Core\ORM\EntityFactory;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Repositories\Database;
+use Espo\Core\Utils\Id\RecordIdGenerator;
+use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\SystemUser;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
 use Espo\ORM\BaseEntity;
@@ -45,6 +51,7 @@ use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Mapper\Mapper;
+use Espo\ORM\Mapper\RDBMapper;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Update;
@@ -52,6 +59,7 @@ use Espo\ORM\QueryBuilder;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use PDOStatement;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -155,6 +163,13 @@ class SaverTest extends TestCase
         return $entity;
     }
 
+    private function createGeneratedIdParams(string $id): Params
+    {
+        return Params::create()->withRawOptions([
+            Database::OPTION_GENERATED_ID => $id,
+        ]);
+    }
+
     private function createEntityEmailAddressStub(): BaseEntity
     {
         return new BaseEntity(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS, [
@@ -216,7 +231,7 @@ class SaverTest extends TestCase
 
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame('primary@test.com', $contact->get('emailAddress'));
         $this->assertSame([
@@ -262,7 +277,7 @@ class SaverTest extends TestCase
                 ['primary', Attribute::DELETED]
             );
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame('shared@test.com', $contact->get('emailAddress'));
     }
@@ -304,7 +319,7 @@ class SaverTest extends TestCase
         $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame('shared@test.com', $existing->getAddress());
     }
@@ -499,7 +514,7 @@ class SaverTest extends TestCase
         $this->loader->expects($this->never())->method('process');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $expected = [
             (object) [
@@ -555,7 +570,7 @@ class SaverTest extends TestCase
         $this->loader->expects($this->never())->method('process');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertTrue($existing->isOptedOut());
         $this->assertTrue($existing->isInvalid());
@@ -581,7 +596,7 @@ class SaverTest extends TestCase
         $this->entityManager->expects($this->never())->method('saveEntity');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertSame([], $contact->get('emailAddressData'));
         $this->assertSame([], $contact->getFetched('emailAddressData'));
@@ -685,7 +700,7 @@ class SaverTest extends TestCase
         $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
         $this->queryExecutor->expects($this->never())->method('execute');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $data = $contact->get('emailAddressData');
         $this->assertTrue($data[0]->optOut);
@@ -773,7 +788,7 @@ class SaverTest extends TestCase
         $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
         $this->loader->expects($this->never())->method('process');
 
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
     }
 
     public function testStorePrimaryExistingEntityChangedAddressReplacesPrimaryViaUpsert(): void
@@ -1027,14 +1042,14 @@ class SaverTest extends TestCase
             });
 
         // Save #1 (first new save): must NOT run update1.
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
         $this->assertCount(0, $executedQueries);
 
         // Save #2 (KEEP_NEW / re-entrant while $contact->isNew() is still true): MUST demote prior primary.
         $contact->set('emailAddressData', [
             (object) ['emailAddress' => 'second@test.com', 'primary' => true, 'optOut' => false, 'invalid' => false],
         ]);
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $executedQueries);
         $this->assertInstanceOf(Update::class, $executedQueries[0]);
@@ -1095,14 +1110,14 @@ class SaverTest extends TestCase
             });
 
         // Save #1 via scalar emailAddress (KEEP_NEW keeps isNew() === true).
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
         $this->assertCount(0, $executedQueries);
 
         // Save #2 via emailAddressData while still isNew() === true.
         $contact->set('emailAddressData', [
             (object) ['emailAddress' => 'second@test.com', 'primary' => true, 'optOut' => false, 'invalid' => false],
         ]);
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $executedQueries);
         $this->assertInstanceOf(Update::class, $executedQueries[0]);
@@ -1157,13 +1172,13 @@ class SaverTest extends TestCase
             });
 
         // Save #1 via scalar emailAddress (KEEP_NEW keeps isNew() === true).
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
         $this->assertCount(0, $executedQueries);
 
         // Save #2 via scalar emailAddress while still isNew() === true.
         $contact->clear('emailAddressData');
         $contact->set('emailAddress', 'second@test.com');
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $executedQueries);
         $this->assertInstanceOf(Update::class, $executedQueries[0]);
@@ -1218,12 +1233,12 @@ class SaverTest extends TestCase
             });
 
         // Save #1 via scalar emailAddress (KEEP_NEW keeps isNew() === true).
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         // Save #2 clears scalar emailAddress while KEEP_NEW keeps isNew() === true and fetched emailAddress is unset.
         $contact->clear('emailAddressData');
         $contact->set('emailAddress', '');
-        $this->saver->process($contact, Params::create());
+        $this->saver->process($contact, $this->createGeneratedIdParams('c1'));
 
         $this->assertCount(1, $contact->get('emailAddressData'));
         $this->assertSame('first@test.com', $contact->get('emailAddressData')[0]->emailAddress);
@@ -1435,5 +1450,295 @@ class SaverTest extends TestCase
         $this->loader->expects($this->exactly(2))->method('process');
 
         $this->saver->process($contact, Params::create());
+    }
+
+    public function testStoreDataNewEntityWithCallerSuppliedIdDemotesPriorPrimary(): void
+    {
+        $contact = $this->createContact('reused-id', true);
+        $contact->set('emailAddressData', [
+            (object) ['emailAddress' => 'new@test.com', 'primary' => true, 'optOut' => false, 'invalid' => false],
+        ]);
+
+        $this->emailAddressRepo
+            ->expects($this->once())
+            ->method('getByAddress')
+            ->with('new@test.com')
+            ->willReturn(null);
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->willReturnCallback(function (string $entityType): Entity {
+                if ($entityType === EmailAddress::ENTITY_TYPE) {
+                    return $this->createEmailAddressEntity();
+                }
+
+                return $this->createEntityEmailAddressStub();
+            });
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'ea-new');
+            });
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+        $raw = $executedQueries[0]->getRaw();
+        $this->assertSame(['primary' => false], $raw['set']);
+        $this->assertSame('reused-id', $raw['whereClause']['entityId']);
+        $this->assertSame('Contact', $raw['whereClause']['entityType']);
+        $this->assertTrue($raw['whereClause']['primary']);
+        $this->assertSame('ea-new', $raw['whereClause']['emailAddressId!=']);
+        $this->assertFalse($raw['whereClause'][Attribute::DELETED]);
+    }
+
+    public function testStorePrimaryNewEntityWithCallerSuppliedIdDemotesPriorPrimaryAndReloadsData(): void
+    {
+        $contact = $this->createContact('reused-id', true);
+        $contact->set('emailAddress', 'new@test.com');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $this->emailAddressRepo
+            ->expects($this->once())
+            ->method('where')
+            ->with(['lower' => 'new@test.com'])
+            ->willReturn($selectBuilder);
+        $this->emailAddressRepo->method('getNew')->willReturnCallback(fn () => $this->createEmailAddressEntity());
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(EmailAddress::class)
+            ->willReturn($this->emailAddressRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'ea-new');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->willReturnCallback(fn () => $this->createEntityEmailAddressStub());
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->loader
+            ->expects($this->once())
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('emailAddressData', [
+                    (object) [
+                        'emailAddress' => 'new@test.com',
+                        'lower' => 'new@test.com',
+                        'primary' => true,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                    (object) [
+                        'emailAddress' => 'stale@test.com',
+                        'lower' => 'stale@test.com',
+                        'primary' => false,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                ]);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+        $raw = $executedQueries[0]->getRaw();
+        $this->assertSame(['primary' => false], $raw['set']);
+        $this->assertSame('reused-id', $raw['whereClause']['entityId']);
+        $this->assertSame('ea-new', $raw['whereClause']['emailAddressId!=']);
+
+        $data = $contact->get('emailAddressData');
+        $this->assertCount(2, $data);
+        $this->assertSame('new@test.com', $data[0]->emailAddress);
+        $this->assertTrue($data[0]->primary);
+        $this->assertSame('stale@test.com', $data[1]->emailAddress);
+        $this->assertFalse($data[1]->primary);
+        $this->assertSame([], $contact->getFetched('emailAddressData'));
+    }
+
+    public function testStorePrimaryNewEntityWithCallerSuppliedIdAndEmptyAddressReloadsData(): void
+    {
+        $contact = $this->createContact('reused-id', true);
+        $contact->set('emailAddress', '   ');
+
+        $this->mapper->expects($this->never())->method('insertOnDuplicateUpdate');
+        $this->entityManager->expects($this->never())->method('saveEntity');
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->loader
+            ->expects($this->once())
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('emailAddressData', [
+                    (object) [
+                        'emailAddress' => 'stale@test.com',
+                        'lower' => 'stale@test.com',
+                        'primary' => true,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                ]);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $contact->get('emailAddressData'));
+        $this->assertSame('stale@test.com', $contact->get('emailAddressData')[0]->emailAddress);
+        $this->assertSame([], $contact->getFetched('emailAddressData'));
+    }
+
+    public function testStorePrimaryNewEntityWithMismatchedGeneratedIdDemotesAndReloads(): void
+    {
+        $contact = $this->createContact('overridden-id', true);
+        $contact->set('emailAddress', 'new@test.com');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $this->emailAddressRepo->method('where')->with(['lower' => 'new@test.com'])->willReturn($selectBuilder);
+        $this->emailAddressRepo->method('getNew')->willReturnCallback(fn () => $this->createEmailAddressEntity());
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(EmailAddress::class)
+            ->willReturn($this->emailAddressRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'ea-new');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->willReturnCallback(fn () => $this->createEntityEmailAddressStub());
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+        $this->queryExecutor->expects($this->once())->method('execute')->willReturn($this->createMock(PDOStatement::class));
+        $this->loader->expects($this->once())->method('process');
+
+        $this->saver->process(
+            $contact,
+            Params::create()->withRawOptions([Database::OPTION_GENERATED_ID => 'original-generated-id'])
+        );
+    }
+
+    public function testDatabaseSaveSetsGeneratedIdOptionOnlyWhenAutoGenerated(): void
+    {
+        $mapper = $this->createMock(RDBMapper::class);
+        $mapper->expects($this->exactly(3))->method('insert');
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getMapper')->willReturn($mapper);
+        $entityManager->method('getTransactionManager')->willReturn($this->createMock(TransactionManager::class));
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn(false);
+
+        $capturedAfterSaveOptions = [];
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager
+            ->method('process')
+            ->willReturnCallback(function (
+                string $entityType,
+                string $type,
+                Entity $entity,
+                array $options,
+            ) use (&$capturedAfterSaveOptions): void {
+                if ($type === 'afterSave') {
+                    $capturedAfterSaveOptions[] = $options;
+                }
+            });
+
+        $idGenerator = $this->createMock(RecordIdGenerator::class);
+        $idGenerator
+            ->expects($this->once())
+            ->method('generate')
+            ->willReturn('gen-id-1');
+
+        $repository = new Database(
+            'Contact',
+            $entityManager,
+            $this->createMock(EntityFactory::class),
+            $metadata,
+            $hookManager,
+            $this->createMock(ApplicationState::class),
+            $idGenerator,
+            $this->createMock(SystemUser::class),
+            null,
+        );
+
+        // 1) New entity without ID -> auto-generates ID and passes OPTION_GENERATED_ID.
+        $autoEntity = new BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+            ],
+        ]);
+        $repository->save($autoEntity);
+
+        $this->assertSame('gen-id-1', $autoEntity->getId());
+        $this->assertArrayHasKey(Database::OPTION_GENERATED_ID, $capturedAfterSaveOptions[0]);
+        $this->assertSame('gen-id-1', $capturedAfterSaveOptions[0][Database::OPTION_GENERATED_ID]);
+
+        // 2) New entity with caller-supplied ID (and spoofed option) -> strips OPTION_GENERATED_ID.
+        $suppliedEntity = new BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+            ],
+        ]);
+        $suppliedEntity->set('id', 'reused-id-1');
+        $repository->save($suppliedEntity, [Database::OPTION_GENERATED_ID => 'reused-id-1']);
+
+        $this->assertSame('reused-id-1', $suppliedEntity->getId());
+        $this->assertArrayNotHasKey(Database::OPTION_GENERATED_ID, $capturedAfterSaveOptions[1]);
+
+        // 3) Autoincrement entity without ID -> does NOT generate ID and does NOT set OPTION_GENERATED_ID.
+        $autoIncEntity = new BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID, 'autoincrement' => true],
+            ],
+        ]);
+        $repository->save($autoIncEntity, [Database::OPTION_GENERATED_ID => 'spoofed']);
+
+        $this->assertArrayNotHasKey(Database::OPTION_GENERATED_ID, $capturedAfterSaveOptions[2]);
     }
 }

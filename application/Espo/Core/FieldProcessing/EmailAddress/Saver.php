@@ -43,6 +43,7 @@ use Espo\Core\ApplicationState;
 use Espo\Core\FieldProcessing\Saver as SaverInterface;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Repositories\Database;
 use WeakMap;
 
 /**
@@ -90,17 +91,17 @@ class Saver implements SaverInterface
         }
 
         if ($emailAddressData !== null && $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_DATA)) {
-            $this->storeData($entity);
+            $this->storeData($entity, $params);
 
             return;
         }
 
         if ($entity->has(self::ATTR_EMAIL_ADDRESS)) {
-            $this->storePrimaryAndPrepareData($entity);
+            $this->storePrimaryAndPrepareData($entity, $params);
         }
     }
 
-    private function storeData(Entity $entity): void
+    private function storeData(Entity $entity, Params $params): void
     {
         if (!$entity->has(self::ATTR_EMAIL_ADDRESS_DATA)) {
             return;
@@ -118,7 +119,7 @@ class Saver implements SaverInterface
             return;
         }
 
-        $isFirstNewSave = $entity->isNew() && !isset($this->processedNewEntities[$entity]);
+        $isFirstNewSave = $this->isFirstNewSaveWithGeneratedId($entity, $params);
 
         if ($entity->isNew()) {
             $this->processedNewEntities[$entity] = true;
@@ -432,8 +433,11 @@ class Saver implements SaverInterface
     /**
      * @param ?array<int, mixed> $previousData
      */
-    private function storePrimary(Entity $entity, ?array $previousData = null): ?EmailAddress
-    {
+    private function storePrimary(
+        Entity $entity,
+        ?array $previousData = null,
+        bool $isFirstNewSave = false
+    ): ?EmailAddress {
         if (!$entity->has(self::ATTR_EMAIL_ADDRESS)) {
             return null;
         }
@@ -445,7 +449,7 @@ class Saver implements SaverInterface
         }
 
         if ($address) {
-            return $this->storePrimaryNotEmpty($entity, $address, $previousData);
+            return $this->storePrimaryNotEmpty($entity, $address, $previousData, $isFirstNewSave);
         }
 
         $this->storePrimaryEmpty($entity);
@@ -459,7 +463,8 @@ class Saver implements SaverInterface
     private function storePrimaryNotEmpty(
         Entity $entity,
         string $emailAddressValue,
-        ?array $previousData = null
+        ?array $previousData = null,
+        bool $isFirstNewSave = false
     ): ?EmailAddress {
         if ($emailAddressValue === $entity->getFetched(self::ATTR_EMAIL_ADDRESS)) {
             if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
@@ -478,8 +483,6 @@ class Saver implements SaverInterface
 
             return null;
         }
-
-        $isReprocessedNew = $entity->isNew() && isset($this->processedNewEntities[$entity]);
 
         if ($entity->isNew()) {
             $this->processedNewEntities[$entity] = true;
@@ -545,7 +548,7 @@ class Saver implements SaverInterface
             Attribute::DELETED,
         ]);
 
-        $needsDemote = $isReprocessedNew;
+        $needsDemote = $entity->isNew() && !$isFirstNewSave;
 
         if (!$needsDemote && !$entity->isNew()) {
             if ($previousData === null) {
@@ -666,11 +669,24 @@ class Saver implements SaverInterface
         return !$this->accessChecker->checkEdit($user, $emailAddress, $entity);
     }
 
-    private function storePrimaryAndPrepareData(Entity $entity): void
+    private function isFirstNewSaveWithGeneratedId(Entity $entity, Params $params): bool
+    {
+        if (!$entity->isNew() || isset($this->processedNewEntities[$entity])) {
+            return false;
+        }
+
+        $generatedId = $params->getOption(Database::OPTION_GENERATED_ID);
+
+        return is_string($generatedId) &&
+            $generatedId !== '' &&
+            $entity->get(Attribute::ID) === $generatedId;
+    }
+
+    private function storePrimaryAndPrepareData(Entity $entity, Params $params): void
     {
         if ($entity->isNew()) {
-            $isFirstNewSave = !isset($this->processedNewEntities[$entity]);
-            $stored = $this->storePrimary($entity);
+            $isFirstNewSave = $this->isFirstNewSaveWithGeneratedId($entity, $params);
+            $stored = $this->storePrimary($entity, null, $isFirstNewSave);
 
             if ($stored !== null) {
                 if ($isFirstNewSave) {

@@ -56,6 +56,9 @@ use stdClass;
  */
 class Database extends RDBRepository
 {
+    /** @internal */
+    public const string OPTION_GENERATED_ID = '_generatedId';
+
     private const string ATTR_ID = 'id';
     private const string ATTR_CREATED_BY_ID = Field::CREATED_BY . 'Id';
     private const string ATTR_MODIFIED_BY_ID =  Field::MODIFIED_BY . 'Id';
@@ -132,14 +135,19 @@ class Database extends RDBRepository
      * @param TEntity $entity
      * @param array<string, mixed> $options
      */
-    private function prepareSaveInternal(Entity $entity, array $options = []): void
+    private function prepareSaveInternal(Entity $entity, array &$options = []): void
     {
+        unset($options[self::OPTION_GENERATED_ID]);
+
         if (
             $entity->isNew() &&
             !$entity->has(self::ATTR_ID) &&
             !$this->getAttributeParam($entity, self::ATTR_ID, AttributeParam::AUTOINCREMENT)
         ) {
-            $entity->set(self::ATTR_ID, $this->recordIdGenerator->generate());
+            $id = $this->recordIdGenerator->generate();
+
+            $entity->set(self::ATTR_ID, $id);
+            $options[self::OPTION_GENERATED_ID] = $id;
         }
 
         if (empty($options[SaveOption::SKIP_ALL])) {
