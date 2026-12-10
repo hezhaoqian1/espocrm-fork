@@ -83,6 +83,7 @@ use Espo\Tools\DataPrivacy\Erasor;
 use PDOStatement;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use RuntimeException;
 use stdClass;
 
@@ -125,6 +126,7 @@ class ErasorTest extends TestCase
             ->willReturn(Table::LEVEL_YES);
         $this->acl->method('getScopeForbiddenFieldList')->willReturn([]);
         $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
         $this->acl->method('check')->willReturn(true);
         $this->acl->method('tryCheck')->willReturn(true);
 
@@ -712,6 +714,335 @@ class ErasorTest extends TestCase
         $this->assertEquals((object) [], $entity->get('metaEmpty'));
         $this->assertEquals((object) [], $entity->get('metaInvalidList'));
         $this->assertEquals((object) ['ok' => true], $entity->get('metaValid'));
+    }
+
+    public function testEraseRejectsLinkRestrictedOnlyViaScopeForbiddenLinkList(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('getPermissionLevel')
+            ->with(Permission::DATA_PRIVACY)
+            ->willReturn(Table::LEVEL_YES);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')
+            ->with('User', Table::ACTION_EDIT)
+            ->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')
+            ->with('User', Table::ACTION_EDIT)
+            ->willReturn([]);
+        // Simulates entityAcl.User.links.dashboardTemplate.onlyAdmin = true (not under fields!).
+        $acl->method('getScopeForbiddenLinkList')
+            ->with('User', Table::ACTION_EDIT)
+            ->willReturn(['dashboardTemplate']);
+
+        $this->erasor->setAcl($acl);
+
+        $userEntity = new CoreEntity('User', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'dashboardTemplateId' => ['type' => Entity::FOREIGN_ID],
+                'dashboardTemplateName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'dashboardTemplate' => ['type' => Entity::BELONGS_TO, 'entity' => 'Template'],
+            ],
+        ], $this->entityManager);
+        $userEntity->setMultiple(['id' => 'user-self', 'dashboardTemplateId' => 'tpl-1']);
+        $userEntity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('User', 'user-self')
+            ->willReturn($userEntity);
+
+        $this->configureMetadata([
+            'dashboardTemplate' => ['type' => FieldType::LINK],
+        ], 'User');
+
+        $this->fieldUtil->method('getAttributeList')
+            ->with('User', 'dashboardTemplate')
+            ->willReturn(['dashboardTemplateId', 'dashboardTemplateName']);
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage("Field 'dashboardTemplate' is forbidden to edit.");
+
+        $this->erasor->erase('User', 'user-self', ['dashboardTemplate']);
+    }
+
+    public function testEraseRejectsEmailAndPhoneFieldsWhenUnderlyingLinksAreForbidden(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('getPermissionLevel')
+            ->with(Permission::DATA_PRIVACY)
+            ->willReturn(Table::LEVEL_YES);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')
+            ->with('Contact', Table::ACTION_EDIT)
+            ->willReturn([Link::EMAIL_ADDRESSES, Link::PHONE_NUMBERS]);
+
+        $this->erasor->setAcl($acl);
+
+        $entity = $this->createContactEntity('contact-forbidden-ep-links');
+        $entity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('Contact', 'contact-forbidden-ep-links')
+            ->willReturn($entity);
+
+        $this->configureMetadata([
+            'emailAddress' => ['type' => FieldType::EMAIL],
+            'phoneNumber' => ['type' => FieldType::PHONE],
+        ]);
+
+        $this->fieldUtil->method('getAttributeList')->willReturnMap([
+            ['Contact', 'emailAddress', ['emailAddress', 'emailAddressData']],
+            ['Contact', 'phoneNumber', ['phoneNumber', 'phoneNumberData']],
+        ]);
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        foreach (['emailAddress', 'phoneNumber'] as $field) {
+            try {
+                $this->erasor->erase('Contact', 'contact-forbidden-ep-links', [$field]);
+                $this->fail("Expected Forbidden for '$field' when underlying link is forbidden.");
+            } catch (Forbidden $e) {
+                $this->assertSame("Field '$field' is forbidden to edit.", $e->getMessage());
+            }
+        }
+    }
+
+    public function testEraseNotNullDecimalAndDateDefaultsSanitizeInvalidAndPreserveValidValues(): void
+    {
+        $entity = new CoreEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'decBad' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => 'not-a-number',
+                ],
+                'decSpace' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '   ',
+                ],
+                'decPadded' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => ' 12.3 ',
+                ],
+                'decSciInt' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '1e5',
+                ],
+                'decSciFrac' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '1.5e2',
+                ],
+                'decInf' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => INF,
+                ],
+                'decNan' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => NAN,
+                ],
+                'decBool' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => true,
+                ],
+                'decValid' => [
+                    'type' => Entity::VARCHAR,
+                    AttributeParam::DB_TYPE => 'decimal',
+                    AttributeParam::SCALE => 2,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '42.5',
+                ],
+                'dateSpace' => [
+                    'type' => Entity::DATE,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '   ',
+                ],
+                'dateInvalid' => [
+                    'type' => Entity::DATE,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '2026-02-30',
+                ],
+                'dateNonString' => [
+                    'type' => Entity::DATE,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => false,
+                ],
+                'dateValid' => [
+                    'type' => Entity::DATE,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => ' 2026-03-15 ',
+                ],
+                'dtSpace' => [
+                    'type' => Entity::DATETIME,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '  ',
+                ],
+                'dtDateOnly' => [
+                    'type' => Entity::DATETIME,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '2026-01-01',
+                ],
+                'dtInvalid' => [
+                    'type' => Entity::DATETIME,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => 'not-a-date',
+                ],
+                'dtValidShort' => [
+                    'type' => Entity::DATETIME,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => '2026-03-15 10:30',
+                ],
+            ],
+            'relations' => [],
+        ], $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'contact-dec-date-not-null',
+            'decBad' => '12.34',
+            'decSpace' => '56.78',
+            'decPadded' => '99.99',
+            'decSciInt' => '11.11',
+            'decSciFrac' => '22.22',
+            'decInf' => '33.33',
+            'decNan' => '44.44',
+            'decBool' => '55.55',
+            'decValid' => '66.66',
+            'dateSpace' => '2026-01-01',
+            'dateInvalid' => '2026-01-02',
+            'dateNonString' => '2026-01-03',
+            'dateValid' => '2026-01-04',
+            'dtSpace' => '2026-01-01 12:00:00',
+            'dtDateOnly' => '2026-01-02 12:00:00',
+            'dtInvalid' => '2026-01-03 12:00:00',
+            'dtValidShort' => '2026-01-04 12:00:00',
+        ]);
+        $entity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('Contact', 'contact-dec-date-not-null')
+            ->willReturn($entity);
+
+        $fields = [
+            'decBad' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => 'not-a-number'],
+            'decSpace' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => '   '],
+            'decPadded' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => ' 12.3 '],
+            'decSciInt' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => '1e5'],
+            'decSciFrac' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => '1.5e2'],
+            'decInf' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => INF],
+            'decNan' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => NAN],
+            'decBool' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => true],
+            'decValid' => ['type' => FieldType::VARCHAR, 'notNull' => true, 'default' => '42.5'],
+            'dateSpace' => ['type' => FieldType::DATE, 'notNull' => true, 'default' => '   '],
+            'dateInvalid' => ['type' => FieldType::DATE, 'notNull' => true, 'default' => '2026-02-30'],
+            'dateNonString' => ['type' => FieldType::DATE, 'notNull' => true, 'default' => false],
+            'dateValid' => ['type' => FieldType::DATE, 'notNull' => true, 'default' => ' 2026-03-15 '],
+            'dtSpace' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => '  '],
+            'dtDateOnly' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => '2026-01-01'],
+            'dtInvalid' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => 'not-a-date'],
+            'dtValidShort' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => '2026-03-15 10:30'],
+        ];
+        $this->configureMetadata($fields);
+
+        $this->fieldUtil->method('getActualAttributeList')->willReturnCallback(
+            fn (string $et, string $field): array => [$field]
+        );
+        $this->fieldUtil->method('getNotActualAttributeList')->willReturn([]);
+
+        $this->entityManager->expects($this->once())->method('saveEntity');
+
+        $this->erasor->erase('Contact', 'contact-dec-date-not-null', array_keys($fields));
+
+        $this->assertSame('0.00', $entity->get('decBad'));
+        $this->assertSame('0.00', $entity->get('decSpace'));
+        $this->assertSame('12.30', $entity->get('decPadded'));
+        $this->assertSame('0.00', $entity->get('decSciInt'));
+        $this->assertSame('0.00', $entity->get('decSciFrac'));
+        $this->assertSame('0.00', $entity->get('decInf'));
+        $this->assertSame('0.00', $entity->get('decNan'));
+        $this->assertSame('0.00', $entity->get('decBool'));
+        $this->assertSame('42.50', $entity->get('decValid'));
+        $this->assertSame('1970-01-01', $entity->get('dateSpace'));
+        $this->assertSame('1970-01-01', $entity->get('dateInvalid'));
+        $this->assertSame('1970-01-01', $entity->get('dateNonString'));
+        $this->assertSame('2026-03-15', $entity->get('dateValid'));
+        $this->assertSame('1970-01-01 00:00:00', $entity->get('dtSpace'));
+        $this->assertSame('1970-01-01 00:00:00', $entity->get('dtDateOnly'));
+        $this->assertSame('1970-01-01 00:00:00', $entity->get('dtInvalid'));
+        $this->assertSame('2026-03-15 10:30:00', $entity->get('dtValidShort'));
+    }
+
+    public function testPhoneNumberBeforeSaveClearsNumericForErasedPrefixAndExtractsDigitsOtherwise(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $phoneRepo = new PhoneNumberRepository(
+            PhoneNumber::ENTITY_TYPE,
+            $em,
+            $this->createMock(CoreEntityFactory::class),
+            $this->createMock(Metadata::class),
+            $this->createMock(HookManager::class),
+            $this->createMock(ApplicationState::class),
+            $this->createMock(RecordIdGenerator::class),
+            $this->createMock(SystemUser::class),
+            new RelationsMap(),
+        );
+
+        $beforeSave = new ReflectionMethod(PhoneNumberRepository::class, 'beforeSave');
+
+        $erasedPhone = new PhoneNumber(PhoneNumber::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'numeric' => ['type' => Entity::VARCHAR],
+            ],
+        ], $em);
+        $erasedPhone->setMultiple(['id' => 'pn-1', 'name' => '+15551234567', 'numeric' => '15551234567']);
+        $erasedPhone->setAsFetched();
+        $erasedPhone->set('name', 'ERASED:12345');
+
+        $beforeSave->invoke($phoneRepo, $erasedPhone, []);
+        $this->assertNull($erasedPhone->get('numeric'));
+
+        $normalPhone = new PhoneNumber(PhoneNumber::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'numeric' => ['type' => Entity::VARCHAR],
+            ],
+        ], $em);
+        $normalPhone->setMultiple(['id' => 'pn-2', 'name' => '+1 (555) 123-4567']);
+
+        $beforeSave->invoke($phoneRepo, $normalPhone, []);
+        $this->assertSame('15551234567', $normalPhone->get('numeric'));
     }
 
     public function testEraseBlocksCompositeFieldEditAclBypassViaSubFieldAliasing(): void

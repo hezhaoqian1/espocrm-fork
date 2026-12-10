@@ -35,6 +35,8 @@ use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\Date as DateField;
+use Espo\Core\Field\DateTime as DateTimeField;
 use Espo\Core\FieldProcessing\EmailAddress\AccessChecker as EmailAddressAccessChecker;
 use Espo\Core\FieldProcessing\PhoneNumber\AccessChecker as PhoneNumberAccessChecker;
 use Espo\Core\Name\Field;
@@ -51,6 +53,7 @@ use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\SthCollection;
+use InvalidArgumentException;
 use stdClass;
 
 class Erasor implements
@@ -117,10 +120,14 @@ class Erasor implements
 
         $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
         $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT);
+        $forbiddenLinkList = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_EDIT);
         $readOnlyAfterCreateAttributeMap = $this->getReadOnlyAfterCreateAttributeMap($entityType);
 
         foreach ($fieldList as $field) {
-            if (in_array($field, $forbiddenFieldList, true)) {
+            if (
+                in_array($field, $forbiddenFieldList, true) ||
+                in_array($field, $forbiddenLinkList, true)
+            ) {
                 throw new Forbidden("Field '$field' is forbidden to edit.");
             }
 
@@ -136,6 +143,13 @@ class Erasor implements
 
             if (!$fieldType) {
                 throw new BadRequest("Field '$field' does not exist.");
+            }
+
+            if (
+                ($fieldType === FieldType::EMAIL && in_array(Link::EMAIL_ADDRESSES, $forbiddenLinkList, true)) ||
+                ($fieldType === FieldType::PHONE && in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true))
+            ) {
+                throw new Forbidden("Field '$field' is forbidden to edit.");
             }
 
             if ($this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])) {
@@ -452,11 +466,43 @@ class Erasor implements
         $isDecimal = $entity instanceof BaseEntity &&
             $entity->getAttributeParam($attribute, AttributeParam::DB_TYPE) === 'decimal';
 
-        if (
-            $default === '' &&
-            ($isDecimal || $attributeType === Entity::DATE || $attributeType === Entity::DATETIME)
-        ) {
-            $default = null;
+        if ($isDecimal && $default !== null) {
+            if (is_string($default)) {
+                $default = trim($default);
+            }
+
+            if (
+                !is_scalar($default) ||
+                is_bool($default) ||
+                (is_float($default) && !is_finite($default)) ||
+                preg_match('/^-?[0-9]+(?:\.[0-9]+)?$/', (string) $default) !== 1
+            ) {
+                $default = null;
+            }
+        }
+
+        if ($attributeType === Entity::DATE && $default !== null) {
+            if (!is_string($default)) {
+                $default = null;
+            } else {
+                try {
+                    $default = DateField::fromString(trim($default))->toString();
+                } catch (InvalidArgumentException) {
+                    $default = null;
+                }
+            }
+        }
+
+        if ($attributeType === Entity::DATETIME && $default !== null) {
+            if (!is_string($default)) {
+                $default = null;
+            } else {
+                try {
+                    $default = DateTimeField::fromString(trim($default))->toString();
+                } catch (InvalidArgumentException) {
+                    $default = null;
+                }
+            }
         }
 
         if ($attributeType === Entity::JSON_OBJECT && $default !== null) {
