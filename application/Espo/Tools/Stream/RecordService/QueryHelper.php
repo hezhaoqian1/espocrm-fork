@@ -48,6 +48,7 @@ use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\Scanner;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
@@ -139,6 +140,8 @@ class QueryHelper implements
                     $searchParams
                         ->withOffset(null)
                         ->withMaxSize(null)
+                        ->withOrderBy(null)
+                        ->withSelect(null)
                 )
                 ->buildQueryBuilder()
                 ->order([]);
@@ -172,7 +175,10 @@ class QueryHelper implements
 
                 if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
                     $builder->where([
-                        Note::FIELD_TYPE . '!=' => Note::TYPE_EMAIL_SENT,
+                        Note::FIELD_TYPE . '!=' => [
+                            Note::TYPE_EMAIL_SENT,
+                            Note::TYPE_EMAIL_RECEIVED,
+                        ],
                     ]);
                 }
 
@@ -200,6 +206,7 @@ class QueryHelper implements
             if ($usersAttrs !== []) {
                 $this->checkUserLinkWhereFieldAccess($usersAttrs, 'users');
                 $this->checkUserFromTeamsWhereAccess($where, 'users');
+                $this->checkRestrictedIsNotLinked($where, 'users', User::ENTITY_TYPE);
                 $this->applyLinkTableAclGuard(
                     $builder,
                     'NoteUser',
@@ -223,6 +230,7 @@ class QueryHelper implements
 
             if ($teamsAttrs !== []) {
                 $this->checkGenericLinkWhereFieldAccess($teamsAttrs, 'teams', Team::ENTITY_TYPE);
+                $this->checkRestrictedIsNotLinked($where, 'teams', Team::ENTITY_TYPE);
                 $this->applyLinkTableAclGuard(
                     $builder,
                     'NoteTeam',
@@ -246,6 +254,7 @@ class QueryHelper implements
 
             if ($portalsAttrs !== []) {
                 $this->checkGenericLinkWhereFieldAccess($portalsAttrs, 'portals', Portal::ENTITY_TYPE);
+                $this->checkRestrictedIsNotLinked($where, 'portals', Portal::ENTITY_TYPE);
                 $this->applyLinkTableAclGuard(
                     $builder,
                     'NotePortal',
@@ -259,6 +268,38 @@ class QueryHelper implements
                         ['portals.'],
                     ),
                 );
+            }
+
+            $attCreatedByAttrs = $this->collectMatchingAttributes(
+                $where,
+                [
+                    'attachments.createdBy',
+                    'attachments.createdById',
+                    'attachments.createdByName',
+                    'attachments.createdByGender',
+                ],
+                ['attachments.createdBy.'],
+            );
+
+            if ($attCreatedByAttrs !== []) {
+                $normalizedAttUserAttrs = array_map(
+                    static fn (string $a): string => (string) preg_replace('/^attachments\./i', '', $a),
+                    $attCreatedByAttrs,
+                );
+
+                $this->checkUserLinkWhereFieldAccess($normalizedAttUserAttrs, 'createdBy');
+                $this->checkUserFromTeamsWhereAccess($where, 'attachments.createdBy');
+
+                if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
+                    $builder->where([
+                        Note::FIELD_TYPE . '!=' => [
+                            Note::TYPE_EMAIL_SENT,
+                            Note::TYPE_EMAIL_RECEIVED,
+                        ],
+                    ]);
+                }
+
+                $this->applyAttachmentAuthorAclGuard($builder);
             }
         }
 
@@ -632,7 +673,10 @@ class QueryHelper implements
 
         if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
             $noteBuilder->where([
-                Note::FIELD_TYPE . '!=' => Note::TYPE_EMAIL_SENT,
+                Note::FIELD_TYPE . '!=' => [
+                    Note::TYPE_EMAIL_SENT,
+                    Note::TYPE_EMAIL_RECEIVED,
+                ],
             ]);
         }
 
@@ -945,7 +989,11 @@ class QueryHelper implements
 
     private function isCurrentUserSuperAdmin(): bool
     {
-        return $this->currentUser !== null && $this->currentUser->isSuperAdmin();
+        return $this->currentUser !== null &&
+            $this->currentUser->isSuperAdmin() &&
+            $this->currentUser->isEffectiveAdmin() &&
+            $this->acl !== null &&
+            $this->acl->checkAdmin();
     }
 
     private function applyUserColumnAclConstraint(SelectBuilder $builder, string $column): void
@@ -1070,6 +1118,186 @@ class QueryHelper implements
         }
 
         $builder->where(Cond::not(Cond::exists($unreadableLinkBuilder->build())));
+    }
+
+    private function applyAttachmentAuthorAclGuard(SelectBuilder $builder): void
+    {
+        if ($this->isCurrentUserSuperAdmin()) {
+            return;
+        }
+
+        $unreadableAttBuilder = SelectBuilder::create()
+            ->from(Attachment::ENTITY_TYPE, 'attAuthorAcl')
+            ->select('attAuthorAcl.' . Attribute::ID)
+            ->where(Cond::equal(Expr::column('attAuthorAcl.parentType'), Expr::value(Note::ENTITY_TYPE)))
+            ->where(
+                Cond::equal(
+                    Expr::column('attAuthorAcl.parentId'),
+                    Expr::column('note.' . Attribute::ID)
+                )
+            )
+            ->where(Expr::isNotNull(Expr::column('attAuthorAcl.createdById')));
+
+        if ($this->canReadUserScope()) {
+            $readableUsersQuery = $this->selectBuilderFactory
+                ->create()
+                ->from(User::ENTITY_TYPE)
+                ->withAccessControlFilter()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->order([])
+                ->limit(null, null)
+                ->build();
+
+            $unreadableAttBuilder->where(
+                Cond::notIn(
+                    Expr::column('attAuthorAcl.createdById'),
+                    $readableUsersQuery
+                )
+            );
+        }
+
+        $systemUsersQuery = SelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
+            ->select([Attribute::ID])
+            ->where(['type' => User::TYPE_SYSTEM])
+            ->build();
+
+        $unreadableAttBuilder->where(
+            Cond::notIn(
+                Expr::column('attAuthorAcl.createdById'),
+                $systemUsersQuery
+            )
+        );
+
+        $systemUserId = $this->config?->get('systemUserId');
+
+        if (is_string($systemUserId) && $systemUserId !== '') {
+            $unreadableAttBuilder->where(
+                Cond::notEqual(
+                    Expr::column('attAuthorAcl.createdById'),
+                    Expr::value($systemUserId)
+                )
+            );
+        }
+
+        $builder->where(Cond::not(Cond::exists($unreadableAttBuilder->build())));
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function checkRestrictedIsNotLinked(Item $where, string $linkPrefix, string $targetEntityType): void
+    {
+        if (!$this->whereContainsEmptyLinkFilter($where, $linkPrefix)) {
+            return;
+        }
+
+        if ($targetEntityType === User::ENTITY_TYPE) {
+            if (!$this->isCurrentUserSuperAdmin()) {
+                throw new Forbidden("Forbidden empty-link filter on '$linkPrefix'.");
+            }
+
+            return;
+        }
+
+        if (
+            !$this->canReadScope($targetEntityType) ||
+            !$this->acl ||
+            $this->acl->getLevel($targetEntityType, Table::ACTION_READ) !== Table::LEVEL_ALL
+        ) {
+            throw new Forbidden("Forbidden empty-link filter on '$linkPrefix'.");
+        }
+    }
+
+    /**
+     * Detect empty-link / negated-presence filters that act as an existence side-channel
+     * on restricted links: isNotLinked(link), NOT(isLinked(link)), SUBQUERY_NOT_IN(isLinked(link)),
+     * and isNull(link.*).
+     *
+     * @throws BadRequest
+     */
+    private function whereContainsEmptyLinkFilter(
+        Item $item,
+        string $linkPrefix,
+        string $entityPrefix = 'note',
+        bool $insideNegation = false,
+    ): bool {
+        $type = $item->getType();
+
+        if (in_array($type, [Type::AND, Type::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                if (
+                    $this->whereContainsEmptyLinkFilter(
+                        $this->normalizeSubWhereItem($subRaw),
+                        $linkPrefix,
+                        $entityPrefix,
+                        $insideNegation,
+                    )
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_NOT_IN], true)) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                if ($this->whereContainsEmptyLinkFilter($subItem, $linkPrefix, $entityPrefix, true)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if ($type === Type::SUBQUERY_IN) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                if ($this->whereContainsEmptyLinkFilter($subItem, $linkPrefix, $entityPrefix, $insideNegation)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($attribute === null) {
+            return false;
+        }
+
+        $normalized = preg_replace('/^' . preg_quote($entityPrefix, '/') . '\./i', '', trim($attribute));
+
+        if (!is_string($normalized)) {
+            return false;
+        }
+
+        if ($type === Type::IS_LINKED_WITH_NONE && $normalized === $linkPrefix) {
+            return true;
+        }
+
+        if ($insideNegation && $type === Type::IS_LINKED_WITH_ANY && $normalized === $linkPrefix) {
+            return true;
+        }
+
+        if ($type === Type::IS_NULL && str_starts_with($normalized, $linkPrefix . '.')) {
+            return true;
+        }
+
+        if ($insideNegation && $type === Type::IS_NOT_NULL && str_starts_with($normalized, $linkPrefix . '.')) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -1248,6 +1476,7 @@ class QueryHelper implements
             !$this->canReadScope(Team::ENTITY_TYPE) ||
             in_array('teams', $userForbiddenFields, true) ||
             in_array('teams', $userForbiddenAttrs, true) ||
+            in_array('teamsIds', $userForbiddenAttrs, true) ||
             in_array('teams', $userForbiddenLinks, true) ||
             in_array('users', $teamForbiddenLinks, true) ||
             !$this->acl->checkField(User::ENTITY_TYPE, 'teams', Table::ACTION_READ)
@@ -1551,7 +1780,11 @@ class QueryHelper implements
             return false;
         }
 
-        foreach (['name', 'firstName', 'middleName', 'lastName', 'userName', 'emailAddress', 'emailAddressData', 'emailAddresses'] as $field) {
+        if (!$this->canReadUserName()) {
+            return false;
+        }
+
+        foreach (['userName', 'emailAddress', 'emailAddressData', 'emailAddresses'] as $field) {
             if (
                 in_array($field, $forbiddenFields, true) ||
                 in_array($field, $forbiddenAttrs, true)
@@ -1560,13 +1793,8 @@ class QueryHelper implements
             }
         }
 
-        foreach (['name', 'firstName', 'middleName', 'lastName', 'userName', 'emailAddress'] as $field) {
-            if (!$this->acl->checkField(User::ENTITY_TYPE, $field, Table::ACTION_READ)) {
-                return false;
-            }
-        }
-
-        return true;
+        return $this->acl->checkField(User::ENTITY_TYPE, 'userName', Table::ACTION_READ) &&
+            $this->acl->checkField(User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ);
     }
 
     private function canReadEmailAttachments(): bool

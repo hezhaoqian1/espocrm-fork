@@ -30,31 +30,44 @@
 namespace Espo\Tools\Stream;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Di;
 use Espo\Core\Name\Field;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use stdClass;
 
-class NoteAccessControl implements Di\EntityManagerAware
+class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
 {
     use Di\EntityManagerSetter;
+
+    private ?Config $config = null;
 
     public function __construct(
         private UserAclManagerProvider $userAclManagerProvider,
         private Metadata $metadata,
     ) {}
 
+    public function setConfig(Config $config): void
+    {
+        $this->config = $config;
+    }
+
     public function apply(Note $note, User $user): void
     {
+        $this->scrubNoteModifiedBy($note, $user);
+
         $type = $note->getType();
         $parentType = $note->getParentType();
 
@@ -573,6 +586,131 @@ class NoteAccessControl implements Di\EntityManagerAware
                 in_array('emailAddressData', $forbiddenAttrs, true) ||
                 in_array('emailAddresses', $forbiddenLinks, true) ||
                 in_array('emailAddresses', $forbiddenFields, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function scrubNoteModifiedBy(Note $note, User $user): void
+    {
+        $rawModifiedById = $note->get('modifiedById');
+        $modifiedById = is_string($rawModifiedById) && $rawModifiedById !== '' ? $rawModifiedById : null;
+
+        if ($modifiedById === null && !$note->has('modifiedByName')) {
+            return;
+        }
+
+        $systemUserId = $this->config?->get('systemUserId');
+
+        if ($modifiedById !== null && is_string($systemUserId) && $systemUserId !== '' && $modifiedById === $systemUserId) {
+            return;
+        }
+
+        $aclManager = $this->tryGetAclManager($user);
+
+        if (!$aclManager) {
+            $note->clear('modifiedById');
+            $note->clear('modifiedByName');
+
+            return;
+        }
+
+        $canReadUserScope = false;
+
+        try {
+            $canReadUserScope = $aclManager->checkScope($user, User::ENTITY_TYPE, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            $canReadUserScope = false;
+        }
+
+        $isEffectiveSuperAdmin =
+            $user->isSuperAdmin() &&
+            $user->isEffectiveAdmin() &&
+            $canReadUserScope &&
+            $aclManager->getLevel($user, User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL &&
+            $this->canReadUserName($aclManager, $user);
+
+        if ($isEffectiveSuperAdmin) {
+            return;
+        }
+
+        if ($modifiedById !== null) {
+            /** @var ?EntityManager $em */
+            $em = $this->entityManager;
+
+            if (
+                !$em instanceof EntityManager ||
+                !$em->hasRepository(User::ENTITY_TYPE) ||
+                !$em->getRepository(User::ENTITY_TYPE) instanceof RDBRepository
+            ) {
+                $note->clear('modifiedById');
+                $note->clear('modifiedByName');
+
+                return;
+            }
+
+            $author = $em->getEntityById(User::ENTITY_TYPE, $modifiedById);
+
+            if ($author === null) {
+                /** @var RDBRepository<User> $userRepo */
+                $userRepo = $em->getRepository(User::ENTITY_TYPE);
+                $author = $userRepo
+                    ->clone(
+                        SelectBuilder::create()
+                            ->from(User::ENTITY_TYPE)
+                            ->where([Attribute::ID => $modifiedById])
+                            ->withDeleted()
+                            ->build()
+                    )
+                    ->findOne();
+            }
+
+            if ($author instanceof User && $author->isSystem()) {
+                return;
+            }
+
+            if (
+                !$canReadUserScope ||
+                !$author instanceof User ||
+                !$aclManager->tryCheck($user, $author, Table::ACTION_READ)
+            ) {
+                $note->clear('modifiedById');
+                $note->clear('modifiedByName');
+
+                return;
+            }
+        } elseif (!$canReadUserScope) {
+            $note->clear('modifiedById');
+            $note->clear('modifiedByName');
+
+            return;
+        }
+
+        if (!$this->canReadUserName($aclManager, $user)) {
+            $note->clear('modifiedByName');
+        }
+    }
+
+    private function canReadUserName(AclManager $aclManager, User $user): bool
+    {
+        $forbiddenFields = $aclManager->getScopeForbiddenFieldList($user, User::ENTITY_TYPE);
+        $forbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, User::ENTITY_TYPE);
+
+        $requiredFields = ['name', 'firstName', 'lastName'];
+        $personNameFormat = $this->config?->get('personNameFormat');
+
+        if (!in_array($personNameFormat, ['firstLast', 'lastFirst'], true)) {
+            $requiredFields[] = 'middleName';
+        }
+
+        foreach ($requiredFields as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true) ||
+                !$aclManager->checkField($user, User::ENTITY_TYPE, $field, Table::ACTION_READ)
             ) {
                 return false;
             }

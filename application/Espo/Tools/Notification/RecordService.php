@@ -32,6 +32,7 @@ namespace Espo\Tools\Notification;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Table;
+use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
@@ -69,11 +70,13 @@ use PDO;
 use stdClass;
 use UnexpectedValueException;
 
-class RecordService
+class RecordService implements Di\UserAware
 {
     private const string COLUMN_GROUP_TYPE = 'groupType';
     private const string COLUMN_GROUP_UNREAD_COUNT = 'groupedUnreadCount';
     private const int MAX_LOOKAHEAD_BATCHES = 20;
+
+    private ?User $currentUser = null;
 
     /** @var string[] */
     private array $noGroupAttributes = [
@@ -96,6 +99,11 @@ class RecordService
         private Config $config,
         private PreferencesProvider $preferencesProvider,
     ) {}
+
+    public function setUser(User $user): void
+    {
+        $this->currentUser = $user;
+    }
 
     /**
      * Get notifications for a user.
@@ -364,8 +372,8 @@ class RecordService
                 return;
             }
 
-            $this->prepareSetFields($entity, null);
-            $this->loadNoteFields($note, $entity);
+            $this->prepareSetFields($entity, null, $user);
+            $this->loadNoteFields($note, $entity, $user);
             $this->noteAccessControl->apply($note, $user);
 
             $entity->set('noteData', $note->getValueMap());
@@ -432,10 +440,10 @@ class RecordService
             }
         }
 
-        $this->prepareSetFields($entity, $relatedType);
+        $this->prepareSetFields($entity, $relatedType, $user);
 
         if ($type === Notification::TYPE_EMAIL_RECEIVED) {
-            $this->scrubEmailReceivedNotification($entity);
+            $this->scrubEmailReceivedNotification($entity, $user);
         }
     }
 
@@ -535,7 +543,7 @@ class RecordService
         return $noteId;
     }
 
-    private function loadNoteFields(Note $note, Notification $notification): void
+    private function loadNoteFields(Note $note, Notification $notification, ?User $viewer = null): void
     {
         $parentId = $note->getParentId();
         $parentType = $note->getParentType();
@@ -598,7 +606,7 @@ class RecordService
             }
         }
 
-        $this->scrubNoteAuthorFields($note);
+        $this->scrubNoteAuthorFields($note, $viewer);
     }
 
     private function loadAndFilterNoteLinkMultiple(Note $note, string $field, string $targetEntityType): void
@@ -675,13 +683,19 @@ class RecordService
         }
     }
 
-    private function scrubNoteAuthorFields(Note $note): void
+    private function scrubNoteAuthorFields(Note $note, ?User $viewer = null): void
+    {
+        $this->scrubNoteCreatedByFields($note, $viewer);
+        $this->scrubNoteModifiedByFields($note, $viewer);
+    }
+
+    private function scrubNoteCreatedByFields(Note $note, ?User $viewer = null): void
     {
         $rawCreatedById = $note->get('createdById');
         $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
 
         if ($createdById !== null) {
-            $actorAccess = $this->resolveUserActorAccess($createdById);
+            $actorAccess = $this->resolveUserActorAccess($createdById, $viewer);
 
             if ($actorAccess === 'system') {
                 return;
@@ -708,6 +722,36 @@ class RecordService
 
         if (!$this->canReadUserGender()) {
             $note->clear('createdByGender');
+        }
+    }
+
+    private function scrubNoteModifiedByFields(Note $note, ?User $viewer = null): void
+    {
+        $rawModifiedById = $note->get('modifiedById');
+        $modifiedById = is_string($rawModifiedById) && $rawModifiedById !== '' ? $rawModifiedById : null;
+
+        if ($modifiedById !== null) {
+            $actorAccess = $this->resolveUserActorAccess($modifiedById, $viewer);
+
+            if ($actorAccess === 'system') {
+                return;
+            }
+
+            if ($actorAccess !== 'readable') {
+                $note->clear('modifiedById');
+                $note->clear('modifiedByName');
+
+                return;
+            }
+        } elseif (!$this->canReadScope(User::ENTITY_TYPE)) {
+            $note->clear('modifiedById');
+            $note->clear('modifiedByName');
+
+            return;
+        }
+
+        if (!$this->canReadEntityName(User::ENTITY_TYPE)) {
+            $note->clear('modifiedByName');
         }
     }
 
@@ -794,8 +838,11 @@ class RecordService
         return (bool) ($this->config->get('notificationGrouping') ?? true);
     }
 
-    private function prepareSetFields(Notification $entity, ?string $relatedType = null): void
-    {
+    private function prepareSetFields(
+        Notification $entity,
+        ?string $relatedType = null,
+        ?User $viewer = null,
+    ): void {
         $data = $entity->getData();
         $relatedName = $data->relatedName ?? null;
         $createdByName = $data->createdByName ?? null;
@@ -837,9 +884,9 @@ class RecordService
         $dataUserId = is_string($rawDataUserId) && $rawDataUserId !== '' ? $rawDataUserId : null;
 
         $canReadUserName = $this->canReadEntityName(User::ENTITY_TYPE);
-        $createdByAccess = $createdById !== null ? $this->resolveUserActorAccess($createdById) : 'none';
+        $createdByAccess = $createdById !== null ? $this->resolveUserActorAccess($createdById, $viewer) : 'none';
         $dataUserAccess = $dataUserId !== null
-            ? ($dataUserId === $createdById ? $createdByAccess : $this->resolveUserActorAccess($dataUserId))
+            ? ($dataUserId === $createdById ? $createdByAccess : $this->resolveUserActorAccess($dataUserId, $viewer))
             : 'none';
 
         if ($createdByAccess === 'denied') {
@@ -884,7 +931,11 @@ class RecordService
             }
         } elseif (
             $dataUserAccess !== 'system' &&
-            !($dataUserAccess === 'none' && $createdByAccess === 'system') &&
+            !(
+                $entity->getType() !== Notification::TYPE_EMAIL_RECEIVED &&
+                $dataUserAccess === 'none' &&
+                $createdByAccess === 'system'
+            ) &&
             !$canReadUserName
         ) {
             if ($clonedData && property_exists($clonedData, 'userName')) {
@@ -1603,7 +1654,7 @@ class RecordService
     /**
      * @return 'system'|'readable'|'denied'
      */
-    private function resolveUserActorAccess(string $userId): string
+    private function resolveUserActorAccess(string $userId, ?User $viewer = null): string
     {
         $systemUserId = $this->config->get('systemUserId');
 
@@ -1623,6 +1674,18 @@ class RecordService
 
         $record = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
+        if (!$record) {
+            $record = $repository
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(User::ENTITY_TYPE)
+                        ->where([Attribute::ID => $userId])
+                        ->withDeleted()
+                        ->build()
+                )
+                ->findOne();
+        }
+
         if ($record instanceof User && $record->isSystem()) {
             return 'system';
         }
@@ -1635,9 +1698,24 @@ class RecordService
             return $this->acl->tryCheck($record, Table::ACTION_READ) ? 'readable' : 'denied';
         }
 
-        return $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL
-            ? 'readable'
-            : 'denied';
+        $isEffectiveSuperAdmin = $viewer !== null
+            ? (
+                $viewer->isSuperAdmin() &&
+                $viewer->isEffectiveAdmin() &&
+                (
+                    $this->currentUser === null ||
+                    ($this->currentUser->isSuperAdmin() && $this->currentUser->isEffectiveAdmin())
+                ) &&
+                $this->acl->checkAdmin()
+            )
+            : (
+                $this->currentUser !== null &&
+                $this->currentUser->isSuperAdmin() &&
+                $this->currentUser->isEffectiveAdmin() &&
+                $this->acl->checkAdmin()
+            );
+
+        return $isEffectiveSuperAdmin ? 'readable' : 'denied';
     }
 
     private function canReadUserGender(): bool
@@ -1731,41 +1809,51 @@ class RecordService
         return strcmp($a, $b) < 0;
     }
 
-    private function scrubEmailReceivedNotification(Notification $entity): void
+    private function scrubEmailReceivedNotification(Notification $entity, ?User $viewer = null): void
     {
         $data = $entity->getData();
-
-        if (!$data instanceof stdClass) {
-            return;
-        }
-
-        $cloned = clone $data;
+        $cloned = $data instanceof stdClass ? clone $data : null;
         $changed = false;
 
         if (!$this->canReadEntityName(Email::ENTITY_TYPE)) {
             $entity->clear('relatedName');
 
-            foreach (['emailName', 'relatedName'] as $key) {
-                if (property_exists($cloned, $key)) {
-                    unset($cloned->$key);
-                    $changed = true;
+            if ($cloned !== null) {
+                foreach (['emailName', 'relatedName'] as $key) {
+                    if (property_exists($cloned, $key)) {
+                        unset($cloned->$key);
+                        $changed = true;
+                    }
                 }
             }
         }
 
         if (!$this->canReadEmailFrom()) {
-            foreach ([
-                Note::DATA_ATTR_FROM_STRING,
-                Note::DATA_ATTR_PERSON_TYPE,
-                Note::DATA_ATTR_PERSON_ID,
-                Note::DATA_ATTR_PERSON_NAME,
-            ] as $key) {
-                if (property_exists($cloned, $key)) {
-                    unset($cloned->$key);
-                    $changed = true;
+            if ($cloned !== null) {
+                foreach ([
+                    'userId',
+                    'userName',
+                    'createdByName',
+                    Note::DATA_ATTR_FROM_STRING,
+                    Note::DATA_ATTR_PERSON_TYPE,
+                    Note::DATA_ATTR_PERSON_ID,
+                    Note::DATA_ATTR_PERSON_NAME,
+                ] as $key) {
+                    if (property_exists($cloned, $key)) {
+                        unset($cloned->$key);
+                        $changed = true;
+                    }
                 }
             }
-        } else {
+
+            $rawCreatedById = $entity->get('createdById');
+            $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+
+            if ($createdById === null || $this->resolveUserActorAccess($createdById, $viewer) !== 'system') {
+                $entity->clear('createdById');
+                $entity->clear('createdByName');
+            }
+        } elseif ($cloned !== null) {
             $pType = $cloned->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
             $pId = $cloned->{Note::DATA_ATTR_PERSON_ID} ?? null;
 
@@ -1796,7 +1884,7 @@ class RecordService
             }
         }
 
-        if ($changed) {
+        if ($changed && $cloned !== null) {
             $entity->set(Notification::FIELD_DATA, $cloned);
         }
     }
