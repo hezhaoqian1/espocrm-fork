@@ -648,7 +648,7 @@ class ArrayFieldView<
             let label = null;
 
             if (item != null && this.translatedOptions != null) {
-                if (item in this.translatedOptions) {
+                if (Object.prototype.hasOwnProperty.call(this.translatedOptions, item)) {
                     label = this.translatedOptions[item];
                 }
             }
@@ -661,7 +661,11 @@ class ArrayFieldView<
                 label = this.translate('None');
             }
 
-            const style = this.styleMap[item] || 'default';
+            const style = (
+                this.styleMap != null &&
+                Object.prototype.hasOwnProperty.call(this.styleMap, item) &&
+                this.styleMap[item]
+            ) || 'default';
 
             if (this.displayAsLabel) {
                 let className = 'label label-md label-' + style;
@@ -721,7 +725,10 @@ class ArrayFieldView<
 
         if (value != null && this.translatedOptions != null) {
             for (const item in this.translatedOptions) {
-                if (this.translatedOptions[item] === value) {
+                if (
+                    Object.prototype.hasOwnProperty.call(this.translatedOptions, item) &&
+                    this.translatedOptions[item] === value
+                ) {
                     value = item;
 
                     break;
@@ -732,7 +739,7 @@ class ArrayFieldView<
         value = value != null ? value.toString() : '';
 
         const text = this.translatedOptions &&
-            value in this.translatedOptions &&
+            Object.prototype.hasOwnProperty.call(this.translatedOptions, value) &&
             this.translatedOptions[value] != null ?
             this.translatedOptions[value].toString() :
             value;

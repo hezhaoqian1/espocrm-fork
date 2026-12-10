@@ -200,6 +200,25 @@ describe('admin layout, field, import, and utility views undefined text handling
             expect(editView.getItemHtml(undefined)).toContain('data-value=""');
             expect(editView.getItemHtml(undefined)).not.toContain('opt1');
 
+            // Prototype keys ('constructor', 'toString') must NOT resolve to Object.prototype functions
+            const protoView = makeView({
+                selected: ['constructor', 'toString'],
+                translatedOptions: {opt1: 'Option 1'},
+            });
+            const protoDisplayHtml = protoView.getValueForDisplay();
+            expect(protoDisplayHtml).toBe('<span>constructor</span>, <span>toString</span>');
+            expect(protoDisplayHtml).not.toContain('native code');
+
+            const protoItemConstructor = protoView.getItemHtml('constructor');
+            expect(protoItemConstructor).toContain('data-value="constructor"');
+            expect(protoItemConstructor).toContain('<span class="text">constructor</span>');
+            expect(protoItemConstructor).not.toContain('native code');
+
+            const protoItemToString = protoView.getItemHtml('toString');
+            expect(protoItemToString).toContain('data-value="toString"');
+            expect(protoItemToString).toContain('<span class="text">toString</span>');
+            expect(protoItemToString).not.toContain('native code');
+
             expectNoUndefinedTextCalls();
             expectNoUndefinedAttrCalls();
             done();
