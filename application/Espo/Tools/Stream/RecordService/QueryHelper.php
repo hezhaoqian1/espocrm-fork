@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Stream\RecordService;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
@@ -38,7 +39,11 @@ use Espo\Core\Name\Field;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item;
+use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Core\Select\Where\Scanner;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
@@ -48,15 +53,40 @@ use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\QueryComposer\Util as QueryUtil;
+use InvalidArgumentException;
 
 class QueryHelper
 {
+    private const string EMAIL_FIELD_BODY = 'body';
+    private const string EMAIL_FIELD_BODY_PLAIN = 'bodyPlain';
+
+    /** @var string[] */
+    private const array FORBIDDEN_SUPER_PARENT_ATTRIBUTES = [
+        'superParent',
+        'superParentId',
+        'superParentType',
+        'superParentName',
+    ];
+
+    /** @var string[] */
+    private const array NESTING_WHERE_TYPES = [
+        WhereItemType::AND,
+        WhereItemType::OR,
+        WhereItemType::NOT,
+        WhereItemType::SUBQUERY_IN,
+        WhereItemType::SUBQUERY_NOT_IN,
+    ];
+
     public function __construct(
         private EntityManager $entityManager,
         private SelectBuilderFactory $selectBuilderFactory,
         private AclManager $aclManager,
         private Helper $helper,
         private Scanner $scanner,
+        private User $user,
+        private UserAclManagerProvider $userAclManagerProvider,
+        private Metadata $metadata,
     ) {}
 
     /**
@@ -65,12 +95,54 @@ class QueryHelper
      */
     public function buildBaseQueryBuilder(SearchParams $searchParams): SelectBuilder
     {
+        $where = $searchParams->getWhere();
+
+        $this->checkWhere($where);
+
+        $hasTextFilter = (bool) $searchParams->getTextFilter();
+        $hasWherePost = $where !== null && $this->hasWhereAttribute($where, Note::FIELD_POST);
+        $textFilterSearchesPost = $hasTextFilter && $this->textFilterIncludesPost();
+
+        $aclManager = null;
+        $aclManagerResolved = false;
+
+        $resolveAclManager = function () use (&$aclManager, &$aclManagerResolved): ?AclManager {
+            if (!$aclManagerResolved) {
+                $aclManagerResolved = true;
+                $aclManager = $this->getUserAclManager($this->user);
+            }
+
+            return $aclManager;
+        };
+
+        if ($hasWherePost && !$this->canReadNotePost($resolveAclManager())) {
+            throw new Forbidden("Forbidden attribute 'post' in where.");
+        }
+
+        $forceEmptyResult = false;
+        $excludeEmailNotes = false;
+
+        if ($textFilterSearchesPost) {
+            $resolvedAclManager = $resolveAclManager();
+
+            if (!$this->canReadNotePost($resolvedAclManager)) {
+                $searchParams = $searchParams->withTextFilter(null);
+                $forceEmptyResult = true;
+            } elseif (!$this->canReadEmailPost($resolvedAclManager)) {
+                $excludeEmailNotes = true;
+            }
+        }
+
+        if ($hasWherePost && !$excludeEmailNotes && !$forceEmptyResult) {
+            if (!$this->canReadEmailPost($resolveAclManager())) {
+                $excludeEmailNotes = true;
+            }
+        }
+
         $builder = $this->entityManager
             ->getQueryBuilder()
             ->select()
             ->from(Note::ENTITY_TYPE);
-
-        $this->checkWhere($searchParams->getWhere());
 
         if (
             $searchParams->getWhere() ||
@@ -78,6 +150,10 @@ class QueryHelper
             $searchParams->getPrimaryFilter() ||
             $searchParams->getBoolFilterList() !== []
         ) {
+            if ($resolveAclManager() === null) {
+                throw new Forbidden("ACL is not available.");
+            }
+
             $builder = $this->selectBuilderFactory
                 ->create()
                 ->from(Note::ENTITY_TYPE)
@@ -85,11 +161,29 @@ class QueryHelper
                 ->withWherePermissionCheck()
                 ->withSearchParams(
                     $searchParams
+                        ->withSelect(null)
+                        ->withOrderBy(null)
+                        ->withOrder(null)
                         ->withOffset(null)
                         ->withMaxSize(null)
                 )
                 ->buildQueryBuilder()
                 ->order([]);
+        }
+
+        if ($this->user->isPortal()) {
+            $builder->where([Note::FIELD_IS_INTERNAL => false]);
+        }
+
+        if ($forceEmptyResult) {
+            $builder->where([Attribute::ID => null]);
+        } elseif ($excludeEmailNotes) {
+            $builder->where([
+                Note::FIELD_TYPE . '!=' => [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ],
+            ]);
         }
 
         return $builder;
@@ -161,7 +255,7 @@ class QueryHelper
                 ->build();
         }
 
-        $portalIdList = $user->getPortals()->getIdList();
+        $portalIdList = $this->getActivePortalIdList($user);
 
         if ($portalIdList === []) {
             return null;
@@ -174,6 +268,7 @@ class QueryHelper
                 'targetType' => Note::TARGET_PORTALS,
                 'createdById!=' => $user->getId(),
                 'isGlobal' => false,
+                Note::FIELD_IS_INTERNAL => false,
             ])
             ->where(
                 Cond::in(
@@ -355,6 +450,7 @@ class QueryHelper
     }
 
     /**
+     * @throws BadRequest
      * @throws Forbidden
      */
     private function checkWhere(?Item $where): void
@@ -363,8 +459,176 @@ class QueryHelper
             return;
         }
 
-        if ($this->scanner->hasAttribute($where, Note::FIELD_DATA)) {
+        if ($this->hasWhereAttribute($where, Note::FIELD_DATA)) {
             throw new Forbidden("Not allowed 'data' attribute in where.");
         }
+
+        foreach (self::FORBIDDEN_SUPER_PARENT_ATTRIBUTES as $attribute) {
+            if ($this->hasWhereAttribute($where, $attribute)) {
+                throw new Forbidden("Not allowed 'superParent' attribute in where.");
+            }
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function hasWhereAttribute(Item $item, string $attribute): bool
+    {
+        if ($this->hasWhereAttributeRecursive($item, $attribute)) {
+            return true;
+        }
+
+        try {
+            return $this->scanner->hasAttribute($item, $attribute);
+        } catch (InvalidArgumentException $e) {
+            throw new BadRequest($e->getMessage());
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function hasWhereAttributeRecursive(Item $item, string $attribute): bool
+    {
+        if (in_array($item->getType(), self::NESTING_WHERE_TYPES, true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Bad where item.");
+            }
+
+            foreach ($value as $subRaw) {
+                if (!is_array($subRaw)) {
+                    throw new BadRequest("Bad where item.");
+                }
+
+                try {
+                    $subItem = Item::fromRaw($subRaw);
+                } catch (InvalidArgumentException $e) {
+                    throw new BadRequest($e->getMessage());
+                }
+
+                if ($this->hasWhereAttributeRecursive($subItem, $attribute)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $itemAttribute = $item->getAttribute();
+
+        if ($itemAttribute === null || $itemAttribute === '') {
+            return false;
+        }
+
+        if ($itemAttribute === $attribute) {
+            return true;
+        }
+
+        foreach (QueryUtil::getAllAttributesFromComplexExpression($itemAttribute) as $arg) {
+            $trimmed = trim($arg);
+
+            if ($trimmed === $attribute || str_ends_with($trimmed, '.' . $attribute)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function textFilterIncludesPost(): bool
+    {
+        /** @var mixed $fields */
+        $fields = $this->metadata->get(['entityDefs', Note::ENTITY_TYPE, 'collection', 'textFilterFields']);
+
+        if (!is_array($fields)) {
+            return true;
+        }
+
+        return in_array(Note::FIELD_POST, $fields, true);
+    }
+
+    private function getUserAclManager(User $user): ?AclManager
+    {
+        try {
+            return $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return null;
+        }
+    }
+
+    private function canReadNotePost(?AclManager $aclManager): bool
+    {
+        if (!$aclManager) {
+            return false;
+        }
+
+        if (!$aclManager->checkField($this->user, Note::ENTITY_TYPE, Note::FIELD_POST)) {
+            return false;
+        }
+
+        return !in_array(
+            Note::FIELD_POST,
+            $aclManager->getScopeForbiddenAttributeList($this->user, Note::ENTITY_TYPE),
+            true
+        );
+    }
+
+    private function canReadEmailPost(?AclManager $aclManager): bool
+    {
+        if (!$aclManager) {
+            return false;
+        }
+
+        if (!$aclManager->tryCheck($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (
+            !$aclManager->checkField($this->user, Email::ENTITY_TYPE, self::EMAIL_FIELD_BODY) ||
+            !$aclManager->checkField($this->user, Email::ENTITY_TYPE, self::EMAIL_FIELD_BODY_PLAIN)
+        ) {
+            return false;
+        }
+
+        $forbiddenAttributes = $aclManager->getScopeForbiddenAttributeList($this->user, Email::ENTITY_TYPE);
+
+        return
+            !in_array(self::EMAIL_FIELD_BODY, $forbiddenAttributes, true) &&
+            !in_array(self::EMAIL_FIELD_BODY_PLAIN, $forbiddenAttributes, true);
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getActivePortalIdList(User $user): array
+    {
+        if (!$user->hasId()) {
+            return [];
+        }
+
+        $relationQuery = $this->entityManager
+            ->getRDBRepository(User::ENTITY_TYPE)
+            ->getRelation($user, User::LINK_PORTALS)
+            ->select([Attribute::ID])
+            ->where(['isActive' => true]);
+
+        $portalId = $user->getPortalId();
+
+        if ($portalId !== null && $portalId !== '') {
+            $relationQuery->where([Attribute::ID => $portalId]);
+        }
+
+        $activePortals = $relationQuery->find();
+
+        $portalIdList = [];
+
+        foreach ($activePortals as $portal) {
+            $portalIdList[] = $portal->getId();
+        }
+
+        return $portalIdList;
     }
 }
