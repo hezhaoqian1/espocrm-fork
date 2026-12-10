@@ -63,11 +63,18 @@ export default class CollaboratingNotificationItemView extends BaseNotificationI
         this.userId = this.model.attributes.createdById;
 
         this.messageData['user'] = (() => {
-            const element = document.createElement('a');
-            element.href = `#User/view/${this.model.attributes.createdById}`;
-            element.dataset.id = this.model.attributes.createdById;
-            element.dataset.scope = 'User';
-            element.textContent = this.model.attributes.createdByName;
+            let element;
+
+            if (this.userId) {
+                element = document.createElement('a');
+                element.href = `#User/view/${this.userId}`;
+                element.dataset.id = this.userId;
+                element.dataset.scope = 'User';
+            } else {
+                element = document.createElement('span');
+            }
+
+            element.textContent = this.model.attributes.createdByName ?? '';
 
             return element;
         })();

@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Entities\Email;
 use Espo\Entities\Notification;
@@ -52,6 +53,7 @@ use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\ORM\Repository\RDBRepository;
+use InvalidArgumentException;
 
 class GroupAllService
 {
@@ -385,13 +387,66 @@ class GroupAllService
 
     private function hasBeforeNumber(SearchParams $searchParams): bool
     {
-        foreach ($searchParams->getWhere()?->getItemList() ?? [] as $item) {
-            if ($item->getAttribute() === Notification::ATTR_NUMBER) {
-                return true;
-            }
+        $where = $searchParams->getWhere();
+
+        if (!$where) {
+            return false;
         }
 
-        return false;
+        return $this->hasBeforeNumberItem($where);
+    }
+
+    private function hasBeforeNumberItem(Item $item): bool
+    {
+        $type = $item->getType();
+
+        if (in_array($type, [WhereItemType::AND, WhereItemType::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                return false;
+            }
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeWhereSubItem($subRaw);
+
+                if ($subItem !== null && $this->hasBeforeNumberItem($subItem)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (in_array($type, [WhereItemType::NOT, WhereItemType::SUBQUERY_IN, WhereItemType::SUBQUERY_NOT_IN], true)) {
+            $value = $item->getValue();
+
+            if ($value instanceof Item) {
+                return $this->hasBeforeNumberItem($value);
+            }
+
+            if (!is_array($value)) {
+                return false;
+            }
+
+            $single = $this->normalizeWhereSubItem($value);
+
+            if ($single !== null) {
+                return $this->hasBeforeNumberItem($single);
+            }
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeWhereSubItem($subRaw);
+
+                if ($subItem !== null && $this->hasBeforeNumberItem($subItem)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return $item->getAttribute() === Notification::ATTR_NUMBER;
     }
 
     /**
@@ -421,7 +476,6 @@ class GroupAllService
         $cursorBeforeNumber = $this->extractInitialBeforeNumber($searchParams);
         $nextCursorParam = null;
         $rawHasMore = false;
-        $exhaustedBudget = false;
         $batches = 0;
 
         while (true) {
@@ -453,8 +507,6 @@ class GroupAllService
             }
 
             if ($batches >= self::MAX_LOOKAHEAD_BATCHES) {
-                $exhaustedBudget = true;
-
                 break;
             }
 
@@ -464,7 +516,7 @@ class GroupAllService
 
         if ($hasLimit) {
             $hasMore = count($kept) > $maxSize ||
-                (!$exhaustedBudget && $rawHasMore && count($kept) > 0);
+                ($rawHasMore && count($kept) > 0);
 
             if (count($kept) > $maxSize) {
                 $kept = array_slice($kept, 0, $maxSize);
@@ -487,21 +539,79 @@ class GroupAllService
 
     private function extractInitialBeforeNumber(SearchParams $searchParams): ?string
     {
-        foreach ($searchParams->getWhere()?->getItemList() ?? [] as $item) {
-            if ($item->getAttribute() === Notification::ATTR_NUMBER && $item->getType() === WhereItemType::LESS_THAN) {
-                $val = $item->getValue();
+        $where = $searchParams->getWhere();
 
-                if (is_int($val)) {
-                    return (string) $val;
+        if (!$where) {
+            return null;
+        }
+
+        return $this->extractBeforeNumberFromItem($where);
+    }
+
+    private function extractBeforeNumberFromItem(Item $item): ?string
+    {
+        $type = $item->getType();
+
+        // Only descend AND groups (never OR/NOT/SUBQUERY) so the extracted value is a true upper bound.
+        if ($type === WhereItemType::AND) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                return null;
+            }
+
+            $tightest = null;
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeWhereSubItem($subRaw);
+
+                if ($subItem === null) {
+                    continue;
                 }
 
-                if (is_string($val) && $val !== '' && ctype_digit($val)) {
-                    return $val;
+                $candidate = $this->extractBeforeNumberFromItem($subItem);
+
+                if (
+                    $candidate !== null &&
+                    ($tightest === null || $this->isStrictlyBeforeCursor($candidate, $tightest))
+                ) {
+                    $tightest = $candidate;
                 }
+            }
+
+            return $tightest;
+        }
+
+        if ($item->getAttribute() === Notification::ATTR_NUMBER && $type === WhereItemType::LESS_THAN) {
+            $val = $item->getValue();
+
+            if (is_int($val)) {
+                return $val >= 0 ? (string) $val : null;
+            }
+
+            if (is_string($val) && $val !== '' && ctype_digit($val)) {
+                return $val;
             }
         }
 
         return null;
+    }
+
+    private function normalizeWhereSubItem(mixed $raw): ?Item
+    {
+        if ($raw instanceof Item) {
+            return $raw;
+        }
+
+        if (!is_array($raw) || !isset($raw['type']) || !is_string($raw['type'])) {
+            return null;
+        }
+
+        try {
+            return Item::fromRaw($raw);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
     }
 
     /**
@@ -556,7 +666,17 @@ class GroupAllService
      */
     private function sliceUnread(RecordCollection $recordCollection, SearchParams $searchParams): RecordCollection
     {
-        if ($this->hasBeforeNumber($searchParams)) {
+        $offset = $searchParams->getOffset();
+        $orderBy = $searchParams->getOrderBy();
+        $order = $searchParams->getOrder();
+        $isNumberDesc = ($orderBy === null && $order === null) ||
+            ($orderBy === Notification::ATTR_NUMBER && $order === SearchParams::ORDER_DESC);
+
+        if (
+            $this->hasBeforeNumber($searchParams) ||
+            ($offset !== null && $offset > 0) ||
+            !$isNumberDesc
+        ) {
             return $recordCollection;
         }
 

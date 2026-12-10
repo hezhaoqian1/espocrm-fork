@@ -106,8 +106,39 @@ class QueryHelper implements Di\AclAware
             !$this->canReadEmailBody() &&
             (
                 ($textFilter !== null && $textFilter !== '') ||
-                ($where && $this->whereReferencesAttribute($where, Note::FIELD_POST))
+                ($where && $this->whereReferencesAnyAttribute($where, [Note::FIELD_POST]))
             )
+        ) {
+            $builder->where([
+                Note::FIELD_TYPE . '!=' => [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ],
+            ]);
+        }
+
+        if (
+            $where &&
+            $this->whereReferencesAnyAttribute(
+                $where,
+                ['createdBy', 'createdById', 'createdByName', 'createdByGender'],
+                ['createdBy.'],
+            ) &&
+            (!$this->canReadEmailFrom() || !$this->canReadAllUsers())
+        ) {
+            $builder->where([
+                Note::FIELD_TYPE . '!=' => Note::TYPE_EMAIL_SENT,
+            ]);
+        }
+
+        if (
+            $where &&
+            $this->whereReferencesAnyAttribute(
+                $where,
+                ['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'],
+                ['attachments.'],
+            ) &&
+            !$this->canReadEmailAttachments()
         ) {
             $builder->where([
                 Note::FIELD_TYPE . '!=' => [
@@ -380,6 +411,7 @@ class QueryHelper implements Di\AclAware
     }
 
     /**
+     * @throws BadRequest
      * @throws Forbidden
      */
     private function checkWhere(?Item $where): void
@@ -389,8 +421,8 @@ class QueryHelper implements Di\AclAware
         }
 
         if (
-            $this->scanner->hasAttribute($where, Note::FIELD_DATA) ||
-            $this->whereReferencesAttribute($where, Note::FIELD_DATA)
+            $this->whereReferencesAnyAttribute($where, [Note::FIELD_DATA]) ||
+            $this->scanner->hasAttribute($where, Note::FIELD_DATA)
         ) {
             throw new Forbidden("Not allowed 'data' attribute in where.");
         }
@@ -426,13 +458,164 @@ class QueryHelper implements Di\AclAware
         return true;
     }
 
-    private function whereReferencesAttribute(Item $item, string $target): bool
+    private function canReadEmailFrom(): bool
+    {
+        if (!$this->acl) {
+            return false;
+        }
+
+        try {
+            if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        if ($this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('fromEmailAddress', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach ([
+            'from',
+            'fromString',
+            'fromName',
+            'fromAddress',
+            'fromEmailAddress',
+            'fromEmailAddressId',
+            'fromEmailAddressName',
+        ] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->acl->checkField(Email::ENTITY_TYPE, 'from', Table::ACTION_READ);
+    }
+
+    private function canReadAllUsers(): bool
+    {
+        if (!$this->acl) {
+            return false;
+        }
+
+        try {
+            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        if ($this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('emailAddresses', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['name', 'firstName', 'middleName', 'lastName', 'userName', 'emailAddress', 'emailAddressData', 'emailAddresses'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        foreach (['name', 'firstName', 'middleName', 'lastName', 'userName', 'emailAddress'] as $field) {
+            if (!$this->acl->checkField(User::ENTITY_TYPE, $field, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function canReadEmailAttachments(): bool
+    {
+        if (!$this->acl) {
+            return false;
+        }
+
+        try {
+            if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        if ($this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('attachments', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->acl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
+    }
+
+    /**
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @throws BadRequest
+     */
+    private function whereReferencesAnyAttribute(Item $item, array $targets, array $prefixes = []): bool
     {
         $type = $item->getType();
 
         if (in_array($type, [Type::AND, Type::OR], true)) {
-            foreach ($item->getItemList() as $subItem) {
-                if ($this->whereReferencesAttribute($subItem, $target)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                if ($subRaw instanceof Item) {
+                    $subItem = $subRaw;
+                } elseif (is_array($subRaw)) {
+                    try {
+                        $subItem = Item::fromRaw($subRaw);
+                    } catch (InvalidArgumentException) {
+                        throw new BadRequest("Malformed 'where' clause.");
+                    }
+                } else {
+                    throw new BadRequest("Malformed 'where' clause.");
+                }
+
+                if ($this->whereReferencesAnyAttribute($subItem, $targets, $prefixes)) {
                     return true;
                 }
             }
@@ -443,25 +626,37 @@ class QueryHelper implements Di\AclAware
         if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
             $value = $item->getValue();
 
+            if ($value instanceof Item) {
+                return $this->whereReferencesAnyAttribute($value, $targets, $prefixes);
+            }
+
             if (!is_array($value)) {
                 return false;
             }
 
             if (isset($value['type']) && is_string($value['type'])) {
                 try {
-                    return $this->whereReferencesAttribute(Item::fromRaw($value), $target);
+                    return $this->whereReferencesAnyAttribute(Item::fromRaw($value), $targets, $prefixes);
                 } catch (InvalidArgumentException) {
                     return false;
                 }
             }
 
             foreach ($value as $subRaw) {
+                if ($subRaw instanceof Item) {
+                    if ($this->whereReferencesAnyAttribute($subRaw, $targets, $prefixes)) {
+                        return true;
+                    }
+
+                    continue;
+                }
+
                 if (!is_array($subRaw)) {
                     continue;
                 }
 
                 try {
-                    if ($this->whereReferencesAttribute(Item::fromRaw($subRaw), $target)) {
+                    if ($this->whereReferencesAnyAttribute(Item::fromRaw($subRaw), $targets, $prefixes)) {
                         return true;
                     }
                 } catch (InvalidArgumentException) {
@@ -489,10 +684,20 @@ class QueryHelper implements Di\AclAware
         }
 
         foreach ($candidates as $candidate) {
-            $normalized = preg_replace('/^(?:note|Note)\./', '', trim($candidate));
+            $normalized = preg_replace('/^note\./i', '', trim($candidate));
 
-            if ($normalized === $target) {
+            if (!is_string($normalized)) {
+                continue;
+            }
+
+            if (in_array($normalized, $targets, true)) {
                 return true;
+            }
+
+            foreach ($prefixes as $prefix) {
+                if (str_starts_with($normalized, $prefix)) {
+                    return true;
+                }
             }
         }
 

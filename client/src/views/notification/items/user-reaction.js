@@ -93,11 +93,18 @@ export default class UserReactionNotificationItemView extends BaseNotificationIt
         const reactionsHelper = new ReactionsHelper();
         this.reactionIconClass = reactionsHelper.getIconClass(data.type);
 
-        const userElement = document.createElement('a');
-        userElement.href = `#User/view/${this.model.attributes.createdById}`;
-        userElement.dataset.id = this.model.attributes.createdById;
-        userElement.dataset.scope = 'User';
-        userElement.textContent = userName;
+        let userElement;
+
+        if (this.userId) {
+            userElement = document.createElement('a');
+            userElement.href = `#User/view/${this.userId}`;
+            userElement.dataset.id = this.userId;
+            userElement.dataset.scope = 'User';
+        } else {
+            userElement = document.createElement('span');
+        }
+
+        userElement.textContent = userName ?? '';
 
         this.messageData['user'] = userElement;
 

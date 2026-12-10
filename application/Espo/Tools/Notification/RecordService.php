@@ -41,9 +41,12 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
+use Espo\Entities\Portal;
+use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
@@ -122,7 +125,6 @@ class RecordService
         $kept = [];
         $cursorBeforeNumber = $beforeNumber;
         $rawHasMore = false;
-        $exhaustedBudget = false;
         $batches = 0;
 
         while (true) {
@@ -172,8 +174,6 @@ class RecordService
             }
 
             if ($batches >= self::MAX_LOOKAHEAD_BATCHES) {
-                $exhaustedBudget = true;
-
                 break;
             }
 
@@ -182,7 +182,7 @@ class RecordService
 
         $hasMore = $hasLimit && (
             count($kept) > $limit ||
-            (!$exhaustedBudget && $rawHasMore && count($kept) > 0)
+            ($rawHasMore && count($kept) > 0)
         );
 
         if ($hasLimit && count($kept) > $limit) {
@@ -541,24 +541,25 @@ class RecordService
         $parentType = $note->getParentType();
 
         if ($parentId && $parentType) {
-            if (
-                $notification->getType() !== Notification::TYPE_USER_REACTION &&
-                $this->canReadEntityName($parentType)
-            ) {
-                $note->loadParentNameField(Field::PARENT);
+            if ($notification->getType() !== Notification::TYPE_USER_REACTION) {
+                if ($this->canReadEntityName($parentType)) {
+                    $note->loadParentNameField(Field::PARENT);
+                } else {
+                    $note->clear(Field::PARENT . 'Name');
+                }
             }
         } else if (!$note->isGlobal()) {
             $targetType = $note->getTargetType();
 
             if (!$targetType || $targetType === Note::TARGET_USERS) {
-                $note->loadLinkMultipleField('users');
+                $this->loadAndFilterNoteLinkMultiple($note, 'users', User::ENTITY_TYPE);
             }
 
             if ($targetType !== Note::TARGET_USERS) {
                 if (!$targetType || $targetType === Note::TARGET_TEAMS) {
-                    $note->loadLinkMultipleField(Field::TEAMS);
+                    $this->loadAndFilterNoteLinkMultiple($note, Field::TEAMS, Team::ENTITY_TYPE);
                 } else if ($targetType === Note::TARGET_PORTALS) {
-                    $note->loadLinkMultipleField('portals');
+                    $this->loadAndFilterNoteLinkMultiple($note, 'portals', Portal::ENTITY_TYPE);
                 }
             }
         }
@@ -569,14 +570,130 @@ class RecordService
         if (
             $relatedId &&
             $relatedType &&
-            $notification->getType() !== Notification::TYPE_USER_REACTION &&
-            $this->canReadEntityName($relatedType)
+            $notification->getType() !== Notification::TYPE_USER_REACTION
         ) {
-            $note->loadParentNameField(Note::FIELD_RELATED);
+            if ($this->canReadEntityName($relatedType)) {
+                $note->loadParentNameField(Note::FIELD_RELATED);
+            } else {
+                $note->clear(Note::FIELD_RELATED . 'Name');
+            }
         }
 
         if ($notification->getType() !== Notification::TYPE_USER_REACTION) {
-            $note->loadLinkMultipleField('attachments');
+            $isEmailNote = in_array(
+                $note->getType(),
+                [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT],
+                true
+            );
+
+            if ($isEmailNote && !$this->canReadEmailAttachments()) {
+                $note->clear('attachmentsIds');
+                $note->clear('attachmentsNames');
+                $note->clear('attachmentsTypes');
+            } else {
+                $this->loadAndFilterNoteLinkMultiple($note, 'attachments', Attachment::ENTITY_TYPE);
+            }
+        }
+
+        $this->scrubNoteAuthorFields($note);
+    }
+
+    private function loadAndFilterNoteLinkMultiple(Note $note, string $field, string $targetEntityType): void
+    {
+        if (
+            !$this->canReadNoteLinkField($field) ||
+            !$this->canReadScope($targetEntityType)
+        ) {
+            $note->clear($field . 'Ids');
+            $note->clear($field . 'Names');
+
+            if ($field === 'attachments') {
+                $note->clear('attachmentsTypes');
+            }
+
+            return;
+        }
+
+        $note->loadLinkMultipleField($field);
+
+        $rawIds = $note->get($field . 'Ids');
+
+        if (!is_array($rawIds)) {
+            return;
+        }
+
+        $canReadName = $this->canReadEntityName($targetEntityType);
+        $rawNames = $note->get($field . 'Names');
+        $rawTypes = $field === 'attachments' ? $note->get('attachmentsTypes') : null;
+
+        /** @var string[] $keptIds */
+        $keptIds = [];
+        $keptNames = (object) [];
+        $keptTypes = (object) [];
+
+        foreach ($rawIds as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            if (!$this->canReadRecord($targetEntityType, $id)) {
+                continue;
+            }
+
+            $keptIds[] = $id;
+
+            if ($canReadName) {
+                if ($rawNames instanceof stdClass && property_exists($rawNames, $id)) {
+                    $keptNames->$id = $rawNames->$id;
+                } elseif (is_array($rawNames) && array_key_exists($id, $rawNames)) {
+                    $keptNames->$id = $rawNames[$id];
+                }
+            }
+
+            if ($field === 'attachments') {
+                if ($rawTypes instanceof stdClass && property_exists($rawTypes, $id)) {
+                    $keptTypes->$id = $rawTypes->$id;
+                } elseif (is_array($rawTypes) && array_key_exists($id, $rawTypes)) {
+                    $keptTypes->$id = $rawTypes[$id];
+                }
+            }
+        }
+
+        $note->set($field . 'Ids', $keptIds);
+
+        if ($canReadName) {
+            $note->set($field . 'Names', $keptNames);
+        } else {
+            $note->clear($field . 'Names');
+        }
+
+        if ($field === 'attachments') {
+            $note->set('attachmentsTypes', $keptTypes);
+        }
+    }
+
+    private function scrubNoteAuthorFields(Note $note): void
+    {
+        $rawCreatedById = $note->get('createdById');
+        $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+
+        if (
+            !$this->canReadScope(User::ENTITY_TYPE) ||
+            ($createdById !== null && !$this->canReadUserRecord($createdById))
+        ) {
+            $note->clear('createdById');
+            $note->clear('createdByName');
+            $note->clear('createdByGender');
+
+            return;
+        }
+
+        if (!$this->canReadEntityName(User::ENTITY_TYPE)) {
+            $note->clear('createdByName');
+        }
+
+        if (!$this->canReadUserGender()) {
+            $note->clear('createdByGender');
         }
     }
 
@@ -700,11 +817,17 @@ class RecordService
             $entity->set('relatedName', $relatedName);
         }
 
-        if ($this->canReadEntityName(User::ENTITY_TYPE)) {
-            if ($entity->getCreatedBy() && $createdByName !== null) {
-                $entity->set('createdByName', $createdByName);
-            }
-        } else {
+        $rawCreatedById = $entity->getCreatedBy()?->getId() ?? $entity->get('createdById');
+        $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+        $rawDataUserId = $clonedData->userId ?? null;
+        $dataUserId = is_string($rawDataUserId) && $rawDataUserId !== '' ? $rawDataUserId : null;
+
+        $canReadUserName = $this->canReadEntityName(User::ENTITY_TYPE);
+        $canReadCreatedByRecord = $createdById === null || $this->canReadUserRecord($createdById);
+        $canReadDataUserRecord = $dataUserId === null || $this->canReadUserRecord($dataUserId);
+
+        if (!$canReadCreatedByRecord) {
+            $entity->clear('createdById');
             $entity->clear('createdByName');
 
             if ($clonedData) {
@@ -713,10 +836,40 @@ class RecordService
                     $dataChanged = true;
                 }
 
+                if ($dataUserId === null && property_exists($clonedData, 'userName')) {
+                    unset($clonedData->userName);
+                    $dataChanged = true;
+                }
+            }
+        } elseif ($canReadUserName) {
+            if ($entity->getCreatedBy() && $createdByName !== null) {
+                $entity->set('createdByName', $createdByName);
+            }
+        } else {
+            $entity->clear('createdByName');
+
+            if ($clonedData && property_exists($clonedData, 'createdByName')) {
+                unset($clonedData->createdByName);
+                $dataChanged = true;
+            }
+        }
+
+        if (!$canReadDataUserRecord) {
+            if ($clonedData) {
+                if (property_exists($clonedData, 'userId')) {
+                    unset($clonedData->userId);
+                    $dataChanged = true;
+                }
+
                 if (property_exists($clonedData, 'userName')) {
                     unset($clonedData->userName);
                     $dataChanged = true;
                 }
+            }
+        } elseif (!$canReadUserName) {
+            if ($clonedData && property_exists($clonedData, 'userName')) {
+                unset($clonedData->userName);
+                $dataChanged = true;
             }
         }
 
@@ -851,6 +1004,7 @@ class RecordService
             ->withComplexExpressionsForbidden()
             ->buildQueryBuilder()
             ->where([Notification::ATTR_USER_ID => $user->getId()])
+            ->order([])
             ->order(Notification::ATTR_NUMBER, SearchParams::ORDER_DESC);
 
         if ($notRead) {
@@ -1379,6 +1533,79 @@ class RecordService
         }
 
         return $this->acl->checkField(Email::ENTITY_TYPE, 'from', Table::ACTION_READ);
+    }
+
+    private function canReadEmailAttachments(): bool
+    {
+        if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('attachments', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->acl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
+    }
+
+    private function canReadNoteLinkField(string $field): bool
+    {
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Note::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (
+            in_array($field, $forbiddenLinks, true) ||
+            in_array($field, $forbiddenFields, true) ||
+            in_array($field . 'Ids', $forbiddenAttrs, true) ||
+            in_array($field . 'Names', $forbiddenAttrs, true) ||
+            ($field === 'attachments' && in_array('attachmentsTypes', $forbiddenAttrs, true))
+        ) {
+            return false;
+        }
+
+        return $this->acl->checkField(Note::ENTITY_TYPE, $field, Table::ACTION_READ);
+    }
+
+    private function canReadUserRecord(string $userId): bool
+    {
+        if (!$this->canReadScope(User::ENTITY_TYPE)) {
+            return false;
+        }
+
+        if (!$this->entityManager->hasRepository(User::ENTITY_TYPE)) {
+            return true;
+        }
+
+        return $this->canReadRecord(User::ENTITY_TYPE, $userId);
+    }
+
+    private function canReadUserGender(): bool
+    {
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (
+            in_array('gender', $forbiddenFields, true) ||
+            in_array('gender', $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        return $this->acl->checkField(User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
     }
 
     private function canReadPersonEntity(string $entityType, string $id): bool
