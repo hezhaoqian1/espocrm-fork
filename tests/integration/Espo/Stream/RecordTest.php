@@ -542,6 +542,43 @@ class RecordTest extends BaseTestCase
             $isLinkedAnyIds,
             '#157 R1 B1: isLinked(users) must preserve system-user-linked notes.'
         );
+        $this->assertContains(
+            $noteSharedAB->getId(),
+            $isLinkedAnyIds,
+            'Wave #163 Finding #3: isLinked(users) must preserve shared notes co-linked with readable userA and unreadable userB.'
+        );
+
+        // Wave #163 Finding #1: notLinkedWith & linkedWithAll with unreadable userB MUST throw Forbidden!
+        foreach ([
+            ['type' => 'notLinkedWith', 'attribute' => 'users', 'value' => [$userB->getId()]],
+            ['type' => 'linkedWithAll', 'attribute' => 'users', 'value' => [$userA->getId(), $userB->getId()]],
+            ['type' => 'or', 'value' => [
+                ['type' => 'equals', 'attribute' => 'id', 'value' => $noteByB->getId()],
+                ['type' => 'equals', 'attribute' => 'createdById', 'value' => $userA->getId()],
+            ]],
+            ['type' => 'isNull', 'attribute' => 'modifiedById'],
+        ] as $oracleClause) {
+            $threwOracle = false;
+            try {
+                $recordService->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::fromRaw(['where' => [$oracleClause]]));
+            } catch (Forbidden) {
+                $threwOracle = true;
+            }
+            $this->assertTrue($threwOracle, 'Wave #163: Explicit unreadable link ID / user-column oracle filter must throw Forbidden.');
+        }
+
+        // Wave #163 QA #159/#161 HIGH-4: Regular Stream TYPE_POST notes must scrub unreadable createdBy*!
+        $allNotes = $recordService->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::create())->getCollection();
+        $foundNoteByB = null;
+        foreach ($allNotes as $item) {
+            if ($item->getId() === $noteByB->getId()) {
+                $foundNoteByB = $item;
+                break;
+            }
+        }
+        $this->assertNotNull($foundNoteByB);
+        $this->assertFalse($foundNoteByB->has('createdById'), 'Wave #163 HIGH-4: Stream NoteAccessControl must scrub unreadable createdById on regular Post notes.');
+        $this->assertFalse($foundNoteByB->has('createdByName'), 'Wave #163 HIGH-4: Stream NoteAccessControl must scrub unreadable createdByName on regular Post notes.');
 
         // 4. Filtering createdByGender when User.gender is READ-forbidden MUST throw Forbidden.
         $genderFilter = SearchParams::fromRaw([
@@ -1024,11 +1061,13 @@ class RecordTest extends BaseTestCase
         $this->assertFalse($acl->checkEntityRead($deletedEmailAtt), 'QA #158 HIGH-1: Soft-deleted Email note attachment download must be denied.');
         $this->assertFalse($acl->checkEntityRead($staleEmailAtt), 'QA #158 HIGH-1: Revoked-ACL Email note attachment download must be denied.');
 
-        // QA #158 M2: internal Attachment columns in where/orderBy MUST throw Forbidden!
+        // QA #158 M2 + #162 Audit: internal Attachment columns & boolFilterList/primaryFilter MUST throw Forbidden!
         foreach ([
             SearchParams::fromRaw(['where' => [['type' => 'contains', 'attribute' => 'storageFilePath', 'value' => '/']]]),
             SearchParams::fromRaw(['where' => [['type' => 'equals', 'attribute' => 'role', 'value' => 'Attachment']]]),
             SearchParams::fromRaw(['orderBy' => 'storageFilePath']),
+            SearchParams::fromRaw(['boolFilterList' => ['onlyMy']]),
+            SearchParams::fromRaw(['primaryFilter' => 'orphan']),
         ] as $probe) {
             $threw = false;
             try {

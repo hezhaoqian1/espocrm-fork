@@ -831,17 +831,28 @@ class RetroF2F3F4AndQa0251HardeningTest extends TestCase
             $qCreatedJson,
             '#155 R1 B1: createdById ACL constraint must allow NULL-authored notes in OrGroup so createdById IS NULL / notEquals / OR do not silently drop them.'
         );
-        $orBranches = $qCreated['whereClause']['OR'] ?? [];
-        $this->assertIsArray($orBranches);
         $foundSystemSubquery = false;
-        foreach ($orBranches as $branch) {
-            if (is_array($branch) && isset($branch['createdById=s']) && $branch['createdById=s'] instanceof Select) {
-                $subRaw = $branch['createdById=s']->getRaw();
+        $walkWhere = static function (mixed $node) use (&$walkWhere, &$foundSystemSubquery): void {
+            if ($node instanceof Select) {
+                $subRaw = $node->getRaw();
                 if (($subRaw['whereClause']['type'] ?? null) === User::TYPE_SYSTEM) {
                     $foundSystemSubquery = true;
                 }
+
+                return;
             }
-        }
+
+            if (is_array($node)) {
+                foreach ($node as $k => $v) {
+                    if ($k === 'createdById=s' && $v instanceof Select) {
+                        $walkWhere($v);
+                    } elseif (is_array($v)) {
+                        $walkWhere($v);
+                    }
+                }
+            }
+        };
+        $walkWhere($qCreated['whereClause'] ?? []);
         $this->assertTrue(
             $foundSystemSubquery,
             '#155 R1 B1: createdById ACL constraint must allow system-authored notes (type=system) in OrGroup so createdById=system works for non-admins.'
@@ -912,7 +923,17 @@ class RetroF2F3F4AndQa0251HardeningTest extends TestCase
 
     public function testQueryHelperClosesModifiedByUsersTeamsPortalsAndRegularAdminSuperAdminOracles(): void
     {
+        $readableUserStub = $this->createMock(User::class);
+        $readableUserStub->method('getId')->willReturn('u-readable');
+        $userRepoSb = $this->createMock(RDBSelectBuilder::class);
+        $userRepoSb->method('find')->willReturn(new EntityCollection([$readableUserStub], User::ENTITY_TYPE));
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('clone')->willReturn($userRepoSb);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($userRepo);
+        $em->method('getRDBRepository')->willReturn($userRepo);
         $em->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
 
         $lastFrom = Note::ENTITY_TYPE;

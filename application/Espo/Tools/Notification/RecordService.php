@@ -377,11 +377,26 @@ class RecordService implements Di\UserAware
 
             $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
             $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote($note, $user);
+            $noteHadCreatedBy = is_string($note->get('createdById')) && $note->get('createdById') !== '';
+            $noteHadPerson = $this->dataHasPersonAttributes($note->getData());
 
             $this->noteAccessControl->apply($note, $user);
 
-            if ($isEmailNote && (!$canReadWrappedEmail || !$this->canReadEmailFrom())) {
-                $this->scrubOuterEmailFromFields($entity, $user);
+            if ($isEmailNote) {
+                $emailFromDenied = !$canReadWrappedEmail || !$this->canReadEmailFrom();
+                $noteSenderWasScrubbed = $noteHadCreatedBy && !$note->has('createdById');
+                $notePersonWasScrubbed = $noteHadPerson && !$this->dataHasPersonAttributes($note->getData());
+
+                if ($emailFromDenied) {
+                    $this->scrubOuterEmailFromFields($entity, $user, scrubFromString: true);
+                } elseif (
+                    $noteSenderWasScrubbed ||
+                    $notePersonWasScrubbed ||
+                    $this->outerNotificationHasUnreadablePerson($entity, $user) ||
+                    $this->outerEmailNotificationHasUnreadableSender($entity, $user, $note->getData())
+                ) {
+                    $this->scrubOuterEmailFromFields($entity, $user, scrubFromString: false);
+                }
             }
 
             $entity->set('noteData', $note->getValueMap());
@@ -1864,23 +1879,111 @@ class RecordService implements Di\UserAware
         return true;
     }
 
-    private function scrubOuterEmailFromFields(Notification $entity, ?User $viewer = null): void
+    private function dataHasPersonAttributes(?stdClass $data): bool
     {
+        if (!$data instanceof stdClass) {
+            return false;
+        }
+
+        return property_exists($data, Note::DATA_ATTR_PERSON_TYPE) ||
+            property_exists($data, Note::DATA_ATTR_PERSON_ID) ||
+            property_exists($data, Note::DATA_ATTR_PERSON_NAME);
+    }
+
+    private function outerEmailNotificationHasUnreadableSender(
+        Notification $entity,
+        ?User $viewer = null,
+        ?stdClass $noteData = null,
+    ): bool {
+        $data = $entity->getData();
+        $hasFromString =
+            ($data instanceof stdClass && property_exists($data, Note::DATA_ATTR_FROM_STRING)) ||
+            ($noteData instanceof stdClass && property_exists($noteData, Note::DATA_ATTR_FROM_STRING));
+
+        if (!$hasFromString) {
+            return false;
+        }
+
+        $candidateIds = [];
+
+        if ($data instanceof stdClass) {
+            $rawDataUserId = $data->userId ?? null;
+
+            if (is_string($rawDataUserId) && $rawDataUserId !== '') {
+                $candidateIds[] = $rawDataUserId;
+            }
+        }
+
+        $rawCreatedById = $entity->get('createdById');
+
+        if (is_string($rawCreatedById) && $rawCreatedById !== '' && !in_array($rawCreatedById, $candidateIds, true)) {
+            $candidateIds[] = $rawCreatedById;
+        }
+
+        foreach ($candidateIds as $uid) {
+            if ($this->resolveUserActorAccess($uid, $viewer) === 'system') {
+                continue;
+            }
+
+            if (!$this->canReadPersonEntity(User::ENTITY_TYPE, $uid, $viewer)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function outerNotificationHasUnreadablePerson(Notification $entity, ?User $viewer = null): bool
+    {
+        $data = $entity->getData();
+
+        if (!$data instanceof stdClass) {
+            return false;
+        }
+
+        $hasPerson = property_exists($data, Note::DATA_ATTR_PERSON_TYPE) ||
+            property_exists($data, Note::DATA_ATTR_PERSON_ID) ||
+            property_exists($data, Note::DATA_ATTR_PERSON_NAME);
+
+        if (!$hasPerson) {
+            return false;
+        }
+
+        $pType = $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
+        $pId = $data->{Note::DATA_ATTR_PERSON_ID} ?? null;
+
+        return !is_string($pType) ||
+            $pType === '' ||
+            !is_string($pId) ||
+            $pId === '' ||
+            !$this->canReadPersonEntity($pType, $pId, $viewer);
+    }
+
+    private function scrubOuterEmailFromFields(
+        Notification $entity,
+        ?User $viewer = null,
+        bool $scrubFromString = true,
+    ): void {
         $data = $entity->getData();
 
         if ($data instanceof stdClass) {
             $cloned = clone $data;
             $changed = false;
 
-            foreach ([
+            $keys = [
                 'userId',
                 'userName',
                 'createdByName',
-                Note::DATA_ATTR_FROM_STRING,
                 Note::DATA_ATTR_PERSON_TYPE,
                 Note::DATA_ATTR_PERSON_ID,
                 Note::DATA_ATTR_PERSON_NAME,
-            ] as $key) {
+            ];
+
+            if ($scrubFromString) {
+                $keys[] = Note::DATA_ATTR_FROM_STRING;
+            }
+
+            foreach ($keys as $key) {
                 if (property_exists($cloned, $key)) {
                     unset($cloned->$key);
                     $changed = true;
@@ -1953,17 +2056,22 @@ class RecordService implements Di\UserAware
                 property_exists($cloned, Note::DATA_ATTR_PERSON_ID) ||
                 property_exists($cloned, Note::DATA_ATTR_PERSON_NAME);
 
+            $personUnreadable = $hasPerson && (
+                !is_string($pType) ||
+                $pType === '' ||
+                !is_string($pId) ||
+                $pId === '' ||
+                !$this->canReadPersonEntity($pType, $pId, $viewer)
+            );
+
             if (
-                $hasPerson &&
-                (
-                    !is_string($pType) ||
-                    $pType === '' ||
-                    !is_string($pId) ||
-                    $pId === '' ||
-                    !$this->canReadPersonEntity($pType, $pId, $viewer)
-                )
+                $personUnreadable ||
+                (!$hasPerson && $this->outerEmailNotificationHasUnreadableSender($entity, $viewer, $cloned))
             ) {
                 foreach ([
+                    'userId',
+                    'userName',
+                    'createdByName',
                     Note::DATA_ATTR_PERSON_TYPE,
                     Note::DATA_ATTR_PERSON_ID,
                     Note::DATA_ATTR_PERSON_NAME,
@@ -1972,6 +2080,14 @@ class RecordService implements Di\UserAware
                         unset($cloned->$key);
                         $changed = true;
                     }
+                }
+
+                $rawCreatedById = $entity->get('createdById');
+                $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+
+                if ($createdById === null || $this->resolveUserActorAccess($createdById, $viewer) !== 'system') {
+                    $entity->clear('createdById');
+                    $entity->clear('createdByName');
                 }
             }
         }

@@ -154,12 +154,7 @@ class QueryHelper implements
                 ($where && $this->whereReferencesAnyAttribute($where, [Note::FIELD_POST]))
             )
         ) {
-            $builder->where([
-                Note::FIELD_TYPE . '!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ],
-            ]);
+            $builder->where($this->buildExcludeEmailNoteTypesWhere());
         }
 
         if ($where) {
@@ -172,14 +167,17 @@ class QueryHelper implements
             if ($createdByAttrs !== []) {
                 $this->checkUserLinkWhereFieldAccess($createdByAttrs, 'createdBy');
                 $this->checkUserFromTeamsWhereAccess($where, 'createdBy');
+                $this->checkRestrictedUserColumnOracle(
+                    $where,
+                    ['createdBy', 'createdById', 'createdByName', 'createdByGender'],
+                    ['createdBy.'],
+                    'createdBy',
+                    'note',
+                    allowTopLevelNullAndNotEquals: true,
+                );
 
                 if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
-                    $builder->where([
-                        Note::FIELD_TYPE . '!=' => [
-                            Note::TYPE_EMAIL_SENT,
-                            Note::TYPE_EMAIL_RECEIVED,
-                        ],
-                    ]);
+                    $builder->where($this->buildExcludeEmailNoteTypesWhere());
                 }
 
                 $this->applyUserColumnAclConstraint($builder, 'createdById');
@@ -194,6 +192,14 @@ class QueryHelper implements
             if ($modifiedByAttrs !== []) {
                 $this->checkUserLinkWhereFieldAccess($modifiedByAttrs, 'modifiedBy');
                 $this->checkUserFromTeamsWhereAccess($where, 'modifiedBy');
+                $this->checkRestrictedUserColumnOracle(
+                    $where,
+                    ['modifiedBy', 'modifiedById', 'modifiedByName'],
+                    ['modifiedBy.'],
+                    'modifiedBy',
+                    'note',
+                    allowTopLevelNullAndNotEquals: false,
+                );
                 $this->applyUserColumnAclConstraint($builder, 'modifiedById');
             }
 
@@ -206,6 +212,7 @@ class QueryHelper implements
             if ($usersAttrs !== []) {
                 $this->checkUserLinkWhereFieldAccess($usersAttrs, 'users');
                 $this->checkUserFromTeamsWhereAccess($where, 'users');
+                $this->assertExplicitLinkIdsReadable($where, 'users', User::ENTITY_TYPE);
                 $requireUsersGuard = $this->requiresLinkTableAclGuard(
                     $where,
                     'users',
@@ -223,6 +230,13 @@ class QueryHelper implements
                     );
                 }
 
+                $usePositiveUsersExists = $requireUsersGuard && $this->isPureIsLinkedOnly(
+                    $where,
+                    'users',
+                    ['users', 'usersIds', 'usersNames'],
+                    ['users.'],
+                );
+
                 $this->applyLinkTableAclGuard(
                     $builder,
                     'NoteUser',
@@ -230,6 +244,7 @@ class QueryHelper implements
                     'userId',
                     User::ENTITY_TYPE,
                     $requireUsersGuard,
+                    $usePositiveUsersExists,
                 );
             }
 
@@ -241,6 +256,7 @@ class QueryHelper implements
 
             if ($teamsAttrs !== []) {
                 $this->checkGenericLinkWhereFieldAccess($teamsAttrs, 'teams', Team::ENTITY_TYPE);
+                $this->assertExplicitLinkIdsReadable($where, 'teams', Team::ENTITY_TYPE);
                 $requireTeamsGuard = $this->requiresLinkTableAclGuard(
                     $where,
                     'teams',
@@ -258,6 +274,13 @@ class QueryHelper implements
                     );
                 }
 
+                $usePositiveTeamsExists = $requireTeamsGuard && $this->isPureIsLinkedOnly(
+                    $where,
+                    'teams',
+                    ['teams', 'teamsIds', 'teamsNames'],
+                    ['teams.'],
+                );
+
                 $this->applyLinkTableAclGuard(
                     $builder,
                     'NoteTeam',
@@ -265,6 +288,7 @@ class QueryHelper implements
                     'teamId',
                     Team::ENTITY_TYPE,
                     $requireTeamsGuard,
+                    $usePositiveTeamsExists,
                 );
             }
 
@@ -276,6 +300,7 @@ class QueryHelper implements
 
             if ($portalsAttrs !== []) {
                 $this->checkGenericLinkWhereFieldAccess($portalsAttrs, 'portals', Portal::ENTITY_TYPE);
+                $this->assertExplicitLinkIdsReadable($where, 'portals', Portal::ENTITY_TYPE);
                 $requirePortalsGuard = $this->requiresLinkTableAclGuard(
                     $where,
                     'portals',
@@ -293,6 +318,13 @@ class QueryHelper implements
                     );
                 }
 
+                $usePositivePortalsExists = $requirePortalsGuard && $this->isPureIsLinkedOnly(
+                    $where,
+                    'portals',
+                    ['portals', 'portalsIds', 'portalsNames'],
+                    ['portals.'],
+                );
+
                 $this->applyLinkTableAclGuard(
                     $builder,
                     'NotePortal',
@@ -300,6 +332,7 @@ class QueryHelper implements
                     'portalId',
                     Portal::ENTITY_TYPE,
                     $requirePortalsGuard,
+                    $usePositivePortalsExists,
                 );
             }
 
@@ -334,12 +367,7 @@ class QueryHelper implements
                 );
 
                 if (!$this->canReadEmailFrom() || !$this->canReadAllUsers()) {
-                    $builder->where([
-                        Note::FIELD_TYPE . '!=' => [
-                            Note::TYPE_EMAIL_SENT,
-                            Note::TYPE_EMAIL_RECEIVED,
-                        ],
-                    ]);
+                    $builder->where($this->buildExcludeEmailNoteTypesWhere());
                 }
 
                 $this->applyAttachmentAuthorAclGuard($builder);
@@ -355,12 +383,7 @@ class QueryHelper implements
             ) &&
             !$this->canReadEmailAttachments()
         ) {
-            $builder->where([
-                Note::FIELD_TYPE . '!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ],
-            ]);
+            $builder->where($this->buildExcludeEmailNoteTypesWhere());
         }
 
         return $builder;
@@ -764,6 +787,16 @@ class QueryHelper implements
             throw new Forbidden("Forbidden textFilter on 'name'.");
         }
 
+        if ($searchParams->getBoolFilterList() !== []) {
+            throw new Forbidden("Bool filters are forbidden in attachment search.");
+        }
+
+        $primaryFilter = $searchParams->getPrimaryFilter();
+
+        if ($primaryFilter !== null && $primaryFilter !== '' && $primaryFilter !== 'all') {
+            throw new Forbidden("Primary filter '$primaryFilter' is forbidden in attachment search.");
+        }
+
         $where = $searchParams->getWhere();
 
         if ($where !== null) {
@@ -826,7 +859,7 @@ class QueryHelper implements
         $referencesCreatedByName =
             in_array(
                 $normalized,
-                ['createdByName', 'createdBy.name', 'createdBy.firstName', 'createdBy.lastName'],
+                ['createdByName', 'createdBy.name', 'createdBy.firstName', 'createdBy.lastName', 'createdBy.userName'],
                 true
             ) ||
             ($isOrderBy && $normalized === 'createdBy');
@@ -986,6 +1019,14 @@ class QueryHelper implements
 
         if ($where) {
             $this->checkUserFromTeamsWhereAccess($where, 'createdBy', 'attachment');
+            $this->checkRestrictedUserColumnOracle(
+                $where,
+                ['createdBy', 'createdById', 'createdByName', 'createdByGender'],
+                ['createdBy.'],
+                'createdBy',
+                'attachment',
+                allowTopLevelNullAndNotEquals: false,
+            );
         }
 
         if (!$this->canReadEmailFromField()) {
@@ -1316,7 +1357,9 @@ class QueryHelper implements
             $this->currentUser->isSuperAdmin() &&
             $this->currentUser->isEffectiveAdmin() &&
             $this->acl !== null &&
-            $this->acl->checkAdmin();
+            $this->acl->checkAdmin() &&
+            $this->canReadUserScope() &&
+            $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
     }
 
     private function applyUserColumnAclConstraint(SelectBuilder $builder, string $column): void
@@ -1329,6 +1372,7 @@ class QueryHelper implements
             ->from(User::ENTITY_TYPE)
             ->select([Attribute::ID])
             ->where(['type' => User::TYPE_SYSTEM])
+            ->withDeleted()
             ->build();
 
         $orItems = [
@@ -1366,6 +1410,7 @@ class QueryHelper implements
         string $foreignIdColumn,
         string $targetEntityType,
         bool $requireUnreadableRowsGuard = true,
+        bool $usePositiveExistsGuard = false,
     ): void {
         if ($targetEntityType === User::ENTITY_TYPE && $this->isCurrentUserSuperAdmin()) {
             return;
@@ -1399,6 +1444,57 @@ class QueryHelper implements
             ->limit(null, null)
             ->build();
 
+        if ($usePositiveExistsGuard) {
+            $allowedConditions = [
+                Cond::in(
+                    Expr::column($joinAlias . '.' . $foreignIdColumn),
+                    $readableTargetQuery
+                ),
+            ];
+
+            if ($targetEntityType === User::ENTITY_TYPE) {
+                $systemUsersQuery = SelectBuilder::create()
+                    ->from(User::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where(['type' => User::TYPE_SYSTEM])
+                    ->withDeleted()
+                    ->build();
+
+                $allowedConditions[] = Cond::in(
+                    Expr::column($joinAlias . '.' . $foreignIdColumn),
+                    $systemUsersQuery
+                );
+
+                $systemUserId = $this->config?->get('systemUserId');
+
+                if (is_string($systemUserId) && $systemUserId !== '') {
+                    $allowedConditions[] = Cond::equal(
+                        Expr::column($joinAlias . '.' . $foreignIdColumn),
+                        Expr::value($systemUserId)
+                    );
+                }
+            }
+
+            $readableLinkBuilder = SelectBuilder::create()
+                ->from($joinEntityType, $joinAlias)
+                ->select($joinAlias . '.' . Attribute::ID)
+                ->where(
+                    Cond::equal(
+                        Expr::column($joinAlias . '.noteId'),
+                        Expr::column('note.' . Attribute::ID)
+                    )
+                )
+                ->where(
+                    count($allowedConditions) === 1
+                        ? $allowedConditions[0]
+                        : OrGroup::create(...$allowedConditions)
+                );
+
+            $builder->where(Cond::exists($readableLinkBuilder->build()));
+
+            return;
+        }
+
         $unreadableLinkBuilder = SelectBuilder::create()
             ->from($joinEntityType, $joinAlias)
             ->select($joinAlias . '.' . Attribute::ID)
@@ -1421,6 +1517,7 @@ class QueryHelper implements
                 ->from(User::ENTITY_TYPE)
                 ->select([Attribute::ID])
                 ->where(['type' => User::TYPE_SYSTEM])
+                ->withDeleted()
                 ->build();
 
             $unreadableLinkBuilder->where(
@@ -1486,6 +1583,7 @@ class QueryHelper implements
             ->from(User::ENTITY_TYPE)
             ->select([Attribute::ID])
             ->where(['type' => User::TYPE_SYSTEM])
+            ->withDeleted()
             ->build();
 
         $unreadableAttBuilder->where(
@@ -1507,6 +1605,347 @@ class QueryHelper implements
         }
 
         $builder->where(Cond::not(Cond::exists($unreadableAttBuilder->build())));
+    }
+
+    /**
+     * Validate that every explicit non-empty string ID passed in linkedWith / notLinkedWith /
+     * linkedWithAll for restricted users/teams/portals links is readable by the caller.
+     *
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function assertExplicitLinkIdsReadable(Item $where, string $linkPrefix, string $targetEntityType): void
+    {
+        if ($targetEntityType === User::ENTITY_TYPE) {
+            if ($this->isCurrentUserSuperAdmin()) {
+                return;
+            }
+        } elseif (
+            $this->canReadScope($targetEntityType) &&
+            $this->acl &&
+            $this->acl->getLevel($targetEntityType, Table::ACTION_READ) === Table::LEVEL_ALL
+        ) {
+            return;
+        }
+
+        $explicitIds = [];
+        $this->collectExplicitLinkIdsRecursive($where, $linkPrefix, $explicitIds);
+
+        if ($explicitIds === []) {
+            return;
+        }
+
+        if (!$this->canReadScope($targetEntityType) || !$this->isValidRdbEntityType($targetEntityType)) {
+            throw new Forbidden("No read access to linked '$linkPrefix' record.");
+        }
+
+        $uniqueIds = array_map('strval', array_keys($explicitIds));
+        $remainingIds = $uniqueIds;
+
+        if ($targetEntityType === User::ENTITY_TYPE) {
+            $remainingIds = [];
+
+            foreach ($uniqueIds as $id) {
+                if (!$this->isConfiguredSystemUserId($id)) {
+                    $remainingIds[] = $id;
+                }
+            }
+
+            if ($remainingIds !== []) {
+                $systemQuery = SelectBuilder::create()
+                    ->from(User::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where([
+                        'type' => User::TYPE_SYSTEM,
+                        Attribute::ID => $remainingIds,
+                    ])
+                    ->withDeleted()
+                    ->build();
+
+                $systemIdSet = [];
+
+                foreach ($this->entityManager->getRDBRepository(User::ENTITY_TYPE)->clone($systemQuery)->find() as $sysRow) {
+                    $systemIdSet[$sysRow->getId()] = true;
+                }
+
+                $remainingIds = array_values(array_filter(
+                    $remainingIds,
+                    static fn (string $id): bool => !isset($systemIdSet[$id])
+                ));
+            }
+        }
+
+        if ($remainingIds === []) {
+            return;
+        }
+
+        $readableQuery = $this->selectBuilderFactory
+            ->create()
+            ->from($targetEntityType)
+            ->withAccessControlFilter()
+            ->buildQueryBuilder()
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $remainingIds])
+            ->order([])
+            ->limit(null, null)
+            ->build();
+
+        $readableIdSet = [];
+
+        foreach ($this->entityManager->getRDBRepository($targetEntityType)->clone($readableQuery)->find() as $row) {
+            $readableIdSet[$row->getId()] = true;
+        }
+
+        foreach ($remainingIds as $id) {
+            if (!isset($readableIdSet[$id])) {
+                throw new Forbidden("No read access to linked '$linkPrefix' record.");
+            }
+        }
+    }
+
+    /**
+     * @param array<string, true> $collected
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function collectExplicitLinkIdsRecursive(Item $item, string $linkPrefix, array &$collected): void
+    {
+        $type = $item->getType();
+
+        if (in_array($type, [Type::AND, Type::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                $this->collectExplicitLinkIdsRecursive($this->normalizeSubWhereItem($subRaw), $linkPrefix, $collected);
+            }
+
+            return;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                $this->collectExplicitLinkIdsRecursive($subItem, $linkPrefix, $collected);
+            }
+
+            return;
+        }
+
+        if (
+            !in_array(
+                $type,
+                [Type::IS_LINKED_WITH, Type::IS_NOT_LINKED_WITH, Type::IS_LINKED_WITH_ALL],
+                true
+            )
+        ) {
+            return;
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($attribute === null) {
+            return;
+        }
+
+        $normalized = preg_replace('/^note\./i', '', trim($attribute));
+
+        if ($normalized !== $linkPrefix) {
+            return;
+        }
+
+        $val = $item->getValue();
+
+        if (is_string($val)) {
+            if ($val === '') {
+                throw new Forbidden("Invalid linked '$linkPrefix' ID value.");
+            }
+
+            $collected[$val] = true;
+
+            return;
+        }
+
+        if (!is_array($val) || $val === []) {
+            throw new Forbidden("Invalid linked '$linkPrefix' ID value.");
+        }
+
+        foreach ($val as $entry) {
+            if (!is_string($entry) || $entry === '') {
+                throw new Forbidden("Invalid linked '$linkPrefix' ID value.");
+            }
+
+            $collected[$entry] = true;
+        }
+    }
+
+    /**
+     * Return true when every leaf in $where referencing $linkPrefix is a top-level
+     * IS_LINKED_WITH_ANY (isLinked) predicate on the bare link (no link.<attr> property filters
+     * and not inside OR / NOT / SUBQUERY_NOT_IN).
+     *
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @throws BadRequest
+     */
+    private function isPureIsLinkedOnly(
+        Item $where,
+        string $linkPrefix,
+        array $targets,
+        array $prefixes,
+    ): bool {
+        $hasMatch = false;
+
+        return $this->checkPureIsLinkedRecursive($where, $linkPrefix, $targets, $prefixes, false, $hasMatch) && $hasMatch;
+    }
+
+    /**
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @throws BadRequest
+     */
+    private function checkPureIsLinkedRecursive(
+        Item $item,
+        string $linkPrefix,
+        array $targets,
+        array $prefixes,
+        bool $insideDisjunctiveOrNegated,
+        bool &$hasMatch,
+    ): bool {
+        $type = $item->getType();
+
+        if ($type === Type::AND) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                if (
+                    !$this->checkPureIsLinkedRecursive(
+                        $this->normalizeSubWhereItem($subRaw),
+                        $linkPrefix,
+                        $targets,
+                        $prefixes,
+                        $insideDisjunctiveOrNegated,
+                        $hasMatch,
+                    )
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if ($type === Type::OR) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                throw new BadRequest("Malformed 'where' clause.");
+            }
+
+            foreach ($value as $subRaw) {
+                if (
+                    !$this->checkPureIsLinkedRecursive(
+                        $this->normalizeSubWhereItem($subRaw),
+                        $linkPrefix,
+                        $targets,
+                        $prefixes,
+                        true,
+                        $hasMatch,
+                    )
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
+            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
+                if (
+                    !$this->checkPureIsLinkedRecursive(
+                        $subItem,
+                        $linkPrefix,
+                        $targets,
+                        $prefixes,
+                        true,
+                        $hasMatch,
+                    )
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        $matched = [];
+        $this->collectMatchingAttributesRecursive($item, $targets, $prefixes, $matched);
+
+        if ($matched === []) {
+            return true;
+        }
+
+        if ($insideDisjunctiveOrNegated || $type !== Type::IS_LINKED_WITH_ANY) {
+            return false;
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($attribute === null) {
+            return false;
+        }
+
+        $normalized = preg_replace('/^note\./i', '', trim($attribute));
+
+        if ($normalized !== $linkPrefix) {
+            return false;
+        }
+
+        $hasMatch = true;
+
+        return true;
+    }
+
+    /**
+     * Guard Note.createdBy*, Note.modifiedBy*, and Attachment.createdBy* against
+     * disjunctive/negated/match-all existence oracles when the caller is not an unrestricted SuperAdmin.
+     *
+     * @param string[] $targets
+     * @param string[] $prefixes
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function checkRestrictedUserColumnOracle(
+        Item $where,
+        array $targets,
+        array $prefixes,
+        string $label,
+        string $entityPrefix = 'note',
+        bool $allowTopLevelNullAndNotEquals = false,
+    ): void {
+        if ($this->isCurrentUserSuperAdmin()) {
+            return;
+        }
+
+        if (
+            $this->whereContainsAuthorOraclePattern(
+                $where,
+                $targets,
+                $prefixes,
+                $entityPrefix,
+                false,
+                $allowTopLevelNullAndNotEquals,
+            )
+        ) {
+            throw new Forbidden("Forbidden existence-oracle filter on '$label'.");
+        }
     }
 
     /**
@@ -1625,27 +2064,9 @@ class QueryHelper implements
             return false;
         }
 
-        if (in_array($type, [Type::NOT, Type::SUBQUERY_NOT_IN], true)) {
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_NOT_IN, Type::SUBQUERY_IN], true)) {
             foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
                 if ($this->whereContainsLinkOraclePattern($subItem, $targets, $prefixes, $entityPrefix, true)) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        if ($type === Type::SUBQUERY_IN) {
-            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
-                if (
-                    $this->whereContainsLinkOraclePattern(
-                        $subItem,
-                        $targets,
-                        $prefixes,
-                        $entityPrefix,
-                        $insideDisjunctiveOrNegated,
-                    )
-                ) {
                     return true;
                 }
             }
@@ -1664,7 +2085,20 @@ class QueryHelper implements
             return true;
         }
 
-        return $this->isNegativeOrNullableWhereItem($item, blockIsNotNull: false);
+        $blockWildcards = false;
+
+        foreach ($matched as $attr) {
+            if (
+                str_ends_with($attr, '.id') ||
+                in_array($attr, ['users', 'usersIds', 'teams', 'teamsIds', 'portals', 'portalsIds'], true)
+            ) {
+                $blockWildcards = true;
+
+                break;
+            }
+        }
+
+        return $this->isNegativeOrNullableWhereItem($item, blockIsNotNull: false, blockWildcards: $blockWildcards);
     }
 
     /**
@@ -1678,6 +2112,7 @@ class QueryHelper implements
         array $prefixes,
         string $entityPrefix = 'note',
         bool $insideDisjunctiveOrNegated = false,
+        bool $allowTopLevelNullAndNotEquals = false,
     ): bool {
         $type = $item->getType();
 
@@ -1696,6 +2131,7 @@ class QueryHelper implements
                         $prefixes,
                         $entityPrefix,
                         $insideDisjunctiveOrNegated,
+                        $allowTopLevelNullAndNotEquals,
                     )
                 ) {
                     return true;
@@ -1720,6 +2156,7 @@ class QueryHelper implements
                         $prefixes,
                         $entityPrefix,
                         true,
+                        $allowTopLevelNullAndNotEquals,
                     )
                 ) {
                     return true;
@@ -1729,17 +2166,7 @@ class QueryHelper implements
             return false;
         }
 
-        if (in_array($type, [Type::NOT, Type::SUBQUERY_NOT_IN], true)) {
-            foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
-                if ($this->whereContainsAuthorOraclePattern($subItem, $targets, $prefixes, $entityPrefix, true)) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        if ($type === Type::SUBQUERY_IN) {
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_NOT_IN, Type::SUBQUERY_IN], true)) {
             foreach ($this->extractNestedWhereItems($item->getValue()) as $subItem) {
                 if (
                     $this->whereContainsAuthorOraclePattern(
@@ -1747,7 +2174,8 @@ class QueryHelper implements
                         $targets,
                         $prefixes,
                         $entityPrefix,
-                        $insideDisjunctiveOrNegated,
+                        true,
+                        $allowTopLevelNullAndNotEquals,
                     )
                 ) {
                     return true;
@@ -1768,49 +2196,102 @@ class QueryHelper implements
             return true;
         }
 
-        return $this->isNegativeOrNullableWhereItem($item, blockIsNotNull: true);
+        if (
+            $allowTopLevelNullAndNotEquals &&
+            array_diff($matched, ['createdBy', 'createdById']) === [] &&
+            (
+                $type === Type::IS_NULL ||
+                ($type === Type::NOT_EQUALS && is_string($item->getValue()))
+            )
+        ) {
+            return false;
+        }
+
+        $blockWildcards = false;
+
+        foreach ($matched as $attr) {
+            if (
+                str_ends_with($attr, '.id') ||
+                in_array(
+                    $attr,
+                    [
+                        'createdBy',
+                        'createdById',
+                        'modifiedBy',
+                        'modifiedById',
+                        'attachments.createdBy',
+                        'attachments.createdById',
+                    ],
+                    true
+                )
+            ) {
+                $blockWildcards = true;
+
+                break;
+            }
+        }
+
+        return $this->isNegativeOrNullableWhereItem($item, blockIsNotNull: true, blockWildcards: $blockWildcards);
     }
 
-    private function isNegativeOrNullableWhereItem(Item $item, bool $blockIsNotNull): bool
-    {
+    private function isNegativeOrNullableWhereItem(
+        Item $item,
+        bool $blockIsNotNull,
+        bool $blockWildcards = false,
+    ): bool {
         $type = $item->getType();
-
-        $blockedTypes = [
-            Type::IS_NULL,
-            Type::IS_FALSE,
-            Type::NOT_EQUALS,
-            Type::NOT_IN,
-            Type::NOT_LIKE,
-            Type::NOT_CONTAINS,
-            Type::NOT_ON,
-            Type::NONE,
-            Type::IS_LINKED_WITH_NONE,
-            Type::IS_NOT_LINKED_WITH,
-            Type::ARRAY_NONE_OF,
-            Type::ARRAY_IS_EMPTY,
-        ];
-
-        if ($blockIsNotNull) {
-            $blockedTypes[] = Type::IS_NOT_NULL;
-        }
-
-        if (in_array($type, $blockedTypes, true)) {
-            return true;
-        }
 
         if (in_array($type, [Type::EQUALS, Type::IN, Type::ON], true)) {
             $value = $item->getValue();
 
-            if ($value === null) {
+            if (is_string($value)) {
+                return false;
+            }
+
+            if (is_array($value) && $value !== []) {
+                foreach ($value as $entry) {
+                    if (!is_string($entry)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            return true;
+        }
+
+        if (in_array($type, [Type::LIKE, Type::CONTAINS, Type::STARTS_WITH, Type::ENDS_WITH], true)) {
+            if ($blockWildcards) {
                 return true;
             }
 
-            if (is_array($value) && in_array(null, $value, true)) {
-                return true;
+            $val = $item->getValue();
+
+            return !is_string($val) || $val === '' || trim($val, '%_') === '';
+        }
+
+        if (in_array($type, [Type::ARRAY_ANY_OF, Type::ARRAY_ALL_OF], true)) {
+            return !$this->hasExplicitNonEmptyStringIds($item->getValue());
+        }
+
+        if ($type === 'isUserFromTeams') {
+            return !$this->hasExplicitNonEmptyStringIds($item->getValue());
+        }
+
+        if (!$blockIsNotNull) {
+            if ($type === Type::IS_LINKED_WITH_ANY) {
+                return false;
+            }
+
+            if (in_array($type, [Type::IS_LINKED_WITH, Type::IS_LINKED_WITH_ALL], true)) {
+                return !$this->hasExplicitNonEmptyStringIds($item->getValue());
             }
         }
 
-        return false;
+        // Fail-closed: reject all negative, nullable, range, date-range, array-existence,
+        // boolean match-all, ANY/EVER/NONE, EXPRESSION, and unknown operators.
+        return true;
     }
 
     /**

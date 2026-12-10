@@ -66,7 +66,8 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
 
     public function apply(Note $note, User $user): void
     {
-        $this->scrubNoteModifiedBy($note, $user);
+        $this->scrubNoteUserActor($note, $user, 'createdBy', true);
+        $this->scrubNoteUserActor($note, $user, 'modifiedBy', false);
 
         $type = $note->getType();
         $parentType = $note->getParentType();
@@ -421,12 +422,36 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                 $dataModified = true;
                 $senderScrubbed = true;
             }
+        } elseif (property_exists($data, Note::DATA_ATTR_FROM_STRING)) {
+            $rawCreatedById = $note->get('createdById');
+            $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+
+            if (
+                $createdById !== null &&
+                !$this->isSystemUserActor($createdById) &&
+                !$this->canReadPersonEntity($aclManager, $user, User::ENTITY_TYPE, $createdById)
+            ) {
+                $senderScrubbed = true;
+            }
         }
 
-        if (!$canReadEmail || ($senderScrubbed && $note->getType() === Note::TYPE_EMAIL_SENT)) {
+        if (!$canReadEmail) {
             $note->clear('createdById');
             $note->clear('createdByName');
             $note->clear('createdByGender');
+        } elseif ($senderScrubbed) {
+            $noteType = $note->getType();
+            $rawCreatedById = $note->get('createdById');
+            $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+
+            if (
+                $noteType === Note::TYPE_EMAIL_SENT ||
+                ($noteType === Note::TYPE_EMAIL_RECEIVED && !$this->isSystemUserActor($createdById))
+            ) {
+                $note->clear('createdById');
+                $note->clear('createdByName');
+                $note->clear('createdByGender');
+            }
         }
 
         if ($dataModified) {
@@ -601,26 +626,79 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
         return true;
     }
 
-    private function scrubNoteModifiedBy(Note $note, User $user): void
+    private function isSystemUserActor(?string $userId): bool
     {
-        $rawModifiedById = $note->get('modifiedById');
-        $modifiedById = is_string($rawModifiedById) && $rawModifiedById !== '' ? $rawModifiedById : null;
+        if ($userId === null || $userId === '') {
+            return false;
+        }
 
-        if ($modifiedById === null && !$note->has('modifiedByName')) {
+        $systemUserId = $this->config?->get('systemUserId');
+
+        if (is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId) {
+            return true;
+        }
+
+        /** @var ?EntityManager $em */
+        $em = $this->entityManager;
+
+        if (
+            !$em instanceof EntityManager ||
+            !$em->hasRepository(User::ENTITY_TYPE) ||
+            !$em->getRepository(User::ENTITY_TYPE) instanceof RDBRepository
+        ) {
+            return false;
+        }
+
+        $author = $em->getEntityById(User::ENTITY_TYPE, $userId);
+
+        if ($author === null) {
+            /** @var RDBRepository<User> $userRepo */
+            $userRepo = $em->getRepository(User::ENTITY_TYPE);
+            $author = $userRepo
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(User::ENTITY_TYPE)
+                        ->where([Attribute::ID => $userId])
+                        ->withDeleted()
+                        ->build()
+                )
+                ->findOne();
+        }
+
+        return $author instanceof User && $author->isSystem();
+    }
+
+    private function scrubNoteUserActor(Note $note, User $user, string $prefix, bool $hasGender): void
+    {
+        $idAttr = $prefix . 'Id';
+        $nameAttr = $prefix . 'Name';
+        $genderAttr = $prefix . 'Gender';
+
+        $rawActorId = $note->get($idAttr);
+        $actorId = is_string($rawActorId) && $rawActorId !== '' ? $rawActorId : null;
+
+        if (
+            $actorId === null &&
+            !$note->has($nameAttr) &&
+            (!$hasGender || !$note->has($genderAttr))
+        ) {
             return;
         }
 
         $systemUserId = $this->config?->get('systemUserId');
 
-        if ($modifiedById !== null && is_string($systemUserId) && $systemUserId !== '' && $modifiedById === $systemUserId) {
+        if ($actorId !== null && is_string($systemUserId) && $systemUserId !== '' && $actorId === $systemUserId) {
             return;
         }
 
         $aclManager = $this->tryGetAclManager($user);
 
         if (!$aclManager) {
-            $note->clear('modifiedById');
-            $note->clear('modifiedByName');
+            $note->clear($idAttr);
+            $note->clear($nameAttr);
+            if ($hasGender) {
+                $note->clear($genderAttr);
+            }
 
             return;
         }
@@ -633,19 +711,22 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             $canReadUserScope = false;
         }
 
+        $canReadUserGender = !$hasGender || $this->canReadUserGender($aclManager, $user);
+
         $isEffectiveSuperAdmin =
             $user->isSuperAdmin() &&
             $user->isEffectiveAdmin() &&
             $canReadUserScope &&
             $aclManager->createUserAcl($user)->checkAdmin() &&
             $aclManager->getLevel($user, User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL &&
-            $this->canReadUserName($aclManager, $user);
+            $this->canReadUserName($aclManager, $user) &&
+            $canReadUserGender;
 
         if ($isEffectiveSuperAdmin) {
             return;
         }
 
-        if ($modifiedById !== null) {
+        if ($actorId !== null) {
             /** @var ?EntityManager $em */
             $em = $this->entityManager;
 
@@ -654,13 +735,16 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                 !$em->hasRepository(User::ENTITY_TYPE) ||
                 !$em->getRepository(User::ENTITY_TYPE) instanceof RDBRepository
             ) {
-                $note->clear('modifiedById');
-                $note->clear('modifiedByName');
+                $note->clear($idAttr);
+                $note->clear($nameAttr);
+                if ($hasGender) {
+                    $note->clear($genderAttr);
+                }
 
                 return;
             }
 
-            $author = $em->getEntityById(User::ENTITY_TYPE, $modifiedById);
+            $author = $em->getEntityById(User::ENTITY_TYPE, $actorId);
 
             if ($author === null) {
                 /** @var RDBRepository<User> $userRepo */
@@ -669,7 +753,7 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                     ->clone(
                         SelectBuilder::create()
                             ->from(User::ENTITY_TYPE)
-                            ->where([Attribute::ID => $modifiedById])
+                            ->where([Attribute::ID => $actorId])
                             ->withDeleted()
                             ->build()
                     )
@@ -685,21 +769,41 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                 !$author instanceof User ||
                 !$aclManager->tryCheck($user, $author, Table::ACTION_READ)
             ) {
-                $note->clear('modifiedById');
-                $note->clear('modifiedByName');
+                $note->clear($idAttr);
+                $note->clear($nameAttr);
+                if ($hasGender) {
+                    $note->clear($genderAttr);
+                }
 
                 return;
             }
         } elseif (!$canReadUserScope) {
-            $note->clear('modifiedById');
-            $note->clear('modifiedByName');
+            $note->clear($idAttr);
+            $note->clear($nameAttr);
+            if ($hasGender) {
+                $note->clear($genderAttr);
+            }
 
             return;
         }
 
         if (!$this->canReadUserName($aclManager, $user)) {
-            $note->clear('modifiedByName');
+            $note->clear($nameAttr);
         }
+
+        if ($hasGender && !$canReadUserGender) {
+            $note->clear($genderAttr);
+        }
+    }
+
+    private function canReadUserGender(AclManager $aclManager, User $user): bool
+    {
+        $forbiddenFields = $aclManager->getScopeForbiddenFieldList($user, User::ENTITY_TYPE);
+        $forbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, User::ENTITY_TYPE);
+
+        return !in_array('gender', $forbiddenFields, true) &&
+            !in_array('gender', $forbiddenAttrs, true) &&
+            $aclManager->checkField($user, User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
     }
 
     private function canReadUserName(AclManager $aclManager, User $user): bool

@@ -635,9 +635,14 @@ class GlobalRecordService
 
         if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
             $baseBuilder->where([
-                'type!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
+                'OR' => [
+                    ['type' => null],
+                    [
+                        'type!=' => [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ],
+                    ],
                 ],
             ]);
         }

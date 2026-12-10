@@ -361,7 +361,17 @@ class Wave161RetroAudit158To159HardeningTest extends TestCase
 
     public function testQueryHelperClosesOrSubqueryNotInAndAttachmentsCreatedByExistenceOracles(): void
     {
+        $readableUserStub = $this->createMock(User::class);
+        $readableUserStub->method('getId')->willReturn('u-readable');
+        $userRepoSb = $this->createMock(RDBSelectBuilder::class);
+        $userRepoSb->method('find')->willReturn(new EntityCollection([$readableUserStub], User::ENTITY_TYPE));
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('clone')->willReturn($userRepoSb);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($userRepo);
+        $em->method('getRDBRepository')->willReturn($userRepo);
         $em->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
 
         $coreSb = $this->createMock(CoreSelectBuilder::class);
@@ -886,7 +896,17 @@ class Wave161RetroAudit158To159HardeningTest extends TestCase
 
     public function testQueryHelperRestrictedEmailGuardPreservesNullTypeAndLinkGuardStripsOrderLimit(): void
     {
+        $readableUserStub = $this->createMock(User::class);
+        $readableUserStub->method('getId')->willReturn('u-readable');
+        $userRepoSb = $this->createMock(RDBSelectBuilder::class);
+        $userRepoSb->method('find')->willReturn(new EntityCollection([$readableUserStub], User::ENTITY_TYPE));
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('clone')->willReturn($userRepoSb);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($userRepo);
+        $em->method('getRDBRepository')->willReturn($userRepo);
         $em->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
 
         $coreSb = $this->createMock(CoreSelectBuilder::class);
@@ -930,7 +950,7 @@ class Wave161RetroAudit158To159HardeningTest extends TestCase
         );
 
         // Finding #7c: applyLinkTableAclGuard() readableTargetQuery must strip orderBy & limit for PG/MariaDB parity!
-        $where = Item::createBuilder()->setType(WhereItemType::IS_LINKED_WITH_ANY)->setAttribute('users')->build();
+        $where = Item::createBuilder()->setType(WhereItemType::EQUALS)->setAttribute('users.userName')->setValue('alice')->build();
         $qRaw = $qh->buildBaseQueryBuilder(SearchParams::create()->withWhere($where))->build()->getRaw();
         $notExistsSub = $qRaw['whereClause']['NOT']['EXISTS'] ?? null;
         $this->assertInstanceOf(Select::class, $notExistsSub);
