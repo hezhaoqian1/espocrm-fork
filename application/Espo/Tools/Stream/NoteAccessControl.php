@@ -198,6 +198,13 @@ class NoteAccessControl
         $emailPersonTasks = [];
 
         $currentUserId = $user->hasId() ? $user->getId() : null;
+        $isSelfExemptEligible = !$user->isSystem() && $currentUserId !== null && $currentUserId !== '';
+        $rawSelfName = $isSelfExemptEligible ? $user->get(Field::NAME) : null;
+        $selfDisplayName = is_string($rawSelfName) && $rawSelfName !== '' ? $rawSelfName : null;
+        $isPortalUser = $user->isPortal();
+
+        /** @var array<string, true> $portalCollaboratorUserIds */
+        $portalCollaboratorUserIds = [];
 
         foreach ($noteList as $note) {
             $type = $note->getType();
@@ -336,7 +343,18 @@ class NoteAccessControl
                             $note->set('createdByGender', null);
                         }
                     } else {
-                        $idsByEntityType[User::ENTITY_TYPE][$createdById] = true;
+                        if ($isPortalUser) {
+                            if ($hasCreatedByName) {
+                                $portalCollaboratorUserIds[$createdById] = true;
+                            }
+
+                            if ($hasCreatedByGender) {
+                                $idsByEntityType[User::ENTITY_TYPE][$createdById] = true;
+                            }
+                        } else {
+                            $idsByEntityType[User::ENTITY_TYPE][$createdById] = true;
+                        }
+
                         $createdByTasks[] = [
                             'note' => $note,
                             'userId' => $createdById,
@@ -729,6 +747,17 @@ class NoteAccessControl
                     if (!is_string($assignedUserId) || $assignedUserId === '') {
                         unset($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME});
                         $modified = true;
+                    } elseif (
+                        $isSelfExemptEligible &&
+                        $assignedUserId === $currentUserId
+                    ) {
+                        if (
+                            $selfDisplayName !== null &&
+                            $data->{Note::DATA_ATTR_ASSIGNED_USER_NAME} !== $selfDisplayName
+                        ) {
+                            $data->{Note::DATA_ATTR_ASSIGNED_USER_NAME} = $selfDisplayName;
+                            $modified = true;
+                        }
                     } elseif ($this->canQueryEntityTypeNames(
                         User::ENTITY_TYPE,
                         $aclManager,
@@ -740,7 +769,12 @@ class NoteAccessControl
                         $entityNameFieldReadableCache,
                         $entityTypeReadableCache,
                     )) {
-                        $idsByEntityType[User::ENTITY_TYPE][$assignedUserId] = true;
+                        if ($isPortalUser) {
+                            $portalCollaboratorUserIds[$assignedUserId] = true;
+                        } else {
+                            $idsByEntityType[User::ENTITY_TYPE][$assignedUserId] = true;
+                        }
+
                         $checkSingle = true;
                     } else {
                         unset($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME});
@@ -786,7 +820,16 @@ class NoteAccessControl
                             foreach ($data->{$attr} as $item) {
                                 $itemId = $this->extractAssignItemId($item);
 
-                                if ($itemId !== null) {
+                                if (
+                                    $itemId === null ||
+                                    ($isSelfExemptEligible && $itemId === $currentUserId)
+                                ) {
+                                    continue;
+                                }
+
+                                if ($isPortalUser) {
+                                    $portalCollaboratorUserIds[$itemId] = true;
+                                } else {
                                     $idsByEntityType[User::ENTITY_TYPE][$itemId] = true;
                                 }
                             }
@@ -1138,12 +1181,40 @@ class NoteAccessControl
             );
         }
 
+        /** @var array<string, ?string> $portalCollaboratorNames */
+        $portalCollaboratorNames = $isPortalUser && $portalCollaboratorUserIds !== [] ?
+            $this->fetchPortalCollaboratorUserNames(array_map(strval(...), array_keys($portalCollaboratorUserIds))) :
+            [];
+
         if ($createdByTasks !== []) {
             $resolution = $resolvedByType[User::ENTITY_TYPE] ?? null;
 
             foreach ($createdByTasks as $task) {
                 $userId = $task['userId'];
                 $taskNote = $task['note'];
+
+                if ($isPortalUser) {
+                    if ($task['checkName']) {
+                        if (array_key_exists($userId, $portalCollaboratorNames)) {
+                            $resolvedName = $portalCollaboratorNames[$userId];
+
+                            if ($taskNote->get('createdByName') !== $resolvedName) {
+                                $taskNote->set('createdByName', $resolvedName);
+                            }
+                        } else {
+                            $taskNote->set('createdByName', null);
+                        }
+                    }
+
+                    if (
+                        $task['checkGender'] &&
+                        ($resolution === null || !array_key_exists($userId, $resolution['live']))
+                    ) {
+                        $taskNote->set('createdByGender', null);
+                    }
+
+                    continue;
+                }
 
                 if ($resolution !== null && array_key_exists($userId, $resolution['live'])) {
                     if ($task['checkName']) {
@@ -1321,7 +1392,9 @@ class NoteAccessControl
         }
 
         if ($assignTasks !== []) {
-            $resolution = $resolvedByType[User::ENTITY_TYPE] ?? null;
+            $resolution = ($entityTypeReadableCache[User::ENTITY_TYPE] ?? false) ?
+                ($resolvedByType[User::ENTITY_TYPE] ?? null) :
+                null;
 
             foreach ($assignTasks as $task) {
                 $data = $task['data'];
@@ -1331,7 +1404,19 @@ class NoteAccessControl
                     $assignedUserId = $data->{Note::DATA_ATTR_ASSIGNED_USER_ID} ?? null;
 
                     if (is_string($assignedUserId) && $assignedUserId !== '') {
-                        if ($resolution !== null && array_key_exists($assignedUserId, $resolution['live'])) {
+                        if ($isPortalUser) {
+                            if (array_key_exists($assignedUserId, $portalCollaboratorNames)) {
+                                $resolvedName = $portalCollaboratorNames[$assignedUserId];
+
+                                if ($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME} !== $resolvedName) {
+                                    $data->{Note::DATA_ATTR_ASSIGNED_USER_NAME} = $resolvedName;
+                                    $taskModified = true;
+                                }
+                            } else {
+                                unset($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME});
+                                $taskModified = true;
+                            }
+                        } elseif ($resolution !== null && array_key_exists($assignedUserId, $resolution['live'])) {
                             $resolvedName = $resolution['live'][$assignedUserId];
 
                             if ($data->{Note::DATA_ATTR_ASSIGNED_USER_NAME} !== $resolvedName) {
@@ -1373,9 +1458,13 @@ class NoteAccessControl
                             $itemId = $this->extractAssignItemId($item);
                             $hasOriginalName = array_key_exists(Field::NAME, $item);
                             $originalName = $hasOriginalName ? $item[Field::NAME] : null;
-                            $resolvedName = $this->resolveNameWithDeletedFallback(
+                            $resolvedName = $this->resolveAssignUserName(
                                 $itemId,
                                 $originalName,
+                                $isSelfExemptEligible ? $currentUserId : null,
+                                $selfDisplayName,
+                                $isPortalUser,
+                                $portalCollaboratorNames,
                                 $resolution,
                                 $isAdmin,
                             );
@@ -1391,9 +1480,13 @@ class NoteAccessControl
                             $itemId = $this->extractAssignItemId($item);
                             $hasOriginalName = property_exists($item, Field::NAME);
                             $originalName = $hasOriginalName ? $item->{Field::NAME} : null;
-                            $resolvedName = $this->resolveNameWithDeletedFallback(
+                            $resolvedName = $this->resolveAssignUserName(
                                 $itemId,
                                 $originalName,
+                                $isSelfExemptEligible ? $currentUserId : null,
+                                $selfDisplayName,
+                                $isPortalUser,
+                                $portalCollaboratorNames,
                                 $resolution,
                                 $isAdmin,
                             );
@@ -1669,6 +1762,87 @@ class NoteAccessControl
         }
 
         return $aclManager->tryCheck($user, $deletedEntity, Table::ACTION_READ);
+    }
+
+    /**
+     * @param string[] $ids
+     * @return array<string, ?string>
+     */
+    private function fetchPortalCollaboratorUserNames(array $ids): array
+    {
+        if (
+            $ids === [] ||
+            !$this->entityManager->hasRepository(User::ENTITY_TYPE) ||
+            !$this->entityManager->getRepository(User::ENTITY_TYPE) instanceof RDBRepository
+        ) {
+            return [];
+        }
+
+        $query = OrmSelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
+            ->select([Attribute::ID, Field::NAME])
+            ->where([
+                Attribute::ID => $ids,
+                User::ATTR_IS_ACTIVE => true,
+                User::FIELD_TYPE => [
+                    User::TYPE_REGULAR,
+                    User::TYPE_ADMIN,
+                    User::TYPE_PORTAL,
+                ],
+            ])
+            ->build();
+
+        $collection = $this->entityManager
+            ->getRDBRepository(User::ENTITY_TYPE)
+            ->clone($query)
+            ->find();
+
+        /** @var array<string, ?string> $names */
+        $names = [];
+
+        foreach ($collection as $entity) {
+            $name = $entity->get(Field::NAME);
+            $names[$entity->getId()] = is_string($name) ? $name : null;
+        }
+
+        return $names;
+    }
+
+    /**
+     * @param array<string, ?string> $portalCollaboratorNames
+     * @param ?array{
+     *   live: array<string, ?string>,
+     *   deleted: array<string, ?string>,
+     *   existing: array<string, true>,
+     *   queryFailed: bool,
+     * } $resolution
+     */
+    private function resolveAssignUserName(
+        ?string $id,
+        mixed $originalName,
+        ?string $currentUserId,
+        ?string $selfDisplayName,
+        bool $isPortalUser,
+        array $portalCollaboratorNames,
+        ?array $resolution,
+        bool $isAdmin,
+    ): ?string {
+        if ($id !== null && $currentUserId !== null && $currentUserId !== '' && $id === $currentUserId) {
+            return $selfDisplayName ?? (is_string($originalName) ? $originalName : null);
+        }
+
+        if ($isPortalUser) {
+            return $id !== null && array_key_exists($id, $portalCollaboratorNames) ?
+                $portalCollaboratorNames[$id] :
+                null;
+        }
+
+        return $this->resolveNameWithDeletedFallback(
+            $id,
+            $originalName,
+            $resolution,
+            $isAdmin,
+        );
     }
 
     /**

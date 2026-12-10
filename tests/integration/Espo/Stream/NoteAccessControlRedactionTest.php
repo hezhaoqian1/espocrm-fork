@@ -32,6 +32,7 @@ namespace tests\integration\Espo\Stream;
 use Espo\Core\Acl\Table;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
 use Espo\Core\Select\SearchParams;
@@ -1253,6 +1254,418 @@ class NoteAccessControlRedactionTest extends BaseTestCase
             $this->getMetadata()->delete('app', 'acl', ['mandatory.scopeFieldLevel.Note']);
             $this->getMetadata()->save();
         }
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAssignAndCreatePreserveSelfUserNameWhenUserAclRestricted(): void
+    {
+        $em = $this->getEntityManager();
+
+        $outsider = $this->createUser([
+            'userName' => 'assign-self-outsider',
+            'firstName' => 'Secret',
+            'lastName' => 'Outsider',
+        ]);
+
+        $selfViewer = $this->createUser([
+            'userName' => 'assign-self-viewer',
+            'firstName' => 'Self',
+            'lastName' => 'Assignee',
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Field::NAME => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Self Assign Case',
+        ], [SaveOption::SILENT => true]);
+
+        $assignSelfSingle = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $assignSelfSingle->setType(Note::TYPE_ASSIGN);
+        $assignSelfSingle->setParent($case);
+        $assignSelfSingle->setData((object) [
+            Note::DATA_ATTR_ASSIGNED_USER_ID => $selfViewer->getId(),
+            Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Stale Self Name',
+        ]);
+        $em->saveEntity($assignSelfSingle);
+
+        $assignOutsiderSingle = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $assignOutsiderSingle->setType(Note::TYPE_ASSIGN);
+        $assignOutsiderSingle->setParent($case);
+        $assignOutsiderSingle->setData((object) [
+            Note::DATA_ATTR_ASSIGNED_USER_ID => $outsider->getId(),
+            Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Secret Outsider',
+        ]);
+        $em->saveEntity($assignOutsiderSingle);
+
+        $createSelfSingle = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $createSelfSingle->setType(Note::TYPE_CREATE);
+        $createSelfSingle->setParent($case);
+        $createSelfSingle->setData((object) [
+            Note::DATA_ATTR_ASSIGNED_USER_ID => $selfViewer->getId(),
+            Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Self Assignee',
+        ]);
+        $em->saveEntity($createSelfSingle);
+
+        $assignMulti = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $assignMulti->setType(Note::TYPE_ASSIGN);
+        $assignMulti->setParent($case);
+        $assignMulti->setData((object) [
+            Note::DATA_ATTR_ADDED_ASSIGNED_USERS => [
+                (object) ['id' => $selfViewer->getId(), 'name' => 'Stale Self Multi'],
+                (object) ['id' => $outsider->getId(), 'name' => 'Secret Outsider'],
+            ],
+        ]);
+        $em->saveEntity($assignMulti);
+
+        $this->auth(userName: 'assign-self-viewer');
+        $this->reCreateApplication(reuse: true);
+
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $collection = $recordService->find(CaseObj::ENTITY_TYPE, $case->getId(), SearchParams::create())->getCollection();
+
+        $foundSelfAssign = $this->findNoteById($collection, $assignSelfSingle->getId());
+        $this->assertNotNull($foundSelfAssign);
+        $this->assertSame('Self Assignee', $foundSelfAssign->getData()->assignedUserName ?? null);
+
+        $foundOutsiderAssign = $this->findNoteById($collection, $assignOutsiderSingle->getId());
+        $this->assertNotNull($foundOutsiderAssign);
+        $this->assertFalse(property_exists($foundOutsiderAssign->getData(), Note::DATA_ATTR_ASSIGNED_USER_NAME));
+
+        $foundSelfCreate = $this->findNoteById($collection, $createSelfSingle->getId());
+        $this->assertNotNull($foundSelfCreate);
+        $this->assertSame('Self Assignee', $foundSelfCreate->getData()->assignedUserName ?? null);
+
+        $foundMulti = $this->findNoteById($collection, $assignMulti->getId());
+        $this->assertNotNull($foundMulti);
+        $added = $foundMulti->getData()->addedAssignedUsers ?? [];
+        $this->assertCount(2, $added);
+        $this->assertSame('Self Assignee', $added[0]->name ?? null);
+        $this->assertTrue(property_exists($added[1], 'name'));
+        $this->assertNull($added[1]->name);
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPortalCaseStreamShowsActiveStaffNamesAndRespectsUserNameAndAssignedUserFieldAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $portalDefault = $em->createEntity(Portal::ENTITY_TYPE, [Field::NAME => 'Portal Default Staff Names']);
+        $portalHideUserNames = $em->createEntity(Portal::ENTITY_TYPE, [Field::NAME => 'Portal Hide User Names']);
+        $portalHideAssigned = $em->createEntity(Portal::ENTITY_TYPE, [Field::NAME => 'Portal Hide AssignedUser']);
+        $account = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Portal Case Account']);
+
+        $activeAgent = $this->createUser([
+            'userName' => 'portal-active-agent',
+            'firstName' => 'Jane',
+            'lastName' => 'Support',
+            'gender' => 'Female',
+            'isActive' => true,
+        ]);
+
+        $inactiveAgent = $this->createUser([
+            'userName' => 'portal-inactive-agent',
+            'firstName' => 'Former',
+            'lastName' => 'Employee',
+            'isActive' => false,
+        ]);
+
+        $portalUserDefault = $this->createUser([
+            'userName' => 'portal-case-default',
+            'firstName' => 'Customer',
+            'lastName' => 'Default',
+            'portalsIds' => [$portalDefault->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], isPortal: true);
+
+        $portalUserHideNames = $this->createUser([
+            'userName' => 'portal-case-hide-names',
+            'firstName' => 'Customer',
+            'lastName' => 'HideNames',
+            'portalsIds' => [$portalHideUserNames->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], isPortal: true);
+
+        $this->createUser([
+            'userName' => 'portal-case-hide-assigned',
+            'firstName' => 'Customer',
+            'lastName' => 'HideAssigned',
+            'portalsIds' => [$portalHideAssigned->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+            'fieldData' => [
+                CaseObj::ENTITY_TYPE => [
+                    'assignedUser' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ], isPortal: true);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Customer Support Ticket',
+            'accountId' => $account->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $agentPost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $agentPost->setType(Note::TYPE_POST);
+        $agentPost->setParent($case);
+        $agentPost->setPost('We are looking into your ticket.');
+        $em->saveEntity($agentPost, [SaveOption::CREATED_BY_ID => $activeAgent->getId(), SaveOption::SILENT => true]);
+
+        $inactivePost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $inactivePost->setType(Note::TYPE_POST);
+        $inactivePost->setParent($case);
+        $inactivePost->setPost('Old note by inactive employee.');
+        $em->saveEntity($inactivePost, [SaveOption::CREATED_BY_ID => $inactiveAgent->getId(), SaveOption::SILENT => true]);
+
+        $systemPost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $systemPost->setType(Note::TYPE_POST);
+        $systemPost->setParent($case);
+        $systemPost->setPost('Automated message.');
+        $em->saveEntity($systemPost, [SaveOption::CREATED_BY_ID => 'system', SaveOption::SILENT => true]);
+
+        $ownPortalPost = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $ownPortalPost->setType(Note::TYPE_POST);
+        $ownPortalPost->setParent($case);
+        $ownPortalPost->setPost('Customer follow-up.');
+        $em->saveEntity($ownPortalPost, [SaveOption::CREATED_BY_ID => $portalUserHideNames->getId(), SaveOption::SILENT => true]);
+
+        $assignNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $assignNote->setType(Note::TYPE_ASSIGN);
+        $assignNote->setParent($case);
+        $assignNote->setData((object) [
+            Note::DATA_ATTR_ASSIGNED_USER_ID => $activeAgent->getId(),
+            Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Stale Agent Name',
+            Note::DATA_ATTR_ADDED_ASSIGNED_USERS => [
+                (object) ['id' => $activeAgent->getId(), 'name' => 'Stale Agent Name'],
+                (object) ['id' => $inactiveAgent->getId(), 'name' => 'Former Employee'],
+            ],
+        ]);
+        $em->saveEntity($assignNote, [SaveOption::CREATED_BY_ID => $activeAgent->getId(), SaveOption::SILENT => true]);
+
+        // 1. Default PortalRole (User.name allowed, User.gender=false via strictDefault, User.read=own mandatory):
+        // Active support agent name MUST be visible on Case stream & direct Note read; gender/inactive/system scrubbed.
+        $this->auth(userName: $portalUserDefault->getUserName(), portalId: $portalDefault->getId());
+        $app = $this->createApplication(portalId: $portalDefault->getId(), reuse: true);
+        $this->setApplication($app);
+
+        $streamService = $this->getInjectableFactory()->create(RecordService::class);
+        $notes = $streamService->find(CaseObj::ENTITY_TYPE, $case->getId(), SearchParams::create())->getCollection();
+
+        $foundAgentPost = $this->findNoteById($notes, $agentPost->getId());
+        $this->assertNotNull($foundAgentPost);
+        $this->assertSame('Jane Support', $foundAgentPost->get('createdByName'));
+        $this->assertNull($foundAgentPost->get('createdByGender'));
+
+        $foundInactivePost = $this->findNoteById($notes, $inactivePost->getId());
+        $this->assertNotNull($foundInactivePost);
+        $this->assertNull($foundInactivePost->get('createdByName'));
+
+        $foundSystemPost = $this->findNoteById($notes, $systemPost->getId());
+        $this->assertNotNull($foundSystemPost);
+        $this->assertNull($foundSystemPost->get('createdByName'));
+
+        $foundAssign = $this->findNoteById($notes, $assignNote->getId());
+        $this->assertNotNull($foundAssign);
+        $this->assertSame('Jane Support', $foundAssign->get('createdByName'));
+        $this->assertSame('Jane Support', $foundAssign->getData()->assignedUserName ?? null);
+        $added = $foundAssign->getData()->addedAssignedUsers ?? [];
+        $this->assertCount(2, $added);
+        $this->assertSame('Jane Support', $added[0]->name ?? null);
+        $this->assertTrue(property_exists($added[1], 'name'));
+        $this->assertNull($added[1]->name);
+
+        // Direct GET /Note/:id parity.
+        $noteRecordService = $this->getContainer()->getByClass(RecordServiceContainer::class)->get(Note::ENTITY_TYPE);
+        /** @var Note $directAgentPost */
+        $directAgentPost = $noteRecordService->read($agentPost->getId(), ReadParams::create())->getEntity();
+        $this->assertSame('Jane Support', $directAgentPost->get('createdByName'));
+        $this->assertNull($directAgentPost->get('createdByGender'));
+
+        // 2. Opt-out aclPortal metadata with User.name=false (scopes/User.json has no aclPortal:true so
+        //    Portal\Acl\Table strips PortalRole fieldData.User; mandatory scopeFieldLevel governs User.name on Portal):
+        //    staff names scrubbed; own name preserved.
+        $this->authenticate(null);
+        $this->getMetadata()->set('app', 'aclPortal', [
+            'mandatory' => [
+                'scopeFieldLevel' => [
+                    User::ENTITY_TYPE => [
+                        Field::NAME => false,
+                    ],
+                ],
+            ],
+        ]);
+        $this->getMetadata()->save();
+
+        try {
+            $this->auth(userName: $portalUserHideNames->getUserName(), portalId: $portalHideUserNames->getId());
+            $app = $this->createApplication(portalId: $portalHideUserNames->getId(), reuse: true);
+            $this->setApplication($app);
+
+            $hideNamesService = $this->getInjectableFactory()->create(RecordService::class);
+            $hideNotes = $hideNamesService->find(CaseObj::ENTITY_TYPE, $case->getId(), SearchParams::create())->getCollection();
+
+            $hiddenAgentPost = $this->findNoteById($hideNotes, $agentPost->getId());
+            $this->assertNotNull($hiddenAgentPost);
+            $this->assertNull($hiddenAgentPost->get('createdByName'));
+
+            $hiddenAssign = $this->findNoteById($hideNotes, $assignNote->getId());
+            $this->assertNotNull($hiddenAssign);
+            $this->assertFalse(property_exists($hiddenAssign->getData(), Note::DATA_ATTR_ASSIGNED_USER_NAME));
+            $hiddenAdded = $hiddenAssign->getData()->addedAssignedUsers ?? [];
+            $this->assertCount(2, $hiddenAdded);
+            $this->assertTrue(property_exists($hiddenAdded[0], 'name'));
+            $this->assertNull($hiddenAdded[0]->name);
+            $this->assertTrue(property_exists($hiddenAdded[1], 'name'));
+            $this->assertNull($hiddenAdded[1]->name);
+
+            $ownPost = $this->findNoteById($hideNotes, $ownPortalPost->getId());
+            $this->assertNotNull($ownPost);
+            $this->assertSame('Customer HideNames', $ownPost->get('createdByName'));
+        } finally {
+            $this->authenticate(null);
+            $this->getMetadata()->delete('app', 'aclPortal', ['mandatory.scopeFieldLevel.User.name']);
+            $this->getMetadata()->save();
+        }
+
+        // 3. Opt-out PortalRole with Case.assignedUser=no: assignedUser scrubbed, createdByName preserved.
+        $this->auth(userName: 'portal-case-hide-assigned', portalId: $portalHideAssigned->getId());
+        $app = $this->createApplication(portalId: $portalHideAssigned->getId(), reuse: true);
+        $this->setApplication($app);
+
+        $hideAssignedService = $this->getInjectableFactory()->create(RecordService::class);
+        $hideAssignedNotes = $hideAssignedService->find(CaseObj::ENTITY_TYPE, $case->getId(), SearchParams::create())->getCollection();
+
+        $assignWithHiddenField = $this->findNoteById($hideAssignedNotes, $assignNote->getId());
+        $this->assertNotNull($assignWithHiddenField);
+        $this->assertSame('Jane Support', $assignWithHiddenField->get('createdByName'));
+        $this->assertFalse(property_exists($assignWithHiddenField->getData(), Note::DATA_ATTR_ASSIGNED_USER_ID));
+        $this->assertFalse(property_exists($assignWithHiddenField->getData(), Note::DATA_ATTR_ASSIGNED_USER_NAME));
+    }
+
+    /**
+     * When a non-portal user has User.read = all and User.gender = yes but User.name = no,
+     * resolving createdByGender into $resolvedByType[User] must NOT leak names into
+     * TYPE_ASSIGN multi-assign arrays (addedAssignedUsers / assignedUsers).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCreatedByGenderResolutionDoesNotLeakMultiAssignNamesWhenUserNameFieldDenied(): void
+    {
+        $em = $this->getEntityManager();
+
+        $authorWithGender = $this->createUser([
+            'userName' => 'gender-author-secret-name',
+            'firstName' => 'Secret',
+            'lastName' => 'AuthorName',
+            'gender' => 'Female',
+            'isActive' => true,
+        ]);
+
+        $this->createUser('viewer-user-gender-yes-name-no', [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'fieldData' => [
+                User::ENTITY_TYPE => [
+                    Field::NAME => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                    ],
+                    'gender' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                    ],
+                ],
+            ],
+        ]);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Gender vs MultiAssign Redaction Case',
+        ], [SaveOption::SILENT => true]);
+
+        $assignNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $assignNote->setType(Note::TYPE_ASSIGN);
+        $assignNote->setParent($case);
+        $assignNote->setData((object) [
+            Note::DATA_ATTR_ASSIGNED_USER_ID => $authorWithGender->getId(),
+            Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Stale Name',
+            Note::DATA_ATTR_ADDED_ASSIGNED_USERS => [
+                (object) ['id' => $authorWithGender->getId(), 'name' => 'Stale Name'],
+            ],
+            Note::DATA_ATTR_ASSIGNED_USERS => [
+                (object) ['id' => $authorWithGender->getId(), 'name' => 'Stale Name'],
+            ],
+        ]);
+        $em->saveEntity($assignNote, [
+            SaveOption::CREATED_BY_ID => $authorWithGender->getId(),
+            SaveOption::SILENT => true,
+        ]);
+
+        $this->auth(userName: 'viewer-user-gender-yes-name-no');
+        $this->reCreateApplication(reuse: true);
+
+        $streamService = $this->getInjectableFactory()->create(RecordService::class);
+        $notes = $streamService->find(CaseObj::ENTITY_TYPE, $case->getId(), SearchParams::create())->getCollection();
+
+        $found = $this->findNoteById($notes, $assignNote->getId());
+        $this->assertNotNull($found);
+        $this->assertNull($found->get('createdByName'));
+        $this->assertSame('Female', $found->get('createdByGender'));
+        $this->assertFalse(property_exists($found->getData(), Note::DATA_ATTR_ASSIGNED_USER_NAME));
+
+        $added = $found->getData()->addedAssignedUsers ?? [];
+        $this->assertCount(1, $added);
+        $this->assertTrue(property_exists($added[0], 'name'));
+        $this->assertNull($added[0]->name);
+
+        $assigned = $found->getData()->assignedUsers ?? [];
+        $this->assertCount(1, $assigned);
+        $this->assertTrue(property_exists($assigned[0], 'name'));
+        $this->assertNull($assigned[0]->name);
     }
 
     /**
