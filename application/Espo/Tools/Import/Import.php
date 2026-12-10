@@ -915,7 +915,7 @@ class Import
 
         $entityType = $entity->getEntityType();
         $forbiddenAttributeList = $this->getEffectiveForbiddenAttributeList($entityType);
-        $forbiddenLinkList = $this->getScopeForbiddenLinkList($entityType);
+        $forbiddenLinkList = $this->getScopeForbiddenLinkList($entityType, $entity->isNew());
 
         if (
             in_array($idAttribute, $forbiddenAttributeList, true) ||
@@ -1983,6 +1983,7 @@ class Import
 
         $this->updateByOnlyIndices = [];
 
+        $isCreateAction = in_array($action, [Params::ACTION_CREATE, Params::ACTION_CREATE_AND_UPDATE], true);
         $isUpdateAction = in_array($action, [Params::ACTION_UPDATE, Params::ACTION_CREATE_AND_UPDATE], true);
         $updateBy = $isUpdateAction ? $this->params->getUpdateBy() : [];
 
@@ -1991,7 +1992,7 @@ class Import
         }
 
         $forbiddenAttributeList = $this->getEffectiveForbiddenAttributeList($entityType);
-        $forbiddenLinkList = $this->getScopeForbiddenLinkList($entityType);
+        $forbiddenLinkList = $this->getScopeForbiddenLinkList($entityType, $isCreateAction);
         $importDisabledAttributeList = $this->getImportDisabledAttributeList($entityType);
 
         $emailMultiAllowed =
@@ -2382,10 +2383,12 @@ class Import
     /**
      * @return string[]
      */
-    private function getScopeForbiddenLinkList(string $entityType): array
+    private function getScopeForbiddenLinkList(string $entityType, bool $isCreate = false): array
     {
-        if (array_key_exists($entityType, $this->forbiddenLinkCache)) {
-            return $this->forbiddenLinkCache[$entityType];
+        $cacheKey = $entityType . ':' . ($isCreate ? '1' : '0');
+
+        if (array_key_exists($cacheKey, $this->forbiddenLinkCache)) {
+            return $this->forbiddenLinkCache[$cacheKey];
         }
 
         $list = $this->aclManager->getScopeForbiddenLinkList(
@@ -2394,7 +2397,7 @@ class Import
             Table::ACTION_EDIT
         );
 
-        if ($this->isAdminOrSystem()) {
+        if ($isCreate && $this->isAdminOrSystem()) {
             $importDisabledList = $this->getImportDisabledAttributeList($entityType);
             $readForbiddenLinkList = $this->aclManager->getScopeForbiddenLinkList(
                 $this->user,
@@ -2413,9 +2416,9 @@ class Import
             }
         }
 
-        $this->forbiddenLinkCache[$entityType] = $list;
+        $this->forbiddenLinkCache[$cacheKey] = $list;
 
-        return $this->forbiddenLinkCache[$entityType];
+        return $this->forbiddenLinkCache[$cacheKey];
     }
 
     /**

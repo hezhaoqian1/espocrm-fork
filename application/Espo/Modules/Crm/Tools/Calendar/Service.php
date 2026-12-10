@@ -137,7 +137,8 @@ class Service
             $this->accessCheck($user);
         }
 
-        $calendarEntityList = $this->config->get('calendarEntityList', []);
+        /** @var string[] $calendarEntityList */
+        $calendarEntityList = $this->config->get('calendarEntityList', []) ?? [];
 
         if (is_null($scopeList)) {
             $scopeList = $calendarEntityList;
@@ -170,7 +171,11 @@ class Service
                 continue;
             }
 
-            if ($skipAcl ? !$this->acl->checkScope($scope) : !$this->acl->checkScope($scope, Table::ACTION_READ)) {
+            $hasScopeAccess = $skipAcl
+                ? ($this->acl->tryCheck($scope, Table::ACTION_READ) || $this->acl->tryCheck($scope, Table::ACTION_CREATE))
+                : $this->acl->checkScope($scope, Table::ACTION_READ);
+
+            if (!$hasScopeAccess) {
                 continue;
             }
 
@@ -870,9 +875,9 @@ class Service
         $ignoreIdOnlyMap = [];
 
         foreach ($params->ignoreEventList as $event) {
-            $id = $event->getId();
+            $id = $event->getAttribute('id');
 
-            if (!$id) {
+            if (!is_string($id) || $id === '') {
                 continue;
             }
 
@@ -896,7 +901,7 @@ class Service
             $start = $event->getStart();
             $end = $event->getEnd();
             $status = $event->getAttribute('status');
-            $id = $event->getId();
+            $id = $event->getAttribute('id');
             $entityType = $event->getEntityType();
 
             if (!$start || !$end) {
@@ -908,8 +913,12 @@ class Service
             }
 
             if (
-                isset($ignoreCompositeMap[$entityType . ':' . $id]) ||
-                isset($ignoreIdOnlyMap[$id])
+                is_string($id) &&
+                $id !== '' &&
+                (
+                    isset($ignoreCompositeMap[$entityType . ':' . $id]) ||
+                    isset($ignoreIdOnlyMap[$id])
+                )
             ) {
                 continue;
             }
@@ -1034,7 +1043,7 @@ class Service
     ): array {
 
         /** @var string[] $calendarEntityList */
-        $calendarEntityList = $this->config->get('calendarEntityList', []);
+        $calendarEntityList = $this->config->get('calendarEntityList', []) ?? [];
         $scopeList = $this->getBusyRangesEntityList();
 
         if ($entityType !== null && $entityType !== '') {

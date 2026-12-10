@@ -499,7 +499,7 @@ class CalendarSecurityTest extends TestCase
                 default => null,
             }
         );
-        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('tryCheck')->willReturn(true);
         // Must NOT call getScopeForbiddenAttributeList when skipAcl is true
         $this->acl->expects($this->never())->method('getScopeForbiddenAttributeList');
 
@@ -684,7 +684,7 @@ class CalendarSecurityTest extends TestCase
                 default => null,
             }
         );
-        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('tryCheck')->willReturn(true);
 
         // Both a Meeting and a Call share the same record ID 'same-id-1'
         $this->stubCalendarQueryExecution([
@@ -746,7 +746,7 @@ class CalendarSecurityTest extends TestCase
                 default => null,
             }
         );
-        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('tryCheck')->willReturn(true);
 
         $this->stubCalendarQueryExecution([
             [
@@ -796,7 +796,7 @@ class CalendarSecurityTest extends TestCase
         $this->metadata->method('get')->willReturnCallback(
             static fn (array $path): mixed => $path === ['scopes', Meeting::ENTITY_TYPE, 'calendar'] ? true : null
         );
-        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('tryCheck')->willReturn(true);
 
         // Intentionally unsorted with:
         // - bridging interval (09:30-11:30 linking 09:00-10:00 and 11:00-12:00)
@@ -843,7 +843,7 @@ class CalendarSecurityTest extends TestCase
         $this->metadata->method('get')->willReturnCallback(
             static fn (array $path): mixed => $path === ['scopes', Meeting::ENTITY_TYPE, 'calendar'] ? true : null
         );
-        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('tryCheck')->willReturn(true);
 
         // America/New_York DST fall-back on 2025-11-02:
         // Event B (01:30 EST - 02:30 EST = 06:30 UTC - 07:30 UTC) appears BEFORE
@@ -1349,10 +1349,14 @@ class CalendarSecurityTest extends TestCase
             }
         );
 
-        // User A has Call: create=yes, read=no -> checkScope('Call')=true, checkScope('Call', READ)=false
+        // User A has Call: create=yes, read=no -> tryCheck('Call', CREATE)=true, tryCheck('Call', READ)=false
         $this->acl->method('checkScope')->willReturnCallback(
             static fn (string $scope, ?string $action = null): bool =>
                 $scope === Call::ENTITY_TYPE && $action === null
+        );
+        $this->acl->method('tryCheck')->willReturnCallback(
+            static fn (string $scope, ?string $action = null): bool =>
+                $scope === Call::ENTITY_TYPE && $action === Table::ACTION_CREATE
         );
 
         $this->stubCalendarQueryExecution([
@@ -1474,5 +1478,207 @@ class CalendarSecurityTest extends TestCase
             'entityType' => Call::ENTITY_TYPE,
         ]));
         $this->assertSame('{"user-1":[]}', (string) $response->getBody());
+    }
+
+    public function testFetchBusyRangesForUsersExcludesScopeWithStreamOnlyAccessWhenReadAndCreateDenied(): void
+    {
+        $user = $this->createUserMock('user-1');
+        $this->stubUserRepository(['user-1' => $user]);
+        $this->acl->method('checkUserPermission')->with($user, Permission::USER_CALENDAR)->willReturn(true);
+
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList' => [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE],
+                'busyRangesEntityList' => [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE],
+                'busyRangesMaxRange' => 20,
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => match ($path) {
+                ['scopes', Meeting::ENTITY_TYPE, 'calendar'] => true,
+                ['scopes', Call::ENTITY_TYPE, 'calendar'] => true,
+                default => null,
+            }
+        );
+
+        // Meeting has read=no, create=no, stream=own -> checkScope('Meeting') would be true,
+        // while tryCheck('Meeting', READ) and tryCheck('Meeting', CREATE) are both false!
+        // Call has read=yes.
+        $this->acl->method('checkScope')->willReturnCallback(
+            static fn (string $scope, ?string $action = null): bool =>
+                $action === null || $scope === Call::ENTITY_TYPE
+        );
+        $this->acl->method('tryCheck')->willReturnCallback(
+            static fn (string $scope, ?string $action = null): bool =>
+                $scope === Call::ENTITY_TYPE && $action === Table::ACTION_READ
+        );
+
+        $workingCalendar = $this->createMock(UserCalendar::class);
+        $workingCalendar->method('isAvailable')->willReturn(false);
+        $this->workingCalendarFactory->method('createForUser')->willReturn($workingCalendar);
+
+        $queriedScopes = [];
+        $this->stubCalendarQueryExecution(
+            [
+                [
+                    'scope' => Call::ENTITY_TYPE,
+                    'id' => 'call-1',
+                    'dateStart' => '2026-06-01 10:00:00',
+                    'dateEnd' => '2026-06-01 11:00:00',
+                    'status' => 'Planned',
+                ],
+            ],
+            $queriedScopes
+        );
+
+        $result = $this->createService()->fetchBusyRangesForUsers(
+            ['user-1'],
+            DateTimeField::fromString('2026-06-01 00:00:00'),
+            DateTimeField::fromString('2026-06-02 00:00:00')
+        );
+
+        $this->assertSame(
+            [Call::ENTITY_TYPE],
+            $queriedScopes,
+            'Meeting with read=no, create=no, stream=own must be excluded from busy-range queries.'
+        );
+        $this->assertArrayHasKey('user-1', $result);
+        $this->assertCount(1, $result['user-1']);
+    }
+
+    public function testFetchBusyRangesForUsersHandlesNullCalendarEntityListConfig(): void
+    {
+        $user = $this->createUserMock('user-1');
+        $this->stubUserRepository(['user-1' => $user]);
+        $this->acl->method('checkUserPermission')->with($user, Permission::USER_CALENDAR)->willReturn(true);
+
+        // Explicitly return null for calendarEntityList despite default=[]
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList' => null,
+                'busyRangesEntityList' => [Meeting::ENTITY_TYPE],
+                'busyRangesMaxRange' => 20,
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => $path === ['scopes', Meeting::ENTITY_TYPE, 'calendar'] ? true : null
+        );
+        $this->acl->method('tryCheck')->willReturn(true);
+
+        $workingCalendar = $this->createMock(UserCalendar::class);
+        $workingCalendar->method('isAvailable')->willReturn(false);
+        $this->workingCalendarFactory->method('createForUser')->willReturn($workingCalendar);
+
+        $result = $this->createService()->fetchBusyRangesForUsers(
+            ['user-1'],
+            DateTimeField::fromString('2026-06-01 00:00:00'),
+            DateTimeField::fromString('2026-06-02 00:00:00'),
+            Meeting::ENTITY_TYPE
+        );
+
+        $this->assertSame(['user-1' => []], $result);
+    }
+
+    public function testFetchBusyRangesHandlesEventWithNullIdSafely(): void
+    {
+        $user = $this->createUserMock('user-1');
+
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList' => [Meeting::ENTITY_TYPE],
+                'busyRangesEntityList' => [Meeting::ENTITY_TYPE],
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => $path === ['scopes', Meeting::ENTITY_TYPE, 'calendar'] ? true : null
+        );
+        $this->acl->method('tryCheck')->willReturn(true);
+
+        $this->stubCalendarQueryExecution([
+            [
+                'scope' => Meeting::ENTITY_TYPE,
+                'id' => null,
+                'dateStart' => '2026-06-01 09:00:00',
+                'dateEnd' => '2026-06-01 10:00:00',
+                'status' => 'Planned',
+            ],
+            [
+                'scope' => Meeting::ENTITY_TYPE,
+                'id' => 'ignored-1',
+                'dateStart' => '2026-06-01 11:00:00',
+                'dateEnd' => '2026-06-01 12:00:00',
+                'status' => 'Planned',
+            ],
+        ]);
+
+        $from = DateTimeField::fromString('2026-06-01 00:00:00');
+        $to = DateTimeField::fromString('2026-06-02 00:00:00');
+
+        $ranges = $this->createService()->fetchBusyRanges(
+            $user,
+            new FetchBusyParams(
+                from: $from,
+                to: $to,
+                accessCheck: false,
+                ignoreEventList: [
+                    new Event(null, null, Meeting::ENTITY_TYPE, ['id' => null]),
+                    new Event(null, null, Meeting::ENTITY_TYPE, ['id' => 'ignored-1']),
+                ],
+            ),
+            FetchParams::create($from, $to)
+        );
+
+        $this->assertCount(1, $ranges);
+        $this->assertSame('2026-06-01 09:00:00', $ranges[0]->getStart()->toString());
+        $this->assertSame('2026-06-01 10:00:00', $ranges[0]->getEnd()->toString());
+    }
+
+    public function testGetBusyRangesCapsUniqueUserIdListCount(): void
+    {
+        $this->acl->method('check')->with('Calendar')->willReturn(true);
+
+        // 50 unique users plus 5 duplicates -> allowed (deduplicated to 50)
+        $fiftyIds = array_map(static fn (int $i): string => 'user-' . $i, range(1, 50));
+        $withDuplicates = array_merge($fiftyIds, ['user-1', 'user-2', 'user-3', 'user-4', 'user-5']);
+
+        $serviceAllow = $this->createMock(Service::class);
+        $serviceAllow->expects($this->once())
+            ->method('fetchBusyRangesForUsers')
+            ->with(
+                $fiftyIds,
+                $this->anything(),
+                $this->anything(),
+                null,
+                null
+            )
+            ->willReturn([]);
+
+        $actionAllow = new GetBusyRanges($serviceAllow, $this->acl, $this->config, $this->metadata);
+        $response = $actionAllow->process($this->createRequestMock([
+            'from' => '2026-06-01 00:00:00',
+            'to' => '2026-06-02 00:00:00',
+            'userIdList' => implode(',', $withDuplicates),
+        ]));
+        $this->assertSame('{}', (string) $response->getBody());
+
+        // 51 unique users -> Forbidden('Too many users.')
+        $fiftyOneIds = array_map(static fn (int $i): string => 'user-' . $i, range(1, 51));
+
+        $serviceDeny = $this->createMock(Service::class);
+        $serviceDeny->expects($this->never())->method('fetchBusyRangesForUsers');
+
+        $actionDeny = new GetBusyRanges($serviceDeny, $this->acl, $this->config, $this->metadata);
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Too many users.');
+
+        $actionDeny->process($this->createRequestMock([
+            'from' => '2026-06-01 00:00:00',
+            'to' => '2026-06-02 00:00:00',
+            'userIdList' => implode(',', $fiftyOneIds),
+        ]));
     }
 }

@@ -52,6 +52,7 @@ use stdClass;
 class GetBusyRanges implements Action
 {
     private const MAX_CALENDAR_RANGE = 123;
+    private const int MAX_USER_LIST_COUNT = 50;
 
     public function __construct(
         private Service $calendarService,
@@ -111,6 +112,10 @@ class GetBusyRanges implements Action
         }
 
         $userIdList = array_values(array_unique($userIdList));
+
+        if (count($userIdList) > self::MAX_USER_LIST_COUNT) {
+            throw new Forbidden('Too many users.');
+        }
 
         $map = $this->calendarService->fetchBusyRangesForUsers(
             $userIdList,

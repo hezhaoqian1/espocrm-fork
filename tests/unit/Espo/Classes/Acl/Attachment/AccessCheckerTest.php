@@ -501,27 +501,121 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($this->portalChecker->checkEntityDelete($user, $attachment, $this->scopeData));
     }
 
-    public function testPortalTrulyUnlinkedDelegatesToDefaultAccessChecker(): void
+    public function testPortalTrulyUnlinkedEnforcesCreatorOwnershipWithoutDefaultAccessChecker(): void
     {
         $user = $this->createUserMock('portal-user-1', portalId: 'portal-1');
-        $unlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null);
+        $ownUnlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null, createdById: 'portal-user-1');
+        $otherUnlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null, createdById: 'other-user');
+        $nullCreatorUnlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null, createdById: null);
+        $emptyCreatorUnlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null, createdById: '');
 
-        $this->portalDefaultAccessChecker->expects($this->once())
-            ->method('checkEntityRead')
-            ->with($user, $unlinked, $this->scopeData)
-            ->willReturn(true);
-        $this->portalDefaultAccessChecker->expects($this->once())
-            ->method('checkEntityEdit')
-            ->with($user, $unlinked, $this->scopeData)
-            ->willReturn(true);
-        $this->portalDefaultAccessChecker->expects($this->once())
-            ->method('checkEntityDelete')
-            ->with($user, $unlinked, $this->scopeData)
-            ->willReturn(false);
+        // Even if defaultAccessChecker would return false, creator CAN read/edit/delete own unlinked draft
+        $denyingDefault = $this->createMock(PortalDefaultAccessChecker::class);
+        $denyingDefault->expects($this->never())->method('checkEntityRead');
+        $denyingDefault->expects($this->never())->method('checkEntityEdit');
+        $denyingDefault->expects($this->never())->method('checkEntityDelete');
+        $denyingDefault->method('checkEntityRead')->willReturn(false);
+        $denyingDefault->method('checkEntityEdit')->willReturn(false);
+        $denyingDefault->method('checkEntityDelete')->willReturn(false);
 
-        $this->assertTrue($this->portalChecker->checkEntityRead($user, $unlinked, $this->scopeData));
-        $this->assertTrue($this->portalChecker->checkEntityEdit($user, $unlinked, $this->scopeData));
-        $this->assertFalse($this->portalChecker->checkEntityDelete($user, $unlinked, $this->scopeData));
+        $portalCheckerWithDenyDefault = new PortalAccessChecker(
+            $denyingDefault,
+            $this->portalAclManager,
+            $this->entityManager,
+            $this->streamService,
+        );
+
+        $this->assertTrue($portalCheckerWithDenyDefault->checkEntityRead($user, $ownUnlinked, $this->scopeData));
+        $this->assertTrue($portalCheckerWithDenyDefault->checkEntityEdit($user, $ownUnlinked, $this->scopeData));
+        $this->assertTrue($portalCheckerWithDenyDefault->checkEntityDelete($user, $ownUnlinked, $this->scopeData));
+
+        // Even if defaultAccessChecker would return true (e.g. acl: false scope),
+        // portal user MUST be DENIED other users' / null-creator / empty-creator unlinked attachments
+        $allowingDefault = $this->createMock(PortalDefaultAccessChecker::class);
+        $allowingDefault->expects($this->never())->method('checkEntityRead');
+        $allowingDefault->expects($this->never())->method('checkEntityEdit');
+        $allowingDefault->expects($this->never())->method('checkEntityDelete');
+        $allowingDefault->method('checkEntityRead')->willReturn(true);
+        $allowingDefault->method('checkEntityEdit')->willReturn(true);
+        $allowingDefault->method('checkEntityDelete')->willReturn(true);
+
+        $portalCheckerWithAllowDefault = new PortalAccessChecker(
+            $allowingDefault,
+            $this->portalAclManager,
+            $this->entityManager,
+            $this->streamService,
+        );
+
+        foreach ([$otherUnlinked, $nullCreatorUnlinked, $emptyCreatorUnlinked] as $foreignDraft) {
+            $this->assertFalse($portalCheckerWithAllowDefault->checkEntityRead($user, $foreignDraft, $this->scopeData));
+            $this->assertFalse($portalCheckerWithAllowDefault->checkEntityEdit($user, $foreignDraft, $this->scopeData));
+            $this->assertFalse($portalCheckerWithAllowDefault->checkEntityDelete($user, $foreignDraft, $this->scopeData));
+        }
+    }
+
+    public function testOrphanedParentIdOrRelatedIdWithoutTypeFailsClosedForInternalAndPortal(): void
+    {
+        $user = $this->createUserMock('user-1');
+        $portalUser = $this->createUserMock('portal-user-1', portalId: 'portal-1');
+        $readableAccount = $this->createEntityMock('Account', 'readable');
+
+        $orphanedParentWithReadableRelated = $this->createAttachmentMock(
+            parentType: null,
+            parentId: 'secret',
+            relatedType: 'Account',
+            relatedId: 'readable',
+            createdById: 'portal-user-1',
+        );
+        $orphanedRelatedOnly = $this->createAttachmentMock(
+            parentType: null,
+            parentId: null,
+            relatedType: null,
+            relatedId: 'secret-rel',
+            createdById: 'portal-user-1',
+        );
+
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            ['Account', 'readable', $readableAccount],
+        ]);
+        $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkEntity')->with($user, $readableAccount)->willReturn(true);
+        $this->aclManager->method('checkEntityEdit')->with($user, $readableAccount)->willReturn(true);
+        $this->portalAclManager->method('checkEntity')->with($portalUser, $readableAccount)->willReturn(true);
+        $this->portalAclManager->method('checkEntityEdit')->with($portalUser, $readableAccount)->willReturn(true);
+
+        $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
+        $this->defaultAccessChecker->expects($this->never())->method('checkEntityEdit');
+        $this->defaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityRead');
+        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityEdit');
+        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+
+        foreach ([$orphanedParentWithReadableRelated, $orphanedRelatedOnly] as $attachment) {
+            $this->assertFalse(
+                $this->checker->checkEntityRead($user, $attachment, $this->scopeData),
+                'Internal read must fail closed when parentId/relatedId lacks its type.'
+            );
+            $this->assertFalse(
+                $this->checker->checkEntityEdit($user, $attachment, $this->scopeData),
+                'Internal edit must fail closed when parentId/relatedId lacks its type.'
+            );
+            $this->assertFalse(
+                $this->checker->checkEntityDelete($user, $attachment, $this->scopeData),
+                'Internal delete must fail closed when parentId/relatedId lacks its type.'
+            );
+            $this->assertFalse(
+                $this->portalChecker->checkEntityRead($portalUser, $attachment, $this->scopeData),
+                'Portal read must fail closed when parentId/relatedId lacks its type.'
+            );
+            $this->assertFalse(
+                $this->portalChecker->checkEntityEdit($portalUser, $attachment, $this->scopeData),
+                'Portal edit must fail closed when parentId/relatedId lacks its type.'
+            );
+            $this->assertFalse(
+                $this->portalChecker->checkEntityDelete($portalUser, $attachment, $this->scopeData),
+                'Portal delete must fail closed when parentId/relatedId lacks its type.'
+            );
+        }
     }
 
     public function testPortalNonNoteParentEditDeleteAndNoReadFallthrough(): void
@@ -1063,7 +1157,9 @@ class AccessCheckerTest extends TestCase
         $attachment->method('getTargetField')->willReturn($field);
         $attachment->method('getRole')->willReturn($role);
         $attachment->method('isBeingUploaded')->willReturn($isBeingUploaded);
-        $attachment->method('getCreatedBy')->willReturn($createdById !== null ? new Link($createdById) : null);
+        $attachment->method('getCreatedBy')->willReturn(
+            $createdById !== null && $createdById !== '' ? new Link($createdById) : null
+        );
         $attachment->method('get')->willReturnCallback(
             static fn (string $attr): mixed => match ($attr) {
                 'createdById' => $createdById,

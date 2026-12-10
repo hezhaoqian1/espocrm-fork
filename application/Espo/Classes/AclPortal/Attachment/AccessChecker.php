@@ -52,11 +52,13 @@ class AccessChecker implements AccessEntityCREDChecker
     use DefaultAccessCheckerDependency;
 
     public function __construct(
-        private DefaultAccessChecker $defaultAccessChecker,
+        DefaultAccessChecker $defaultAccessChecker,
         private AclManager $aclManager,
         private EntityManager $entityManager,
         private StreamService $streamService,
-    ) {}
+    ) {
+        $this->defaultAccessChecker = $defaultAccessChecker;
+    }
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
@@ -82,9 +84,17 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedType = $entity->getRelatedType();
         $relatedId = $entity->getRelatedId();
 
-        if ($parentId && $parentType) {
+        if ($parentId) {
+            if (!$parentType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($parentType, $parentId);
-        } else if ($relatedId && $relatedType) {
+        } else if ($relatedId) {
+            if (!$relatedType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($relatedType, $relatedId);
         }
 
@@ -93,7 +103,7 @@ class AccessChecker implements AccessEntityCREDChecker
                 return false;
             }
 
-            return $this->defaultAccessChecker->checkEntityRead($user, $entity, $data);
+            return $this->isCreatedByUser($user, $entity);
         }
 
         if ($parent instanceof Note) {
@@ -116,19 +126,17 @@ class AccessChecker implements AccessEntityCREDChecker
 
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $this->checkEntityEditOrDelete($user, $entity, $data, false);
+        return $this->checkEntityEditOrDelete($user, $entity);
     }
 
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
-        return $this->checkEntityEditOrDelete($user, $entity, $data, true);
+        return $this->checkEntityEditOrDelete($user, $entity);
     }
 
     private function checkEntityEditOrDelete(
         User $user,
         Attachment $entity,
-        ScopeData $data,
-        bool $isDelete,
     ): bool {
         if (
             $entity->getRelatedType() === Settings::ENTITY_TYPE ||
@@ -145,9 +153,17 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedType = $entity->getRelatedType();
         $relatedId = $entity->getRelatedId();
 
-        if ($parentId && $parentType) {
+        if ($parentId) {
+            if (!$parentType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($parentType, $parentId);
-        } else if ($relatedId && $relatedType) {
+        } else if ($relatedId) {
+            if (!$relatedType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($relatedType, $relatedId);
         }
 
@@ -156,9 +172,7 @@ class AccessChecker implements AccessEntityCREDChecker
                 return false;
             }
 
-            return $isDelete
-                ? $this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)
-                : $this->defaultAccessChecker->checkEntityEdit($user, $entity, $data);
+            return $this->isCreatedByUser($user, $entity);
         }
 
         if ($parent instanceof Note) {
@@ -255,6 +269,15 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         return false;
+    }
+
+    private function isCreatedByUser(User $user, Attachment $entity): bool
+    {
+        $createdById = $entity->getCreatedBy()?->getId();
+
+        return $createdById !== null &&
+            $createdById !== '' &&
+            $createdById === $user->getId();
     }
 
     private function findEntityById(string $entityType, string $id): ?Entity

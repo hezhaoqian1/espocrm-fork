@@ -88,9 +88,17 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedType = $entity->getRelatedType();
         $relatedId = $entity->getRelatedId();
 
-        if ($parentId && $parentType) {
+        if ($parentId) {
+            if (!$parentType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($parentType, $parentId);
-        } else if ($relatedId && $relatedType) {
+        } else if ($relatedId) {
+            if (!$relatedType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($relatedType, $relatedId);
         }
 
@@ -155,9 +163,17 @@ class AccessChecker implements AccessEntityCREDChecker
         $relatedType = $entity->getRelatedType();
         $relatedId = $entity->getRelatedId();
 
-        if ($parentId && $parentType) {
+        if ($parentId) {
+            if (!$parentType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($parentType, $parentId);
-        } else if ($relatedId && $relatedType) {
+        } else if ($relatedId) {
+            if (!$relatedType) {
+                return false;
+            }
+
             $parent = $this->findEntityById($relatedType, $relatedId);
         }
 

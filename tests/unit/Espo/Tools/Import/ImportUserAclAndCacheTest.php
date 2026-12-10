@@ -90,6 +90,9 @@ class ImportUserAclAndCacheTest extends TestCase
         );
     }
 
+    /**
+     * @param array<string, mixed> $values
+     */
     private function createRealUser(array $values, bool $asFetched = false): User
     {
         $user = new User(
@@ -304,19 +307,31 @@ class ImportUserAclAndCacheTest extends TestCase
         $getForbiddenLinks = new ReflectionMethod($import, 'getScopeForbiddenLinkList');
         $getForbiddenAttrs = new ReflectionMethod($import, 'getEffectiveForbiddenAttributeList');
 
-        // Normal entity where createdBy is only readOnly (not read-forbidden): admin must be allowed to resolve createdByName on create
+        // Normal entity where createdBy is only readOnly (not read-forbidden):
+        // - on create ($isCreate = true): admin must be allowed to resolve createdByName
+        // - on update ($isCreate = false / default): createdBy MUST remain forbidden even for admin
         $this->assertNotContains(
             'createdBy',
-            $getForbiddenLinks->invoke($import, 'Account'),
-            'Admin must not have createdBy link blocked when it is only readOnly.'
+            $getForbiddenLinks->invoke($import, 'Account', true),
+            'Admin must not have createdBy link blocked on create when it is only readOnly.'
         );
-        $this->assertContains('modifiedBy', $getForbiddenLinks->invoke($import, 'Account'));
-
-        // Entity where createdBy/createdAt is TYPE_FORBIDDEN (appears in ACTION_READ forbidden list): admin must STILL be blocked
+        $this->assertContains('modifiedBy', $getForbiddenLinks->invoke($import, 'Account', true));
         $this->assertContains(
             'createdBy',
-            $getForbiddenLinks->invoke($import, 'RestrictedEntity'),
-            'Explicitly forbidden createdBy link must remain blocked even for admin.'
+            $getForbiddenLinks->invoke($import, 'Account', false),
+            'Admin must still have createdBy link forbidden in update mode ($isCreate = false).'
+        );
+        $this->assertContains(
+            'createdBy',
+            $getForbiddenLinks->invoke($import, 'Account'),
+            'Default getScopeForbiddenLinkList() must treat mode as non-create and keep createdBy forbidden.'
+        );
+
+        // Entity where createdBy/createdAt is TYPE_FORBIDDEN (appears in ACTION_READ forbidden list): admin must STILL be blocked even on create
+        $this->assertContains(
+            'createdBy',
+            $getForbiddenLinks->invoke($import, 'RestrictedEntity', true),
+            'Explicitly forbidden createdBy link must remain blocked even for admin on create.'
         );
         $this->assertContains(
             'createdAt',
@@ -337,6 +352,90 @@ class ImportUserAclAndCacheTest extends TestCase
         $this->assertFalse(
             $shouldClear->invoke($import, $newUserWithoutId, true),
             'Importing a new User with auto-generated ID does not need pre-existing ACL cache eviction.'
+        );
+    }
+
+    public function testGetScopeForbiddenLinkListSeparatesCreateAndUpdateCacheAndBlocksNonAdmin(): void
+    {
+        $regularUser = $this->createMock(User::class);
+        $regularUser->method('isSystem')->willReturn(false);
+
+        $regularAcl = $this->createMock(AclManager::class);
+        $regularAcl->method('checkAdmin')->with($regularUser)->willReturn(false);
+        $regularAcl->method('getScopeForbiddenLinkList')->willReturnCallback(
+            static fn (User $u, string $scope, string $action): array =>
+                $action === Table::ACTION_EDIT ? ['createdBy', 'modifiedBy'] : []
+        );
+
+        $regularImport = $this->createImport(
+            $regularAcl,
+            $regularUser,
+            $this->createMock(AclCacheClearer::class),
+            $this->createMock(Config::class),
+            $this->createMock(UserUtil::class),
+        );
+
+        $getForbiddenLinks = new ReflectionMethod($regularImport, 'getScopeForbiddenLinkList');
+
+        // Non-admin must ALWAYS have createdBy forbidden, even when $isCreate = true
+        $this->assertContains('createdBy', $getForbiddenLinks->invoke($regularImport, 'Account', true));
+        $this->assertContains('createdBy', $getForbiddenLinks->invoke($regularImport, 'Account', false));
+
+        // Admin: verify calling update mode first does NOT pollute create mode cache (and vice versa)
+        $admin = $this->createMock(User::class);
+        $admin->method('isSystem')->willReturn(false);
+
+        $adminAcl = $this->createMock(AclManager::class);
+        $adminAcl->method('checkAdmin')->with($admin)->willReturn(true);
+        $adminAcl->method('getScopeForbiddenLinkList')->willReturnCallback(
+            static fn (User $u, string $scope, string $action): array =>
+                $action === Table::ACTION_EDIT ? ['createdBy', 'modifiedBy'] : []
+        );
+
+        $adminImport = $this->createImport(
+            $adminAcl,
+            $admin,
+            $this->createMock(AclCacheClearer::class),
+            $this->createMock(Config::class),
+            $this->createMock(UserUtil::class),
+        );
+
+        // Warm update-mode cache first, then call create mode, then re-read update mode
+        $this->assertSame(['createdBy', 'modifiedBy'], $getForbiddenLinks->invoke($adminImport, 'Account', false));
+        $this->assertSame(['modifiedBy'], $getForbiddenLinks->invoke($adminImport, 'Account', true));
+        $this->assertSame(['createdBy', 'modifiedBy'], $getForbiddenLinks->invoke($adminImport, 'Account', false));
+
+        // Process foreign attribute 'createdByName' on an existing (non-new) entity:
+        // getScopeForbiddenLinkList('Account', false) blocks 'createdBy' before foreign scope lookup.
+        $existingEntity = new CoreEntity(
+            'Account',
+            [
+                'attributes' => [
+                    'id' => ['type' => 'id'],
+                    'createdById' => ['type' => 'foreignId'],
+                    'createdByName' => ['type' => 'foreign', 'relation' => 'createdBy', 'foreign' => 'name'],
+                ],
+                'relations' => [
+                    'createdBy' => ['type' => 'belongsTo', 'entity' => 'User'],
+                ],
+            ],
+            null,
+            $this->createMock(ValueAccessorFactory::class),
+        );
+        $existingEntity->setMultiple(['id' => 'acc-1', 'createdById' => 'orig-user', 'createdByName' => 'Original']);
+        $existingEntity->setAsNotNew();
+        $existingEntity->setAsFetched();
+        $existingEntity->set('createdByName', 'Other User');
+
+        $adminAcl->expects($this->never())->method('checkScope');
+        $adminAcl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $processForeign = new ReflectionMethod($adminImport, 'processForeignAttribute');
+        $processForeign->invoke($adminImport, $existingEntity, 'createdByName');
+
+        $this->assertFalse(
+            $existingEntity->has('createdByName'),
+            'processForeignAttribute must clear createdByName on non-new entities via update-mode forbidden link list.'
         );
     }
 
