@@ -42,6 +42,7 @@ use Espo\Modules\Crm\Tools\Calendar\FetchParams;
 use Espo\Modules\Crm\Tools\Calendar\Item as CalendarItem;
 use Espo\Modules\Crm\Tools\Calendar\Service;
 
+use Exception;
 use stdClass;
 
 /**
@@ -71,7 +72,18 @@ class GetCalendar implements Action
             throw new BadRequest();
         }
 
-        if (strtotime($to) - strtotime($from) > self::MAX_CALENDAR_RANGE * 24 * 3600) {
+        try {
+            $fromDateTime = DateTime::fromString($from);
+            $toDateTime = DateTime::fromString($to);
+        } catch (Exception) {
+            throw new BadRequest('Invalid date range.');
+        }
+
+        if ($toDateTime->isLessThan($fromDateTime)) {
+            throw new BadRequest('Invalid date range.');
+        }
+
+        if ($toDateTime->toTimestamp() - $fromDateTime->toTimestamp() > self::MAX_CALENDAR_RANGE * 24 * 3600) {
             throw new Forbidden('Too long range.');
         }
 
@@ -86,10 +98,7 @@ class GetCalendar implements Action
         $teamIdList = $request->getQueryParam('teamIdList');
 
         $fetchParams = FetchParams
-            ::create(
-                DateTime::fromString($from),
-                DateTime::fromString($to)
-            )
+            ::create($fromDateTime, $toDateTime)
             ->withScopeList($scopeList);
 
         if ($teamIdList) {

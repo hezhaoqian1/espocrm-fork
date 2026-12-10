@@ -75,6 +75,14 @@ use RuntimeException;
 class Service
 {
     private const BUSY_RANGES_MAX_RANGE_DAYS = 20;
+    /** @var string[] */
+    private const STRUCTURAL_ATTRIBUTE_LIST = [
+        'id',
+        'scope',
+        'dateStart',
+        'dateEnd',
+        'isAllDay',
+    ];
     /** @var array<string, string[]> */
     private array $entityTypeCanceledStatusListCacheMap = [];
 
@@ -160,7 +168,7 @@ class Service
                 continue;
             }
 
-            if (!$this->acl->checkScope($scope)) {
+            if (!$this->acl->checkScope($scope, Table::ACTION_READ)) {
                 continue;
             }
 
@@ -194,12 +202,31 @@ class Service
         $rowList = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
         $eventList = [];
+        /** @var array<string, string[]> $forbiddenAttributeListByScope */
+        $forbiddenAttributeListByScope = [];
 
         foreach ($rowList as $row) {
+            $scope = $row['scope'];
+            $dateStart = $row['dateStart'] ? DateTimeField::fromString($row['dateStart']) : null;
+            $dateEnd = $row['dateEnd'] ? DateTimeField::fromString($row['dateEnd']) : null;
+
+            if (!$skipAcl) {
+                if (!array_key_exists($scope, $forbiddenAttributeListByScope)) {
+                    $forbiddenAttributeListByScope[$scope] = array_diff(
+                        $this->acl->getScopeForbiddenAttributeList($scope, Table::ACTION_READ),
+                        self::STRUCTURAL_ATTRIBUTE_LIST
+                    );
+                }
+
+                foreach ($forbiddenAttributeListByScope[$scope] as $attribute) {
+                    unset($row[$attribute]);
+                }
+            }
+
             $eventList[] = new Event(
-                $row['dateStart'] ? DateTimeField::fromString($row['dateStart']) : null,
-                $row['dateEnd'] ? DateTimeField::fromString($row['dateEnd']) : null,
-                $row['scope'],
+                $dateStart,
+                $dateEnd,
+                $scope,
                 $row
             );
         }
@@ -623,7 +650,7 @@ class Service
                 $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
                 if (!$user) {
-                    throw new NotFound("User $userId not found.");
+                    continue;
                 }
 
                 $eventList = $this->fetchInternal($user, $itemFetchParams);
@@ -637,7 +664,7 @@ class Service
 
                 $busyRangeList = $this->fetchBusyRanges($user, $busyParams, $fetchParams->withScopeList($brScopeList));
             } catch (Exception $e) {
-                if ($e instanceof Forbidden) {
+                if ($e instanceof Forbidden || $e instanceof NotFound) {
                     continue;
                 }
 
@@ -798,7 +825,7 @@ class Service
             try {
                 $userItemList = $this->fetch($userId, $fetchParams);
             } catch (Exception $e) {
-                if ($e instanceof Forbidden) {
+                if ($e instanceof Forbidden || $e instanceof NotFound) {
                     continue;
                 }
 
@@ -825,8 +852,6 @@ class Service
      */
     public function fetchBusyRanges(User $user, FetchBusyParams $params, FetchParams $fetchParams): array
     {
-        $rangeList = [];
-
         $fetchParams = $fetchParams
             ->withFrom($params->from)
             ->withTo($params->to);
@@ -837,15 +862,29 @@ class Service
 
         $eventList = $this->fetchInternal($user, $fetchParams->withSkipAcl(), !$params->accessCheck);
 
-        $ignoreHash = (object) [];
+        /** @var array<string, true> $ignoreCompositeMap */
+        $ignoreCompositeMap = [];
+        /** @var array<string, true> $ignoreIdOnlyMap */
+        $ignoreIdOnlyMap = [];
 
         foreach ($params->ignoreEventList as $event) {
             $id = $event->getId();
 
-            if ($id) {
-                $ignoreHash->$id = true;
+            if (!$id) {
+                continue;
+            }
+
+            $entityType = $event->getEntityType();
+
+            if ($entityType !== '') {
+                $ignoreCompositeMap[$entityType . ':' . $id] = true;
+            } else {
+                $ignoreIdOnlyMap[$id] = true;
             }
         }
+
+        /** @var list<array{start: DateTimeField, end: DateTimeField, startTs: int, endTs: int}> $intervalList */
+        $intervalList = [];
 
         foreach ($eventList as $event) {
             if (!$event instanceof Event) {
@@ -856,83 +895,74 @@ class Service
             $end = $event->getEnd();
             $status = $event->getAttribute('status');
             $id = $event->getId();
+            $entityType = $event->getEntityType();
 
             if (!$start || !$end) {
                 continue;
             }
 
-            if (in_array($status, $this->getEntityTypeCanceledStatusList($event->getEntityType()))) {
+            if (in_array($status, $this->getEntityTypeCanceledStatusList($entityType))) {
                 continue;
             }
 
-            if (isset($ignoreHash->$id)) {
+            if (
+                isset($ignoreCompositeMap[$entityType . ':' . $id]) ||
+                isset($ignoreIdOnlyMap[$id])
+            ) {
                 continue;
             }
 
-            try {
-                foreach ($rangeList as $range) {
-                    if (
-                        $start->toTimestamp() < $range->start->getTimestamp() &&
-                        $end->toTimestamp() > $range->end->getTimestamp()
-                    ) {
-                        $range->dateStart = $start->toString();
-                        $range->start = $start;
-                        $range->dateEnd = $end->toString();
-                        $range->end = $end;
+            $startTs = $start->toTimestamp();
+            $endTs = $end->toTimestamp();
 
-                        continue 2;
-                    }
+            if ($endTs < $startTs) {
+                continue;
+            }
 
-                    if (
-                        $start->toTimestamp() < $range->start->getTimestamp() &&
-                        $end->toTimestamp() > $range->start->getTimestamp()
-                    ) {
-                        $range->dateStart = $start->toString();
-                        $range->start = $start;
+            $intervalList[] = [
+                'start' => $start,
+                'end' => $end,
+                'startTs' => $startTs,
+                'endTs' => $endTs,
+            ];
+        }
 
-                        if ($end->toTimestamp() > $range->end->getTimestamp()) {
-                            $range->dateEnd = $end->toString();
-                            $range->end = $end;
-                        }
+        usort(
+            $intervalList,
+            static fn (array $a, array $b): int =>
+                $a['startTs'] <=> $b['startTs'] ?: $a['endTs'] <=> $b['endTs']
+        );
 
-                        continue 2;
-                    }
+        /** @var list<array{start: DateTimeField, end: DateTimeField, startTs: int, endTs: int}> $mergedList */
+        $mergedList = [];
 
-                    if (
-                        $start->toTimestamp() < $range->end->getTimestamp() &&
-                        $end->toTimestamp() > $range->end->getTimestamp()
-                    ) {
-                        $range->dateEnd = $end->toString();
-                        $range->end = $end;
+        foreach ($intervalList as $interval) {
+            if ($mergedList === []) {
+                $mergedList[] = $interval;
 
-                        if ($start->toTimestamp() < $range->start->getTimestamp()) {
-                            $range->dateStart = $start->toString();
-                            $range->start = $start;
-                        }
+                continue;
+            }
 
-                        continue 2;
-                    }
+            $lastIndex = count($mergedList) - 1;
+
+            if ($interval['startTs'] <= $mergedList[$lastIndex]['endTs']) {
+                if ($interval['endTs'] > $mergedList[$lastIndex]['endTs']) {
+                    $mergedList[$lastIndex]['end'] = $interval['end'];
+                    $mergedList[$lastIndex]['endTs'] = $interval['endTs'];
                 }
 
-                $busyItem = (object) [
-                    'dateStart' => $start->toString(),
-                    'dateEnd' => $end->toString(),
-                    'start' => $start,
-                    'end' => $end,
-                ];
+                continue;
+            }
 
-                $rangeList[] = $busyItem;
-            } catch (Exception) {}
+            $mergedList[] = $interval;
         }
 
         return array_map(
-            function ($item) {
-                return new BusyRange(
-                    DateTimeField::fromString($item->dateStart),
-                    DateTimeField::fromString($item->dateEnd)
-                );
-            },
-            $rangeList
+            static fn (array $item): BusyRange => new BusyRange(
+                $item['start'],
+                $item['end']
+            ),
+            $mergedList
         );
     }
 
@@ -1001,14 +1031,19 @@ class Service
         ?string $ignoreId = null
     ): array {
 
+        /** @var string[] $calendarEntityList */
+        $calendarEntityList = $this->config->get('calendarEntityList', []);
         $scopeList = $this->getBusyRangesEntityList();
 
-        if ($entityType) {
-            if (!$this->acl->check($entityType)) {
+        if ($entityType !== null && $entityType !== '') {
+            if (
+                !in_array($entityType, $calendarEntityList, true) ||
+                !$this->acl->tryCheck($entityType, Table::ACTION_READ)
+            ) {
                 throw new Forbidden();
             }
 
-            if (!in_array($entityType, $scopeList)) {
+            if (!in_array($entityType, $scopeList, true)) {
                 $scopeList[] = $entityType;
             }
         }
@@ -1027,7 +1062,7 @@ class Service
 
         $ignoreList = [];
 
-        if ($entityType && $ignoreId) {
+        if ($entityType !== null && $entityType !== '' && $ignoreId) {
             $ignoreList[] = new Event(
                 DateTimeField::createNow(),
                 DateTimeField::createNow(),
@@ -1049,6 +1084,12 @@ class Service
                 continue;
             }
 
+            try {
+                $this->accessCheck($user);
+            } catch (Forbidden) {
+                continue;
+            }
+
             $workingCalendar = $this->workingCalendarFactory->createForUser($user);
 
             /** @var NonWorkingRange[] $workingRangeItemList */
@@ -1064,7 +1105,7 @@ class Service
             $busyParams = new FetchBusyParams(
                 from: $fetchParams->getFrom(),
                 to: $fetchParams->getTo(),
-                accessCheck: true,
+                accessCheck: false,
                 ignoreEventList: $ignoreList,
             );
 
