@@ -63,7 +63,7 @@ class Phone implements Sanitizer
 
             $number = $item->phoneNumber ?? null;
 
-            if (!is_scalar($number)) {
+            if (!is_string($number) && !is_int($number) && !is_float($number)) {
                 continue;
             }
 

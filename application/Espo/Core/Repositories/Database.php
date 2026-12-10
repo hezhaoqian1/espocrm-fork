@@ -400,8 +400,13 @@ class Database extends RDBRepository
         }
 
         $isChanged = false;
+        $isPartiallyLoaded = $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
         foreach ($entity->getAttributeList() as $attribute) {
+            if ($isPartiallyLoaded && !$entity->isAttributeWritten($attribute)) {
+                continue;
+            }
+
             if ($entity->isAttributeChanged($attribute)) {
                 $isChanged = true;
 

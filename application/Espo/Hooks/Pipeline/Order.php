@@ -47,6 +47,8 @@ use PDO;
  */
 class Order implements BeforeSave, AfterRemove
 {
+    private const int MAX_ORDER_VALUE = 2147483647;
+
     public function __construct(
         private EntityManager $entityManager,
         private MoveService $moveService,
@@ -58,7 +60,11 @@ class Order implements BeforeSave, AfterRemove
             return;
         }
 
-        $entityType = $entity->getTargetEntityType();
+        $entityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
+
+        if (!is_string($entityType) || $entityType === '') {
+            return;
+        }
 
         $query = SelectBuilder::create()
             ->from(Pipeline::ENTITY_TYPE)
@@ -71,10 +77,24 @@ class Order implements BeforeSave, AfterRemove
         $sth = $this->entityManager->getQueryExecutor()->execute($query);
 
         $row = $sth->fetch(PDO::FETCH_ASSOC);
+        $sth->closeCursor();
 
         $max = is_array($row) && $row['max'] !== null
             ? (int) $row['max']
             : 0;
+
+        if ($max >= self::MAX_ORDER_VALUE) {
+            $this->moveService->reOrder(Pipeline::class, $entityType);
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+            $row = $sth->fetch(PDO::FETCH_ASSOC);
+            $sth->closeCursor();
+
+            $max = is_array($row) && $row['max'] !== null
+                ? (int) $row['max']
+                : 0;
+        }
 
         $entity->set(Pipeline::FIELD_ORDER, $max + 1);
     }

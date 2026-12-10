@@ -64,6 +64,7 @@ use InvalidArgumentException;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class MoveServiceTest extends TestCase
 {
@@ -132,6 +133,17 @@ class MoveServiceTest extends TestCase
                     'field' => ['type' => Entity::VARCHAR],
                     'status' => ['type' => Entity::VARCHAR],
                     'isAvailableForAll' => ['type' => Entity::BOOL, 'default' => true],
+                    'customJoinFilter' => [
+                        'type' => Entity::VARCHAR,
+                        'notStorable' => true,
+                        'where' => [
+                            '=' => [
+                                'leftJoins' => [['Team', 'teamFilter', ['teamFilter.id:' => 'pipeline.id']]],
+                                'distinct' => true,
+                                'whereClause' => ['teamFilter.deleted' => false],
+                            ],
+                        ],
+                    ],
                 ],
                 'relations' => [],
             ],
@@ -1106,6 +1118,55 @@ class MoveServiceTest extends TestCase
         $this->assertGreaterThan($commitIdx, $cacheClearIdx, 'Cache must be cleared only after commit.');
     }
 
+    public function testMoveWithCustomOrmWhereInjectingLeftJoinAndDistinctDoesNotEmitIllegalForUpdate(): void
+    {
+        $this->seedPipeline('p1', 0);
+        $this->seedPipeline('p2', 1);
+        $this->seedPipeline('p3', 2);
+
+        // Pre-compose SelectBuilder has NO explicit joins/distinct, but ORM custom 'where'
+        // injects LEFT JOIN + DISTINCT at SQL-compose time (like Email/Phone/custom attributes).
+        $this->selectBuilderCustomizer = fn (SelectBuilder $b): SelectBuilder =>
+            $b->where(['customJoinFilter' => 'any']);
+
+        $this->service->move($this->makePipelineEntity('p3', 2), MoveService::TYPE_UP, SearchParams::create());
+
+        $this->assertSame(['p1' => 1, 'p3' => 2, 'p2' => 3], $this->getPipelineOrderMap());
+        $joinSelects = array_values(array_filter(
+            $this->events,
+            fn (string $e): bool => str_contains($e, 'LEFT JOIN "team"') && str_contains($e, 'SELECT DISTINCT')
+        ));
+        $this->assertCount(1, $joinSelects, 'Filtered query must actually execute with LEFT JOIN and SELECT DISTINCT.');
+        $this->assertStringNotContainsString('FOR UPDATE', $joinSelects[0]);
+    }
+
+    public function testPipelineOrderHookBeforeSaveHandlesNullEntityTypeAndCompactsAtIntMax(): void
+    {
+        $hook = new PipelineOrderHook($this->entityManager, $this->service);
+
+        // Case 1: New Pipeline with null entityType must return cleanly without TypeError.
+        /** @var Pipeline $orphanNew */
+        $orphanNew = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
+        $orphanNew->setMultiple(['id' => 'p-null', 'entityType' => null]);
+        $hook->beforeSave($orphanNew, SaveOptions::fromAssoc([]));
+        $this->assertNull($orphanNew->get('order'));
+
+        // Case 2: Existing Pipeline has order = 2147483647 (32-bit INT_MAX) -> must reOrder() before $max + 1!
+        $this->seedPipeline('p-low', 0);
+        $this->seedPipeline('p-max', 2147483647);
+
+        /** @var Pipeline $newPipeline */
+        $newPipeline = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
+        $newPipeline->setMultiple(['id' => 'p-after-max', 'entityType' => 'Opportunity']);
+
+        $hook->beforeSave($newPipeline, SaveOptions::fromAssoc([]));
+
+        $assignedOrder = $newPipeline->get('order');
+        $this->assertIsInt($assignedOrder);
+        $this->assertLessThanOrEqual(2147483647, $assignedOrder, 'beforeSave must never overflow 32-bit INT_MAX.');
+        $this->assertSame(3, $assignedOrder, 'After compacting 2 existing pipelines (1-based: 1, 2), new pipeline gets order 3.');
+    }
+
     private function makePipelineEntity(string $id, ?int $order, ?string $entityType = 'Opportunity'): Pipeline
     {
         /** @var Pipeline $entity */
@@ -1186,6 +1247,16 @@ class MoveServiceTest extends TestCase
         }
 
         if (str_starts_with($sql, 'SELECT ') || str_starts_with($sql, 'WITH ')) {
+            if (
+                str_contains($sql, 'FOR UPDATE') &&
+                (
+                    preg_match('/\bJOIN\b/i', $sql) === 1 ||
+                    preg_match('/^\s*SELECT\s+DISTINCT\b/i', $sql) === 1
+                )
+            ) {
+                throw new RuntimeException("PostgreSQL 0A000: FOR UPDATE is not allowed with JOIN or DISTINCT: $sql");
+            }
+
             $rows = $this->handleFakeSelect($sql);
 
             return $this->createStatementMock($rows);

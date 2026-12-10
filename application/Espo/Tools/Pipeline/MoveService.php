@@ -291,6 +291,19 @@ class MoveService
         }
 
         if ($canLock) {
+            $composedSql = $this->entityManager
+                ->getQueryComposer()
+                ->compose($builder->build());
+
+            if (
+                preg_match('/\bJOIN\b/i', $composedSql) === 1 ||
+                preg_match('/^\s*SELECT\s+DISTINCT\b/i', $composedSql) === 1
+            ) {
+                $canLock = false;
+            }
+        }
+
+        if ($canLock) {
             $builder
                 ->order([Attribute::ID])
                 ->forUpdate();

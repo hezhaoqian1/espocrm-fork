@@ -52,6 +52,7 @@ use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 use stdClass;
@@ -157,17 +158,40 @@ class LinkCheck
                 $ids[] = $rawId;
             }
 
-            $rawOldIds = $entity->getFetched($attribute) ?? [];
-            /** @var string[] $oldIds */
-            $oldIds = is_array($rawOldIds)
-                ? array_values(array_filter($rawOldIds, static fn (mixed $v): bool => is_string($v)))
-                : [];
+            $hasFetchedIds = $entity->hasFetched($attribute);
+
+            if (
+                !$entity->isNew() &&
+                !$hasFetchedIds &&
+                $entityDefs->tryGetField($name)?->getParam('noLoad')
+            ) {
+                $fetchedCollection = $this->entityManager
+                    ->getRDBRepository($entity->getEntityType())
+                    ->getRelation($entity, $name)
+                    ->select([Attribute::ID])
+                    ->find();
+
+                /** @var string[] $oldIds */
+                $oldIds = [];
+
+                foreach ($fetchedCollection as $relatedEntity) {
+                    $oldIds[] = $relatedEntity->getId();
+                }
+
+                $hasFetchedIds = true;
+            } else {
+                $rawOldIds = $entity->getFetched($attribute) ?? [];
+                /** @var string[] $oldIds */
+                $oldIds = is_array($rawOldIds)
+                    ? array_values(array_filter($rawOldIds, static fn (mixed $v): bool => is_string($v)))
+                    : [];
+            }
 
             $setIds = array_values(array_unique($ids));
             $ids = array_values(array_diff($setIds, $oldIds));
             $removedIds = array_values(array_diff($oldIds, $setIds));
 
-            if ($ids === [] && $removedIds === []) {
+            if ($ids === [] && $removedIds === [] && ($entity->isNew() || $hasFetchedIds)) {
                 continue;
             }
 
@@ -359,6 +383,32 @@ class LinkCheck
     }
 
     /**
+     * Pre-check foreign scope access for direct link/unlink endpoints before fetching the foreign entity.
+     *
+     * @throws Forbidden
+     */
+    public function processLinkForeignScope(Entity $entity, string $link, string $foreignId): void
+    {
+        $relationDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity($entity->getEntityType())
+            ->tryGetRelation($link);
+
+        if (!$relationDefs || !$relationDefs->hasForeignEntityType()) {
+            return;
+        }
+
+        $this->checkForeignScopeAccess(
+            $entity,
+            $link,
+            $relationDefs->getForeignEntityType(),
+            $foreignId,
+            false,
+            false
+        );
+    }
+
+    /**
      * Check link access for a specific foreign entity.
      *
      * @throws Forbidden
@@ -522,6 +572,7 @@ class LinkCheck
         string $foreignEntityType,
         string $id,
         bool $isOne,
+        bool $fromUpdate = true,
     ): void {
         $entityType = $entity->getEntityType();
 
@@ -533,10 +584,12 @@ class LinkCheck
             return;
         }
 
-        $fieldDefs = $this->entityManager
-            ->getDefs()
-            ->getEntity($entityType)
-            ->tryGetField($link);
+        $fieldDefs = $fromUpdate ?
+            $this->entityManager
+                ->getDefs()
+                ->getEntity($entityType)
+                ->tryGetField($link) :
+            null;
 
         if ($isOne) {
             $action = AclTable::ACTION_READ;
@@ -553,6 +606,7 @@ class LinkCheck
             $action = $this->getParam($entityType, $link, 'linkRequiredForeignAccess') ?? AclTable::ACTION_EDIT;
 
             if (
+                $fromUpdate &&
                 $fieldDefs &&
                 in_array($fieldDefs->getType(), $this->manyFieldTypeList)
             ) {
@@ -581,14 +635,18 @@ class LinkCheck
         } catch (NotImplemented) {
         }
 
+        $body = ErrorBody::create();
+
+        $body = $fromUpdate ?
+            $body->withMessageTranslation('cannotRelateForbidden', null, [
+                'foreignEntityType' => $foreignEntityType,
+                'action' => $action,
+            ]) :
+            $body->withMessageTranslation('noAccessToForeignRecord', null, ['action' => $action]);
+
         throw ForbiddenSilent::createWithBody(
             "No foreign record access for link operation ($entityType:$link).",
-            ErrorBody::create()
-                ->withMessageTranslation('cannotRelateForbidden', null, [
-                    'foreignEntityType' => $foreignEntityType,
-                    'action' => $action,
-                ])
-                ->encode()
+            $body->encode()
         );
     }
 

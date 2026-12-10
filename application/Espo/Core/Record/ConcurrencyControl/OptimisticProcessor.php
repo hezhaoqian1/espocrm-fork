@@ -32,6 +32,7 @@ namespace Espo\Core\Record\ConcurrencyControl;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ConcurrencyControl\Optimistic\Result;
 use Espo\Core\Record\Output\FilterProvider as OutputFilterProvider;
 use Espo\Core\Utils\FieldUtil;
@@ -108,7 +109,8 @@ class OptimisticProcessor
 
             if (
                 $fieldDefs->getParam('optimisticConcurrencyControlIgnore') ||
-                $fieldDefs->getParam(FieldParam::READ_ONLY)
+                $fieldDefs->getParam(FieldParam::READ_ONLY) ||
+                $fieldDefs->getType() === FieldType::FOREIGN
             ) {
                 continue;
             }

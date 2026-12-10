@@ -33,14 +33,18 @@ use Espo\Core\Acl;
 use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Exceptions\ConflictSilent;
+use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\ConcurrencyControl\Optimistic\Result;
 use Espo\Core\Record\ConcurrencyControl\OptimisticProcessor;
 use Espo\Core\Record\Output\Filter as OutputFilter;
 use Espo\Core\Record\Output\FilterProvider as OutputFilterProvider;
 use Espo\Core\Record\Service as RecordService;
+use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Entities\User;
 use Espo\ORM\Defs;
@@ -84,6 +88,7 @@ class OptimisticProcessorTest extends TestCase
                     'billingAddressPostalCode' => ['type' => Entity::VARCHAR],
                     'assignedUserId' => ['type' => Entity::FOREIGN_ID],
                     'assignedUserName' => ['type' => Entity::FOREIGN],
+                    'parentCode' => ['type' => Entity::FOREIGN],
                     'emailAddress' => ['type' => Entity::VARCHAR],
                     'emailAddressData' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
                     'versionNumber' => ['type' => Entity::INT],
@@ -94,6 +99,7 @@ class OptimisticProcessorTest extends TestCase
                     'description' => ['type' => 'text'],
                     'billingAddress' => ['type' => 'address'],
                     'assignedUser' => ['type' => 'link'],
+                    'parentCode' => ['type' => FieldType::FOREIGN],
                     'emailAddress' => ['type' => 'email'],
                     'versionNumber' => ['type' => 'int', 'readOnly' => true],
                 ],
@@ -620,6 +626,82 @@ class OptimisticProcessorTest extends TestCase
 
         $filterMethod = new ReflectionMethod(RecordService::class, 'getOutputFilterList');
         $this->assertSame([], $filterMethod->invoke($service));
+    }
+
+    public function testForeignFieldWithoutReadOnlyFlagIsIgnoredByOptimisticProcessor(): void
+    {
+        $this->acl->method('tryCheck')->willReturn(true);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        // parentCode is type: foreign WITHOUT readOnly: true (like PipelineStage.entityType).
+        // Even if sanitizeInputForeign() wrote parentCode into $data (and thus $writtenAttributeList),
+        // OptimisticProcessor must ignore FieldType::FOREIGN and not leak or trigger 409.
+        $account = $this->createFetchedEntity('Account', [
+            'id' => 'acc-foreign',
+            'parentCode' => 'SECRET-PARENT-CODE',
+            'versionNumber' => 5,
+        ]);
+        $account->setMultiple(['parentCode' => 'OTHER-PARENT-CODE']);
+
+        $result = $this->createProcessor()->process($account, 1, ['parentCode']);
+
+        $this->assertNull($result, 'FieldType::FOREIGN must never trigger OCC 409 even without explicit readOnly: true.');
+    }
+
+    public function testServiceUpdateRunsLinkCheckBeforeOptimisticConcurrencyControl(): void
+    {
+        $account = $this->createFetchedEntity('Account', [
+            'id' => 'acc-order',
+            'name' => 'Old Name',
+            'assignedUserId' => 'u-1',
+            'versionNumber' => 5,
+        ]);
+
+        $linkCheck = $this->createMock(LinkCheck::class);
+        $linkCheck->expects($this->once())
+            ->method('processFields')
+            ->willThrowException(new ForbiddenSilent('Unauthorized foreign link'));
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        // Critical: OptimisticProcessor must NOT even be instantiated/run before LinkCheck rejects unauthorized link!
+        $injectableFactory->expects($this->never())->method('createWithBinding');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+
+        $service = $this->getMockBuilder(RecordService::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods([
+                'filterUpdateInput',
+                'sanitizeInput',
+                'getEntity',
+                'filterInputReadOnlySaved',
+                'processValidation',
+                'processAssignmentCheck',
+            ])
+            ->getMock();
+
+        (new ReflectionProperty(RecordService::class, 'entityType'))->setValue($service, 'Account');
+        (new ReflectionProperty(RecordService::class, 'acl'))->setValue($service, $acl);
+        (new ReflectionProperty(RecordService::class, 'user'))->setValue($service, $this->createMock(User::class));
+        (new ReflectionProperty(RecordService::class, 'injectableFactory'))->setValue($service, $injectableFactory);
+        (new ReflectionProperty(RecordService::class, 'getEntityBeforeUpdate'))->setValue($service, true);
+        (new ReflectionProperty(RecordService::class, 'linkCheck'))->setValue($service, $linkCheck);
+        (new ReflectionProperty(RecordService::class, 'recordHookManager'))->setValue(
+            $service,
+            $this->createMock(\Espo\Core\Record\HookManager::class)
+        );
+
+        $service->method('getEntity')->with('acc-order')->willReturn($account);
+
+        $this->expectException(ForbiddenSilent::class);
+        $this->expectExceptionMessage('Unauthorized foreign link');
+
+        $service->update(
+            'acc-order',
+            (object) ['name' => 'Probe', 'assignedUserId' => 'secret-user'],
+            UpdateParams::create()->withVersionNumber(1)
+        );
     }
 
     private function createProcessor(): OptimisticProcessor

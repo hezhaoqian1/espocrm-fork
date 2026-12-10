@@ -43,22 +43,28 @@ use Espo\Core\Api\Request;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\ApplicationState;
 use Espo\Core\Field\Link\LinkFactory;
 use Espo\Core\Field\LinkMultiple\LinkMultipleFactory;
 use Espo\Core\FieldSanitize\Sanitizer\Data as SanitizerData;
+use Espo\Core\HookManager;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Defs\AttributeParam as CoreAttributeParam;
 use Espo\Core\ORM\Helper;
+use Espo\Core\ORM\Repository\HookMediator;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\PhoneNumber\Sanitizer as PhoneNumberSanitizer;
 use Espo\Core\Record\CreateResult;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Repositories\Database as DatabaseRepository;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
+use Espo\Core\Utils\Id\RecordIdGenerator;
 use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\SystemUser;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\User;
@@ -92,6 +98,7 @@ use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Stream\Service as StreamService;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use stdClass;
 
 class ConvertServiceTest extends TestCase
@@ -996,10 +1003,19 @@ class ConvertServiceTest extends TestCase
 
         $realPhoneSanitizer = new PhoneFieldSanitizer(new PhoneNumberSanitizer($this->createMock(Config::class)));
 
-        // Direct sanitizer safety check: non-string scalar phoneNumber must NOT throw TypeError.
-        $rawBadSanitizeData = (object) ['phoneNumber' => ['+15551234567']];
+        // Direct sanitizer safety check: non-string scalar phoneNumber must NOT throw TypeError,
+        // and boolean phoneNumber inside phoneNumberData must NOT be coerced to '1'/''.
+        $rawBadSanitizeData = (object) [
+            'phoneNumber' => ['+15551234567'],
+            'phoneNumberData' => [
+                (object) ['phoneNumber' => true],
+                (object) ['phoneNumber' => false],
+            ],
+        ];
         $realPhoneSanitizer->sanitize(new SanitizerData($rawBadSanitizeData), 'phoneNumber');
         $this->assertSame(['+15551234567'], $rawBadSanitizeData->phoneNumber);
+        $this->assertTrue($rawBadSanitizeData->phoneNumberData[0]->phoneNumber, 'Boolean true in phoneNumberData must not be coerced to string "1".');
+        $this->assertFalse($rawBadSanitizeData->phoneNumberData[1]->phoneNumber, 'Boolean false in phoneNumberData must not be coerced to empty string.');
 
         $capturedEntity = null;
         $accountService = $this->createMock(RecordService::class);
@@ -1178,6 +1194,84 @@ class ConvertServiceTest extends TestCase
         // Read-only Account MUST NOT be mutated via Lead.createdAccount or Document.accounts M2M link.
         $this->assertNull($lead->get('createdAccountId'));
         $this->assertNotContains('Document:d-ro-only:accounts->acc-ro-only', $relatedOps);
+    }
+
+    public function testDatabaseSaveAndBaseEntityPartialLoadingAvoidUnwrittenReloadsAndMatchComposer(): void
+    {
+        // Case 1: Database::processCreatedAndModifiedFieldsSave() must NOT trigger RDBLoader on
+        // unselected, unwritten attributes when saving a partially-loaded Email (e.g. parentId update).
+        $spyLoader = $this->createMock(EntityDataLoader::class);
+        $spyLoader->expects($this->never())->method('load');
+
+        $email = new Email(
+            Email::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'body' => ['type' => Entity::TEXT],
+                    'parentType' => ['type' => Entity::VARCHAR],
+                    'parentId' => ['type' => Entity::FOREIGN_ID],
+                    'modifiedAt' => ['type' => Entity::DATETIME],
+                    'modifiedById' => ['type' => Entity::FOREIGN_ID],
+                    'foreignNoRelation' => ['type' => Entity::FOREIGN, AttributeParam::NOT_STORABLE => true],
+                    'customSourceAttr' => ['type' => Entity::VARCHAR, 'source' => 'custom'],
+                ],
+                'relations' => [],
+            ],
+            $this->entityManager,
+            loader: $spyLoader,
+        );
+        $email->setMultiple([
+            'id' => 'email-partial-save',
+            'parentType' => Lead::ENTITY_TYPE,
+            'parentId' => 'lead-1',
+        ]);
+        $email->setAsFetched();
+        $email->setAsPartiallyLoaded();
+
+        // Reading FOREIGN without relation or non-db source must NOT trigger load().
+        $this->assertNull($email->get('foreignNoRelation'));
+        $this->assertNull($email->get('customSourceAttr'));
+
+        // Mutating parentId and running Database::processCreatedAndModifiedFieldsSave() must NOT trigger load() on 'name'/'body'!
+        $email->set('parentId', 'acc-1');
+        $email->set('parentType', Account::ENTITY_TYPE);
+
+        $appState = $this->createMock(ApplicationState::class);
+        $appState->method('hasUser')->willReturn(false);
+
+        $repo = (new \ReflectionClass(DatabaseRepository::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty(DatabaseRepository::class, 'applicationState'))->setValue($repo, $appState);
+        (new \ReflectionProperty(DatabaseRepository::class, 'systemUser'))->setValue($repo, $this->createMock(SystemUser::class));
+
+        $method = new ReflectionMethod(DatabaseRepository::class, 'processCreatedAndModifiedFieldsSave');
+        $method->invoke($repo, $email, []);
+
+        $this->assertNotNull($email->get('modifiedAt'), 'modifiedAt must still be stamped for written parentId change.');
+
+        // Case 2: Storable attribute with noSelect => true IS selected by RDBLoader::load() (BaseQueryComposer string path)
+        // and MUST trigger load() when read on a partially-loaded entity.
+        $noSelectLoader = $this->createMock(EntityDataLoader::class);
+        $noSelectLoader->expects($this->once())->method('load');
+
+        $secretEntity = new Email(
+            Email::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'secretToken' => ['type' => Entity::VARCHAR, 'noSelect' => true],
+                ],
+                'relations' => [],
+            ],
+            $this->entityManager,
+            loader: $noSelectLoader,
+        );
+        $secretEntity->setMultiple(['id' => 'email-noselect']);
+        $secretEntity->setAsFetched();
+        $secretEntity->setAsPartiallyLoaded();
+
+        $secretEntity->get('secretToken');
     }
 
     public function testReadOnlySelectedAccountStillLinksOpportunityButBlocksAccountMutationAndReparenting(): void

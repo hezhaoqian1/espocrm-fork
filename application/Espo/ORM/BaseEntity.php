@@ -1136,13 +1136,23 @@ class BaseEntity implements Entity
             return true;
         }
 
-        if ($this->getAttributeParam($attribute, 'noSelect')) {
+        $type = $this->getAttributeType($attribute);
+
+        if ($type === null) {
             return false;
         }
 
-        return
-            !$this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) ||
-            $this->getAttributeType($attribute) === self::FOREIGN;
+        $source = $this->getAttributeParam($attribute, 'source');
+
+        if ($source && $source !== 'db') {
+            return false;
+        }
+
+        if ($type === self::FOREIGN) {
+            return (bool) $this->getAttributeParam($attribute, AttributeParam::RELATION);
+        }
+
+        return !$this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE);
     }
 
     /**

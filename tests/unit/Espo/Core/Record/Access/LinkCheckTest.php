@@ -35,18 +35,28 @@ use Espo\Core\Acl\LinkChecker;
 use Espo\Core\Acl\LinkChecker\LinkCheckerFactory;
 use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\Field\LinkMultiple;
+use Espo\Core\Field\LinkMultipleItem;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\Access\LinkCheck\WysiwygCheck;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Account;
 use Espo\ORM\Defs;
 use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRelation;
+use Espo\ORM\Repository\RDBRelationSelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 
 class LinkCheckTest extends TestCase
 {
@@ -699,5 +709,206 @@ class LinkCheckTest extends TestCase
         }
 
         $this->assertSame($bodies[0], $bodies[1], 'Existing and missing internal IDs must yield identical error bodies.');
+    }
+
+    public function testServiceLinkAndUnlinkPreCheckForeignScopeBeforeGetEntityByIdWithoutOracle(): void
+    {
+        $rawDefs = [
+            'attributes' => ['id' => ['type' => Entity::ID]],
+            'relations' => [
+                'opportunities' => ['type' => Entity::HAS_MANY, 'entity' => 'Opportunity'],
+            ],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+        $this->ormDefs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $account = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $account->setMultiple(['id' => 'acc-1']);
+        $account->setAsFetched();
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('getById')->with('acc-1')->willReturn($account);
+
+        $this->acl->method('checkLink')->with('Account', 'opportunities')->willReturn(true);
+        $this->acl->method('check')->willReturnCallback(
+            fn (string|Entity $subject, ?string $action = null): bool =>
+                $subject === 'Account' || $subject === $account
+        );
+        $this->acl->method('checkScope')->with('Opportunity', AclTable::ACTION_EDIT)->willReturn(false);
+
+        // Critical: getEntityById('Opportunity', ...) must NEVER be called when user lacks Opportunity scope access!
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $service = $this->getMockBuilder(RecordService::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['getRepository', 'processForbiddenLinkEditCheck'])
+            ->getMock();
+
+        (new ReflectionProperty(RecordService::class, 'entityType'))->setValue($service, 'Account');
+        (new ReflectionProperty(RecordService::class, 'acl'))->setValue($service, $this->acl);
+        (new ReflectionProperty(RecordService::class, 'entityManager'))->setValue($service, $this->entityManager);
+        (new ReflectionProperty(RecordService::class, 'linkCheck'))->setValue($service, $this->linkCheck);
+
+        $service->method('getRepository')->willReturn($repo);
+
+        foreach (['link', 'unlink'] as $method) {
+            foreach (['existing-opp-id', 'missing-opp-id'] as $candidateId) {
+                try {
+                    $service->$method('acc-1', 'opportunities', $candidateId);
+                    $this->fail("Expected ForbiddenSilent on Service::$method for Opportunity:$candidateId.");
+                } catch (ForbiddenSilent $e) {
+                    $this->assertStringContainsString('noAccessToForeignRecord', $e->getBody() ?? '');
+                }
+            }
+        }
+    }
+
+    public function testNoLoadLinkMultipleFieldLoadsExistingIdsBeforeDiffingAndFieldlessEmptyWipeEnforcesForbiddenLink(): void
+    {
+        // Part 1: noLoad: true linkMultiple field preserving an already-linked unreadable user must NOT false-403.
+        $rawDefs = [
+            'fields' => [
+                'users' => ['type' => FieldType::LINK_MULTIPLE, 'noLoad' => true],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'usersIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+            ],
+            'relations' => [
+                'users' => ['type' => Entity::MANY_MANY, 'entity' => 'User'],
+            ],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Email');
+        $this->ormDefs->method('getEntity')->willReturnCallback(
+            function (string $type) use ($entityDefs): EntityDefs {
+                if ($type === 'Email') {
+                    return $entityDefs;
+                }
+
+                return EntityDefs::fromRaw([
+                    'fields' => [],
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'casesIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+                    ],
+                    'relations' => [
+                        'cases' => ['type' => Entity::HAS_MANY, 'entity' => 'Case'],
+                    ],
+                ], 'Account');
+            }
+        );
+
+        // Existing Email where LinkMultiple\Loader skipped usersIds (noLoad: true -> fetched usersIds is null).
+        $entity = new CoreEntity('Email', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'email-noload']);
+        $entity->setAsFetched();
+
+        // User submits unchanged ['user-existing'] -> must NOT treat as newly added or fail ACL.
+        $entity->set('usersIds', ['user-existing']);
+
+        $existingUser = new CoreEntity('User', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
+        $existingUser->set('id', 'user-existing');
+
+        $relSelectBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $relSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$existingUser], 'User'));
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())
+            ->method('select')
+            ->with([Attribute::ID])
+            ->willReturn($relSelectBuilder);
+
+        $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->expects($this->once())
+            ->method('getRelation')
+            ->with($entity, 'users')
+            ->willReturn($relation);
+
+        $this->entityManager->method('getRDBRepository')->with('Email')->willReturn($emailRepo);
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $this->linkCheck->processFields($entity);
+
+        // Part 2: Existing entity with fieldless forbidden link ('cases') where fetched casesIds is null:
+        // submitting empty casesIds [] to wipe links must NOT bypass processCheckLinkWithoutField().
+        $accountDefs = [
+            'fields' => [],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'casesIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+            ],
+            'relations' => [
+                'cases' => ['type' => Entity::HAS_MANY, 'entity' => 'Case'],
+            ],
+        ];
+        $account = new CoreEntity('Account', $accountDefs, $this->entityManager);
+        $account->setMultiple(['id' => 'acc-wipe-cases']);
+        $account->setAsFetched();
+        $account->set('casesIds', []);
+
+        $this->acl->method('getScopeForbiddenLinkList')
+            ->with('Account', AclTable::ACTION_EDIT)
+            ->willReturn(['cases']);
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $this->linkCheck->processFields($account);
+    }
+
+    public function testPortalUserOwnAccountDefaultBypassAndProcessUnlinkForeign(): void
+    {
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('isPortal')->willReturn(true);
+        $portalUser->method('getAccounts')->willReturn(
+            new LinkMultiple([LinkMultipleItem::create('portal-acc-1')])
+        );
+
+        $portalLinkCheck = new LinkCheck(
+            $this->ormDefs,
+            $this->entityManager,
+            $this->acl,
+            $this->metadata,
+            $portalUser,
+            $this->wysiwygCheck,
+            $this->linkCheckerFactory,
+        );
+
+        $rawDefs = [
+            'fields' => [
+                'account' => ['type' => FieldType::LINK],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'accountName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'account' => ['type' => Entity::BELONGS_TO, 'entity' => Account::ENTITY_TYPE],
+            ],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Case');
+        $this->ormDefs->method('getEntity')->with('Case')->willReturn($entityDefs);
+
+        $case = new CoreEntity('Case', $rawDefs, $this->entityManager);
+        $case->setMultiple(['id' => 'case-portal', 'accountId' => 'portal-acc-1']);
+
+        $acc = new CoreEntity(Account::ENTITY_TYPE, [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ], $this->entityManager);
+        $acc->setMultiple(['id' => 'portal-acc-1', 'name' => 'Portal Org']);
+
+        $this->entityManager->method('getEntityById')->with(Account::ENTITY_TYPE, 'portal-acc-1')->willReturn($acc);
+        // Scope ACL returns false, yet Portal user linking own Account must still succeed via portal bypass.
+        $this->acl->method('checkScope')->willReturn(false);
+
+        $portalLinkCheck->processFields($case);
+        $this->assertSame('Portal Org', $case->get('accountName'));
+
+        // processUnlinkForeign enforces foreign EDIT ACL and denies when acl->check returns false.
+        $this->acl->method('check')->willReturn(false);
+        $this->expectException(ForbiddenSilent::class);
+        $this->linkCheck->processUnlinkForeign($case, 'account', $acc);
     }
 }

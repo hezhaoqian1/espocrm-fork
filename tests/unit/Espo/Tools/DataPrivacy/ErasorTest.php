@@ -832,6 +832,48 @@ class ErasorTest extends TestCase
         }
     }
 
+    public function testEraseRejectsAliasFieldSharingAttributeWithGenericForbiddenLink(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('getPermissionLevel')
+            ->with(Permission::DATA_PRIVACY)
+            ->willReturn(Table::LEVEL_YES);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        // Link 'account' is forbidden via entityAcl.links, while alias field 'accountIdAlias' shares 'accountId'.
+        $acl->method('getScopeForbiddenLinkList')
+            ->with('Contact', Table::ACTION_EDIT)
+            ->willReturn(['account']);
+
+        $this->erasor->setAcl($acl);
+
+        $entity = $this->createContactEntity('contact-generic-forbidden-link');
+        $entity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('Contact', 'contact-generic-forbidden-link')
+            ->willReturn($entity);
+
+        $this->configureMetadata([
+            'account' => ['type' => FieldType::LINK],
+            'accountIdAlias' => ['type' => FieldType::VARCHAR],
+        ]);
+
+        $this->fieldUtil->method('getAttributeList')->willReturnMap([
+            ['Contact', 'account', ['accountId', 'accountName']],
+            ['Contact', 'accountIdAlias', ['accountId']],
+        ]);
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage("Field 'accountIdAlias' is forbidden to edit.");
+
+        $this->erasor->erase('Contact', 'contact-generic-forbidden-link', ['accountIdAlias']);
+    }
+
     public function testEraseNotNullDecimalAndDateDefaultsSanitizeInvalidAndPreserveValidValues(): void
     {
         $entity = new CoreEntity('Contact', [

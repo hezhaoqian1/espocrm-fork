@@ -557,22 +557,31 @@ class Erasor implements
      */
     private function getForbiddenLinkAttributeMap(string $entityType, array $forbiddenLinkList): array
     {
-        $forbidEmail = in_array(Link::EMAIL_ADDRESSES, $forbiddenLinkList, true);
-        $forbidPhone = in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true);
-
-        if (!$forbidEmail && !$forbidPhone) {
-            return [];
-        }
-
-        $fields = $this->metadata->get(['entityDefs', $entityType, 'fields']);
-
-        if (!is_array($fields)) {
+        if ($forbiddenLinkList === []) {
             return [];
         }
 
         $map = [];
 
-        foreach ($fields as $fieldName => $fieldDefs) {
+        $fields = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+        $fieldsMap = is_array($fields) ? $fields : [];
+
+        foreach ($forbiddenLinkList as $link) {
+            if (array_key_exists($link, $fieldsMap)) {
+                foreach ($this->fieldUtil->getAttributeList($entityType, $link) as $attribute) {
+                    $map[$attribute] = true;
+                }
+            }
+        }
+
+        $forbidEmail = in_array(Link::EMAIL_ADDRESSES, $forbiddenLinkList, true);
+        $forbidPhone = in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true);
+
+        if ((!$forbidEmail && !$forbidPhone) || $fieldsMap === []) {
+            return $map;
+        }
+
+        foreach ($fieldsMap as $fieldName => $fieldDefs) {
             if (!is_string($fieldName) || !is_array($fieldDefs)) {
                 continue;
             }

@@ -756,15 +756,15 @@ class Service implements Crud,
 
         $entity->setMultiple($data);
 
-        if ($params->getVersionNumber() !== null) {
-            $this->processConcurrencyControl($entity, $params->getVersionNumber(), $data);
-        }
-
         $this->getRecordHookManager()->processEarlyBeforeUpdate($entity, $params);
 
         $this->processValidation($entity, $data);
         $this->processAssignmentCheck($entity);
         $this->getLinkCheck()->processFields($entity);
+
+        if ($params->getVersionNumber() !== null) {
+            $this->processConcurrencyControl($entity, $params->getVersionNumber(), $data);
+        }
 
         $checkForDuplicates =
             $this->metadata->get(['recordDefs', $this->entityType, 'updateDuplicateCheck']) ?? false;
@@ -1127,6 +1127,8 @@ class Service implements Crud,
             throw new NotFound("Entity $this->entityType does not have link $link.");
         }
 
+        $this->getLinkCheck()->processLinkForeignScope($entity, $link, $foreignId);
+
         $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
 
         if (!$foreignEntity) {
@@ -1182,6 +1184,8 @@ class Service implements Crud,
         if (!$foreignEntityType) {
             throw new NotFound("Entity $this->entityType does not have link $link.");
         }
+
+        $this->getLinkCheck()->processLinkForeignScope($entity, $link, $foreignId);
 
         $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
 
