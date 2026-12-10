@@ -317,7 +317,7 @@ class ListLoader implements LoaderInterface, BatchLoader
             $selectItems[] = $attr;
         }
 
-        $foreignKey = $this->resolveForeignKey($entityType, $relationDefs, $relType);
+        $foreignKey = $this->resolveForeignKey($entityType, $relationDefs, $relType, $foreignEntityDefs);
         $foreignType = $this->resolveForeignType($relationDefs);
         $nearKey = $relationDefs->hasMidKey() ? $relationDefs->getMidKey() : lcfirst($entityType) . 'Id';
         $distantKey = $relationDefs->hasForeignMidKey()
@@ -332,9 +332,7 @@ class ListLoader implements LoaderInterface, BatchLoader
 
         $relationConditions = $relationDefs->getParam(RelationParam::CONDITIONS);
 
-        $foreignSeed = $columns !== []
-            ? $this->entityManager->getNewEntity($foreignEntityType)
-            : null;
+        $foreignPrototype = $this->entityManager->getEntityFactory()->create($foreignEntityType);
 
         /**
          * @var array<string, array{
@@ -384,7 +382,9 @@ class ListLoader implements LoaderInterface, BatchLoader
             }
 
             if ($orderBy !== null && $orderBy !== []) {
-                $selectBuilder->order($orderBy, $order);
+                /** @var string|non-empty-array<int, string[]> $orderByParam */
+                $orderByParam = $orderBy;
+                $selectBuilder->order($orderByParam, $order);
             }
 
             $sth = $queryExecutor->execute($selectBuilder->build());
@@ -412,26 +412,38 @@ class ListLoader implements LoaderInterface, BatchLoader
                     ];
                 }
 
-                $groupedRows[$ownerId]['ids'][] = $id;
-                $groupedRows[$ownerId]['names']->$id = $row[Field::NAME] ?? null;
+                $rowEntity = clone $foreignPrototype;
+                $rowValues = [Attribute::ID => $id];
 
-                if ($hasType) {
-                    $groupedRows[$ownerId]['types']->$id = $row['type'] ?? null;
+                if (array_key_exists(Field::NAME, $row)) {
+                    $rowValues[Field::NAME] = $row[Field::NAME];
                 }
 
-                if ($foreignSeed !== null) {
-                    $colValues = [];
+                if ($hasType && array_key_exists('type', $row)) {
+                    $rowValues['type'] = $row['type'];
+                }
 
-                    foreach ($columns as $foreignAttribute) {
-                        $colValues[$foreignAttribute] = $row[$foreignAttribute] ?? null;
+                foreach ($columns as $foreignAttribute) {
+                    if (array_key_exists($foreignAttribute, $row)) {
+                        $rowValues[$foreignAttribute] = $row[$foreignAttribute];
                     }
+                }
 
-                    $foreignSeed->setMultiple($colValues);
+                $rowEntity->setMultiple($rowValues);
+                $rowEntity->setAsFetched();
 
+                $groupedRows[$ownerId]['ids'][] = $id;
+                $groupedRows[$ownerId]['names']->$id = $rowEntity->get(Field::NAME);
+
+                if ($hasType) {
+                    $groupedRows[$ownerId]['types']->$id = $rowEntity->get('type');
+                }
+
+                if ($columns !== []) {
                     $colObj = (object) [];
 
                     foreach ($columns as $column => $foreignAttribute) {
-                        $colObj->$column = $foreignSeed->get($foreignAttribute);
+                        $colObj->$column = $rowEntity->get($foreignAttribute);
                     }
 
                     $groupedRows[$ownerId]['columns']->$id = $colObj;
@@ -492,14 +504,20 @@ class ListLoader implements LoaderInterface, BatchLoader
         return $columns;
     }
 
-    private function resolveForeignKey(string $entityType, RelationDefs $relationDefs, string $relType): string
-    {
+    private function resolveForeignKey(
+        string $entityType,
+        RelationDefs $relationDefs,
+        string $relType,
+        EntityDefs $foreignEntityDefs,
+    ): string {
         if ($relType === Entity::MANY_MANY) {
-            return $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : Attribute::ID;
+            $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : '';
+
+            return $foreignKey !== '' ? $foreignKey : Attribute::ID;
         }
 
         if ($relType === Entity::HAS_CHILDREN) {
-            if ($relationDefs->hasForeignKey()) {
+            if ($relationDefs->hasForeignKey() && $relationDefs->getForeignKey() !== '') {
                 return $relationDefs->getForeignKey();
             }
 
@@ -510,17 +528,33 @@ class ListLoader implements LoaderInterface, BatchLoader
             return 'parentId';
         }
 
-        $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : null;
+        $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : '';
 
-        if (!$foreignKey && $relationDefs->hasForeignRelationName()) {
-            $foreignKey = $relationDefs->getForeignRelationName() . 'Id';
+        if ($foreignKey !== '') {
+            return $foreignKey;
         }
 
-        if (!$foreignKey) {
-            $foreignKey = lcfirst($entityType) . 'Id';
+        if ($relationDefs->hasForeignRelationName()) {
+            $foreignRelName = $relationDefs->getForeignRelationName();
+
+            if ($foreignRelName !== '') {
+                if (
+                    $foreignEntityDefs->hasRelation($foreignRelName) &&
+                    $foreignEntityDefs->getRelation($foreignRelName)->getType() === Entity::BELONGS_TO &&
+                    $foreignEntityDefs->getRelation($foreignRelName)->hasKey()
+                ) {
+                    $inverseKey = $foreignEntityDefs->getRelation($foreignRelName)->getKey();
+
+                    if ($inverseKey !== '') {
+                        return $inverseKey;
+                    }
+                }
+
+                return $foreignRelName . 'Id';
+            }
         }
 
-        return $foreignKey;
+        return lcfirst($entityType) . 'Id';
     }
 
     private function resolveForeignType(RelationDefs $relationDefs): string
@@ -570,29 +604,43 @@ class ListLoader implements LoaderInterface, BatchLoader
             }
 
             $trimmedKey = ltrim($key);
+            $rtrimmedKey = rtrim($trimmedKey);
             $newKey = $key;
+            $newValue = $value;
 
-            if (str_starts_with($trimmedKey, '@relation.')) {
-                $newKey = $middleAlias . '.' . substr($trimmedKey, strlen('@relation.'));
+            if (str_contains($trimmedKey, '@relation.')) {
+                $newKey = str_replace('@relation.', $middleAlias . '.', $trimmedKey);
             } else {
-                $keyWithoutColon = str_ends_with($trimmedKey, ':')
-                    ? substr($trimmedKey, 0, -1)
-                    : $trimmedKey;
+                $keyWithoutColon = str_ends_with($rtrimmedKey, ':')
+                    ? substr($rtrimmedKey, 0, -1)
+                    : $rtrimmedKey;
 
                 [$expr] = QueryComposerUtil::splitWhereKey($keyWithoutColon);
 
-                if ($expr !== '' && !QueryComposerUtil::isComplexExpression($expr)) {
+                if (
+                    $expr !== '' &&
+                    !str_contains($expr, '.') &&
+                    !QueryComposerUtil::isComplexExpression($expr)
+                ) {
                     $newKey = $middleAlias . '.' . $trimmedKey;
                 }
             }
 
+            if (
+                str_ends_with($rtrimmedKey, ':') &&
+                is_string($newValue) &&
+                str_contains($newValue, '@relation.')
+            ) {
+                $newValue = str_replace('@relation.', $middleAlias . '.', $newValue);
+            }
+
             if (array_key_exists($newKey, $prefixed)) {
-                $prefixed[] = [$newKey => $value];
+                $prefixed[] = [$newKey => $newValue];
 
                 continue;
             }
 
-            $prefixed[$newKey] = $value;
+            $prefixed[$newKey] = $newValue;
         }
 
         return $prefixed;
@@ -632,7 +680,7 @@ class ListLoader implements LoaderInterface, BatchLoader
 
                 return [
                     'orderBy' => $attrOrderBy,
-                    'order' => (is_string($direction) && $direction !== '') ? $direction : Order::ASC,
+                    'order' => $this->normalizeOrderDirection($direction) ?? Order::ASC,
                 ];
             }
         }
@@ -644,7 +692,7 @@ class ListLoader implements LoaderInterface, BatchLoader
 
             return [
                 'orderBy' => $relOrderBy,
-                'order' => is_string($relOrder) ? strtoupper($relOrder) : Order::ASC,
+                'order' => $this->normalizeOrderDirection($relOrder) ?? Order::ASC,
             ];
         }
 
@@ -663,30 +711,48 @@ class ListLoader implements LoaderInterface, BatchLoader
 
         return [
             'orderBy' => $colOrderBy,
-            'order' => is_string($colOrder) || is_bool($colOrder) ? $colOrder : Order::ASC,
+            'order' => $this->normalizeOrderDirection($colOrder) ?? Order::ASC,
         ];
     }
 
     /**
      * @param string|array<mixed> $orderBy
      * @param array<string, string> $attrToMiddleCol
-     * @return string|array<int, array{0: string, 1?: string}>
+     * @return string|array<int, array{0: string|int, 1?: string|array<mixed>}>
      */
     private function applyRelationAliasToOrderBy(
         string|array $orderBy,
         ?string $middleAlias,
         array $attrToMiddleCol,
     ): string|array {
-        $rewrite = static function (string $expr) use ($middleAlias, $attrToMiddleCol): string {
+        $rewriteToken = static function (string $token) use ($middleAlias, $attrToMiddleCol): string {
             if ($middleAlias === null) {
-                return $expr;
+                return $token;
             }
 
-            if (str_contains($expr, '@relation.')) {
-                return str_replace('@relation.', $middleAlias . '.', $expr);
+            if (str_contains($token, '@relation.')) {
+                return str_replace('@relation.', $middleAlias . '.', $token);
             }
 
-            return $attrToMiddleCol[$expr] ?? $expr;
+            return $attrToMiddleCol[$token] ?? $token;
+        };
+
+        $rewrite = static function (string $expr) use ($rewriteToken): string {
+            if (str_starts_with($expr, 'LIST:')) {
+                $rest = substr($expr, 5);
+                $colonPos = strpos($rest, ':');
+
+                if ($colonPos !== false) {
+                    $fieldPart = substr($rest, 0, $colonPos);
+                    $listPart = substr($rest, $colonPos + 1);
+
+                    return 'LIST:' . $rewriteToken($fieldPart) . ':' . $listPart;
+                }
+
+                return 'LIST:' . $rewriteToken($rest);
+            }
+
+            return $rewriteToken($expr);
         };
 
         if (is_string($orderBy)) {
@@ -698,6 +764,12 @@ class ListLoader implements LoaderInterface, BatchLoader
         foreach ($orderBy as $item) {
             if (is_string($item)) {
                 $normalized[] = [$rewrite($item)];
+
+                continue;
+            }
+
+            if (is_int($item)) {
+                $normalized[] = [$item];
 
                 continue;
             }
@@ -714,14 +786,18 @@ class ListLoader implements LoaderInterface, BatchLoader
 
             if (is_string($expr)) {
                 $expr = $rewrite($expr);
-            } elseif (is_int($expr)) {
-                $expr = (string) $expr;
-            } else {
+            } elseif (!is_int($expr)) {
                 continue;
             }
 
             if (!array_key_exists(1, $item) || $item[1] === null) {
                 $normalized[] = [$expr];
+
+                continue;
+            }
+
+            if (is_array($item[1])) {
+                $normalized[] = [$expr, $item[1]];
 
                 continue;
             }

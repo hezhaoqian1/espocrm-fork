@@ -277,9 +277,14 @@ class ListLoaderTest extends TestCase
             ->willReturnCallback(fn (string $type): EntityDefs => $this->defsMap[$type]);
 
         $this->queryExecutor = $this->createMock(QueryExecutor::class);
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')->willReturnCallback(
+            fn (string $type): CoreEntity => $this->createEntity($type, null, isNew: false)
+        );
         $this->entityManager = $this->createMock(EntityManager::class);
         $this->entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $this->entityManager->method('getQueryExecutor')->willReturn($this->queryExecutor);
+        $this->entityManager->method('getEntityFactory')->willReturn($entityFactory);
         $this->entityManager->method('getNewEntity')->willReturnCallback(
             fn (string $type): CoreEntity => $this->createEntity($type, null, isNew: true)
         );
@@ -1016,5 +1021,376 @@ class ListLoaderTest extends TestCase
         $this->assertSame(['t2'], $aValidInt->get('teamsIds'));
         $this->assertSame([], $aBadObj->get('teamsIds'));
         $this->assertSame([], $aBadArr->get('teamsIds'));
+    }
+
+    public function testProcessBatchManyManyDoesNotDoublePrefixAlreadyQualifiedKeysAndRewritesColonRhsRelationAlias(): void
+    {
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['relations']['teams']['conditions'] = [
+            'entityType' => 'Account',
+            'team.status' => 'Active',
+            'entityTeam.customFlag' => true,
+            'colA:' => '@relation.colB',
+            'LOWER:(@relation.role)' => 'admin',
+            'colC: ' => '@relation.colD',
+        ];
+        $this->rebuildDefs(['Account' => $accountRaw]);
+
+        $a1 = $this->createEntity('Account', 'a1');
+
+        /** @var Select[] $executedQueries */
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedQueries[] = $query;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'a1', 'id' => 't1', 'name' => 'Alpha'],
+                ]);
+            });
+
+        $this->loader->processBatch(
+            [$a1],
+            Params::create()->withSelect(['id', 'teamsIds', 'teamsNames']),
+        );
+
+        $joinCond = $executedQueries[0]->getJoins()[0]->getConditions()?->getRaw();
+        $prefixed = $joinCond[0];
+
+        $this->assertArrayHasKey('entityTeam.entityType', $prefixed);
+        $this->assertArrayHasKey('team.status', $prefixed);
+        $this->assertArrayNotHasKey('entityTeam.team.status', $prefixed);
+        $this->assertArrayHasKey('entityTeam.customFlag', $prefixed);
+        $this->assertArrayNotHasKey('entityTeam.entityTeam.customFlag', $prefixed);
+        $this->assertSame('entityTeam.colB', $prefixed['entityTeam.colA:']);
+        $this->assertArrayHasKey('LOWER:(entityTeam.role)', $prefixed);
+        $this->assertSame('admin', $prefixed['LOWER:(entityTeam.role)']);
+        $this->assertArrayHasKey('entityTeam.colC: ', $prefixed);
+        $this->assertSame('entityTeam.colD', $prefixed['entityTeam.colC: ']);
+    }
+
+    public function testProcessBatchManyManyRewritesListOrderByFieldAndPreservesListValues(): void
+    {
+        $contactRaw = $this->rawDefsMap['Contact'];
+        $contactRaw['attributes']['accountsIds']['orderBy'] = [
+            ['LIST:contactRole:CEO,VP,Staff', 'DESC'],
+            ['LIST:name', ['Acme', 'Beta']],
+        ];
+        $this->rebuildDefs(['Contact' => $contactRaw]);
+
+        $c1 = $this->createEntity('Contact', 'c1');
+
+        /** @var Select[] $executedQueries */
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedQueries[] = $query;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'c1', 'id' => 'a1', 'name' => 'Acme', 'contactRole' => 'CEO', 'contactIsInactive' => 0],
+                ]);
+            });
+
+        $this->loader->processBatch(
+            [$c1],
+            Params::create()->withSelect(['id', 'accountsIds', 'accountsNames', 'accountsColumns']),
+        );
+
+        $rawOrderBy = $executedQueries[0]->getRaw()['orderBy'] ?? null;
+        $this->assertIsArray($rawOrderBy);
+        $this->assertCount(2, $rawOrderBy);
+        $this->assertSame('LIST:accountContact.role:CEO,VP,Staff', $rawOrderBy[0][0]);
+        $this->assertSame('DESC', $rawOrderBy[0][1]);
+        $this->assertSame('LIST:name', $rawOrderBy[1][0]);
+        $this->assertSame(['Acme', 'Beta'], $rawOrderBy[1][1]);
+    }
+
+    public function testProcessBatchPreservesPositionalIntegerOrderBy(): void
+    {
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['teamsIds']['orderBy'] = [
+            [1, 'DESC'],
+        ];
+        $this->rebuildDefs(['Account' => $accountRaw]);
+
+        $a1 = $this->createEntity('Account', 'a1');
+
+        /** @var Select[] $executedQueries */
+        $executedQueries = [];
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $executedQueries[] = $query;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'a1', 'id' => 't1', 'name' => 'Alpha'],
+                ]);
+            });
+
+        $this->loader->processBatch(
+            [$a1],
+            Params::create()->withSelect(['id', 'teamsIds', 'teamsNames']),
+        );
+
+        $rawOrderBy = $executedQueries[0]->getRaw()['orderBy'] ?? null;
+        $this->assertIsArray($rawOrderBy);
+        $this->assertSame(1, $rawOrderBy[0][0], 'Positional integer orderBy must stay int, not string');
+        $this->assertSame('DESC', $rawOrderBy[0][1]);
+    }
+
+    public function testProcessBatchHydratesFreshForeignEntityPerRowHonoringCustomGettersWithoutStateLeak(): void
+    {
+        $contactRaw = $this->rawDefsMap['Contact'];
+        $contactRaw['attributes']['accountsTypes'] = [
+            'type' => AttributeType::JSON_OBJECT,
+            'notStorable' => true,
+        ];
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['type'] = ['type' => AttributeType::VARCHAR];
+        $accountRaw['attributes']['unselectedDefault'] = [
+            'type' => AttributeType::VARCHAR,
+            'default' => 'SHOULD_NOT_POPULATE',
+        ];
+        $this->rebuildDefs(['Contact' => $contactRaw, 'Account' => $accountRaw]);
+
+        $accountDefs = [
+            'attributes' => $this->rawDefsMap['Account']['attributes'],
+            'relations' => $this->rawDefsMap['Account']['relations'],
+        ];
+
+        $prototype = new class ('Account', $accountDefs) extends CoreEntity {
+            public bool $stickySetterState = false;
+
+            public function setMultiple(array|\stdClass $valueMap): static
+            {
+                parent::setMultiple($valueMap);
+
+                if (is_array($valueMap) && ($valueMap['contactRole'] ?? null) === 'CEO') {
+                    $this->stickySetterState = true;
+                }
+
+                return $this;
+            }
+
+            public function get(string $attribute): mixed
+            {
+                if ($attribute === 'name') {
+                    $fetchedTag = $this->isNew() ? 'NEW' : ($this->hasFetched('name') ? 'FETCHED' : 'UNFETCHED');
+                    $defaultLeak = $this->has('unselectedDefault') ? ':DEFAULT_LEAK' : '';
+
+                    return 'CUSTOM:' . $fetchedTag . $defaultLeak . ':' . (string) $this->getId() . ':' . (string) parent::get('name');
+                }
+
+                if ($attribute === 'type') {
+                    return strtoupper((string) parent::get('type'));
+                }
+
+                if ($attribute === 'contactRole') {
+                    $val = parent::get('contactRole');
+
+                    return $this->stickySetterState ? 'LEAKED_OR_CEO:' . (string) $val : $val;
+                }
+
+                return parent::get($attribute);
+            }
+        };
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->expects($this->once())->method('create')->with('Account')->willReturn($prototype);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($this->queryExecutor);
+        $entityManager->method('getEntityFactory')->willReturn($entityFactory);
+        $entityManager->expects($this->never())->method('getNewEntity');
+
+        $loader = new ListLoader($this->ormDefs, $entityManager);
+        $c1 = $this->createEntity('Contact', 'c1');
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                ['__ownerId' => 'c1', 'id' => 'a1', 'name' => 'Acme', 'type' => 'customer', 'contactRole' => 'CEO', 'contactIsInactive' => 0],
+                ['__ownerId' => 'c1', 'id' => 'a2', 'name' => 'Beta', 'type' => 'partner', 'contactRole' => 'Staff', 'contactIsInactive' => 1],
+            ]));
+
+        $loader->processBatch(
+            [$c1],
+            Params::create()->withSelect(['id', 'accountsIds', 'accountsNames', 'accountsTypes', 'accountsColumns']),
+        );
+
+        $this->assertSame(['a1', 'a2'], $c1->get('accountsIds'));
+        $this->assertSame('CUSTOM:FETCHED:a1:Acme', $c1->get('accountsNames')->a1);
+        $this->assertSame('CUSTOM:FETCHED:a2:Beta', $c1->get('accountsNames')->a2);
+        $this->assertSame('CUSTOMER', $c1->get('accountsTypes')->a1);
+        $this->assertSame('PARTNER', $c1->get('accountsTypes')->a2);
+        $this->assertSame('LEAKED_OR_CEO:CEO', $c1->get('accountsColumns')->a1->role);
+        $this->assertSame('Staff', $c1->get('accountsColumns')->a2->role, 'Row 1 entity state must NOT leak into Row 2');
+        $this->assertFalse($c1->get('accountsColumns')->a1->isInactive);
+        $this->assertTrue($c1->get('accountsColumns')->a2->isInactive);
+    }
+
+    public function testProcessBatchHasManyResolvesEmptyForeignNameAndCustomInverseBelongsToKey(): void
+    {
+        // Case A: empty foreign string -> falls back to lcfirst($entityType) . 'Id', NOT 'Id'
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['relations']['opportunities']['foreign'] = '';
+        $this->rebuildDefs(['Account' => $accountRaw]);
+
+        $a1 = $this->createEntity('Account', 'a1');
+        $queries = [];
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$queries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $queries[] = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $this->loader->processBatch([$a1], Params::create()->withSelect(['id', 'opportunitiesIds']));
+
+        $whereA = $queries[0]->getWhere()?->getRaw() ?? [];
+        $this->assertSame(['a1'], $whereA['accountId'] ?? null);
+        $this->assertArrayNotHasKey('Id', $whereA);
+
+        // Case B: HAS_MANY pointing to inverse BELONGS_TO with custom 'key'
+        $accountRaw['relations']['opportunities']['foreign'] = 'parentAccount';
+        $oppRaw = $this->rawDefsMap['Opportunity'];
+        $oppRaw['attributes']['customParentAccId'] = ['type' => AttributeType::FOREIGN_ID];
+        $oppRaw['relations']['parentAccount'] = [
+            'type' => RelationType::BELONGS_TO,
+            'entity' => 'Account',
+            'key' => 'customParentAccId',
+        ];
+        $this->rebuildDefs(['Account' => $accountRaw, 'Opportunity' => $oppRaw]);
+
+        $a2 = $this->createEntity('Account', 'a2');
+        $this->loader->processBatch([$a2], Params::create()->withSelect(['id', 'opportunitiesIds']));
+
+        $whereB = $queries[1]->getWhere()?->getRaw() ?? [];
+        $this->assertSame(['a2'], $whereB['customParentAccId'] ?? null);
+        $this->assertArrayNotHasKey('parentAccountId', $whereB);
+    }
+
+    public function testProcessBatchNormalizesBooleanOrderDirectionAcrossAttributeAndRelationDefs(): void
+    {
+        // Case A: legacy boolean orderDirection=true (DESC) on attribute defs
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['teamsIds']['orderBy'] = 'name';
+        $accountRaw['attributes']['teamsIds']['orderDirection'] = true;
+        $this->rebuildDefs(['Account' => $accountRaw]);
+
+        $queries = [];
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$queries): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $queries[] = $query;
+
+                return $this->createStatement([]);
+            });
+
+        $a1 = $this->createEntity('Account', 'a1');
+        $this->loader->processBatch([$a1], Params::create()->withSelect(['id', 'teamsIds']));
+        $this->assertSame('DESC', $queries[0]->getOrder()[0]->getDirection());
+
+        // Case B: legacy boolean order=true (DESC) on relation defs
+        unset($accountRaw['attributes']['teamsIds']['orderBy'], $accountRaw['attributes']['teamsIds']['orderDirection']);
+        $accountRaw['relations']['teams']['orderBy'] = 'name';
+        $accountRaw['relations']['teams']['order'] = true;
+        $this->rebuildDefs(['Account' => $accountRaw]);
+
+        $a2 = $this->createEntity('Account', 'a2');
+        $this->loader->processBatch([$a2], Params::create()->withSelect(['id', 'teamsIds']));
+        $this->assertSame('DESC', $queries[1]->getOrder()[0]->getDirection());
+    }
+
+    public function testProcessBatchCoercesRawPdoColumnTypesIdenticallyToBaseMapper(): void
+    {
+        $contactRaw = $this->rawDefsMap['Contact'];
+        $contactRaw['fields']['accounts']['columns'] = [
+            'role' => 'contactRole',
+            'isInactive' => 'contactIsInactive',
+            'rank' => 'contactRank',
+            'score' => 'contactScore',
+            'tags' => 'contactTags',
+            'meta' => 'contactMeta',
+        ];
+        $accountRaw = $this->rawDefsMap['Account'];
+        $accountRaw['attributes']['contactRank'] = ['type' => AttributeType::INT, 'notStorable' => true];
+        $accountRaw['attributes']['contactScore'] = ['type' => AttributeType::FLOAT, 'notStorable' => true];
+        $accountRaw['attributes']['contactTags'] = ['type' => AttributeType::JSON_ARRAY, 'notStorable' => true];
+        $accountRaw['attributes']['contactMeta'] = ['type' => AttributeType::JSON_OBJECT, 'notStorable' => true];
+        $accountRaw['relations']['contacts']['columnAttributeMap'] = [
+            'role' => 'contactRole',
+            'isInactive' => 'contactIsInactive',
+            'rank' => 'contactRank',
+            'score' => 'contactScore',
+            'tags' => 'contactTags',
+            'meta' => 'contactMeta',
+        ];
+        $this->rebuildDefs(['Contact' => $contactRaw, 'Account' => $accountRaw]);
+
+        $c1 = $this->createEntity('Contact', 'c1');
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                [
+                    '__ownerId' => 'c1',
+                    'id' => 'a1',
+                    'name' => 'MariaDbStrings',
+                    'contactRole' => 'CEO',
+                    'contactIsInactive' => '1',
+                    'contactRank' => '42',
+                    'contactScore' => '3.14',
+                    'contactTags' => '["vip","tier1"]',
+                    'contactMeta' => '{"region":"APAC"}',
+                ],
+                [
+                    '__ownerId' => 'c1',
+                    'id' => 'a2',
+                    'name' => 'PgNativeTypes',
+                    'contactRole' => 'Staff',
+                    'contactIsInactive' => false,
+                    'contactRank' => 7,
+                    'contactScore' => 2.5,
+                    'contactTags' => '[]',
+                    'contactMeta' => null,
+                ],
+            ]));
+
+        $this->loader->processBatch(
+            [$c1],
+            Params::create()->withSelect(['id', 'accountsIds', 'accountsNames', 'accountsColumns']),
+        );
+
+        $cols = $c1->get('accountsColumns');
+        $this->assertTrue($cols->a1->isInactive);
+        $this->assertSame(42, $cols->a1->rank);
+        $this->assertSame(3.14, $cols->a1->score);
+        $this->assertSame(['vip', 'tier1'], $cols->a1->tags);
+        $this->assertEquals((object) ['region' => 'APAC'], $cols->a1->meta);
+
+        $this->assertFalse($cols->a2->isInactive);
+        $this->assertSame(7, $cols->a2->rank);
+        $this->assertSame(2.5, $cols->a2->score);
+        $this->assertSame([], $cols->a2->tags);
+        $this->assertNull($cols->a2->meta);
     }
 }

@@ -39,6 +39,7 @@ use Espo\Core\ORM\Type\FieldType;
 use Espo\ORM\Defs as OrmDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 
 /**
  * @implements LoaderInterface<Entity>
@@ -97,7 +98,7 @@ class Loader implements LoaderInterface, BatchLoader
                     continue;
                 }
 
-                $this->processFieldBatch($entities, $field);
+                $this->processFieldBatch($entityType, $entities, $field);
             }
         }
     }
@@ -105,7 +106,7 @@ class Loader implements LoaderInterface, BatchLoader
     /**
      * @param CoreEntity[] $entities
      */
-    private function processFieldBatch(array $entities, string $field): void
+    private function processFieldBatch(string $entityType, array $entities, string $field): void
     {
         $idAttribute = $field . 'Id';
         $typeAttribute = $field . 'Type';
@@ -117,45 +118,57 @@ class Loader implements LoaderInterface, BatchLoader
         /** @var array<string, array<string, string>> $idsByType */
         $idsByType = [];
 
+        /** @var CoreEntity[] $unloadedEntities */
+        $unloadedEntities = [];
+
         foreach ($entities as $entity) {
             if (!$entity->hasLinkParentField($field)) {
                 continue;
             }
 
-            if (
-                !$entity->hasLoadedAttribute($idAttribute) ||
-                !$entity->hasLoadedAttribute($typeAttribute)
-            ) {
-                continue;
-            }
+            $hasIdLoaded = $entity->hasLoadedAttribute($idAttribute);
+            $hasTypeLoaded = $entity->hasLoadedAttribute($typeAttribute);
 
-            $parentId = $entity->get($idAttribute);
-            $parentType = $entity->get($typeAttribute);
+            if (!$hasIdLoaded || !$hasTypeLoaded) {
+                if (
+                    ($hasIdLoaded && !$entity->get($idAttribute)) ||
+                    ($hasTypeLoaded && !$entity->get($typeAttribute))
+                ) {
+                    $entity->set($nameAttribute, null);
 
-            $toSetFetched = !$entity->isNew() && !$entity->isAttributeChanged($idAttribute);
+                    if (!$entity->isNew() && (!$hasIdLoaded || !$entity->isAttributeChanged($idAttribute))) {
+                        $entity->setFetched($nameAttribute, null);
+                    }
 
-            if (!$parentId || !$parentType) {
-                $entity->set($nameAttribute, null);
-
-                if ($toSetFetched) {
-                    $entity->setFetched($nameAttribute, null);
+                    continue;
                 }
 
+                $unloadedEntities[] = $entity;
+
                 continue;
             }
 
-            if (
-                (!is_string($parentId) && !is_int($parentId)) ||
-                !is_string($parentType) ||
-                !$this->entityManager->hasRepository($parentType)
-            ) {
-                continue;
-            }
+            $this->collectPendingParent(
+                $entity,
+                $entity->get($idAttribute),
+                $entity->get($typeAttribute),
+                $nameAttribute,
+                !$entity->isNew() && !$entity->isAttributeChanged($idAttribute),
+                $pending,
+                $idsByType,
+            );
+        }
 
-            $parentIdStr = (string) $parentId;
-
-            $pending[] = [$entity, $parentType, $parentIdStr, $toSetFetched];
-            $idsByType[$parentType][$parentIdStr] = $parentIdStr;
+        if ($unloadedEntities !== []) {
+            $this->collectUnloadedPendingParents(
+                $entityType,
+                $unloadedEntities,
+                $idAttribute,
+                $typeAttribute,
+                $nameAttribute,
+                $pending,
+                $idsByType,
+            );
         }
 
         if ($pending === []) {
@@ -196,6 +209,146 @@ class Loader implements LoaderInterface, BatchLoader
             if ($toSetFetched) {
                 $entity->setFetched($nameAttribute, $entityName);
             }
+        }
+    }
+
+    /**
+     * @param array<int, array{CoreEntity, string, string, bool}> $pending
+     * @param array<string, array<string, string>> $idsByType
+     */
+    private function collectPendingParent(
+        CoreEntity $entity,
+        mixed $parentId,
+        mixed $parentType,
+        string $nameAttribute,
+        bool $toSetFetched,
+        array &$pending,
+        array &$idsByType,
+    ): void {
+        if (!$parentId || !$parentType) {
+            $entity->set($nameAttribute, null);
+
+            if ($toSetFetched) {
+                $entity->setFetched($nameAttribute, null);
+            }
+
+            return;
+        }
+
+        if (
+            (!is_string($parentId) && !is_int($parentId)) ||
+            !is_string($parentType) ||
+            !$this->entityManager->hasRepository($parentType)
+        ) {
+            return;
+        }
+
+        $parentIdStr = (string) $parentId;
+
+        $pending[] = [$entity, $parentType, $parentIdStr, $toSetFetched];
+        $idsByType[$parentType][$parentIdStr] = $parentIdStr;
+    }
+
+    /**
+     * @param CoreEntity[] $unloadedEntities
+     * @param array<int, array{CoreEntity, string, string, bool}> $pending
+     * @param array<string, array<string, string>> $idsByType
+     */
+    private function collectUnloadedPendingParents(
+        string $entityType,
+        array $unloadedEntities,
+        string $idAttribute,
+        string $typeAttribute,
+        string $nameAttribute,
+        array &$pending,
+        array &$idsByType,
+    ): void {
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return;
+        }
+
+        /** @var array<int, array{CoreEntity, string}> $withId */
+        $withId = [];
+
+        /** @var array<string, string> $ownerIdMap */
+        $ownerIdMap = [];
+
+        foreach ($unloadedEntities as $entity) {
+            if (!$entity->hasLoadedAttribute(Attribute::ID)) {
+                continue;
+            }
+
+            $ownerId = $entity->get(Attribute::ID);
+
+            if (!is_string($ownerId) && !is_int($ownerId)) {
+                continue;
+            }
+
+            $ownerIdStr = (string) $ownerId;
+
+            if ($ownerIdStr === '') {
+                continue;
+            }
+
+            $withId[] = [$entity, $ownerIdStr];
+            $ownerIdMap[$ownerIdStr] = $ownerIdStr;
+        }
+
+        if ($ownerIdMap === []) {
+            return;
+        }
+
+        $repository = $this->entityManager->getRDBRepository($entityType);
+
+        /** @var array<string, array{mixed, mixed}> $hydratedMap */
+        $hydratedMap = [];
+
+        foreach (array_chunk(array_values($ownerIdMap), self::BATCH_SIZE) as $chunk) {
+            $query = SelectBuilder::create()
+                ->from($entityType)
+                ->select([Attribute::ID, $idAttribute, $typeAttribute])
+                ->where([Attribute::ID => $chunk])
+                ->withDeleted()
+                ->build();
+
+            $collection = $repository
+                ->clone($query)
+                ->sth()
+                ->find();
+
+            foreach ($collection as $hydrated) {
+                $hydratedMap[$hydrated->getId()] = [
+                    $hydrated->get($idAttribute),
+                    $hydrated->get($typeAttribute),
+                ];
+            }
+        }
+
+        foreach ($withId as [$entity, $ownerIdStr]) {
+            [$hydratedParentId, $hydratedParentType] = $hydratedMap[$ownerIdStr] ?? [null, null];
+
+            $parentId = $entity->hasLoadedAttribute($idAttribute)
+                ? $entity->get($idAttribute)
+                : $hydratedParentId;
+
+            $parentType = $entity->hasLoadedAttribute($typeAttribute)
+                ? $entity->get($typeAttribute)
+                : $hydratedParentType;
+
+            $toSetFetched = !$entity->isNew() && (
+                !$entity->hasLoadedAttribute($idAttribute) ||
+                !$entity->isAttributeChanged($idAttribute)
+            );
+
+            $this->collectPendingParent(
+                $entity,
+                $parentId,
+                $parentType,
+                $nameAttribute,
+                $toSetFetched,
+                $pending,
+                $idsByType,
+            );
         }
     }
 

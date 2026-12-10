@@ -315,6 +315,7 @@ class ImportTest extends TestCase
 
         $import = $this->createImport(['entityManager' => $entityManager]);
         $import->setEntityType('Contact');
+        $import->setParams(Params::create()->withSilentMode());
 
         $method = new ReflectionMethod(Import::class, 'processForeignAttribute');
 
@@ -421,6 +422,7 @@ class ImportTest extends TestCase
 
         $import = $this->createImport(['entityManager' => $entityManager]);
         $import->setEntityType('Account');
+        $import->setParams(Params::create()->withSilentMode());
 
         $method = new ReflectionMethod(Import::class, 'processForeignAttribute');
 
@@ -896,11 +898,192 @@ class ImportTest extends TestCase
         $this->assertSame('acc-sic-1', $savedContacts[0]->get('accountId'));
     }
 
+    public function testForeignCacheDisabledInNonSilentModeAndIsolatedAcrossChunkDeadlockRetries(): void
+    {
+        // Case A: Non-silent mode (default silentMode=false) — hook creates Account after Row 1 misses.
+        // Row 2 MUST re-query and resolve the newly created Account instead of hitting a stale null cache!
+        $dynamicAccounts = [];
+        $csv = "lastName,accountName\nRow1,NewCorp\nRow2,NewCorp\n";
+        $savedNonSilent = [];
+
+        $harnessNonSilent = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: $csv,
+            attributeList: ['lastName', 'accountName'],
+            onSaveContact: function (CoreEntity $entity) use (&$dynamicAccounts, &$savedNonSilent): void {
+                $savedNonSilent[] = clone $entity;
+
+                if ($entity->get('lastName') === 'Row1') {
+                    $dynamicAccounts['NewCorp'] = 'acc-created-by-hook';
+                }
+            },
+            foreignEntityLookup: static function (string $repoType, array $where) use (&$dynamicAccounts): ?string {
+                if ($repoType === 'Account' && isset($where['name']) && is_string($where['name'])) {
+                    return $dynamicAccounts[$where['name']] ?? null;
+                }
+
+                return null;
+            },
+        );
+
+        $resultA = $harnessNonSilent['import']
+            ->setParams(Params::create()->withHeaderRow()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(2, $resultA->getCountCreated());
+        $this->assertNull($savedNonSilent[0]->get('accountId'));
+        $this->assertSame('acc-created-by-hook', $savedNonSilent[1]->get('accountId'));
+
+        // Case B: Silent mode chunk deadlock retry — Attempt 1 caches acc-try-1, deadlocks and rolls back;
+        // Attempt 2 must NOT read uncommitted acc-try-1 from previous failed attempt!
+        $attempt = 1;
+        $savedSilent = [];
+
+        $harnessRetry = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: "lastName,accountName\nRow1,CorpX\nRow2,CorpX\n",
+            attributeList: ['lastName', 'accountName'],
+            onSaveContact: function (CoreEntity $entity) use (&$attempt, &$savedSilent): void {
+                if ($entity->get('lastName') === 'Row2' && $attempt === 1) {
+                    $attempt = 2;
+                    throw new DeadlockException('Deadlock on Row2');
+                }
+
+                $savedSilent[] = clone $entity;
+            },
+            foreignEntityLookup: static function (string $repoType, array $where) use (&$attempt): ?string {
+                if ($repoType === 'Account' && ($where['name'] ?? null) === 'CorpX') {
+                    return $attempt === 1 ? 'acc-try-1' : 'acc-try-2';
+                }
+
+                return null;
+            },
+        );
+
+        $resultB = $harnessRetry['import']
+            ->setParams(Params::create()->withHeaderRow()->withSilentMode()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(2, $resultB->getCountCreated());
+        // Last 2 saved contacts are from committed Attempt 2 -> both must have acc-try-2, NOT acc-try-1!
+        $committed = array_slice($savedSilent, -2);
+        $this->assertSame('acc-try-2', $committed[0]->get('accountId'));
+        $this->assertSame('acc-try-2', $committed[1]->get('accountId'));
+    }
+
+    public function testRunIsolatesPreSavepointUpdateLookupAndForeignLookupPdoErrorsInsideRowSavepoint(): void
+    {
+        // PostgreSQL 17 22P02 during ACTION_CREATE_AND_UPDATE findOne() must run inside the inner row
+        // savepoint so sibling rows commit cleanly instead of aborting the outer chunk with 25P02!
+        $csv = "id,lastName\ngood-1,Alpha\nbad-pg-syntax,BadRow\ngood-2,Beta\n";
+
+        $harness = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: $csv,
+            attributeList: ['id', 'lastName'],
+            onUpdateFindOne: static function (array $where): ?CoreEntity {
+                if (($where['id'] ?? null) === 'bad-pg-syntax') {
+                    $ex = new PDOException('invalid input syntax for type integer');
+                    $ex->errorInfo = ['22P02', 7, 'invalid input syntax'];
+                    throw $ex;
+                }
+
+                return null;
+            },
+        );
+
+        $result = $harness['import']
+            ->setParams(
+                Params::create()
+                    ->withHeaderRow()
+                    ->withAction(Params::ACTION_CREATE_AND_UPDATE)
+                    ->withUpdateBy([0])
+                    ->withSkipDuplicateChecking()
+            )
+            ->run();
+
+        $this->assertSame(2, $result->getCountCreated());
+        $this->assertSame(1, $result->getCountError());
+        $this->assertSame(1, $harness['state']->innerRollbacks);
+        $this->assertSame(ImportEntity::STATUS_COMPLETE, $harness['state']->importRecord->get('status'));
+    }
+
+    public function testRunRethrowsLockWaitTimeout1205AndPg57FatalPdoExceptions(): void
+    {
+        foreach ([['HY000', 1205, 'Lock wait timeout exceeded'], ['57014', 7, 'query_canceled'], ['57P01', 7, 'admin_shutdown']] as [$state, $code, $msg]) {
+            $harness = $this->buildRunHarness(
+                entityType: 'Contact',
+                csv: "lastName\nRow1\n",
+                attributeList: ['lastName'],
+                onSaveContact: static function () use ($state, $code, $msg): void {
+                    $ex = new PDOException($msg);
+                    $ex->errorInfo = [$state, $code, $msg];
+                    throw $ex;
+                },
+            );
+
+            $result = $harness['import']
+                ->setParams(Params::create()->withHeaderRow()->withSkipDuplicateChecking())
+                ->run();
+
+            $this->assertSame(0, $result->getCountError(), "Case $state/$code must not be swallowed");
+            $this->assertSame(ImportEntity::STATUS_FAILED, $harness['state']->importRecord->get('status'), "Case $state/$code");
+        }
+    }
+
+    public function testRunDoesNotSwallowNonCoreEntityErrorPerRow(): void
+    {
+        $harness = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: "lastName\nRow1\nRow2\n",
+            attributeList: ['lastName'],
+            returnNonCoreEntity: true,
+        );
+
+        $result = $harness['import']
+            ->setParams(Params::create()->withHeaderRow()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(0, $result->getCountCreated());
+        $this->assertSame(0, $result->getCountError(), 'Fatal non-CoreEntity Error must NOT be swallowed per row');
+        $this->assertSame([], $harness['state']->errors);
+        $this->assertSame(ImportEntity::STATUS_FAILED, $harness['state']->importRecord->get('status'));
+    }
+
+    public function testRunDoesNotDoubleCallCreateErrorWhenCreateErrorThrows(): void
+    {
+        $createErrorCalls = 0;
+
+        $harness = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: "lastName\nRow1\n",
+            attributeList: ['lastName'],
+            onValidate: static fn (): array => [new \Espo\Core\FieldValidation\Failure('Contact', 'lastName', 'required')],
+            onCreateError: static function () use (&$createErrorCalls): void {
+                $createErrorCalls++;
+                $ex = new PDOException('Data too long for column row');
+                $ex->errorInfo = ['22001', 1406, 'Data too long'];
+                throw $ex;
+            },
+        );
+
+        $result = $harness['import']
+            ->setParams(Params::create()->withHeaderRow()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(1, $createErrorCalls, 'createError() must run outside row try/catch and never be called twice');
+        $this->assertSame(0, $result->getCountError());
+        $this->assertSame(ImportEntity::STATUS_FAILED, $harness['state']->importRecord->get('status'));
+    }
+
     /**
      * @param string[] $attributeList
      * @param ?array{id: string, entity: CoreEntity} $existingByWhere
      * @param array<string, bool> $softDeletedIds
      * @param array<string, array<string, string>> $foreignEntityMap
+     * @param array<string, array<string, mixed>> $metadataFields
+     * @param ?Closure(string, array<string, mixed>): ?string $foreignEntityLookup
+     * @param ?Closure(array<string, mixed>): ?CoreEntity $onUpdateFindOne
      * @return array{import: Import, state: object}
      */
     private function buildRunHarness(
@@ -916,6 +1099,10 @@ class ImportTest extends TestCase
         ?Closure $onValidate = null,
         array $foreignEntityMap = [],
         array $metadataFields = [],
+        ?Closure $foreignEntityLookup = null,
+        ?Closure $onUpdateFindOne = null,
+        ?Closure $onCreateError = null,
+        bool $returnNonCoreEntity = false,
     ): array {
         $state = (object) [
             'outerTxCount' => 0,
@@ -1035,11 +1222,32 @@ class ImportTest extends TestCase
             }
         );
 
-        if ($existingByWhere !== null) {
+        if ($existingByWhere !== null || $onUpdateFindOne !== null) {
+            $capturedUpdateWhere = [];
             $selectBuilder = $this->createMock(RDBSelectBuilder::class);
-            $selectBuilder->method('where')->willReturnSelf();
-            $selectBuilder->method('findOne')->willReturn($existingByWhere['entity']);
-            $targetRepo->method('where')->willReturn($selectBuilder);
+            $selectBuilder->method('where')->willReturnCallback(
+                function (array $where) use (&$capturedUpdateWhere, $selectBuilder): RDBSelectBuilder {
+                    $capturedUpdateWhere = $where;
+
+                    return $selectBuilder;
+                }
+            );
+            $selectBuilder->method('findOne')->willReturnCallback(
+                function () use (&$capturedUpdateWhere, $existingByWhere, $onUpdateFindOne): ?CoreEntity {
+                    if ($onUpdateFindOne !== null) {
+                        return $onUpdateFindOne($capturedUpdateWhere);
+                    }
+
+                    return $existingByWhere['entity'] ?? null;
+                }
+            );
+            $targetRepo->method('where')->willReturnCallback(
+                function (array $where) use (&$capturedUpdateWhere, $selectBuilder): RDBSelectBuilder {
+                    $capturedUpdateWhere = $where;
+
+                    return $selectBuilder;
+                }
+            );
         }
 
         $emailFieldDefs = $this->createMock(FieldDefs::class);
@@ -1153,14 +1361,14 @@ class ImportTest extends TestCase
         $entityManager->method('getDefs')->willReturn($defs);
         $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($attachmentRepo);
         $entityManager->method('getRDBRepository')->willReturnCallback(
-            function (string $repoEntityType) use ($entityType, $targetRepo, $foreignEntityMap): RDBRepository {
+            function (string $repoEntityType) use ($entityType, $targetRepo, $foreignEntityMap, $foreignEntityLookup): RDBRepository {
                 if ($repoEntityType === $entityType) {
                     return $targetRepo;
                 }
 
                 $foreignRepo = $this->createMock(RDBRepository::class);
                 $foreignRepo->method('select')->willReturnCallback(
-                    function () use ($repoEntityType, $foreignEntityMap): RDBSelectBuilder {
+                    function () use ($repoEntityType, $foreignEntityMap, $foreignEntityLookup): RDBSelectBuilder {
                         $capturedWhere = [];
                         $sb = $this->createMock(RDBSelectBuilder::class);
                         $sb->method('where')->willReturnCallback(
@@ -1171,7 +1379,13 @@ class ImportTest extends TestCase
                             }
                         );
                         $sb->method('findOne')->willReturnCallback(
-                            function () use (&$capturedWhere, $repoEntityType, $foreignEntityMap): ?CoreEntity {
+                            function () use (&$capturedWhere, $repoEntityType, $foreignEntityMap, $foreignEntityLookup): ?CoreEntity {
+                                if ($foreignEntityLookup !== null) {
+                                    $id = $foreignEntityLookup($repoEntityType, $capturedWhere);
+
+                                    return $id !== null ? $this->createFakeEntity($repoEntityType, $id, false) : null;
+                                }
+
                                 $lookupValue = $capturedWhere['name'] ?? $capturedWhere['sicCode'] ?? null;
 
                                 if (is_string($lookupValue) && isset($foreignEntityMap[$repoEntityType][$lookupValue])) {
@@ -1191,9 +1405,18 @@ class ImportTest extends TestCase
         );
 
         $entityManager->method('getNewEntity')->willReturnCallback(
-            function (string $type) use ($importRecord): CoreEntity {
+            function (string $type) use ($importRecord, $entityType, $returnNonCoreEntity): Entity {
                 if ($type === ImportEntity::ENTITY_TYPE) {
                     return $importRecord;
+                }
+
+                if ($returnNonCoreEntity && $type === $entityType) {
+                    return new \Espo\ORM\BaseEntity($type, [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'lastName' => ['type' => Entity::VARCHAR],
+                        ],
+                    ]);
                 }
 
                 return $this->createFakeEntity($type, null, true);
@@ -1215,8 +1438,12 @@ class ImportTest extends TestCase
         );
 
         $entityManager->method('createEntity')->willReturnCallback(
-            function (string $type, array $data) use ($state): CoreEntity {
+            function (string $type, array $data) use ($state, $onCreateError): CoreEntity {
                 if ($type === ImportError::ENTITY_TYPE) {
+                    if ($onCreateError !== null) {
+                        $onCreateError($data);
+                    }
+
                     $state->errors[] = $data;
                 }
 

@@ -104,6 +104,9 @@ class Import
     /** @var array<string, array<string, ?string>> */
     private array $foreignIdCache = [];
     private int $foreignIdCacheSize = 0;
+    /** @var array<string, array<string, ?string>> */
+    private array $chunkForeignIdCache = [];
+    private int $chunkForeignIdCacheSize = 0;
 
     public function __construct(
         private AclManager $aclManager,
@@ -301,6 +304,8 @@ class Import
 
         $this->foreignIdCache = [];
         $this->foreignIdCacheSize = 0;
+        $this->chunkForeignIdCache = [];
+        $this->chunkForeignIdCacheSize = 0;
 
         try {
             $filteredDefaultValues = $this->filterValuesMap($params->getDefaultValues());
@@ -395,141 +400,154 @@ class Import
                 &$countDuplicate,
                 &$countError,
             ): void {
-                /**
-                 * @var array{
-                 *   created: int,
-                 *   updated: int,
-                 *   duplicate: int,
-                 *   error: int,
-                 *   errorIndex: int,
-                 *   lastIndex: ?int,
-                 * } $summary
-                 */
-                $summary = $this->entityManager->getTransactionManager()->run(
-                    function () use (
-                        $chunkRows,
-                        $attributeList,
-                        $import,
-                        $filteredDefaultValues,
-                        $hasDefaultValues,
-                        $hasComplexDefaultValues,
-                        $defaultCurrency,
-                        $currencyFieldList,
-                        $recordService,
-                        $foreignNameAttributeList,
-                        $foreignRelateAttributeList,
-                        $hasDeletedAttribute,
-                        $hasEmailAddressField,
-                        $hasPhoneNumberField,
-                        $errorIndex,
-                    ): array {
-                        $chunkCreated = 0;
-                        $chunkUpdated = 0;
-                        $chunkDuplicate = 0;
-                        $chunkError = 0;
-                        $chunkErrorIndex = $errorIndex;
-                        $chunkLastIndex = null;
+                $this->chunkForeignIdCache = [];
+                $this->chunkForeignIdCacheSize = 0;
 
-                        /** @var EntityCollection<Entity> $importEntityCollection */
-                        $importEntityCollection = new EntityCollection([], ImportEntityEntity::ENTITY_TYPE);
+                try {
+                    /**
+                     * @var array{
+                     *   created: int,
+                     *   updated: int,
+                     *   duplicate: int,
+                     *   error: int,
+                     *   errorIndex: int,
+                     *   lastIndex: ?int,
+                     * } $summary
+                     */
+                    $summary = $this->entityManager->getTransactionManager()->run(
+                        function () use (
+                            $chunkRows,
+                            $attributeList,
+                            $import,
+                            $filteredDefaultValues,
+                            $hasDefaultValues,
+                            $hasComplexDefaultValues,
+                            $defaultCurrency,
+                            $currencyFieldList,
+                            $recordService,
+                            $foreignNameAttributeList,
+                            $foreignRelateAttributeList,
+                            $hasDeletedAttribute,
+                            $hasEmailAddressField,
+                            $hasPhoneNumberField,
+                            $errorIndex,
+                        ): array {
+                            $this->chunkForeignIdCache = [];
+                            $this->chunkForeignIdCacheSize = 0;
 
-                        foreach ($chunkRows as [$rowIndex, $rowData]) {
-                            $rowResult = $this->importRow(
-                                attributeList: $attributeList,
-                                row: $rowData,
-                                index: $rowIndex,
-                                import: $import,
-                                errorIndex: $chunkErrorIndex,
-                                filteredDefaultValues: $filteredDefaultValues,
-                                hasDefaultValues: $hasDefaultValues,
-                                hasComplexDefaultValues: $hasComplexDefaultValues,
-                                defaultCurrency: $defaultCurrency,
-                                currencyFieldList: $currencyFieldList,
-                                recordService: $recordService,
-                                foreignNameAttributeList: $foreignNameAttributeList,
-                                foreignRelateAttributeList: $foreignRelateAttributeList,
-                                hasDeletedAttribute: $hasDeletedAttribute,
-                                hasEmailAddressField: $hasEmailAddressField,
-                                hasPhoneNumberField: $hasPhoneNumberField,
-                            );
+                            $chunkCreated = 0;
+                            $chunkUpdated = 0;
+                            $chunkDuplicate = 0;
+                            $chunkError = 0;
+                            $chunkErrorIndex = $errorIndex;
+                            $chunkLastIndex = null;
 
-                            if (!$rowResult) {
-                                continue;
+                            /** @var EntityCollection<Entity> $importEntityCollection */
+                            $importEntityCollection = new EntityCollection([], ImportEntityEntity::ENTITY_TYPE);
+
+                            foreach ($chunkRows as [$rowIndex, $rowData]) {
+                                $rowResult = $this->importRow(
+                                    attributeList: $attributeList,
+                                    row: $rowData,
+                                    index: $rowIndex,
+                                    import: $import,
+                                    errorIndex: $chunkErrorIndex,
+                                    filteredDefaultValues: $filteredDefaultValues,
+                                    hasDefaultValues: $hasDefaultValues,
+                                    hasComplexDefaultValues: $hasComplexDefaultValues,
+                                    defaultCurrency: $defaultCurrency,
+                                    currencyFieldList: $currencyFieldList,
+                                    recordService: $recordService,
+                                    foreignNameAttributeList: $foreignNameAttributeList,
+                                    foreignRelateAttributeList: $foreignRelateAttributeList,
+                                    hasDeletedAttribute: $hasDeletedAttribute,
+                                    hasEmailAddressField: $hasEmailAddressField,
+                                    hasPhoneNumberField: $hasPhoneNumberField,
+                                );
+
+                                if (!$rowResult) {
+                                    continue;
+                                }
+
+                                $chunkLastIndex = $rowIndex;
+
+                                if ($rowResult['isError'] ?? false) {
+                                    $chunkError++;
+
+                                    continue;
+                                }
+
+                                $entityId = $rowResult['id'] ?? null;
+
+                                if (!$entityId) {
+                                    throw new LogicException();
+                                }
+
+                                $isImported = $rowResult['isImported'] ?? false;
+                                $isUpdated = $rowResult['isUpdated'] ?? false;
+                                $isDuplicate = $rowResult['isDuplicate'] ?? false;
+
+                                if ($isImported) {
+                                    $chunkCreated++;
+                                }
+
+                                if ($isUpdated) {
+                                    $chunkUpdated++;
+                                }
+
+                                if ($isDuplicate) {
+                                    $chunkDuplicate++;
+                                }
+
+                                $importEntity = $this->entityManager->getNewEntity(ImportEntityEntity::ENTITY_TYPE);
+                                $importEntityData = [
+                                    'entityType' => $this->entityType,
+                                    'entityId' => $entityId,
+                                    'importId' => $import->getId(),
+                                    'isImported' => $isImported,
+                                    'isUpdated' => $isUpdated,
+                                    'isDuplicate' => $isDuplicate,
+                                ];
+
+                                if ($importEntity->hasAttribute(Attribute::DELETED)) {
+                                    $importEntityData[Attribute::DELETED] = false;
+                                }
+
+                                $importEntity->setMultiple($importEntityData);
+
+                                $importEntityCollection[] = $importEntity;
                             }
 
-                            $chunkLastIndex = $rowIndex;
-
-                            if ($rowResult['isError'] ?? false) {
-                                $chunkError++;
-
-                                continue;
+                            if (count($importEntityCollection) > 0) {
+                                $this->entityManager->getMapper()->massInsert($importEntityCollection);
                             }
 
-                            $entityId = $rowResult['id'] ?? null;
+                            if ($chunkLastIndex !== null) {
+                                $updateQuery = UpdateBuilder::create()
+                                    ->in(ImportEntity::ENTITY_TYPE)
+                                    ->set(['lastIndex' => $chunkLastIndex])
+                                    ->where([Attribute::ID => $import->getId()])
+                                    ->build();
 
-                            if (!$entityId) {
-                                throw new LogicException();
+                                $this->entityManager->getQueryExecutor()->execute($updateQuery);
                             }
 
-                            $isImported = $rowResult['isImported'] ?? false;
-                            $isUpdated = $rowResult['isUpdated'] ?? false;
-                            $isDuplicate = $rowResult['isDuplicate'] ?? false;
-
-                            if ($isImported) {
-                                $chunkCreated++;
-                            }
-
-                            if ($isUpdated) {
-                                $chunkUpdated++;
-                            }
-
-                            if ($isDuplicate) {
-                                $chunkDuplicate++;
-                            }
-
-                            $importEntity = $this->entityManager->getNewEntity(ImportEntityEntity::ENTITY_TYPE);
-                            $importEntityData = [
-                                'entityType' => $this->entityType,
-                                'entityId' => $entityId,
-                                'importId' => $import->getId(),
-                                'isImported' => $isImported,
-                                'isUpdated' => $isUpdated,
-                                'isDuplicate' => $isDuplicate,
+                            return [
+                                'created' => $chunkCreated,
+                                'updated' => $chunkUpdated,
+                                'duplicate' => $chunkDuplicate,
+                                'error' => $chunkError,
+                                'errorIndex' => $chunkErrorIndex,
+                                'lastIndex' => $chunkLastIndex,
                             ];
-
-                            if ($importEntity->hasAttribute(Attribute::DELETED)) {
-                                $importEntityData[Attribute::DELETED] = false;
-                            }
-
-                            $importEntity->setMultiple($importEntityData);
-
-                            $importEntityCollection[] = $importEntity;
                         }
+                    );
 
-                        if (count($importEntityCollection) > 0) {
-                            $this->entityManager->getMapper()->massInsert($importEntityCollection);
-                        }
-
-                        if ($chunkLastIndex !== null) {
-                            $updateQuery = UpdateBuilder::create()
-                                ->in(ImportEntity::ENTITY_TYPE)
-                                ->set(['lastIndex' => $chunkLastIndex])
-                                ->where([Attribute::ID => $import->getId()])
-                                ->build();
-
-                            $this->entityManager->getQueryExecutor()->execute($updateQuery);
-                        }
-
-                        return [
-                            'created' => $chunkCreated,
-                            'updated' => $chunkUpdated,
-                            'duplicate' => $chunkDuplicate,
-                            'error' => $chunkError,
-                            'errorIndex' => $chunkErrorIndex,
-                            'lastIndex' => $chunkLastIndex,
-                        ];
-                    }
-                );
+                    $this->mergeChunkForeignIdCache();
+                } finally {
+                    $this->chunkForeignIdCache = [];
+                    $this->chunkForeignIdCacheSize = 0;
+                }
 
                 $countCreated += $summary['created'];
                 $countUpdated += $summary['updated'];
@@ -580,6 +598,8 @@ class Import
         } finally {
             $this->foreignIdCache = [];
             $this->foreignIdCacheSize = 0;
+            $this->chunkForeignIdCache = [];
+            $this->chunkForeignIdCacheSize = 0;
         }
 
         if (!$isFailed) {
@@ -660,143 +680,148 @@ class Import
         }
 
         if (
-            $action === Params::ACTION_CREATE_AND_UPDATE ||
-            $action === Params::ACTION_UPDATE
+            (
+                $action === Params::ACTION_CREATE_AND_UPDATE ||
+                $action === Params::ACTION_UPDATE
+            ) &&
+            !count($updateByAttributeList)
         ) {
-            if (!count($updateByAttributeList)) {
-                return null;
-            }
-
-            $entity = $this->entityManager
-                ->getRDBRepository($this->entityType)
-                ->where($whereClause)
-                ->findOne();
-
-            if (
-                $entity &&
-                !$this->aclManager->checkEntityEdit($this->user, $entity)
-            ) {
-                $this->createError(
-                    ImportError::TYPE_NO_ACCESS,
-                    index: $index,
-                    row: $row,
-                    import: $import,
-                    errorIndex: $errorIndex,
-                );
-
-                return ['isError' => true];
-            }
-
-            if (!$entity && $action === Params::ACTION_UPDATE) {
-                $this->createError(
-                    type: ImportError::TYPE_NOT_FOUND,
-                    index: $index,
-                    row: $row,
-                    import: $import,
-                    errorIndex: $errorIndex,
-                );
-
-                return ['isError' => true];
-            }
-
-            if (!$entity) {
-                $entity = $this->entityManager->getNewEntity($this->entityType);
-
-                if (array_key_exists(Attribute::ID, $whereClause)) {
-                    $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
-                }
-            }
-        } else {
-            $entity = $this->entityManager->getNewEntity($this->entityType);
-        }
-
-        if (!$entity instanceof CoreEntity) {
-            throw new Error("Only `Espo\Core\ORM\Entity` supported.");
-        }
-
-        $isNew = $entity->isNew();
-
-        if ($hasDefaultValues) {
-            $entity->setMultiple(
-                $hasComplexDefaultValues ?
-                    ObjectUtil::clone($filteredDefaultValues) :
-                    $filteredDefaultValues
-            );
+            return null;
         }
 
         // Values are not supposed to be sanitized with the field Sanitizer.
         $valueMap = $this->prepareRowValueMap($attributeList, $row);
 
-        $failureList = [];
-
-        foreach ($attributeList as $i => $attribute) {
-            if (
-                empty($attribute) ||
-                !array_key_exists($i, $row)
-            ) {
-                continue;
-            }
-
-            $value = $row[$i];
-
-            try {
-                $this->processRowItem($entity, $attribute, $value, $valueMap, $updateByAttributeList);
-            } catch (ValidationError $e) {
-                $failureList[] = $e->getFailure();
-            }
-        }
+        $entityType = $this->entityType;
 
         try {
-            $this->processAdditionalAccessCheck(
-                entity: $entity,
-                import: $import,
-                row: $row,
-                index: $index,
-                errorIndex: $errorIndex,
-            );
-        } catch (Forbidden) {
-            return ['isError' => true];
-        }
-
-        foreach ($currencyFieldList as $field) {
-            if ($entity->has($field) && !$entity->get($field . 'Currency')) {
-                $entity->set($field . 'Currency', $defaultCurrency);
-            }
-        }
-
-        foreach ($foreignNameAttributeList as $attribute) {
-            $this->processForeignAttribute($entity, $attribute);
-        }
-
-        foreach ($foreignRelateAttributeList as $attribute) {
-            $this->processForeignAttribute($entity, $attribute);
-        }
-
-        try {
-            $validationFailureList = [];
-            $isDuplicate = false;
-
-            $this->entityManager->getTransactionManager()->run(
+            /**
+             * @var array{
+             *   unsupportedEntity?: bool,
+             *   errorType?: ImportError::TYPE_*,
+             *   failureList?: Failure[],
+             *   id?: string,
+             *   isNew?: bool,
+             *   isDuplicate?: bool,
+             * } $rowOutcome
+             */
+            $rowOutcome = $this->entityManager->getTransactionManager()->run(
                 function () use (
-                    $entity,
-                    $isNew,
+                    $entityType,
+                    $action,
+                    $whereClause,
+                    $updateByAttributeList,
+                    $attributeList,
+                    $row,
+                    $valueMap,
                     $params,
+                    $filteredDefaultValues,
+                    $hasDefaultValues,
+                    $hasComplexDefaultValues,
+                    $defaultCurrency,
+                    $currencyFieldList,
                     $recordService,
+                    $foreignNameAttributeList,
+                    $foreignRelateAttributeList,
                     $hasDeletedAttribute,
                     $hasEmailAddressField,
                     $hasPhoneNumberField,
-                    $failureList,
-                    &$validationFailureList,
-                    &$isDuplicate,
-                ): void {
+                ): array {
+                    if (
+                        $action === Params::ACTION_CREATE_AND_UPDATE ||
+                        $action === Params::ACTION_UPDATE
+                    ) {
+                        $entity = $this->entityManager
+                            ->getRDBRepository($entityType)
+                            ->where($whereClause)
+                            ->findOne();
+
+                        if (
+                            $entity &&
+                            !$this->aclManager->checkEntityEdit($this->user, $entity)
+                        ) {
+                            return ['errorType' => ImportError::TYPE_NO_ACCESS];
+                        }
+
+                        if (!$entity && $action === Params::ACTION_UPDATE) {
+                            return ['errorType' => ImportError::TYPE_NOT_FOUND];
+                        }
+
+                        if (!$entity) {
+                            $entity = $this->entityManager->getNewEntity($entityType);
+
+                            if (array_key_exists(Attribute::ID, $whereClause)) {
+                                $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
+                            }
+                        }
+                    } else {
+                        $entity = $this->entityManager->getNewEntity($entityType);
+                    }
+
+                    if (!$entity instanceof CoreEntity) {
+                        return ['unsupportedEntity' => true];
+                    }
+
+                    $isNew = $entity->isNew();
+
+                    if ($hasDefaultValues) {
+                        $entity->setMultiple(
+                            $hasComplexDefaultValues ?
+                                ObjectUtil::clone($filteredDefaultValues) :
+                                $filteredDefaultValues
+                        );
+                    }
+
+                    $failureList = [];
+
+                    foreach ($attributeList as $i => $attribute) {
+                        if (
+                            empty($attribute) ||
+                            !array_key_exists($i, $row)
+                        ) {
+                            continue;
+                        }
+
+                        $value = $row[$i];
+
+                        try {
+                            $this->processRowItem($entity, $attribute, $value, $valueMap, $updateByAttributeList);
+                        } catch (ValidationError $e) {
+                            $failureList[] = $e->getFailure();
+                        }
+                    }
+
+                    if ($this->isAdditionalAccessDenied($entity)) {
+                        return ['errorType' => ImportError::TYPE_NO_ACCESS];
+                    }
+
+                    foreach ($currencyFieldList as $field) {
+                        if ($entity->has($field) && !$entity->get($field . 'Currency')) {
+                            $entity->set($field . 'Currency', $defaultCurrency);
+                        }
+                    }
+
+                    foreach ($foreignNameAttributeList as $attribute) {
+                        $this->processForeignAttribute($entity, $attribute);
+                    }
+
+                    foreach ($foreignRelateAttributeList as $attribute) {
+                        $this->processForeignAttribute($entity, $attribute);
+                    }
+
                     $validationFailureList = array_merge(
                         $failureList,
                         $this->fieldValidationManager->processAll($entity)
                     );
 
                     if ($validationFailureList !== []) {
-                        return;
+                        return [
+                            'errorType' => ImportError::TYPE_VALIDATION,
+                            'failureList' => $validationFailureList,
+                        ];
                     }
+
+                    $isDuplicate = false;
 
                     if ($isNew && !$params->skipDuplicateChecking()) {
                         $isDuplicate = $recordService->checkIsDuplicate($entity);
@@ -817,35 +842,14 @@ class Import
                         SaveOption::IMPORT => true,
                         SaveOption::SILENT => $params->isSilentMode(),
                     ]);
+
+                    return [
+                        'id' => $entity->getId(),
+                        'isNew' => $isNew,
+                        'isDuplicate' => $isDuplicate,
+                    ];
                 }
             );
-
-            if ($validationFailureList !== []) {
-                $this->createError(
-                    type: ImportError::TYPE_VALIDATION,
-                    index: $index,
-                    row: $row,
-                    import: $import,
-                    errorIndex: $errorIndex,
-                    failureList: $validationFailureList,
-                );
-
-                return ['isError' => true];
-            }
-
-            $result = [
-                'id' => $entity->getId(),
-            ];
-
-            if ($isNew) {
-                $result['isImported'] = true;
-
-                if ($isDuplicate) {
-                    $result['isDuplicate'] = true;
-                }
-            } else {
-                $result['isUpdated'] = true;
-            }
         } catch (DeadlockException $e) {
             throw $e;
         } catch (Exception $e) {
@@ -882,6 +886,37 @@ class Import
             return ['isError' => true];
         }
 
+        if ($rowOutcome['unsupportedEntity'] ?? false) {
+            throw new Error("Only `Espo\Core\ORM\Entity` supported.");
+        }
+
+        if (isset($rowOutcome['errorType'])) {
+            $this->createError(
+                type: $rowOutcome['errorType'],
+                index: $index,
+                row: $row,
+                import: $import,
+                errorIndex: $errorIndex,
+                failureList: $rowOutcome['failureList'] ?? [],
+            );
+
+            return ['isError' => true];
+        }
+
+        $result = [
+            'id' => $rowOutcome['id'] ?? '',
+        ];
+
+        if ($rowOutcome['isNew'] ?? false) {
+            $result['isImported'] = true;
+
+            if ($rowOutcome['isDuplicate'] ?? false) {
+                $result['isDuplicate'] = true;
+            }
+        } else {
+            $result['isUpdated'] = true;
+        }
+
         return $result;
     }
 
@@ -899,19 +934,43 @@ class Import
             $sqlState === '40P01' ||
             $sqlState === '25P02' ||
             str_starts_with($sqlState, '25') ||
-            str_starts_with($sqlState, '08')
+            str_starts_with($sqlState, '08') ||
+            str_starts_with($sqlState, '57')
         ) {
             return true;
         }
 
         if (
             $driverCode !== null &&
-            in_array($driverCode, [1020, 1213, 1305, 2006, 2013], true)
+            in_array($driverCode, [1020, 1205, 1213, 1305, 2006, 2013], true)
         ) {
             return true;
         }
 
         return false;
+    }
+
+    private function mergeChunkForeignIdCache(): void
+    {
+        foreach ($this->chunkForeignIdCache as $bucketKey => $entries) {
+            foreach ($entries as $valueKey => $cachedId) {
+                if (
+                    isset($this->foreignIdCache[$bucketKey]) &&
+                    array_key_exists($valueKey, $this->foreignIdCache[$bucketKey])
+                ) {
+                    $this->foreignIdCache[$bucketKey][$valueKey] = $cachedId;
+
+                    continue;
+                }
+
+                if ($this->foreignIdCacheSize >= self::FOREIGN_CACHE_MAX_SIZE) {
+                    return;
+                }
+
+                $this->foreignIdCache[$bucketKey][$valueKey] = $cachedId;
+                $this->foreignIdCacheSize++;
+            }
+        }
     }
 
     private function deleteSoftDeletedRecord(
@@ -1025,6 +1084,7 @@ class Import
         }
 
         $useCache =
+            $this->params->isSilentMode() &&
             $foreignEntityType !== $this->entityType &&
             is_string($foreignAttribute) &&
             is_string($value);
@@ -1032,18 +1092,32 @@ class Import
         $bucketKey = $useCache ? $foreignEntityType . "\0" . $foreignAttribute : '';
         $valueKey = $useCache ? "\0" . $value : '';
 
-        if (
-            $useCache &&
-            isset($this->foreignIdCache[$bucketKey]) &&
-            array_key_exists($valueKey, $this->foreignIdCache[$bucketKey])
-        ) {
-            $cachedId = $this->foreignIdCache[$bucketKey][$valueKey];
+        if ($useCache) {
+            if (
+                isset($this->chunkForeignIdCache[$bucketKey]) &&
+                array_key_exists($valueKey, $this->chunkForeignIdCache[$bucketKey])
+            ) {
+                $cachedId = $this->chunkForeignIdCache[$bucketKey][$valueKey];
 
-            if ($cachedId !== null) {
-                $entity->set($idAttribute, $cachedId);
+                if ($cachedId !== null) {
+                    $entity->set($idAttribute, $cachedId);
+                }
+
+                return;
             }
 
-            return;
+            if (
+                isset($this->foreignIdCache[$bucketKey]) &&
+                array_key_exists($valueKey, $this->foreignIdCache[$bucketKey])
+            ) {
+                $cachedId = $this->foreignIdCache[$bucketKey][$valueKey];
+
+                if ($cachedId !== null) {
+                    $entity->set($idAttribute, $cachedId);
+                }
+
+                return;
+            }
         }
 
         $where = [$foreignAttribute => $value];
@@ -1063,9 +1137,12 @@ class Import
 
         $foundId = $found?->getId();
 
-        if ($useCache && $this->foreignIdCacheSize < self::FOREIGN_CACHE_MAX_SIZE) {
-            $this->foreignIdCache[$bucketKey][$valueKey] = $foundId;
-            $this->foreignIdCacheSize++;
+        if (
+            $useCache &&
+            ($this->foreignIdCacheSize + $this->chunkForeignIdCacheSize) < self::FOREIGN_CACHE_MAX_SIZE
+        ) {
+            $this->chunkForeignIdCache[$bucketKey][$valueKey] = $foundId;
+            $this->chunkForeignIdCacheSize++;
         }
 
         if ($foundId !== null) {
@@ -1819,40 +1896,10 @@ class Import
         }
     }
 
-    /**
-     * @param string[] $row
-     * @throws Forbidden
-     */
-    private function processAdditionalAccessCheck(
-        CoreEntity $entity,
-        ImportEntity $import,
-        $row,
-        int $index,
-        int &$errorIndex,
-    ): void {
-
-        $noAccess = false;
-
-        if (
-            $entity instanceof User &&
-            $entity->getType() === User::TYPE_SUPER_ADMIN
-        ) {
-            $noAccess = true;
-        }
-
-        if (!$noAccess) {
-            return;
-        }
-
-        $this->createError(
-            type: ImportError::TYPE_NO_ACCESS,
-            index: $index,
-            row: $row,
-            import: $import,
-            errorIndex: $errorIndex,
-        );
-
-        throw new Forbidden();
+    private function isAdditionalAccessDenied(CoreEntity $entity): bool
+    {
+        return $entity instanceof User &&
+            $entity->getType() === User::TYPE_SUPER_ADMIN;
     }
 
     /**

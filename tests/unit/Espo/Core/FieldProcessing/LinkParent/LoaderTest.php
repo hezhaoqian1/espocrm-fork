@@ -488,4 +488,90 @@ class LoaderTest extends TestCase
         $this->assertFalse($tBadObject->has('parentName'));
         $this->assertFalse($tBadArray->has('parentName'));
     }
+
+    public function testProcessBatchLoadsPartiallyLoadedEntitiesWhenParentNameSelectedWithoutParentIdAndType(): void
+    {
+        // Partially loaded Tasks fetched with select(['id', 'name']) only -> parentId & parentType are NOT in container,
+        // yet caller explicitly asked for parentName (or omitted select). Must batch-fetch [id, parentId, parentType]
+        // and then batch-fetch parent names, achieving 100% parity with single-entity process() without N+1 SELECT *!
+        $t1 = $this->createTaskEntity(['id' => 't1'], partiallyLoaded: true);
+        $t2 = $this->createTaskEntity(['id' => 't2'], partiallyLoaded: true);
+        $t3 = $this->createTaskEntity(['id' => 't3'], partiallyLoaded: true);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => in_array($type, ['Task', 'Account'], true));
+
+        $taskHydrated1 = $this->createTaskEntity(['id' => 't1', 'parentId' => 'acc1', 'parentType' => 'Account']);
+        $taskHydrated2 = $this->createTaskEntity(['id' => 't2', 'parentId' => 'acc1', 'parentType' => 'Account']);
+        $taskHydrated3 = $this->createTaskEntity(['id' => 't3', 'parentId' => null, 'parentType' => null]);
+
+        $taskSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $taskSelectBuilder->method('sth')->willReturnSelf();
+        $taskSelectBuilder->method('find')->willReturn(new EntityCollection([$taskHydrated1, $taskHydrated2, $taskHydrated3], 'Task'));
+
+        $capturedTaskQuery = null;
+        $taskRepo = $this->createMock(RDBRepository::class);
+        $taskRepo->expects($this->once())->method('clone')->willReturnCallback(
+            function (\Espo\ORM\Query\Select $query) use (&$capturedTaskQuery, $taskSelectBuilder): RDBSelectBuilder {
+                $capturedTaskQuery = $query;
+
+                return $taskSelectBuilder;
+            }
+        );
+
+        $accountSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $accountSelectBuilder->method('select')->with(['id', 'name'])->willReturnSelf();
+        $accountSelectBuilder->expects($this->once())->method('where')->with(['id' => ['acc1']])->willReturnSelf();
+        $accountSelectBuilder->method('sth')->willReturnSelf();
+        $accountSelectBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Account', 'acc1', 'Acme Corp'),
+        ], 'Account'));
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($accountSelectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnMap([
+                ['Task', $taskRepo],
+                ['Account', $accountRepo],
+            ]);
+
+        $this->loader->processBatch(
+            [$t1, $t2, $t3],
+            Params::create()->withSelect(['id', 'parentName']),
+        );
+
+        $this->assertInstanceOf(\Espo\ORM\Query\Select::class, $capturedTaskQuery);
+        $this->assertTrue($capturedTaskQuery->getRaw()['withDeleted'] ?? false, 'Partial-load batch query must include withDeleted()');
+        $this->assertSame(['id', 'parentId', 'parentType'], $capturedTaskQuery->getRaw()['select'] ?? null);
+        $this->assertSame(['id' => ['t1', 't2', 't3']], $capturedTaskQuery->getRaw()['whereClause'] ?? null);
+        $this->assertSame('Acme Corp', $t1->get('parentName'));
+        $this->assertSame('Acme Corp', $t1->getFetched('parentName'));
+        $this->assertSame('Acme Corp', $t2->get('parentName'));
+        $this->assertNull($t3->get('parentName'));
+        $this->assertTrue($t1->isPartiallyLoaded(), 'Must NOT trigger SELECT * full-entity refetch on partial entities');
+    }
+
+    public function testProcessBatchSkipsDbFetchWhenLoadedParentHalfIsFalsyOnPartialEntity(): void
+    {
+        $tNullId = $this->createTaskEntity(['id' => 't1', 'parentId' => null], partiallyLoaded: true);
+        $tNullType = $this->createTaskEntity(['id' => 't2', 'parentType' => null], partiallyLoaded: true);
+
+        $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->loader->processBatch(
+            [$tNullId, $tNullType],
+            Params::create()->withSelect(['id', 'parentName']),
+        );
+
+        $this->assertNull($tNullId->get('parentName'));
+        $this->assertTrue($tNullId->hasFetched('parentName'));
+        $this->assertNull($tNullType->get('parentName'));
+        $this->assertTrue($tNullType->hasFetched('parentName'));
+        $this->assertTrue($tNullId->isPartiallyLoaded());
+        $this->assertTrue($tNullType->isPartiallyLoaded());
+    }
 }
