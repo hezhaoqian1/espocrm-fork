@@ -920,4 +920,217 @@ class ProcessorAclTest extends BaseTestCase
             (string) $byRecipient['unknown_parent_portal@example.com']->getBody()
         );
     }
+
+    public function testMultiPortalEnforcesPerPortalAclAndDeliversSecondaryPortalNotifications(): void
+    {
+        $em = $this->getEntityManager();
+
+        // Deterministic IDs so Portal A is always first in ORDER BY id ASC (primary/default),
+        // while Portal B is the secondary active portal with distinct PortalRole permissions.
+        $portalA = $em->createEntity(Portal::ENTITY_TYPE, [
+            'id' => '00000000000000001',
+            Field::NAME => 'Multi Portal A',
+            'isActive' => true,
+            'customUrl' => 'https://portal-a.example.com',
+        ]);
+        $portalB = $em->createEntity(Portal::ENTITY_TYPE, [
+            'id' => '00000000000000002',
+            Field::NAME => 'Multi Portal B',
+            'isActive' => true,
+            'customUrl' => 'https://portal-b.example.com',
+        ]);
+
+        // Portal A: DENIES Case (Scenario B), ALLOWS Account + Email (Scenario A trap if Portal A's ACL were reused for Portal B!).
+        $portalRoleA = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            Field::NAME => 'Multi Portal Role A',
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => 'account',
+                ],
+            ],
+        ]);
+        $em->getRDBRepositoryByClass(Portal::class)->getRelation($portalA, 'portalRoles')->relate($portalRoleA);
+
+        // Portal B: ALLOWS Case (account read + stream) with Case.name FORBIDDEN, DENIES Account & Email.
+        $portalRoleB = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            Field::NAME => 'Multi Portal Role B',
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => 'account',
+                    Table::ACTION_STREAM => 'account',
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                ],
+            ],
+            'fieldData' => [
+                CaseObj::ENTITY_TYPE => [
+                    Field::NAME => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        $em->getRDBRepositoryByClass(Portal::class)->getRelation($portalB, 'portalRoles')->relate($portalRoleB);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Portal A Only Secret Account',
+        ]);
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Portal B Hidden Case Name',
+            'accountId' => $account->getId(),
+            'status' => 'Closed',
+        ]);
+        $accountEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            Field::NAME => 'Portal A Readable Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'accountId' => $account->getId(),
+        ]);
+
+        /** @var User $portalUser */
+        $portalUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'multi_portal_user',
+            'lastName' => 'MultiPortal',
+            'type' => User::TYPE_PORTAL,
+            'emailAddress' => 'multi_portal_user@example.com',
+            'portalsIds' => [$portalA->getId(), $portalB->getId()],
+            'accountsIds' => [$account->getId()],
+        ]);
+        $this->enableNotificationPreferences($portalUser);
+
+        // Scenario A1: Standalone TARGET_PORTALS note targeting ONLY Portal B with related Email.
+        // Portal A allows Email, Portal B denies Email -> MUST be blocked (Portal B's ACL enforced, NOT Portal A's).
+        /** @var Note $portalBForbiddenRelatedNote */
+        $portalBForbiddenRelatedNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'portalsIds' => [$portalB->getId()],
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $accountEmail->getId(),
+            'post' => 'Cross-portal email related bypass attempt',
+        ]);
+
+        // Scenario A2: Standalone TARGET_PORTALS note targeting ONLY Portal B (allowed) -> delivered with Portal B URL.
+        /** @var Note $portalBAnnouncement */
+        $portalBAnnouncement = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'portalsIds' => [$portalB->getId()],
+            'post' => 'Portal B legitimate announcement',
+        ]);
+
+        // Scenario A4: Half-parented TARGET_PORTALS note (parentId set, parentType null) targeting ONLY Portal B
+        // with related Email (Portal A allows Email, Portal B denies Email) -> MUST be blocked (Portal A must NOT bypass!).
+        /** @var Note $halfParentedBlockedNote */
+        $halfParentedBlockedNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'parentId' => 'orphanparent00001',
+            'parentType' => null,
+            'portalsIds' => [$portalB->getId()],
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $accountEmail->getId(),
+            'post' => 'Half-parented cross-portal bypass attempt',
+        ]);
+
+        // Scenario A5: Half-parented TARGET_PORTALS note targeting ONLY Portal B (allowed) -> delivered with Portal B URL.
+        /** @var Note $halfParentedAllowedNote */
+        $halfParentedAllowedNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'parentId' => 'orphanparent00002',
+            'parentType' => null,
+            'portalsIds' => [$portalB->getId()],
+            'post' => 'Half-parented Portal B legitimate announcement',
+        ]);
+
+        // Scenario B1 + A3: Parented Case NotePost where Portal A has Case=no, Portal B has Case=account & Case.name=no & Account=no.
+        // MUST be delivered via Portal B with Portal B URL, Case.name redacted, AND superParent Account redacted!
+        /** @var Note $casePostNote */
+        $casePostNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'superParentType' => Account::ENTITY_TYPE,
+            'superParentId' => $account->getId(),
+            'isInternal' => false,
+            'post' => 'Portal B case post body',
+        ]);
+
+        // Scenario B2: Parented Case status update (Note::TYPE_UPDATE) -> MUST also be delivered via Portal B
+        // (not dropped by Portal A's Case=no!) with Portal B URL and Case.name + superParent Account redacted!
+        /** @var Note $caseStatusNote */
+        $caseStatusNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_UPDATE,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'superParentType' => Account::ENTITY_TYPE,
+            'superParentId' => $account->getId(),
+            'isInternal' => false,
+            'data' => [
+                'value' => 'Closed',
+                'fields' => ['status'],
+            ],
+        ]);
+
+        $this->clearAllNotifications();
+        $this->createNotification($portalUser, $portalBForbiddenRelatedNote, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $portalBAnnouncement, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $halfParentedBlockedNote, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $halfParentedAllowedNote, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $casePostNote, Notification::TYPE_NOTE);
+        $this->createNotification($portalUser, $caseStatusNote, Notification::TYPE_NOTE);
+
+        $this->authenticate(null);
+
+        /** @var TemplateFileManager $realTemplateFileManager */
+        $realTemplateFileManager = $this->getContainer()->get('templateFileManager');
+        $templateFileManager = $this->createMock(TemplateFileManager::class);
+        $templateFileManager->method('getTemplate')->willReturnCallback(
+            function (string $type, string $name, ?string $entityType = null) use ($realTemplateFileManager): string {
+                $tpl = $realTemplateFileManager->getTemplate($type, $name, $entityType);
+
+                if (($type === 'notePost' || $type === 'noteStatus') && $name === 'body') {
+                    return $tpl . "\n<p>SuperParent: {{superParentName}} ({{superParentId}})</p>";
+                }
+
+                return $tpl;
+            }
+        );
+
+        $sentEmails = [];
+        $this->createProcessorWithCapture($sentEmails, $templateFileManager)->process();
+
+        $this->assertCount(4, $sentEmails);
+
+        $allBodies = implode("\n---\n", array_map(fn (Email $e) => (string) $e->getBody(), $sentEmails));
+        $allSubjects = implode("\n---\n", array_map(fn (Email $e) => (string) $e->getSubject(), $sentEmails));
+
+        // 1. Cross-portal related Email bypasses (both standalone and half-parented) blocked.
+        $this->assertStringNotContainsString('Cross-portal email related bypass attempt', $allBodies);
+        $this->assertStringNotContainsString('Half-parented cross-portal bypass attempt', $allBodies);
+
+        // 2. Portal B announcements + Portal B Case post + Portal B Case status all delivered with Portal B URL (never Portal A URL!).
+        $this->assertStringContainsString('Portal B legitimate announcement', $allBodies);
+        $this->assertStringContainsString('Half-parented Portal B legitimate announcement', $allBodies);
+        $this->assertStringContainsString('https://portal-b.example.com/#Notification', $allBodies);
+        $this->assertStringContainsString('Portal B case post body', $allBodies);
+        $this->assertStringContainsString('https://portal-b.example.com/#Case/view/' . $case->getId(), $allBodies);
+        $this->assertStringContainsString('Closed', $allSubjects);
+        $this->assertStringNotContainsString('https://portal-a.example.com', $allBodies);
+
+        // 3. Portal B's field & scope restrictions enforced (Case.name=no, Account=no), NOT Portal A's permissive Account=all!
+        $this->assertStringNotContainsString('Portal B Hidden Case Name', $allSubjects);
+        $this->assertStringNotContainsString('Portal B Hidden Case Name', $allBodies);
+        $this->assertStringNotContainsString('Portal A Only Secret Account', $allBodies);
+        $this->assertStringNotContainsString($account->getId(), $allBodies);
+    }
 }

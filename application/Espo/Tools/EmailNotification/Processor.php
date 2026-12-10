@@ -31,12 +31,14 @@ namespace Espo\Tools\EmailNotification;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\Notification\EmailNotificationHandler;
 use Espo\Core\Mail\SenderParams;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config\ApplicationConfig;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
@@ -83,8 +85,10 @@ class Processor
 
     /** @var array<string,?EmailNotificationHandler>  */
     private $emailNotificationEntityHandlerHash = [];
-    /** @var array<string,?Portal> */
-    private $userIdPortalCacheMap = [];
+    /** @var array<string, Portal[]> */
+    private array $userIdActivePortalsCacheMap = [];
+    /** @var array<string, ?string> */
+    private array $portalUrlCacheMap = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -99,6 +103,7 @@ class Processor
         private NoteAccessControl $noteAccessControl,
         private ApplicationConfig $applicationConfig,
         private UserAclManagerProvider $userAclManagerProvider,
+        private ?PortalAclManagerContainer $portalAclManagerContainer = null,
     ) {}
 
     public function process(): void
@@ -351,7 +356,7 @@ class Processor
                 return;
             }
 
-            $canReadParentName = $aclManager->checkField($user, $parentType, Field::NAME);
+            $canReadParentName = $this->canReadEntityName($aclManager, $user, $parentType);
 
             $data['url'] = "{$this->getSiteUrl($user, $note)}/#$parentType/view/$parentId";
             $data['parentName'] = $canReadParentName
@@ -366,11 +371,10 @@ class Processor
         $data['userName'] = $note->get('createdByName');
 
         $canReadPost = $aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_POST);
-        $post = $canReadPost
-            ? ($note->getPost() ?? '')
-            : '';
 
-        $data['post'] = Markdown::transform($post);
+        $data['post'] = $canReadPost
+            ? Markdown::transform($note->getPost() ?? '')
+            : '';
 
         $noteCopy = clone $note;
         if (!$canReadPost) {
@@ -379,6 +383,8 @@ class Processor
         if (!$canReadParentName) {
             $noteCopy->set('parentName', null);
         }
+        $this->sanitizeNoteSuperParent($noteCopy, $aclManager, $user);
+        $this->sanitizeNoteRelated($noteCopy, $aclManager, $user);
 
         $subjectTpl = $this->templateFileManager->getTemplate('mention', 'subject');
         $bodyTpl = $this->templateFileManager->getTemplate('mention', 'body');
@@ -480,28 +486,22 @@ class Processor
             return;
         }
 
-        $aclManager = $this->getUserAclManager($user);
-
-        if (!$aclManager || !$this->checkEntityRead($aclManager, $user, $note)) {
-            return;
-        }
-
         $type = $note->getType();
 
         if ($type === Note::TYPE_POST) {
-            $this->processNotificationNotePost($note, $user, $aclManager);
+            $this->processNotificationNotePost($note, $user);
 
             return;
         }
 
         if ($type === Note::TYPE_UPDATE && isset($note->getData()->value)) {
-            $this->processNotificationNoteStatus($note, $user, $aclManager);
+            $this->processNotificationNoteStatus($note, $user);
 
             return;
         }
 
         if ($type === Note::TYPE_EMAIL_RECEIVED) {
-            $this->processNotificationNoteEmailReceived($note, $user, $aclManager);
+            $this->processNotificationNoteEmailReceived($note, $user);
 
             return;
         }
@@ -510,6 +510,26 @@ class Processor
         $methodName = 'processNotificationNote' . $type;
 
         if (method_exists($this, $methodName)) {
+            $parent = null;
+            $parentId = $note->getParentId();
+            $parentType = $note->getParentType();
+
+            if ($parentId && $parentType) {
+                if (!$this->entityManager->hasRepository($parentType)) {
+                    return;
+                }
+
+                $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+                if (!$parent) {
+                    return;
+                }
+            }
+
+            if ($this->resolveNoteAclContext($user, $note, $parent) === null) {
+                return;
+            }
+
             $this->$methodName($note, $user);
         }
     }
@@ -536,11 +556,8 @@ class Processor
         return $this->emailNotificationEntityHandlerHash[$key];
     }
 
-    protected function processNotificationNotePost(
-        Note $note,
-        User $user,
-        ?AclManager $verifiedAclManager = null,
-    ): void {
+    protected function processNotificationNotePost(Note $note, User $user): void
+    {
         if (!$this->isEligibleUser($user)) {
             return;
         }
@@ -558,34 +575,8 @@ class Processor
             return;
         }
 
-        if ($verifiedAclManager !== null) {
-            $aclManager = $verifiedAclManager;
-        } else {
-            if (!$this->hasValidNoteEntityTypes($note)) {
-                return;
-            }
-
-            $aclManager = $this->getUserAclManager($user);
-
-            if (!$aclManager || !$this->checkEntityRead($aclManager, $user, $note)) {
-                return;
-            }
-        }
-
-        $data = [];
-
-        $data['userName'] = $note->get('createdByName');
-
-        $canReadPost = $aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_POST);
-        $post = $canReadPost
-            ? ($note->getPost() ?? '')
-            : '';
-
-        $data['post'] = Markdown::transform($post);
-
-        $noteCopy = clone $note;
-        if (!$canReadPost) {
-            $noteCopy->set(Note::FIELD_POST, '');
+        if (!$this->hasValidNoteEntityTypes($note)) {
+            return;
         }
 
         $parent = null;
@@ -600,12 +591,35 @@ class Processor
             if (!$parent) {
                 return;
             }
+        }
 
-            if (!$this->checkParentAccess($aclManager, $user, $parent)) {
-                return;
-            }
+        $aclContext = $this->resolveNoteAclContext($user, $note, $parent);
 
-            $canReadParentName = $aclManager->checkField($user, $parentType, Field::NAME);
+        if ($aclContext === null) {
+            return;
+        }
+
+        [$aclManager, $portal] = $aclContext;
+
+        $data = [];
+
+        $data['userName'] = $note->get('createdByName');
+
+        $canReadPost = $aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_POST);
+
+        $data['post'] = $canReadPost
+            ? Markdown::transform($note->getPost() ?? '')
+            : '';
+
+        $noteCopy = clone $note;
+        if (!$canReadPost) {
+            $noteCopy->set(Note::FIELD_POST, '');
+        }
+        $this->sanitizeNoteSuperParent($noteCopy, $aclManager, $user);
+        $this->sanitizeNoteRelated($noteCopy, $aclManager, $user);
+
+        if ($parent && $parentId && $parentType) {
+            $canReadParentName = $this->canReadEntityName($aclManager, $user, $parentType);
             $parentName = $canReadParentName
                 ? $parent->get(Field::NAME)
                 : null;
@@ -614,7 +628,7 @@ class Processor
                 $noteCopy->set('parentName', null);
             }
 
-            $data['url'] = "{$this->getSiteUrl($user, $note)}/#$parentType/view/$parentId";
+            $data['url'] = "{$this->getSiteUrl($user, $note, $portal)}/#$parentType/view/$parentId";
             $data['parentName'] = $parentName;
             $data['parentType'] = $parentType;
             $data['parentId'] = $parentId;
@@ -629,7 +643,7 @@ class Processor
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-            $htmlizer = $this->getHtmlizer($user);
+            $htmlizer = $this->getHtmlizer($user, $portal, $aclManager);
 
             $subject = $htmlizer->render(
                 $noteCopy,
@@ -645,14 +659,14 @@ class Processor
                 true
             );
         } else {
-            $data['url'] = "{$this->getSiteUrl($user, $note)}/#Notification";
+            $data['url'] = "{$this->getSiteUrl($user, $note, $portal)}/#Notification";
 
             $subjectTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'subject');
             $bodyTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'body');
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-            $htmlizer = $this->getHtmlizer($user);
+            $htmlizer = $this->getHtmlizer($user, $portal, $aclManager);
 
             $subject = $htmlizer->render($noteCopy, $subjectTpl, $data, true);
             $body = $htmlizer->render($noteCopy, $bodyTpl, $data, true);
@@ -694,19 +708,20 @@ class Processor
         }
     }
 
-    private function getPortal(User $user): ?Portal
+    /**
+     * @return Portal[]
+     */
+    private function getActivePortals(User $user): array
     {
         if (!$user->isPortal() || !$user->hasId()) {
-            return null;
+            return [];
         }
 
         $userId = $user->getId();
 
-        if (array_key_exists($userId, $this->userIdPortalCacheMap)) {
-            return $this->userIdPortalCacheMap[$userId];
+        if (array_key_exists($userId, $this->userIdActivePortalsCacheMap)) {
+            return $this->userIdActivePortalsCacheMap[$userId];
         }
-
-        $this->userIdPortalCacheMap[$userId] = null;
 
         /** @var Collection<Portal> $portalList */
         $portalList = $this->entityManager
@@ -718,97 +733,91 @@ class Processor
 
         $defaultPortalId = $this->config->get('defaultPortalId');
 
-        $portal = null;
+        $defaultPortal = null;
+        $otherPortals = [];
 
         foreach ($portalList as $item) {
-            if ($portal === null) {
-                $portal = $item;
+            if ($defaultPortal === null && $defaultPortalId && $item->getId() === $defaultPortalId) {
+                $defaultPortal = $item;
+
+                continue;
             }
 
-            if ($defaultPortalId && $item->getId() === $defaultPortalId) {
-                $portal = $item;
-
-                break;
-            }
+            $otherPortals[] = $item;
         }
 
-        if ($portal) {
-            $this->getPortalRepository()->loadUrlField($portal);
+        $ordered = $defaultPortal !== null
+            ? [$defaultPortal, ...$otherPortals]
+            : $otherPortals;
 
-            $this->userIdPortalCacheMap[$userId] = $portal;
-        }
+        $this->userIdActivePortalsCacheMap[$userId] = $ordered;
 
-        return $portal;
+        return $ordered;
     }
 
-    /**
-     * @param ?Note $note
-     */
-    private function getSiteUrl(User $user, ?Note $note = null): string
+    private function getPortalUrl(Portal $portal): ?string
+    {
+        $portalKey = $portal->hasId() ? $portal->getId() : spl_object_hash($portal);
+
+        if (!array_key_exists($portalKey, $this->portalUrlCacheMap)) {
+            $this->getPortalRepository()->loadUrlField($portal);
+            $url = $portal->get('url');
+
+            $this->portalUrlCacheMap[$portalKey] = is_string($url) && $url !== ''
+                ? rtrim($url, '/')
+                : null;
+        }
+
+        return $this->portalUrlCacheMap[$portalKey];
+    }
+
+    private function getSiteUrl(User $user, ?Note $note = null, ?Portal $portal = null): string
     {
         if (!$user->isPortal()) {
             return $this->applicationConfig->getSiteUrl();
         }
 
+        if ($portal !== null) {
+            $url = $this->getPortalUrl($portal);
+
+            if ($url !== null) {
+                return $url;
+            }
+        }
+
+        $activePortals = $this->getActivePortals($user);
+
         if (
             $note !== null &&
-            $note->getParentId() === null &&
-            $note->getTargetType() === Note::TARGET_PORTALS &&
-            $user->hasId()
+            (!$note->getParentId() || !$note->getParentType()) &&
+            $note->getTargetType() === Note::TARGET_PORTALS
         ) {
             $targetPortalIds = $note->getLinkMultipleIdList(Note::LINK_PORTALS);
 
-            if ($targetPortalIds !== []) {
-                $defaultPortal = $this->getPortal($user);
+            foreach ($activePortals as $activePortal) {
+                if (in_array($activePortal->getId(), $targetPortalIds, true)) {
+                    $url = $this->getPortalUrl($activePortal);
 
-                if ($defaultPortal !== null && in_array($defaultPortal->getId(), $targetPortalIds, true)) {
-                    $url = $defaultPortal->get('url');
-
-                    if (is_string($url) && $url !== '') {
-                        return rtrim($url, '/');
-                    }
-                }
-
-                /** @var ?Portal $matchedPortal */
-                $matchedPortal = $this->entityManager
-                    ->getRDBRepository(User::ENTITY_TYPE)
-                    ->getRelation($user, User::LINK_PORTALS)
-                    ->where([
-                        'isActive' => true,
-                        Attribute::ID => $targetPortalIds,
-                    ])
-                    ->order(Attribute::ID, Order::ASC)
-                    ->findOne();
-
-                if ($matchedPortal !== null) {
-                    $this->getPortalRepository()->loadUrlField($matchedPortal);
-                    $url = $matchedPortal->get('url');
-
-                    if (is_string($url) && $url !== '') {
-                        return rtrim($url, '/');
+                    if ($url !== null) {
+                        return $url;
                     }
                 }
             }
         }
 
-        $portal = $this->getPortal($user);
+        foreach ($activePortals as $activePortal) {
+            $url = $this->getPortalUrl($activePortal);
 
-        if ($portal) {
-            $url = $portal->get('url');
-
-            if (is_string($url) && $url !== '') {
-                return rtrim($url, '/');
+            if ($url !== null) {
+                return $url;
             }
         }
 
         return $this->applicationConfig->getSiteUrl();
     }
 
-    protected function processNotificationNoteStatus(
-        Note $note,
-        User $user,
-        ?AclManager $verifiedAclManager = null,
-    ): void {
+    protected function processNotificationNoteStatus(Note $note, User $user): void
+    {
         if (!$this->isEligibleUser($user)) {
             return;
         }
@@ -830,18 +839,8 @@ class Processor
             return;
         }
 
-        if ($verifiedAclManager !== null) {
-            $aclManager = $verifiedAclManager;
-        } else {
-            if (!$this->hasValidNoteEntityTypes($note)) {
-                return;
-            }
-
-            $aclManager = $this->getUserAclManager($user);
-
-            if (!$aclManager || !$this->checkEntityRead($aclManager, $user, $note)) {
-                return;
-            }
+        if (!$this->hasValidNoteEntityTypes($note)) {
+            return;
         }
 
         if (!$this->entityManager->hasRepository($parentType)) {
@@ -854,9 +853,13 @@ class Processor
             return;
         }
 
-        if (!$this->checkParentAccess($aclManager, $user, $parent)) {
+        $aclContext = $this->resolveNoteAclContext($user, $note, $parent);
+
+        if ($aclContext === null) {
             return;
         }
+
+        [$aclManager, $portal] = $aclContext;
 
         $field = $this->metadata->get("scopes.$parentType.statusField");
 
@@ -871,7 +874,11 @@ class Processor
         $noteCopy = clone $note;
         $noteCopy->setData(ObjectUtil::clone($note->getData()));
 
-        $this->noteAccessControl->apply($noteCopy, $user);
+        if ($portal === null) {
+            $this->noteAccessControl->apply($noteCopy, $user);
+        } else {
+            $this->sanitizePortalUpdateNote($noteCopy, $aclManager, $user, $parentType, $field);
+        }
 
         $noteData = $noteCopy->getData();
 
@@ -881,7 +888,7 @@ class Processor
             return;
         }
 
-        $canReadParentName = $aclManager->checkField($user, $parentType, Field::NAME);
+        $canReadParentName = $this->canReadEntityName($aclManager, $user, $parentType);
         $parentName = $canReadParentName
             ? $parent->get(Field::NAME)
             : null;
@@ -890,44 +897,18 @@ class Processor
             $noteCopy->set('parentName', null);
         }
 
-        $superParentId = $noteCopy->getSuperParentId();
-        $superParentType = $noteCopy->getSuperParentType();
-        $superParentName = null;
-        $canReadSuperParent = false;
-
-        if ($superParentId && $superParentType && $this->entityManager->hasRepository($superParentType)) {
-            $superParent = $this->entityManager->getEntityById($superParentType, $superParentId);
-
-            if ($superParent && $this->checkEntityRead($aclManager, $user, $superParent)) {
-                $canReadSuperParent = true;
-
-                if ($aclManager->checkField($user, $superParentType, Field::NAME)) {
-                    $superParentName = $superParent->get(Field::NAME);
-                }
-            }
-        }
-
-        if (!$canReadSuperParent) {
-            $superParentType = null;
-            $superParentId = null;
-            $noteCopy->set([
-                'superParentType' => null,
-                'superParentId' => null,
-                'superParentName' => null,
-            ]);
-        } elseif ($superParentName === null) {
-            $noteCopy->set('superParentName', null);
-        }
+        $superParentData = $this->sanitizeNoteSuperParent($noteCopy, $aclManager, $user);
+        $this->sanitizeNoteRelated($noteCopy, $aclManager, $user);
 
         $data = [];
 
-        $data['url'] = "{$this->getSiteUrl($user, $note)}/#$parentType/view/$parentId";
+        $data['url'] = "{$this->getSiteUrl($user, $note, $portal)}/#$parentType/view/$parentId";
         $data['parentName'] = $parentName;
         $data['parentType'] = $parentType;
         $data['parentId'] = $parentId;
-        $data['superParentName'] = $superParentName;
-        $data['superParentType'] = $superParentType;
-        $data['superParentId'] = $superParentId;
+        $data['superParentName'] = $superParentData['name'];
+        $data['superParentType'] = $superParentData['type'];
+        $data['superParentId'] = $superParentData['id'];
         $data['name'] = $parentName;
         $data['entityType'] = $this->language->translateLabel($parentType, 'scopeNames');
         $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
@@ -945,7 +926,7 @@ class Processor
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-        $htmlizer = $this->getHtmlizer($user);
+        $htmlizer = $this->getHtmlizer($user, $portal, $aclManager);
 
         $subject = $htmlizer->render(
             entity: $noteCopy,
@@ -991,11 +972,8 @@ class Processor
         }
     }
 
-    protected function processNotificationNoteEmailReceived(
-        Note $note,
-        User $user,
-        ?AclManager $verifiedAclManager = null,
-    ): void {
+    protected function processNotificationNoteEmailReceived(Note $note, User $user): void
+    {
         if (!$this->isEligibleUser($user)) {
             return;
         }
@@ -1026,27 +1004,13 @@ class Processor
             return;
         }
 
-        if ($verifiedAclManager !== null) {
-            $aclManager = $verifiedAclManager;
-        } else {
-            if (!$this->hasValidNoteEntityTypes($note)) {
-                return;
-            }
-
-            $aclManager = $this->getUserAclManager($user);
-
-            if (!$aclManager || !$this->checkEntityRead($aclManager, $user, $note)) {
-                return;
-            }
+        if (!$this->hasValidNoteEntityTypes($note)) {
+            return;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
         if (!$parent) {
-            return;
-        }
-
-        if (!$this->checkParentAccess($aclManager, $user, $parent)) {
             return;
         }
 
@@ -1066,9 +1030,13 @@ class Processor
             return;
         }
 
-        if (!$this->checkEntityRead($aclManager, $user, $emailSubject)) {
+        $aclContext = $this->resolveNoteAclContext($user, $note, $parent, $emailSubject);
+
+        if ($aclContext === null) {
             return;
         }
+
+        [$aclManager, $portal] = $aclContext;
 
         $emailAddresses = $this->entityManager
             ->getRelation($user, Link::EMAIL_ADDRESSES)
@@ -1088,9 +1056,7 @@ class Processor
         [$fromName, $canReadPerson] = $this->resolveEmailReceivedFromName($aclManager, $user, $noteData);
         $data['fromName'] = $fromName;
 
-        $canReadSubject =
-            $aclManager->checkField($user, Email::ENTITY_TYPE, Field::NAME) &&
-            $aclManager->checkField($user, Email::ENTITY_TYPE, 'subject');
+        $canReadSubject = $this->canReadEntityName($aclManager, $user, Email::ENTITY_TYPE);
 
         $data['subject'] = '';
 
@@ -1107,7 +1073,7 @@ class Processor
             ? Markdown::transform($note->getPost() ?? '')
             : '';
 
-        $canReadParentName = $aclManager->checkField($user, $parentType, Field::NAME);
+        $canReadParentName = $this->canReadEntityName($aclManager, $user, $parentType);
         $parentName = $canReadParentName
             ? $parent->get(Field::NAME)
             : null;
@@ -1145,7 +1111,10 @@ class Processor
             $noteCopy->set('parentName', null);
         }
 
-        $data['url'] = "{$this->getSiteUrl($user, $note)}/#$parentType/view/$parentId";
+        $this->sanitizeNoteSuperParent($noteCopy, $aclManager, $user);
+        $this->sanitizeNoteRelated($noteCopy, $aclManager, $user);
+
+        $data['url'] = "{$this->getSiteUrl($user, $note, $portal)}/#$parentType/view/$parentId";
         $data['parentName'] = $parentName;
         $data['parentType'] = $parentType;
         $data['parentId'] = $parentId;
@@ -1160,7 +1129,7 @@ class Processor
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-        $htmlizer = $this->getHtmlizer($user);
+        $htmlizer = $this->getHtmlizer($user, $portal, $aclManager);
 
         $subject = $htmlizer->render(
             $noteCopy,
@@ -1207,15 +1176,372 @@ class Processor
         }
     }
 
-    private function getHtmlizer(User $user): Htmlizer
+    private function getHtmlizer(User $user, ?Portal $portal = null, ?AclManager $aclManager = null): Htmlizer
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $userKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $portal !== null
+            ? $userKey . ':' . ($portal->hasId() ? $portal->getId() : spl_object_hash($portal))
+            : $userKey;
 
         if (!isset($this->htmlizerMap[$key])) {
-            $this->htmlizerMap[$key] = $this->htmlizerFactory->createForUser($user);
+            $this->htmlizerMap[$key] = $portal !== null && $aclManager !== null
+                ? $this->htmlizerFactory->createForUser($user, null, $aclManager)
+                : $this->htmlizerFactory->createForUser($user);
         }
 
         return $this->htmlizerMap[$key];
+    }
+
+    /**
+     * Resolve the `(AclManager, ?Portal)` context for a user and note.
+     *
+     * @return ?array{AclManager, ?Portal}
+     */
+    private function resolveNoteAclContext(
+        User $user,
+        Note $note,
+        ?Entity $parent = null,
+        ?Entity $emailSubject = null,
+    ): ?array {
+        if ($user->isPortal() && $this->portalAclManagerContainer !== null) {
+            return $this->resolvePortalNoteAclContext($user, $note, $parent, $emailSubject);
+        }
+
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return null;
+        }
+
+        if (!$this->checkNoteContextAccess($aclManager, $user, $note, $parent, $emailSubject)) {
+            return null;
+        }
+
+        return [$aclManager, null];
+    }
+
+    /**
+     * @return ?array{AclManager, Portal}
+     */
+    private function resolvePortalNoteAclContext(
+        User $user,
+        Note $note,
+        ?Entity $parent = null,
+        ?Entity $emailSubject = null,
+    ): ?array {
+        if ($this->portalAclManagerContainer === null) {
+            return null;
+        }
+
+        $activePortals = $this->getActivePortals($user);
+
+        if ($activePortals === []) {
+            return null;
+        }
+
+        $candidatePortals = $activePortals;
+
+        if ((!$note->getParentId() || !$note->getParentType()) && $note->getTargetType() === Note::TARGET_PORTALS) {
+            $targetPortalIds = $note->getLinkMultipleIdList(Note::LINK_PORTALS);
+
+            if ($targetPortalIds === []) {
+                return null;
+            }
+
+            $candidatePortals = array_values(array_filter(
+                $activePortals,
+                static fn (Portal $portal): bool => in_array($portal->getId(), $targetPortalIds, true),
+            ));
+        }
+
+        foreach ($candidatePortals as $portal) {
+            $portalAclManager = $this->portalAclManagerContainer->get($portal);
+            $userForCheck = $user;
+
+            if ($user->getPortalId() !== $portal->getId()) {
+                $userForCheck = clone $user;
+                $userForCheck->set(User::ATTR_PORTAL_ID, $portal->getId());
+            }
+
+            if ($this->checkNoteContextAccess($portalAclManager, $userForCheck, $note, $parent, $emailSubject)) {
+                return [$portalAclManager, $portal];
+            }
+        }
+
+        return null;
+    }
+
+    private function checkNoteContextAccess(
+        AclManager $aclManager,
+        User $user,
+        Note $note,
+        ?Entity $parent = null,
+        ?Entity $emailSubject = null,
+    ): bool {
+        if (!$this->checkEntityRead($aclManager, $user, $note)) {
+            return false;
+        }
+
+        if ($parent !== null && !$this->checkParentAccess($aclManager, $user, $parent)) {
+            return false;
+        }
+
+        if ($emailSubject !== null && !$this->checkEntityRead($aclManager, $user, $emailSubject)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function canReadEntityName(AclManager $aclManager, User $user, string $entityType): bool
+    {
+        if (!$aclManager->checkField($user, $entityType, Field::NAME)) {
+            return false;
+        }
+
+        if (
+            $entityType === Email::ENTITY_TYPE &&
+            !$aclManager->checkField($user, Email::ENTITY_TYPE, 'subject')
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @return array{type: ?string, id: ?string, name: mixed}
+     */
+    private function sanitizeNoteSuperParent(Note $noteCopy, AclManager $aclManager, User $user): array
+    {
+        $superParentId = $noteCopy->getSuperParentId();
+        $superParentType = $noteCopy->getSuperParentType();
+        $superParentName = null;
+        $canReadSuperParent = false;
+
+        if ($superParentId && $superParentType && $this->entityManager->hasRepository($superParentType)) {
+            $superParent = $this->entityManager->getEntityById($superParentType, $superParentId);
+
+            if ($superParent && $this->checkEntityRead($aclManager, $user, $superParent)) {
+                $canReadSuperParent = true;
+
+                if ($this->canReadEntityName($aclManager, $user, $superParentType)) {
+                    $superParentName = $superParent->get(Field::NAME);
+                }
+            }
+        }
+
+        if (!$canReadSuperParent) {
+            $superParentType = null;
+            $superParentId = null;
+
+            if (
+                $noteCopy->getSuperParentType() !== null ||
+                $noteCopy->getSuperParentId() !== null ||
+                $noteCopy->get('superParentName') !== null
+            ) {
+                $noteCopy->set([
+                    'superParentType' => null,
+                    'superParentId' => null,
+                    'superParentName' => null,
+                ]);
+            }
+        } elseif ($superParentName === null) {
+            if ($noteCopy->get('superParentName') !== null) {
+                $noteCopy->set('superParentName', null);
+            }
+        } elseif ($noteCopy->get('superParentName') !== $superParentName) {
+            $noteCopy->set('superParentName', $superParentName);
+        }
+
+        return [
+            'type' => $superParentType,
+            'id' => $superParentId,
+            'name' => $superParentName,
+        ];
+    }
+
+    private function sanitizeNoteRelated(Note $noteCopy, AclManager $aclManager, User $user): void
+    {
+        $relatedType = $noteCopy->getRelatedType();
+
+        if (!$relatedType) {
+            if ($noteCopy->get('relatedName') !== null) {
+                $noteCopy->set('relatedName', null);
+            }
+
+            return;
+        }
+
+        if (!$this->canReadEntityName($aclManager, $user, $relatedType)) {
+            $noteCopy->set('relatedName', null);
+
+            return;
+        }
+
+        $relatedId = $noteCopy->getRelatedId();
+
+        if ($relatedId && $this->entityManager->hasRepository($relatedType)) {
+            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+            if (!$related || !$this->checkEntityRead($aclManager, $user, $related)) {
+                $noteCopy->set('relatedName', null);
+            }
+        } elseif ($noteCopy->get('relatedName') !== null) {
+            $noteCopy->set('relatedName', null);
+        }
+    }
+
+    private function sanitizePortalUpdateNote(
+        Note $noteCopy,
+        AclManager $aclManager,
+        User $user,
+        string $parentType,
+        string $statusField,
+    ): void {
+        $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
+        $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
+
+        $data = $noteCopy->getData();
+
+        if (isset($data->fields) && is_array($data->fields)) {
+            /** @var string[] $fields */
+            $fields = array_values(array_filter($data->fields, static fn (mixed $f): bool => is_string($f)));
+            $data->fields = array_values(array_diff($fields, $forbiddenFieldList));
+        }
+
+        if (isset($data->attributes) && $data->attributes instanceof \stdClass) {
+            $linksMeta = $this->metadata->get(['entityDefs', $parentType, 'links']);
+            $linksMeta = is_array($linksMeta) ? $linksMeta : [];
+
+            /** @var array<string, bool> $entityReadCache */
+            $entityReadCache = [];
+
+            foreach (['was', 'became'] as $bucket) {
+                if (!isset($data->attributes->$bucket) || !$data->attributes->$bucket instanceof \stdClass) {
+                    continue;
+                }
+
+                $bucketObj = $data->attributes->$bucket;
+
+                foreach ($forbiddenAttributeList as $attribute) {
+                    unset($bucketObj->$attribute);
+                }
+
+                foreach ($linksMeta as $linkName => $linkDefs) {
+                    if (!is_string($linkName) || !is_array($linkDefs)) {
+                        continue;
+                    }
+
+                    $foreignEntityType = $linkDefs['entity'] ?? null;
+
+                    if (!is_string($foreignEntityType) || $foreignEntityType === '') {
+                        continue;
+                    }
+
+                    $namesAttr = $linkName . 'Names';
+
+                    if (property_exists($bucketObj, $namesAttr)) {
+                        if (
+                            !$aclManager->tryCheck($user, $foreignEntityType, Table::ACTION_READ) ||
+                            !$this->canReadEntityName($aclManager, $user, $foreignEntityType)
+                        ) {
+                            unset($bucketObj->$namesAttr);
+                        } elseif (
+                            $bucketObj->$namesAttr instanceof \stdClass &&
+                            $this->entityManager->hasRepository($foreignEntityType)
+                        ) {
+                            foreach (get_object_vars($bucketObj->$namesAttr) as $foreignId => $_) {
+                                $foreignIdStr = (string) $foreignId;
+                                $cacheKey = $foreignEntityType . ':' . $foreignIdStr;
+
+                                if (!array_key_exists($cacheKey, $entityReadCache)) {
+                                    $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignIdStr);
+                                    $entityReadCache[$cacheKey] = $foreignEntity !== null &&
+                                        $this->checkEntityRead($aclManager, $user, $foreignEntity);
+                                }
+
+                                if (!$entityReadCache[$cacheKey]) {
+                                    unset($bucketObj->$namesAttr->$foreignId);
+                                }
+                            }
+                        } elseif ($bucketObj->$namesAttr !== null) {
+                            unset($bucketObj->$namesAttr);
+                        }
+                    }
+
+                    $nameAttr = $linkName . 'Name';
+
+                    if (property_exists($bucketObj, $nameAttr)) {
+                        if (
+                            !$aclManager->tryCheck($user, $foreignEntityType, Table::ACTION_READ) ||
+                            !$this->canReadEntityName($aclManager, $user, $foreignEntityType)
+                        ) {
+                            unset($bucketObj->$nameAttr);
+                        } elseif ($this->entityManager->hasRepository($foreignEntityType)) {
+                            $idAttr = $linkName . 'Id';
+                            $foreignId = $bucketObj->$idAttr ?? null;
+
+                            if (!is_string($foreignId) || $foreignId === '') {
+                                unset($bucketObj->$nameAttr);
+                            } else {
+                                $cacheKey = $foreignEntityType . ':' . $foreignId;
+
+                                if (!array_key_exists($cacheKey, $entityReadCache)) {
+                                    $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
+                                    $entityReadCache[$cacheKey] = $foreignEntity !== null &&
+                                        $this->checkEntityRead($aclManager, $user, $foreignEntity);
+                                }
+
+                                if (!$entityReadCache[$cacheKey]) {
+                                    unset($bucketObj->$nameAttr);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (
+            in_array($statusField, $forbiddenFieldList, true) ||
+            in_array($statusField, $forbiddenAttributeList, true)
+        ) {
+            unset($data->value, $data->style);
+        }
+
+        $noteCopy->setData($data);
+
+        $createdById = $noteCopy->getCreatedById();
+        $isSelfAuthor = $user->hasId() && $createdById === $user->getId();
+
+        if ($noteCopy->get('createdByGender') !== null && !$aclManager->checkField($user, User::ENTITY_TYPE, 'gender')) {
+            $noteCopy->set('createdByGender', null);
+        }
+
+        if (
+            ($noteCopy->get('createdByName') !== null || $noteCopy->get('createdByGender') !== null) &&
+            !$isSelfAuthor
+        ) {
+            $canReadCreatedBy = false;
+
+            if ($createdById) {
+                $createdBy = $this->entityManager->getEntityById(User::ENTITY_TYPE, $createdById);
+
+                if (
+                    $createdBy !== null &&
+                    $this->checkEntityRead($aclManager, $user, $createdBy) &&
+                    $this->canReadEntityName($aclManager, $user, User::ENTITY_TYPE)
+                ) {
+                    $canReadCreatedBy = true;
+                }
+            }
+
+            if (!$canReadCreatedBy) {
+                $noteCopy->set('createdByName', null);
+                $noteCopy->set('createdByGender', null);
+            }
+        }
     }
 
     private function isEligibleUser(User $user, bool $allowPortal = true): bool

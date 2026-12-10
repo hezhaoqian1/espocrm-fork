@@ -49,6 +49,7 @@ class HtmlizerFactoryTest extends TestCase
     public function testCreateForUserUsesUserAclManagerProviderForPortalUser(): void
     {
         $user = $this->createMock(User::class);
+        $user->method('hasId')->willReturn(true);
         $portalAcl = $this->createMock(PortalAcl::class);
         $portalAclManager = $this->createMock(PortalAclManager::class);
         $portalAclManager
@@ -104,6 +105,7 @@ class HtmlizerFactoryTest extends TestCase
     public function testCreateForUserFallsBackGracefullyOnNotAvailableForNonPortalUser(): void
     {
         $user = $this->createMock(User::class);
+        $user->method('hasId')->willReturn(true);
         $user->method('isPortal')->willReturn(false);
         $fallbackAcl = $this->createMock(Acl::class);
 
@@ -219,5 +221,141 @@ class HtmlizerFactoryTest extends TestCase
         $params->useUserTimezone = false;
 
         $this->assertSame($expectedHtmlizer, $factory->createForUser($user, $params));
+    }
+
+    public function testCreateForUserHandlesUnsavedInternalUserWithoutCrashing(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('hasId')->willReturn(false);
+        $user->method('isPortal')->willReturn(false);
+
+        $acl = $this->createMock(Acl::class);
+        $internalAclManager = $this->createMock(AclManager::class);
+        $internalAclManager
+            ->expects($this->once())
+            ->method('createUserAcl')
+            ->with($user)
+            ->willReturn($acl);
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider
+            ->expects($this->once())
+            ->method('get')
+            ->with($user)
+            ->willReturn($internalAclManager);
+
+        $dateTimeFactory = $this->createMock(DateTimeFactory::class);
+        $dateTimeFactory->expects($this->never())->method('createWithUserTimeZone');
+
+        $expectedHtmlizer = $this->createMock(Htmlizer::class);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory
+            ->expects($this->once())
+            ->method('createWith')
+            ->with(
+                Htmlizer::class,
+                [
+                    'acl' => $acl,
+                    'aclManager' => $internalAclManager,
+                    'user' => $user,
+                ]
+            )
+            ->willReturn($expectedHtmlizer);
+
+        $factory = new HtmlizerFactory(
+            $injectableFactory,
+            $dateTimeFactory,
+            $internalAclManager,
+            $provider,
+        );
+
+        $this->assertSame($expectedHtmlizer, $factory->createForUser($user));
+    }
+
+    public function testCreateForUserThrowsNotAvailableForUnsavedPortalUser(): void
+    {
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('hasId')->willReturn(false);
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $internalAclManager = $this->createMock(AclManager::class);
+        $internalAclManager->expects($this->never())->method('createUserAcl');
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider
+            ->expects($this->once())
+            ->method('get')
+            ->with($portalUser)
+            ->willThrowException(new NotAvailable('Portal user has no ID.'));
+
+        $dateTimeFactory = $this->createMock(DateTimeFactory::class);
+        $dateTimeFactory->expects($this->never())->method('createWithUserTimeZone');
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->expects($this->never())->method('createWith');
+
+        $factory = new HtmlizerFactory(
+            $injectableFactory,
+            $dateTimeFactory,
+            $internalAclManager,
+            $provider,
+        );
+
+        $this->expectException(NotAvailable::class);
+        $factory->createForUser($portalUser);
+    }
+
+    public function testCreateForUserUsesExplicitAclManagerWhenProvided(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('hasId')->willReturn(true);
+        $user->method('isPortal')->willReturn(true);
+
+        $portalAcl = $this->createMock(PortalAcl::class);
+        $explicitPortalAclManager = $this->createMock(PortalAclManager::class);
+        $explicitPortalAclManager
+            ->expects($this->once())
+            ->method('createUserAcl')
+            ->with($user)
+            ->willReturn($portalAcl);
+
+        $internalAclManager = $this->createMock(AclManager::class);
+        $internalAclManager->expects($this->never())->method('createUserAcl');
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->expects($this->never())->method('get');
+
+        $dateTime = $this->createMock(DateTime::class);
+        $dateTimeFactory = $this->createMock(DateTimeFactory::class);
+        $dateTimeFactory
+            ->expects($this->once())
+            ->method('createWithUserTimeZone')
+            ->with($user)
+            ->willReturn($dateTime);
+
+        $expectedHtmlizer = $this->createMock(Htmlizer::class);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory
+            ->expects($this->once())
+            ->method('createWith')
+            ->with(
+                Htmlizer::class,
+                [
+                    'acl' => $portalAcl,
+                    'aclManager' => $explicitPortalAclManager,
+                    'user' => $user,
+                    'dateTime' => $dateTime,
+                ]
+            )
+            ->willReturn($expectedHtmlizer);
+
+        $factory = new HtmlizerFactory(
+            $injectableFactory,
+            $dateTimeFactory,
+            $internalAclManager,
+            $provider,
+        );
+
+        $this->assertSame($expectedHtmlizer, $factory->createForUser($user, null, $explicitPortalAclManager));
     }
 }

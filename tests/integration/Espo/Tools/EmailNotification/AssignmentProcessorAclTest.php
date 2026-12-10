@@ -277,4 +277,97 @@ class AssignmentProcessorAclTest extends BaseTestCase
         $this->assertStringContainsString('Visible Meeting Name', (string) $sentEmails[1]->getBody());
         $this->assertStringContainsString('Parent: Top Secret Account', (string) $sentEmails[1]->getBody());
     }
+
+    public function testAllowsDirectAssignedUserIdOnEmailWhenAssignedUsersHasOtherUser(): void
+    {
+        $em = $this->getEntityManager();
+
+        $assigner = $this->createUser([
+            'userName' => 'email_assigner',
+            'lastName' => 'Assigner',
+            'emailAddress' => 'email_assigner@example.com',
+        ]);
+
+        $userA = $this->createUser(
+            [
+                'userName' => 'email_direct_assignee',
+                'lastName' => 'DirectAssignee',
+                'emailAddress' => 'email_direct_assignee@example.com',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Email::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                ],
+            ],
+        );
+
+        $userB = $this->createUser(
+            [
+                'userName' => 'email_multi_participant',
+                'lastName' => 'Participant',
+                'emailAddress' => 'email_multi_participant@example.com',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Email::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                ],
+            ],
+        );
+
+        $userC = $this->createUser(
+            [
+                'userName' => 'email_stale_user',
+                'lastName' => 'StaleUser',
+                'emailAddress' => 'email_stale_user@example.com',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Email::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                ],
+            ],
+        );
+
+        $this->enableAssignmentNotifications($userA);
+        $this->enableAssignmentNotifications($userB);
+        $this->enableAssignmentNotifications($userC);
+
+        // Email has BOTH assignedUsers (auto-populated from internal from/to addresses, here userB)
+        // AND direct assignedUserId (userA). userA MUST receive the assignment notification; stale userC MUST be blocked.
+        $emailRecord = $em->createEntity(Email::ENTITY_TYPE, [
+            Field::NAME => 'Customer Escalation Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'assignedUserId' => $userA->getId(),
+            'assignedUsersIds' => [$userB->getId()],
+        ]);
+
+        $reloaded = $em->getEntityById(Email::ENTITY_TYPE, $emailRecord->getId());
+        $this->assertNotNull($reloaded);
+        $this->assertSame($userA->getId(), $reloaded->get('assignedUserId'));
+        $this->assertSame([$userB->getId()], $reloaded->getLinkMultipleIdList(Field::ASSIGNED_USERS));
+
+        $this->authenticate(null);
+
+        $sentEmails = [];
+        $processor = $this->createProcessorWithCapture($sentEmails);
+
+        $processor->process(
+            AssignmentProcessorData::create()
+                ->withUserId($userA->getId())
+                ->withAssignerUserId($assigner->getId())
+                ->withEntityType(Email::ENTITY_TYPE)
+                ->withEntityId($emailRecord->getId())
+        );
+
+        $processor->process(
+            AssignmentProcessorData::create()
+                ->withUserId($userC->getId())
+                ->withAssignerUserId($assigner->getId())
+                ->withEntityType(Email::ENTITY_TYPE)
+                ->withEntityId($emailRecord->getId())
+        );
+
+        $this->assertCount(1, $sentEmails);
+        $this->assertSame('email_direct_assignee@example.com', $sentEmails[0]->get('to'));
+        $this->assertStringContainsString('Customer Escalation Email', (string) $sentEmails[0]->getBody());
+    }
 }

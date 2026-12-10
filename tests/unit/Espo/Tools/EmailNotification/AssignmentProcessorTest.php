@@ -517,7 +517,7 @@ class AssignmentProcessorTest extends TestCase
         $this->assertNull($entity->get('removedParentName'));
     }
 
-    public function testAllowsAssignedUserIdFallbackOnlyWhenAssignedUsersLinkMultipleEmpty(): void
+    public function testAllowsDirectAssignedUserIdEvenWhenAssignedUsersHasOtherUsersAndBlocksWhenNeitherMatches(): void
     {
         $user = $this->makeUser('u1');
         $assigner = $this->makeUser('assigner-1');
@@ -539,30 +539,39 @@ class AssignmentProcessorTest extends TestCase
             ],
         ];
 
-        $emptyMultiEntity = new Entity('CustomTask', $defs, $this->entityManager);
-        $emptyMultiEntity->set([
-            'id' => 'e-empty-multi',
-            'name' => 'Fallback Task',
-            'assignedUserId' => 'u1',
-            'assignedUsersIds' => [],
-        ]);
-
-        $nonEmptyMultiEntity = new Entity('CustomTask', $defs, $this->entityManager);
-        $nonEmptyMultiEntity->set([
-            'id' => 'e-nonempty-multi',
-            'name' => 'Other User Task',
+        $directMatchWithOtherMulti = new Entity(Email::ENTITY_TYPE, $defs, $this->entityManager);
+        $directMatchWithOtherMulti->set([
+            'id' => 'e-direct-match',
+            'name' => 'Direct Assigned Email',
             'assignedUserId' => 'u1',
             'assignedUsersIds' => ['u2'],
         ]);
 
-        $this->metadata->method('get')->with(['entityDefs', 'CustomTask', 'fields'], [])->willReturn([]);
-        $this->entityManager->method('hasRepository')->with('CustomTask')->willReturn(true);
+        $multiMatchEntity = new Entity(Email::ENTITY_TYPE, $defs, $this->entityManager);
+        $multiMatchEntity->set([
+            'id' => 'e-multi-match',
+            'name' => 'Multi Assigned Email',
+            'assignedUserId' => 'u2',
+            'assignedUsersIds' => ['u1'],
+        ]);
+
+        $neitherMatchEntity = new Entity(Email::ENTITY_TYPE, $defs, $this->entityManager);
+        $neitherMatchEntity->set([
+            'id' => 'e-neither-match',
+            'name' => 'Stale Email',
+            'assignedUserId' => 'u2',
+            'assignedUsersIds' => ['u3'],
+        ]);
+
+        $this->metadata->method('get')->with(['entityDefs', Email::ENTITY_TYPE, 'fields'], [])->willReturn([]);
+        $this->entityManager->method('hasRepository')->with(Email::ENTITY_TYPE)->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
-            ['CustomTask', 'e-empty-multi', $emptyMultiEntity],
-            ['CustomTask', 'e-nonempty-multi', $nonEmptyMultiEntity],
+            [Email::ENTITY_TYPE, 'e-direct-match', $directMatchWithOtherMulti],
+            [Email::ENTITY_TYPE, 'e-multi-match', $multiMatchEntity],
+            [Email::ENTITY_TYPE, 'e-neither-match', $neitherMatchEntity],
         ]);
 
         $email = $this->createMock(Email::class);
@@ -582,12 +591,16 @@ class AssignmentProcessorTest extends TestCase
         });
         $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
 
-        $this->emailSender->expects($this->once())->method('send')->with($email);
+        $this->emailSender->expects($this->exactly(2))->method('send')->with($email);
 
         $processor = $this->createProcessor();
-        $processor->process($this->makeData('u1', 'e-nonempty-multi', 'CustomTask'));
-        $processor->process($this->makeData('u1', 'e-empty-multi', 'CustomTask'));
+        $processor->process($this->makeData('u1', 'e-neither-match', Email::ENTITY_TYPE));
+        $processor->process($this->makeData('u1', 'e-direct-match', Email::ENTITY_TYPE));
+        $processor->process($this->makeData('u1', 'e-multi-match', Email::ENTITY_TYPE));
 
-        $this->assertSame(['e-empty-multi', 'e-empty-multi'], $renderedEntityIds);
+        $this->assertSame(
+            ['e-direct-match', 'e-direct-match', 'e-multi-match', 'e-multi-match'],
+            $renderedEntityIds,
+        );
     }
 }

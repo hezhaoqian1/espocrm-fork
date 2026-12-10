@@ -151,20 +151,17 @@ class AssignmentProcessor
             return;
         }
 
-        if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
-            $assignedUsersIds = $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS);
+        $isAssigned = false;
 
-            if (
-                !in_array($userId, $assignedUsersIds, true) &&
-                !(
-                    $assignedUsersIds === [] &&
-                    $entity->hasAttribute('assignedUserId') &&
-                    $entity->get('assignedUserId') === $userId
-                )
-            ) {
-                return;
-            }
-        } elseif ($entity->get('assignedUserId') !== $userId) {
+        if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
+            $isAssigned = in_array($userId, $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS), true);
+        }
+
+        if (!$isAssigned && $entity->hasAttribute('assignedUserId')) {
+            $isAssigned = $entity->get('assignedUserId') === $userId;
+        }
+
+        if (!$isAssigned) {
             return;
         }
 

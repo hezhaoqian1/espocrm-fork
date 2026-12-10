@@ -73,8 +73,11 @@ class HtmlizerFactory
     /**
      * @throws NotAvailable
      */
-    public function createForUser(User $user, ?CreateForUserParams $params = null): Htmlizer
-    {
+    public function createForUser(
+        User $user,
+        ?CreateForUserParams $params = null,
+        ?AclManager $aclManager = null,
+    ): Htmlizer {
         if (!$params) {
             $params = new CreateForUserParams();
             $params->useUserTimezone = true;
@@ -83,24 +86,26 @@ class HtmlizerFactory
 
         $deps = [];
 
-        if ($params->useUserTimezone) {
-            $deps['dateTime'] = $this->dateTimeFactory->createWithUserTimeZone($user);
-        }
-
         if ($params->applyAcl) {
-            try {
-                $aclManager = $this->userAclManagerProvider->get($user);
-            } catch (NotAvailable $e) {
-                if ($user->isPortal()) {
-                    throw $e;
-                }
+            if ($aclManager === null) {
+                try {
+                    $aclManager = $this->userAclManagerProvider->get($user);
+                } catch (NotAvailable $e) {
+                    if ($user->isPortal()) {
+                        throw $e;
+                    }
 
-                $aclManager = $this->aclManager;
+                    $aclManager = $this->aclManager;
+                }
             }
 
             $deps['acl'] = $aclManager->createUserAcl($user);
             $deps['aclManager'] = $aclManager;
             $deps['user'] = $user;
+        }
+
+        if ($params->useUserTimezone && $user->hasId()) {
+            $deps['dateTime'] = $this->dateTimeFactory->createWithUserTimeZone($user);
         }
 
         return $this->injectableFactory->createWith(Htmlizer::class, $deps);
