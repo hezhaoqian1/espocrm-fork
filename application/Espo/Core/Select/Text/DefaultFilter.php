@@ -635,13 +635,13 @@ class DefaultFilter implements Filter
         $defs = $this->entityManager->getDefs();
 
         if (!$defs->hasEntity($this->entityType)) {
-            return true;
+            return false;
         }
 
         $entityDefs = $defs->getEntity($this->entityType);
 
         if (!$entityDefs->hasAttribute($attribute)) {
-            return true;
+            return false;
         }
 
         $attrDefs = $entityDefs->getAttribute($attribute);

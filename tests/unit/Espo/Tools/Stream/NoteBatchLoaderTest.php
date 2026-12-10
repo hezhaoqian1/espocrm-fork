@@ -508,4 +508,35 @@ class NoteBatchLoaderTest extends TestCase
         $this->assertSame([$childParentNote], $parentCalls[1][0]);
         $this->assertSame(['relatedName'], $parentCalls[1][1]);
     }
+
+    public function testEmptyDataAttachmentsIdsRoutesToHasChildrenMatchingNoteLoadAttachments(): void
+    {
+        $note = $this->createNote('n-empty-data', [
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-1',
+            'data' => (object) ['attachmentsIds' => []],
+        ]);
+
+        // Upstream Note::loadAttachments() checks empty($data->attachmentsIds) and
+        // falls back to loadLinkMultipleField('attachments').
+        $this->linkMultipleListLoader
+            ->expects($this->once())
+            ->method('loadFieldForEntities')
+            ->with(
+                Note::ENTITY_TYPE,
+                [$note],
+                Note::FIELD_ATTACHMENTS,
+            );
+
+        $this->linkParentLoader
+            ->expects($this->once())
+            ->method('processBatch');
+
+        $this->entityManager
+            ->expects($this->never())
+            ->method('getRDBRepository');
+
+        $this->loader->loadAdditionalFields([$note]);
+    }
 }

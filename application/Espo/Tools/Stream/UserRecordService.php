@@ -462,15 +462,18 @@ class UserRecordService
             ->getCollectionFactory()
             ->createFromSthCollection($sthCollection);
 
-        $this->noteBatchLoader->loadAdditionalFields($collection);
+        $result = RecordCollection::createNoCount($collection, $maxSize);
+        $resultCollection = $result->getCollection();
 
-        foreach ($collection as $e) {
+        $this->noteBatchLoader->loadAdditionalFields($resultCollection);
+
+        foreach ($resultCollection as $e) {
             $this->noteAccessControl->apply($e, $user);
         }
 
-        $this->noteHelper->prepareCollection($collection);
-        $this->massNotePreparator->prepare($collection);
+        $this->noteHelper->prepareCollection($resultCollection);
+        $this->massNotePreparator->prepare($resultCollection);
 
-        return RecordCollection::createNoCount($collection, $maxSize);
+        return $result;
     }
 }

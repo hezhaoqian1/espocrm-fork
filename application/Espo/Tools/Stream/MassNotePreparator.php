@@ -60,6 +60,15 @@ class MassNotePreparator
 
         $ids = $this->getPostIds($notes);
 
+        if ($ids === []) {
+            foreach ($notes as $note) {
+                $note->set('myReactions', []);
+                $note->set('reactionCounts', []);
+            }
+
+            return;
+        }
+
         $this->prepareMyReactions($ids, $notes);
         $this->prepareReactionCounts($ids, $notes);
     }

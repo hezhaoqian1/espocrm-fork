@@ -1886,6 +1886,30 @@ class DefaultFilterTest extends TestCase
         }
     }
 
+    public function testPersonNameTwoTokenMissingOrmDefsFailsClosedWhenEntityManagerPresent(): void
+    {
+        $missingEntityMeta = $this->getStandardOrmMetadataArray();
+        unset($missingEntityMeta[self::ENTITY_TYPE]);
+
+        $missingAttributeMeta = $this->getStandardOrmMetadataArray();
+        unset($missingAttributeMeta[self::ENTITY_TYPE]['attributes']['name']);
+
+        foreach ([
+            'missing entity in orm defs' => $missingEntityMeta,
+            'missing attribute in orm defs' => $missingAttributeMeta,
+        ] as $label => $meta) {
+            $filter = $this->createFilterWithNoQueryExpected($meta);
+            $qb = SelectBuilder::create()->from(self::ENTITY_TYPE);
+            $filter->apply($qb, Data::create('John Smith', ['name']));
+
+            $this->assertSame(
+                ['name*' => 'John Smith%'],
+                $this->getWhereClause($qb->build())['OR'],
+                "Case '$label' must fail closed to Cmp::like('name', ...)."
+            );
+        }
+    }
+
     private function createFilter(): DefaultFilter
     {
         return new DefaultFilter(
