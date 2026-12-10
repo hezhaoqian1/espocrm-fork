@@ -1006,6 +1006,11 @@ class UserRecordService
         /** @var array<string, array<string, true>> $idsByType */
         $idsByType = [];
 
+        /** @var array<string, bool> $relatedScopeDeniedCache */
+        $relatedScopeDeniedCache = [];
+        /** @var array<string, bool> $parentScopeDeniedCache */
+        $parentScopeDeniedCache = [];
+
         foreach ($subList as $note) {
             if ($this->user->isPortal() && $note->isInternal()) {
                 continue;
@@ -1013,25 +1018,63 @@ class UserRecordService
 
             $relatedType = $note->getRelatedType();
             $relatedId = $note->getRelatedId();
+            $parentType = $note->getParentType();
+            $parentId = $note->getParentId();
+
+            $relatedKnownDenied = false;
+
+            if ($relatedType !== null && $relatedId !== null) {
+                $relatedKey = $relatedType . ':' . $relatedId;
+
+                if (array_key_exists($relatedKey, $relatedAccessCache)) {
+                    $relatedKnownDenied = !$relatedAccessCache[$relatedKey];
+                } else {
+                    if (!array_key_exists($relatedType, $relatedScopeDeniedCache)) {
+                        $relatedScopeDeniedCache[$relatedType] =
+                            !$this->entityManager->hasRepository($relatedType) ||
+                            !$this->acl->tryCheck($relatedType, Table::ACTION_READ);
+                    }
+
+                    $relatedKnownDenied = $relatedScopeDeniedCache[$relatedType];
+                }
+            }
+
+            $parentKnownDenied = false;
+
+            if ($parentType !== null && $parentId !== null) {
+                $parentKey = $parentType . ':' . $parentId;
+
+                if (array_key_exists($parentKey, $parentAccessCache)) {
+                    $parentKnownDenied = !$parentAccessCache[$parentKey];
+                } else {
+                    if (!array_key_exists($parentType, $parentScopeDeniedCache)) {
+                        $parentScopeDeniedCache[$parentType] =
+                            !$this->metadata->get(['scopes', $parentType, 'stream']) ||
+                            !$this->entityManager->hasRepository($parentType) ||
+                            !$this->acl->tryCheck($parentType, Table::ACTION_READ) ||
+                            !$this->acl->tryCheck($parentType, Table::ACTION_STREAM);
+                    }
+
+                    $parentKnownDenied = $parentScopeDeniedCache[$parentType];
+                }
+            }
+
+            if ($relatedKnownDenied || $parentKnownDenied) {
+                continue;
+            }
 
             if (
                 $relatedType !== null &&
                 $relatedId !== null &&
-                !array_key_exists($relatedType . ':' . $relatedId, $relatedAccessCache) &&
-                $this->entityManager->hasRepository($relatedType)
+                !array_key_exists($relatedType . ':' . $relatedId, $relatedAccessCache)
             ) {
                 $idsByType[$relatedType][$relatedId] = true;
             }
 
-            $parentType = $note->getParentType();
-            $parentId = $note->getParentId();
-
             if (
                 $parentType !== null &&
                 $parentId !== null &&
-                !array_key_exists($parentType . ':' . $parentId, $parentAccessCache) &&
-                $this->metadata->get(['scopes', $parentType, 'stream']) &&
-                $this->entityManager->hasRepository($parentType)
+                !array_key_exists($parentType . ':' . $parentId, $parentAccessCache)
             ) {
                 $idsByType[$parentType][$parentId] = true;
             }
@@ -1139,7 +1182,33 @@ class UserRecordService
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
 
+        // Fast-reject known-denied parents BEFORE inspecting uncached $related so skipped prefetches
+        // can never poison $relatedAccessCache or $deniedRelatedByType.
+        if ($parentType !== null && $parentId !== null) {
+            if (
+                !$this->metadata->get(['scopes', $parentType, 'stream']) ||
+                !$this->entityManager->hasRepository($parentType) ||
+                !$this->acl->tryCheck($parentType, Table::ACTION_READ) ||
+                !$this->acl->tryCheck($parentType, Table::ACTION_STREAM)
+            ) {
+                return false;
+            }
+
+            $parentKey = $parentType . ':' . $parentId;
+
+            if (array_key_exists($parentKey, $parentAccessCache) && !$parentAccessCache[$parentKey]) {
+                return false;
+            }
+        }
+
         if ($relatedType !== null && $relatedId !== null) {
+            if (
+                !$this->entityManager->hasRepository($relatedType) ||
+                !$this->acl->tryCheck($relatedType, Table::ACTION_READ)
+            ) {
+                return false;
+            }
+
             $relatedKey = $relatedType . ':' . $relatedId;
 
             if (!array_key_exists($relatedKey, $relatedAccessCache)) {
