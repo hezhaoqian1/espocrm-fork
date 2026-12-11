@@ -32,6 +32,7 @@ namespace tests\unit\Espo\Core\Action;
 use Closure;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Action\ActionFactory;
@@ -68,6 +69,7 @@ use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\Update;
 use Espo\ORM\QueryBuilder;
 use Espo\ORM\Query\UpdateBuilder;
@@ -79,6 +81,8 @@ use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\RelationType;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
+use PDO;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 
 class ActionSecurityTest extends TestCase
@@ -214,7 +218,7 @@ class ActionSecurityTest extends TestCase
             'unconfigured 3-char targetCurrency' => (object) ['targetCurrency' => 'ZZZ', 'rates' => (object) ['ZZZ' => 1.0]],
             'non-object rates array' => (object) ['targetCurrency' => 'EUR', 'rates' => ['EUR' => 1.1]],
             'unknown rate currency key' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['ZZZ' => 1.2, 'EUR' => 1.1]],
-            'scientific small rate' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-6]],
+            'below minimum rate' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-15]],
             'scientific huge rate' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e20]],
             'zero rate' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 0]],
             'negative rate' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => -1.5]],
@@ -525,6 +529,68 @@ class ActionSecurityTest extends TestCase
             $user,
         );
         $actionBase->process(new Params('Opportunity', 'opp-base'), Data::fromRaw((object) ['targetCurrency' => 'USD']));
+    }
+
+    public function testConvertCurrencyAcceptsLowUnitCurrenciesVndAndIdr(): void
+    {
+        $configDataProvider = $this->createMock(CurrencyConfigDataProvider::class);
+        $configDataProvider->method('getBaseCurrency')->willReturn('USD');
+        $configDataProvider->method('hasCurrency')->willReturnCallback(
+            static fn (string $c): bool => in_array($c, ['USD', 'VND', 'IDR'], true)
+        );
+        $configDataProvider->method('getCurrencyRates')->willReturn(
+            CurrencyRates::fromAssoc(['USD' => 1.0, 'VND' => 0.000039, 'IDR' => 0.000062], 'USD')
+        );
+
+        $entity = $this->createMock(CoreEntity::class);
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+        $em->method('getEntityById')->with('Opportunity', 'opp-low')->willReturn($entity);
+        $em->expects($this->exactly(2))->method('saveEntity')->with($entity, $this->anything());
+
+        /** @var array<int, array{target: string, rates: CurrencyRates}> $captured */
+        $captured = [];
+        $converter = $this->createMock(EntityConverter::class);
+        $converter->expects($this->exactly(2))
+            ->method('convert')
+            ->willReturnCallback(function (CoreEntity $e, string $target, CurrencyRates $r) use (&$captured): void {
+                $captured[] = ['target' => $target, 'rates' => $r];
+            });
+
+        $converterFactory = $this->createMock(EntityConverterFactory::class);
+        $converterFactory->method('create')->with('Opportunity')->willReturn($converter);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+
+        $action = new ConvertCurrency(
+            $converterFactory,
+            $acl,
+            $em,
+            $this->createMock(Metadata::class),
+            $configDataProvider,
+            $user,
+        );
+
+        $action->process(
+            new Params('Opportunity', 'opp-low'),
+            Data::fromRaw((object) ['targetCurrency' => 'VND', 'rates' => (object) ['VND' => 0.000039]])
+        );
+
+        $action->process(
+            new Params('Opportunity', 'opp-low'),
+            Data::fromRaw((object) ['targetCurrency' => 'IDR', 'rates' => (object) ['IDR' => 0.000062]])
+        );
+
+        $this->assertCount(2, $captured);
+        $this->assertSame('VND', $captured[0]['target']);
+        $this->assertSame(0.000039, $captured[0]['rates']->getRate('VND'));
+        $this->assertSame('IDR', $captured[1]['target']);
+        $this->assertSame(0.000062, $captured[1]['rates']->getRate('IDR'));
     }
 
     // -------------------------------------------------------------------------
@@ -1117,6 +1183,8 @@ class ActionSecurityTest extends TestCase
         );
 
         $acl = $this->createMock(Acl::class);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_TEAM);
         $acl->method('checkLink')->willReturn(true);
         $acl->method('getScopeForbiddenLinkList')->willReturn([]);
         $acl->method('getScopeForbiddenFieldList')->willReturnMap([
@@ -1403,5 +1471,630 @@ class ActionSecurityTest extends TestCase
 
         $mergerMissing = new Merger($aclAll, $this->createMock(Metadata::class), $emMissingForeign, $serviceContainer);
         $mergerMissing->process(new Params('Account', 'acc-1'), ['acc-2'], (object) []);
+    }
+
+    public function testMergerMergesEntityDefsReadOnlyHasChildrenWhileSkippingEntityAclAndNonAdminReadOnlyLinks(): void
+    {
+        $runScenario = function (bool $isAdmin): array {
+            $target = $this->createMock(Entity::class);
+            $target->method('getId')->willReturn('acc-1');
+            $target->method('getEntityType')->willReturn('Account');
+
+            $source = $this->createMock(Entity::class);
+            $source->method('getId')->willReturn('acc-2');
+            $source->method('getEntityType')->willReturn('Account');
+
+            $meetingsChildrenRel = $this->createMock(RelationDefs::class);
+            $meetingsChildrenRel->method('getName')->willReturn('meetingsChildren');
+            $meetingsChildrenRel->method('getType')->willReturn(RelationType::HAS_CHILDREN);
+            $meetingsChildrenRel->method('tryGetForeignEntityType')->willReturn('Meeting');
+
+            $entityAclReadOnlyRel = $this->createMock(RelationDefs::class);
+            $entityAclReadOnlyRel->method('getName')->willReturn('lockedTasks');
+            $entityAclReadOnlyRel->method('getType')->willReturn(RelationType::HAS_MANY);
+            $entityAclReadOnlyRel->method('tryGetForeignEntityType')->willReturn('Task');
+
+            $nonAdminReadOnlyRel = $this->createMock(RelationDefs::class);
+            $nonAdminReadOnlyRel->method('getName')->willReturn('restrictedLinks');
+            $nonAdminReadOnlyRel->method('getType')->willReturn(RelationType::MANY_MANY);
+            $nonAdminReadOnlyRel->method('tryGetForeignEntityType')->willReturn('CustomItem');
+
+            $entityDefs = $this->createMock(EntityDefs::class);
+            $entityDefs->method('getFieldList')->willReturn([]);
+            $entityDefs->method('hasField')->willReturn(false);
+            $entityDefs->method('getRelationList')->willReturn([
+                $meetingsChildrenRel,
+                $entityAclReadOnlyRel,
+                $nonAdminReadOnlyRel,
+            ]);
+            $entityDefs->method('tryGetRelation')->willReturnMap([
+                ['meetingsChildren', $meetingsChildrenRel],
+                ['lockedTasks', $entityAclReadOnlyRel],
+                ['restrictedLinks', $nonAdminReadOnlyRel],
+            ]);
+
+            $defs = $this->createMock(Defs::class);
+            $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+            $defs->method('tryGetEntity')->willReturnCallback(
+                static fn (string $t): ?EntityDefs => $t === 'Account' ? $entityDefs : null
+            );
+
+            $meeting = $this->createMock(Entity::class);
+            $meeting->method('getId')->willReturn('meeting-1');
+            $task = $this->createMock(Entity::class);
+            $task->method('getId')->willReturn('task-1');
+            $customItem = $this->createMock(Entity::class);
+            $customItem->method('getId')->willReturn('item-1');
+
+            /** @var array<string, string[]> $relatedByLink */
+            $relatedByLink = [];
+            $makeSourceRel = function (array $items): RDBRelation {
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->method('find')->willReturn(new EntityCollection($items));
+
+                return $rel;
+            };
+            $makeTargetRel = function (string $link) use (&$relatedByLink): RDBRelation {
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->method('relate')->willReturnCallback(
+                    function (Entity $e) use ($link, &$relatedByLink): void {
+                        $relatedByLink[$link][] = $e->getId();
+                    }
+                );
+
+                return $rel;
+            };
+
+            $sourceRels = [
+                'meetingsChildren' => $makeSourceRel([$meeting]),
+                'lockedTasks' => $makeSourceRel([$task]),
+                'restrictedLinks' => $makeSourceRel([$customItem]),
+            ];
+            $targetRels = [
+                'meetingsChildren' => $makeTargetRel('meetingsChildren'),
+                'lockedTasks' => $makeTargetRel('lockedTasks'),
+                'restrictedLinks' => $makeTargetRel('restrictedLinks'),
+            ];
+
+            $updateBuilder = $this->createMock(UpdateBuilder::class);
+            $updateBuilder->method('in')->willReturnSelf();
+            $updateBuilder->method('set')->willReturnSelf();
+            $updateBuilder->method('where')->willReturnSelf();
+            $updateBuilder->method('build')->willReturn($this->createMock(Update::class));
+            $queryBuilder = $this->createMock(QueryBuilder::class);
+            $queryBuilder->method('update')->willReturn($updateBuilder);
+
+            $tx = $this->createMock(TransactionManager::class);
+            $tx->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getTransactionManager')->willReturn($tx);
+            $em->method('hasRepository')->willReturn(true);
+            $em->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+            $em->method('getDefs')->willReturn($defs);
+            $em->method('getQueryBuilder')->willReturn($queryBuilder);
+            $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+            $em->method('getEntityById')->willReturnMap([
+                ['Account', 'acc-1', $target],
+                ['Account', 'acc-2', $source],
+            ]);
+            $em->method('getRelation')->willReturnCallback(
+                static fn (Entity $e, string $link): RDBRelation =>
+                    $e === $source ? $sourceRels[$link] : $targetRels[$link]
+            );
+
+            $metadata = $this->createMock(Metadata::class);
+            $metadata->method('get')->willReturnCallback(
+                static function (array $path): mixed {
+                    // meetingsChildren is readOnly in entityDefs (UI-only), NOT in entityAcl.
+                    if ($path === ['entityDefs', 'Account', 'links', 'meetingsChildren', 'readOnly']) {
+                        return true;
+                    }
+
+                    // lockedTasks is explicitly readOnly in entityAcl (security restriction).
+                    if ($path === ['entityAcl', 'Account', 'links', 'lockedTasks', 'readOnly']) {
+                        return true;
+                    }
+
+                    return null;
+                }
+            );
+
+            $acl = $this->createMock(Acl::class);
+            $acl->method('tryCheck')->willReturn(true);
+            $acl->method('checkLink')->willReturn(true);
+            $acl->method('checkField')->willReturn(true);
+            $acl->method('checkAdmin')->willReturn($isAdmin);
+            $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+            // Real AclManager::getScopeForbiddenLinkList($scope, ACTION_EDIT) includes entityDefs.*.links.*.readOnly!
+            $acl->method('getScopeForbiddenLinkList')->willReturn(
+                $isAdmin
+                    ? ['meetingsChildren', 'lockedTasks']
+                    : ['meetingsChildren', 'lockedTasks', 'restrictedLinks']
+            );
+            $acl->method('getScopeRestrictedLinkList')->willReturnCallback(
+                static fn (string $scope, string|array $type): array =>
+                    $type === GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY ? ['restrictedLinks'] : []
+            );
+
+            $recordService = $this->createMock(RecordService::class);
+            $recordService->method('checkAssignment')->willReturn(true);
+            $recordService->expects($this->once())->method('update')->willReturn($this->createMock(UpdateResult::class));
+            $serviceContainer = $this->createMock(ServiceContainer::class);
+            $serviceContainer->method('get')->with('Account')->willReturn($recordService);
+
+            $merger = new Merger($acl, $metadata, $em, $serviceContainer);
+            $merger->process(new Params('Account', 'acc-1'), ['acc-2'], (object) []);
+
+            return $relatedByLink;
+        };
+
+        // Non-admin: meetingsChildren MUST merge; lockedTasks (entityAcl readOnly) and restrictedLinks (nonAdminReadOnly) skipped.
+        $nonAdminRelated = $runScenario(false);
+        $this->assertSame(['meeting-1'], $nonAdminRelated['meetingsChildren'] ?? [], 'meetingsChildren (entityDefs readOnly) must be merged for non-admin.');
+        $this->assertArrayNotHasKey('lockedTasks', $nonAdminRelated, 'entityAcl readOnly link must be skipped for non-admin.');
+        $this->assertArrayNotHasKey('restrictedLinks', $nonAdminRelated, 'nonAdminReadOnly link must be skipped for non-admin.');
+
+        // Admin: meetingsChildren AND restrictedLinks merge; lockedTasks (entityAcl readOnly) still skipped.
+        $adminRelated = $runScenario(true);
+        $this->assertSame(['meeting-1'], $adminRelated['meetingsChildren'] ?? [], 'meetingsChildren (entityDefs readOnly) must be merged for admin.');
+        $this->assertArrayNotHasKey('lockedTasks', $adminRelated, 'entityAcl readOnly link must be skipped even for admin.');
+        $this->assertSame(['item-1'], $adminRelated['restrictedLinks'] ?? [], 'nonAdminReadOnly link must be merged for admin.');
+    }
+
+    public function testMergerEnforcesExplicitLinkRequiredForeignAccessOnManyManyWithoutForeignScopeRead(): void
+    {
+        $runScenario = function (string $requiredForeignAction, bool $hasForeignScopeRead, bool $canEditRecord): array {
+            $target = $this->createMock(Entity::class);
+            $target->method('getId')->willReturn('case-1');
+            $target->method('getEntityType')->willReturn('Case');
+
+            $source = $this->createMock(Entity::class);
+            $source->method('getId')->willReturn('case-2');
+            $source->method('getEntityType')->willReturn('Case');
+
+            $articlesRel = $this->createMock(RelationDefs::class);
+            $articlesRel->method('getName')->willReturn('articles');
+            $articlesRel->method('getType')->willReturn(RelationType::MANY_MANY);
+            $articlesRel->method('tryGetForeignEntityType')->willReturn('KnowledgeBaseArticle');
+
+            $entityDefs = $this->createMock(EntityDefs::class);
+            $entityDefs->method('getFieldList')->willReturn([]);
+            $entityDefs->method('hasField')->willReturn(false);
+            $entityDefs->method('getRelationList')->willReturn([$articlesRel]);
+            $entityDefs->method('tryGetRelation')->with('articles')->willReturn($articlesRel);
+
+            $defs = $this->createMock(Defs::class);
+            $defs->method('getEntity')->with('Case')->willReturn($entityDefs);
+            $defs->method('tryGetEntity')->willReturnCallback(
+                static fn (string $t): ?EntityDefs => $t === 'Case' ? $entityDefs : null
+            );
+
+            $article = $this->createMock(Entity::class);
+            $article->method('getId')->willReturn('kb-1');
+
+            /** @var string[] $relatedIds */
+            $relatedIds = [];
+            $srcRel = $this->createMock(RDBRelation::class);
+            $srcRel->method('find')->willReturn(new EntityCollection([$article]));
+            $tgtRel = $this->createMock(RDBRelation::class);
+            $tgtRel->method('relate')->willReturnCallback(
+                static function (Entity $e) use (&$relatedIds): void {
+                    $relatedIds[] = $e->getId();
+                }
+            );
+
+            $updateBuilder = $this->createMock(UpdateBuilder::class);
+            $updateBuilder->method('in')->willReturnSelf();
+            $updateBuilder->method('set')->willReturnSelf();
+            $updateBuilder->method('where')->willReturnSelf();
+            $updateBuilder->method('build')->willReturn($this->createMock(Update::class));
+            $queryBuilder = $this->createMock(QueryBuilder::class);
+            $queryBuilder->method('update')->willReturn($updateBuilder);
+
+            $tx = $this->createMock(TransactionManager::class);
+            $tx->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getTransactionManager')->willReturn($tx);
+            $em->method('hasRepository')->willReturn(true);
+            $em->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+            $em->method('getDefs')->willReturn($defs);
+            $em->method('getQueryBuilder')->willReturn($queryBuilder);
+            $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+            $em->method('getEntityById')->willReturnMap([
+                ['Case', 'case-1', $target],
+                ['Case', 'case-2', $source],
+            ]);
+            $em->method('getRelation')->willReturnCallback(
+                static fn (Entity $e): RDBRelation => $e === $source ? $srcRel : $tgtRel
+            );
+
+            $metadata = $this->createMock(Metadata::class);
+            $metadata->method('get')->willReturnCallback(
+                static fn (array $path): mixed =>
+                    $path === ['recordDefs', 'Case', 'relationships', 'articles', 'linkRequiredForeignAccess']
+                        ? $requiredForeignAction
+                        : null
+            );
+
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkLink')->willReturn(true);
+            $acl->method('checkField')->willReturn(true);
+            $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+            $acl->method('getScopeRestrictedLinkList')->willReturn([]);
+            $acl->method('tryCheck')->willReturnCallback(
+                static function (string|Entity $subject, ?string $action) use ($article, $hasForeignScopeRead, $canEditRecord): bool {
+                    if ($subject === 'KnowledgeBaseArticle') {
+                        if ($action === Table::ACTION_READ) {
+                            return $hasForeignScopeRead;
+                        }
+
+                        if ($action === Table::ACTION_EDIT) {
+                            return $hasForeignScopeRead;
+                        }
+                    }
+
+                    if ($subject === $article) {
+                        if ($action === Table::ACTION_READ) {
+                            return $hasForeignScopeRead;
+                        }
+
+                        if ($action === Table::ACTION_EDIT) {
+                            return $canEditRecord;
+                        }
+                    }
+
+                    return true;
+                }
+            );
+
+            $recordService = $this->createMock(RecordService::class);
+            $recordService->method('checkAssignment')->willReturn(true);
+            $recordService->expects($this->once())->method('update')->willReturn($this->createMock(UpdateResult::class));
+            $serviceContainer = $this->createMock(ServiceContainer::class);
+            $serviceContainer->method('get')->with('Case')->willReturn($recordService);
+
+            $merger = new Merger($acl, $metadata, $em, $serviceContainer);
+            $merger->process(new Params('Case', 'case-1'), ['case-2'], (object) []);
+
+            return $relatedIds;
+        };
+
+        // Explicit linkRequiredForeignAccess='edit' with NO foreign scope read MUST block linking!
+        $this->assertSame(
+            [],
+            $runScenario(Table::ACTION_EDIT, false, false),
+            "MANY_MANY linkRequiredForeignAccess='edit' must be enforced even when foreign scope READ is false."
+        );
+
+        // Explicit linkRequiredForeignAccess='read' with NO foreign scope read MUST block linking!
+        $this->assertSame(
+            [],
+            $runScenario(Table::ACTION_READ, false, false),
+            "MANY_MANY linkRequiredForeignAccess='read' must be enforced even when foreign scope READ is false."
+        );
+
+        // Explicit linkRequiredForeignAccess='edit' WITH foreign scope read + edit record access succeeds.
+        $this->assertSame(
+            ['kb-1'],
+            $runScenario(Table::ACTION_EDIT, true, true),
+            "MANY_MANY linkRequiredForeignAccess='edit' should relate when caller has READ and EDIT."
+        );
+
+        // Explicit linkRequiredForeignAccess='edit' WITH foreign scope read but NO record EDIT blocks linking.
+        $this->assertSame(
+            [],
+            $runScenario(Table::ACTION_EDIT, true, false),
+            "MANY_MANY linkRequiredForeignAccess='edit' must block when caller lacks record EDIT."
+        );
+    }
+
+    public function testMergerBatchPrefetchesEntityTeamAndCollaboratorsForRelatedCoreEntities(): void
+    {
+        $target = $this->createMock(Entity::class);
+        $target->method('getId')->willReturn('acc-1');
+        $target->method('getEntityType')->willReturn('Account');
+
+        $source = $this->createMock(Entity::class);
+        $source->method('getId')->willReturn('acc-2');
+        $source->method('getEntityType')->willReturn('Account');
+
+        $casesRel = $this->createMock(RelationDefs::class);
+        $casesRel->method('getName')->willReturn('cases');
+        $casesRel->method('getType')->willReturn(RelationType::HAS_MANY);
+        $casesRel->method('tryGetForeignEntityType')->willReturn('Case');
+
+        $entityDefs = $this->createMock(EntityDefs::class);
+        $entityDefs->method('getFieldList')->willReturn([]);
+        $entityDefs->method('hasField')->willReturn(false);
+        $entityDefs->method('getRelationList')->willReturn([$casesRel]);
+        $entityDefs->method('tryGetRelation')->with('cases')->willReturn($casesRel);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+        $defs->method('tryGetEntity')->willReturnCallback(
+            static fn (string $t): ?EntityDefs => $t === 'Account' ? $entityDefs : null
+        );
+
+        $updateBuilder = $this->createMock(UpdateBuilder::class);
+        $updateBuilder->method('in')->willReturnSelf();
+        $updateBuilder->method('set')->willReturnSelf();
+        $updateBuilder->method('where')->willReturnSelf();
+        $updateBuilder->method('build')->willReturn($this->createMock(Update::class));
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('update')->willReturn($updateBuilder);
+
+        $tx = $this->createMock(TransactionManager::class);
+        $tx->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+        /** @var Select[] $executedSelects */
+        $executedSelects = [];
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturnCallback(
+            function (object $query) use (&$executedSelects): PDOStatement {
+                $stmt = $this->createMock(PDOStatement::class);
+
+                if ($query instanceof Select) {
+                    $executedSelects[] = $query;
+
+                    if ($query->getFrom() === Team::RELATIONSHIP_ENTITY_TEAM) {
+                        $stmt->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([
+                            ['entityId' => 'case-1', 'teamId' => 'team-allowed'],
+                            ['entityId' => 'case-2', 'teamId' => 'team-other'],
+                        ]);
+                    } elseif ($query->getFrom() === User::RELATIONSHIP_ENTITY_COLLABORATOR) {
+                        $stmt->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([
+                            ['entityId' => 'case-1', 'userId' => 'user-1'],
+                        ]);
+                    } else {
+                        $stmt->method('fetchAll')->willReturn([]);
+                    }
+                }
+
+                return $stmt;
+            }
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tx);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getQueryBuilder')->willReturn($queryBuilder);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+        // Per-entity loadLinkMultipleField() calls getRDBRepository('Case')->getRelation(...) — MUST NEVER happen!
+        $em->expects($this->never())->method('getRDBRepository');
+        $em->method('getEntityById')->willReturnMap([
+            ['Account', 'acc-1', $target],
+            ['Account', 'acc-2', $source],
+        ]);
+
+        $caseOrmDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'teamsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true, 'isLinkMultipleIdList' => true],
+                'collaboratorsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true, 'isLinkMultipleIdList' => true],
+            ],
+            'relations' => [
+                'teams' => ['type' => Entity::MANY_MANY, 'entity' => Team::ENTITY_TYPE, 'relationName' => 'entityTeam'],
+                'collaborators' => ['type' => Entity::MANY_MANY, 'entity' => User::ENTITY_TYPE, 'relationName' => 'entityCollaborator'],
+            ],
+        ];
+        $case1 = new CoreEntity('Case', $caseOrmDefs, $em);
+        $case1->set('id', 'case-1');
+        $case1->setAsNotNew();
+
+        $case2 = new CoreEntity('Case', $caseOrmDefs, $em);
+        $case2->set('id', 'case-2');
+        $case2->setAsNotNew();
+
+        /** @var string[] $relatedIds */
+        $relatedIds = [];
+        $srcRel = $this->createMock(RDBRelation::class);
+        $srcRel->method('find')->willReturn(new EntityCollection([$case1, $case2], 'Case'));
+        $tgtRel = $this->createMock(RDBRelation::class);
+        $tgtRel->method('relate')->willReturnCallback(
+            static function (Entity $e) use (&$relatedIds): void {
+                $relatedIds[] = $e->getId();
+            }
+        );
+
+        $em->method('getRelation')->willReturnCallback(
+            static fn (Entity $e): RDBRelation => $e === $source ? $srcRel : $tgtRel
+        );
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => $path === ['scopes', 'Case', 'collaborators'] ? true : null
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_TEAM);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeRestrictedLinkList')->willReturn([]);
+        $acl->method('tryCheck')->willReturnCallback(
+            static function (string|Entity $subject, ?string $action): bool {
+                if ($subject instanceof CoreEntity && $subject->getEntityType() === 'Case') {
+                    // Mimics DefaultOwnershipChecker::checkTeam() + checkShared() reading link-multiple IDs.
+                    $teams = $subject->getLinkMultipleIdList(Field::TEAMS);
+                    $collaborators = $subject->getLinkMultipleIdList(Field::COLLABORATORS);
+
+                    return in_array('team-allowed', $teams, true) || in_array('user-1', $collaborators, true);
+                }
+
+                return true;
+            }
+        );
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->method('checkAssignment')->willReturn(true);
+        $recordService->expects($this->once())->method('update')->willReturn($this->createMock(UpdateResult::class));
+        $serviceContainer = $this->createMock(ServiceContainer::class);
+        $serviceContainer->method('get')->with('Account')->willReturn($recordService);
+
+        $merger = new Merger($acl, $metadata, $em, $serviceContainer);
+        $merger->process(new Params('Account', 'acc-1'), ['acc-2'], (object) []);
+
+        $this->assertCount(2, $executedSelects, 'Expected exactly 1 batched EntityTeam + 1 batched EntityCollaborator query.');
+        $this->assertSame(Team::RELATIONSHIP_ENTITY_TEAM, $executedSelects[0]->getFrom());
+        $this->assertSame(User::RELATIONSHIP_ENTITY_COLLABORATOR, $executedSelects[1]->getFrom());
+        $this->assertSame(['team-allowed'], $case1->getLinkMultipleIdList(Field::TEAMS));
+        $this->assertSame(['user-1'], $case1->getLinkMultipleIdList(Field::COLLABORATORS));
+        $this->assertSame(['team-other'], $case2->getLinkMultipleIdList(Field::TEAMS));
+        $this->assertSame([], $case2->getLinkMultipleIdList(Field::COLLABORATORS));
+        $this->assertSame(['case-1'], $relatedIds);
+    }
+
+    public function testMergerPrefetchSkipsAdminLevelAllAndNullRelationName(): void
+    {
+        $runScenario = function (bool $isAdmin, string $readLevel, string $editLevel, bool $nullRelationName): array {
+            $target = $this->createMock(Entity::class);
+            $target->method('getId')->willReturn('acc-1');
+            $target->method('getEntityType')->willReturn('Account');
+
+            $source = $this->createMock(Entity::class);
+            $source->method('getId')->willReturn('acc-2');
+            $source->method('getEntityType')->willReturn('Account');
+
+            $casesRel = $this->createMock(RelationDefs::class);
+            $casesRel->method('getName')->willReturn('cases');
+            $casesRel->method('getType')->willReturn(RelationType::HAS_MANY);
+            $casesRel->method('tryGetForeignEntityType')->willReturn('Case');
+
+            $entityDefs = $this->createMock(EntityDefs::class);
+            $entityDefs->method('getFieldList')->willReturn([]);
+            $entityDefs->method('hasField')->willReturn(false);
+            $entityDefs->method('getRelationList')->willReturn([$casesRel]);
+            $entityDefs->method('tryGetRelation')->with('cases')->willReturn($casesRel);
+
+            $defs = $this->createMock(Defs::class);
+            $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+            $defs->method('tryGetEntity')->willReturnCallback(
+                static fn (string $t): ?EntityDefs => $t === 'Account' ? $entityDefs : null
+            );
+
+            $updateBuilder = $this->createMock(UpdateBuilder::class);
+            $updateBuilder->method('in')->willReturnSelf();
+            $updateBuilder->method('set')->willReturnSelf();
+            $updateBuilder->method('where')->willReturnSelf();
+            $updateBuilder->method('build')->willReturn($this->createMock(Update::class));
+            $queryBuilder = $this->createMock(QueryBuilder::class);
+            $queryBuilder->method('update')->willReturn($updateBuilder);
+
+            $tx = $this->createMock(TransactionManager::class);
+            $tx->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+            /** @var string[] $selectFroms */
+            $selectFroms = [];
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->method('execute')->willReturnCallback(
+                function (object $query) use (&$selectFroms): PDOStatement {
+                    $stmt = $this->createMock(PDOStatement::class);
+
+                    if ($query instanceof Select) {
+                        $selectFroms[] = (string) $query->getFrom();
+                        $stmt->method('fetchAll')->willReturn([]);
+                    }
+
+                    return $stmt;
+                }
+            );
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getTransactionManager')->willReturn($tx);
+            $em->method('hasRepository')->willReturn(true);
+            $em->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+            $em->method('getDefs')->willReturn($defs);
+            $em->method('getQueryBuilder')->willReturn($queryBuilder);
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
+            $em->method('getEntityById')->willReturnMap([
+                ['Account', 'acc-1', $target],
+                ['Account', 'acc-2', $source],
+            ]);
+
+            $caseOrmDefs = [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'teamsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true, 'isLinkMultipleIdList' => true],
+                    'collaboratorsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true, 'isLinkMultipleIdList' => true],
+                ],
+                'relations' => [
+                    'teams' => $nullRelationName
+                        ? ['type' => Entity::HAS_MANY, 'entity' => Team::ENTITY_TYPE]
+                        : ['type' => Entity::MANY_MANY, 'entity' => Team::ENTITY_TYPE, 'relationName' => 'entityTeam'],
+                    'collaborators' => $nullRelationName
+                        ? ['type' => Entity::HAS_MANY, 'entity' => User::ENTITY_TYPE]
+                        : ['type' => Entity::MANY_MANY, 'entity' => User::ENTITY_TYPE, 'relationName' => 'entityCollaborator'],
+                ],
+            ];
+            $case1 = new CoreEntity('Case', $caseOrmDefs, $em);
+            $case1->set('id', 'case-1');
+            $case1->setAsNotNew();
+
+            $srcRel = $this->createMock(RDBRelation::class);
+            $srcRel->method('find')->willReturn(new EntityCollection([$case1], 'Case'));
+            $tgtRel = $this->createMock(RDBRelation::class);
+
+            $em->method('getRelation')->willReturnCallback(
+                static fn (Entity $e): RDBRelation => $e === $source ? $srcRel : $tgtRel
+            );
+
+            $metadata = $this->createMock(Metadata::class);
+            $metadata->method('get')->willReturnCallback(
+                static fn (array $path): mixed => $path === ['scopes', 'Case', 'collaborators'] ? true : null
+            );
+
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkAdmin')->willReturn($isAdmin);
+            $acl->method('checkLink')->willReturn(true);
+            $acl->method('checkField')->willReturn(true);
+            $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+            $acl->method('getScopeRestrictedLinkList')->willReturn([]);
+            $acl->method('getLevel')->willReturnCallback(
+                static fn (string $scope, string $action): string => match ($action) {
+                    Table::ACTION_READ => $readLevel,
+                    Table::ACTION_EDIT => $editLevel,
+                    default => Table::LEVEL_ALL,
+                }
+            );
+            $acl->method('tryCheck')->willReturn(true);
+
+            $recordService = $this->createMock(RecordService::class);
+            $recordService->method('checkAssignment')->willReturn(true);
+            $recordService->expects($this->once())->method('update')->willReturn($this->createMock(UpdateResult::class));
+            $serviceContainer = $this->createMock(ServiceContainer::class);
+            $serviceContainer->method('get')->with('Account')->willReturn($recordService);
+
+            $merger = new Merger($acl, $metadata, $em, $serviceContainer);
+            $merger->process(new Params('Account', 'acc-1'), ['acc-2'], (object) []);
+
+            return [$selectFroms, $case1->has('teamsIds'), $case1->has('collaboratorsIds')];
+        };
+
+        // 1. Admin skips ALL prefetch queries.
+        [$adminSelects] = $runScenario(true, Table::LEVEL_TEAM, Table::LEVEL_TEAM, false);
+        $this->assertSame([], $adminSelects, 'Admin merge must execute 0 prefetch queries.');
+
+        // 2. Non-admin with LEVEL_ALL for both READ and EDIT skips ALL prefetch queries.
+        [$allSelects] = $runScenario(false, Table::LEVEL_ALL, Table::LEVEL_ALL, false);
+        $this->assertSame([], $allSelects, 'LEVEL_ALL user must execute 0 prefetch queries.');
+
+        // 3. Non-admin with READ=ALL but EDIT=TEAM prefetches ONLY EntityTeam (not EntityCollaborator, since collaborators only affect READ/STREAM).
+        [$editTeamSelects] = $runScenario(false, Table::LEVEL_ALL, Table::LEVEL_TEAM, false);
+        $this->assertSame(
+            [Team::RELATIONSHIP_ENTITY_TEAM],
+            $editTeamSelects,
+            'READ=ALL + EDIT=TEAM must prefetch only EntityTeam and skip EntityCollaborator.'
+        );
+
+        // 4. Null relationName on non-MANY_MANY teams/collaborators MUST NOT be prefetched or overwritten with [].
+        [$nullRelSelects, $hasTeamsIds, $hasCollabIds] = $runScenario(false, Table::LEVEL_TEAM, Table::LEVEL_TEAM, true);
+        $this->assertSame([], $nullRelSelects, 'Null relationName must skip EntityTeam/EntityCollaborator prefetch.');
+        $this->assertFalse($hasTeamsIds, 'Null relationName must NOT overwrite teamsIds with [].');
+        $this->assertFalse($hasCollabIds, 'Null relationName must NOT overwrite collaboratorsIds with [].');
     }
 }

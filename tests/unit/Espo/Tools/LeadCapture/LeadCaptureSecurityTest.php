@@ -2627,4 +2627,465 @@ class LeadCaptureSecurityTest extends TestCase
 
         $this->service->confirmOptIn('race-deactivate-uid');
     }
+
+    // -------------------------------------------------------------------------
+    // Audit Fix #34: General Input Field Type Validation, Null UniqueId 404,
+    // UTC terminateAt, and Realistic personName Whitespace Handling
+    // -------------------------------------------------------------------------
+
+    /**
+     * @return iterable<string, array{string, string, string[], string, mixed}>
+     */
+    public static function invalidInputFieldTypeProvider(): iterable
+    {
+        yield 'link Id is array' => [
+            'assignedUser',
+            'link',
+            ['assignedUserId'],
+            'assignedUserId',
+            ['bad'],
+        ];
+        yield 'link Id is object' => [
+            'assignedUser',
+            'link',
+            ['assignedUserId'],
+            'assignedUserId',
+            (object) ['x' => 1],
+        ];
+        yield 'link Name is array' => [
+            'assignedUser',
+            'link',
+            ['assignedUserId', 'assignedUserName'],
+            'assignedUserName',
+            ['bad'],
+        ];
+        yield 'linkOne Id is array' => [
+            'customLinkOne',
+            'linkOne',
+            ['customLinkOneId'],
+            'customLinkOneId',
+            ['bad'],
+        ];
+        yield 'file Id is array' => [
+            'customFile',
+            'file',
+            ['customFileId'],
+            'customFileId',
+            ['bad'],
+        ];
+        yield 'image Id is object' => [
+            'customImage',
+            'image',
+            ['customImageId'],
+            'customImageId',
+            (object) ['x' => 1],
+        ];
+        yield 'linkParent Id is array' => [
+            'parent',
+            'linkParent',
+            ['parentId', 'parentType'],
+            'parentId',
+            ['bad'],
+        ];
+        yield 'linkParent Type is array' => [
+            'parent',
+            'linkParent',
+            ['parentId', 'parentType'],
+            'parentType',
+            ['bad'],
+        ];
+        yield 'varchar firstName is array' => [
+            'firstName',
+            'varchar',
+            ['firstName'],
+            'firstName',
+            ['evil'],
+        ];
+        yield 'personName firstName is array' => [
+            Field::NAME,
+            'personName',
+            ['salutationName', 'firstName', 'lastName', 'middleName'],
+            'firstName',
+            ['evil'],
+        ];
+        yield 'address street is array' => [
+            'address',
+            'address',
+            ['addressStreet', 'addressCity', 'addressState', 'addressCountry', 'addressPostalCode'],
+            'addressStreet',
+            ['evil'],
+        ];
+        yield 'currency opportunityAmount is object' => [
+            'opportunityAmount',
+            'currency',
+            ['opportunityAmount', 'opportunityAmountCurrency'],
+            'opportunityAmount',
+            (object) ['x' => 1],
+        ];
+        yield 'currency opportunityAmount is array' => [
+            'opportunityAmount',
+            'currency',
+            ['opportunityAmount', 'opportunityAmountCurrency'],
+            'opportunityAmount',
+            ['100'],
+        ];
+        yield 'currency code is array' => [
+            'opportunityAmount',
+            'currency',
+            ['opportunityAmount', 'opportunityAmountCurrency'],
+            'opportunityAmountCurrency',
+            ['USD'],
+        ];
+        yield 'int field is object' => [
+            'customInt',
+            'int',
+            ['customInt'],
+            'customInt',
+            (object) ['x' => 1],
+        ];
+        yield 'float field is array' => [
+            'customFloat',
+            'float',
+            ['customFloat'],
+            'customFloat',
+            ['1.5'],
+        ];
+        yield 'currency field overflows float (+1e500)' => [
+            'opportunityAmount',
+            'currency',
+            ['opportunityAmount', 'opportunityAmountCurrency'],
+            'opportunityAmount',
+            '1e500',
+        ];
+        yield 'currency field overflows float (-1e500)' => [
+            'opportunityAmount',
+            'currency',
+            ['opportunityAmount', 'opportunityAmountCurrency'],
+            'opportunityAmount',
+            '-1e500',
+        ];
+        yield 'float field overflows float (1e500)' => [
+            'customFloat',
+            'float',
+            ['customFloat'],
+            'customFloat',
+            '1e500',
+        ];
+    }
+
+    /**
+     * @param string[] $actualAttributes
+     */
+    #[DataProvider('invalidInputFieldTypeProvider')]
+    public function testCaptureRejectsInvalidInputFieldTypesWithBadRequestBeforeSetAndValidation(
+        string $fieldName,
+        string $fieldType,
+        array $actualAttributes,
+        string $attributeName,
+        mixed $badValue,
+    ): void {
+        $fieldList = $fieldName === 'firstName' || $fieldName === Field::NAME
+            ? [$fieldName]
+            : ['firstName', $fieldName];
+
+        $leadCapture = $this->createLeadCaptureMock([
+            'isActive' => true,
+            'optInConfirmation' => false,
+            'fieldList' => $fieldList,
+        ]);
+
+        $lead = $this->createLeadMock();
+        $lead->expects($this->never())->method('set');
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $leadRepo->method('getNew')->willReturn($lead);
+
+        $lcSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $lcSelectBuilder->method('findOne')->willReturn($leadCapture);
+
+        $lcRepo = $this->createMock(RDBRepository::class);
+        $lcRepo->method('where')->willReturn($lcSelectBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->willReturnCallback(function (string $className) use ($lcRepo, $leadRepo) {
+                if ($className === LeadCapture::class) {
+                    return $lcRepo;
+                }
+
+                return $leadRepo;
+            });
+
+        $actualMap = [
+            [Lead::ENTITY_TYPE, $fieldName, $actualAttributes],
+        ];
+        $typeMap = [
+            [Lead::ENTITY_TYPE, $fieldName, $fieldType],
+        ];
+
+        if ($fieldName !== 'firstName' && $fieldName !== Field::NAME) {
+            $actualMap[] = [Lead::ENTITY_TYPE, 'firstName', ['firstName']];
+            $typeMap[] = [Lead::ENTITY_TYPE, 'firstName', 'varchar'];
+        }
+
+        $this->fieldUtil->method('getActualAttributeList')->willReturnMap($actualMap);
+        $this->fieldUtil->method('getFieldType')->willReturnMap($typeMap);
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->never())->method('sanitizeInput');
+        $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
+
+        $this->fieldValidationManager->expects($this->never())->method('process');
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $payload = (object) [
+            $attributeName => $badValue,
+        ];
+
+        if ($attributeName !== 'firstName' && $fieldName !== Field::NAME) {
+            $payload->firstName = 'Alice';
+        }
+
+        $this->expectException(BadRequest::class);
+
+        $this->service->capture('valid-api-key', $payload);
+    }
+
+    public function testCaptureAllowsArraysForArrayMultiEnumChecklistLinkMultipleAndAttachmentMultiple(): void
+    {
+        $leadCapture = $this->createLeadCaptureMock([
+            'isActive' => true,
+            'optInConfirmation' => false,
+            'fieldList' => ['tags', 'categories', 'checklistField', 'teams', 'attachments'],
+        ]);
+
+        $leadSetCalls = [];
+        $lead = $this->createLeadMock();
+        $lead->method('set')->willReturnCallback(function (mixed $attr, mixed $val = null) use (&$leadSetCalls, $lead) {
+            if (is_string($attr)) {
+                $leadSetCalls[$attr] = $val;
+            }
+
+            return $lead;
+        });
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $leadRepo->method('getNew')->willReturn($lead);
+
+        $lcSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $lcSelectBuilder->method('findOne')->willReturn($leadCapture);
+
+        $lcRepo = $this->createMock(RDBRepository::class);
+        $lcRepo->method('where')->willReturn($lcSelectBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->willReturnCallback(function (string $className) use ($lcRepo, $leadRepo) {
+                if ($className === LeadCapture::class) {
+                    return $lcRepo;
+                }
+
+                return $leadRepo;
+            });
+
+        $this->fieldUtil->method('getActualAttributeList')->willReturnMap([
+            [Lead::ENTITY_TYPE, 'tags', ['tags']],
+            [Lead::ENTITY_TYPE, 'categories', ['categories']],
+            [Lead::ENTITY_TYPE, 'checklistField', ['checklistField']],
+            [Lead::ENTITY_TYPE, 'teams', ['teamsIds']],
+            [Lead::ENTITY_TYPE, 'attachments', ['attachmentsIds']],
+        ]);
+        $this->fieldUtil->method('getFieldType')->willReturnMap([
+            [Lead::ENTITY_TYPE, 'tags', 'array'],
+            [Lead::ENTITY_TYPE, 'categories', 'multiEnum'],
+            [Lead::ENTITY_TYPE, 'checklistField', 'checklist'],
+            [Lead::ENTITY_TYPE, 'teams', 'linkMultiple'],
+            [Lead::ENTITY_TYPE, 'attachments', 'attachmentMultiple'],
+        ]);
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->once())->method('sanitizeInput');
+        $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
+        $this->pipelineMetadataProvider->method('isEnabled')->willReturn(false);
+        $this->entityManager->method('getNewEntity')
+            ->with(LeadCaptureLogRecord::ENTITY_TYPE)
+            ->willReturn($this->createMock(LeadCaptureLogRecord::class));
+
+        $this->service->capture('valid-api-key', (object) [
+            'tags' => ['vip', 'web'],
+            'categories' => ['enterprise'],
+            'checklistField' => ['item1'],
+            'teamsIds' => ['team-1'],
+            'attachmentsIds' => ['att-1'],
+        ]);
+
+        $this->assertSame(['vip', 'web'], $leadSetCalls['tags'] ?? null);
+        $this->assertSame(['enterprise'], $leadSetCalls['categories'] ?? null);
+        $this->assertSame(['item1'], $leadSetCalls['checklistField'] ?? null);
+        $this->assertSame(['team-1'], $leadSetCalls['teamsIds'] ?? null);
+        $this->assertSame(['att-1'], $leadSetCalls['attachmentsIds'] ?? null);
+    }
+
+    public function testConfirmOptInRejectsNullTargetTypeAndNullDataAsNotFound(): void
+    {
+        $uniqueId = $this->createUniqueIdMock(null, null);
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn($uniqueId);
+
+        $uniqueIdRepo = $this->createMock(RDBRepository::class);
+        $uniqueIdRepo->method('where')->with(['name' => 'null-data-uid'])->willReturn($selectBuilder);
+
+        $this->entityManager->method('getRDBRepository')
+            ->with(UniqueId::ENTITY_TYPE)
+            ->willReturn($uniqueIdRepo);
+
+        $this->entityManager->expects($this->never())->method('getTransactionManager');
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(NotFound::class);
+
+        $this->service->confirmOptIn('null-data-uid');
+    }
+
+    public function testCaptureOptInComputesTerminateAtInUtcRegardlessOfDefaultTimezone(): void
+    {
+        $previousTz = date_default_timezone_get();
+        date_default_timezone_set('Asia/Tokyo');
+
+        try {
+            $leadCapture = $this->createLeadCaptureMock([
+                'id' => 'lc-tz-1',
+                'isActive' => true,
+                'optInConfirmation' => true,
+                'optInConfirmationEmailTemplateId' => 'tpl-1',
+                'optInConfirmationLifetime' => 1,
+                'createLeadBeforeOptInConfirmation' => false,
+                'fieldList' => ['firstName', 'emailAddress'],
+            ]);
+
+            $lead = $this->createLeadMock('lead-1', 'alice@example.com');
+            $leadRepo = $this->createMock(RDBRepository::class);
+            $leadRepo->method('getNew')->willReturn($lead);
+
+            $lcSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+            $lcSelectBuilder->method('findOne')->willReturn($leadCapture);
+
+            $lcRepo = $this->createMock(RDBRepository::class);
+            $lcRepo->method('where')->willReturn($lcSelectBuilder);
+
+            $this->entityManager->method('getRDBRepositoryByClass')
+                ->willReturnCallback(function (string $className) use ($lcRepo, $leadRepo) {
+                    if ($className === LeadCapture::class) {
+                        return $lcRepo;
+                    }
+
+                    return $leadRepo;
+                });
+
+            $this->fieldUtil->method('getActualAttributeList')->willReturnMap([
+                [Lead::ENTITY_TYPE, 'firstName', ['firstName']],
+                [
+                    Lead::ENTITY_TYPE,
+                    'emailAddress',
+                    ['emailAddressIsOptedOut', 'emailAddressIsInvalid', 'emailAddress', 'emailAddressData'],
+                ],
+            ]);
+            $this->fieldUtil->method('getFieldType')->willReturnMap([
+                [Lead::ENTITY_TYPE, 'firstName', 'varchar'],
+                [Lead::ENTITY_TYPE, 'emailAddress', 'email'],
+            ]);
+
+            $recordService = $this->createMock(RecordService::class);
+            $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
+            $this->pipelineMetadataProvider->method('isEnabled')->willReturn(false);
+
+            $capturedTerminateAt = null;
+            $uniqueId = $this->createMock(UniqueId::class);
+            $uniqueId->method('getIdValue')->willReturn('uid-tz');
+            $uniqueId->method('set')->willReturnCallback(function (mixed $arg) use (&$capturedTerminateAt, $uniqueId) {
+                if (is_array($arg) && isset($arg['terminateAt']) && is_string($arg['terminateAt'])) {
+                    $capturedTerminateAt = $arg['terminateAt'];
+                }
+
+                return $uniqueId;
+            });
+
+            $this->entityManager->method('getNewEntity')
+                ->with(UniqueId::ENTITY_TYPE)
+                ->willReturn($uniqueId);
+
+            $scheduler = $this->createMock(JobScheduler::class);
+            $scheduler->method('setClassName')->willReturnSelf();
+            $scheduler->method('setData')->willReturnSelf();
+            $scheduler->method('setQueue')->willReturnSelf();
+            $this->jobSchedulerFactory->method('create')->willReturn($scheduler);
+
+            $beforeTs = time();
+
+            $this->service->capture('valid-api-key', (object) [
+                'firstName' => 'Alice',
+                'emailAddress' => 'alice@example.com',
+            ]);
+
+            $afterTs = time();
+
+            $this->assertIsString($capturedTerminateAt);
+
+            $terminateAtTs = DateTimeField::fromString($capturedTerminateAt)->toTimestamp();
+            $this->assertGreaterThanOrEqual($beforeTs + 3595, $terminateAtTs);
+            $this->assertLessThanOrEqual($afterTs + 3605, $terminateAtTs);
+        } finally {
+            date_default_timezone_set($previousTz);
+        }
+    }
+
+    public function testSetFieldsRejectsWhitespaceOnlyPersonNameAttributesWithBadRequest(): void
+    {
+        $leadCapture = $this->createLeadCaptureMock([
+            'isActive' => true,
+            'optInConfirmation' => false,
+            'fieldList' => [Field::NAME],
+        ]);
+
+        $lead = $this->createLeadMock();
+        $lead->expects($this->never())->method('set');
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $leadRepo->method('getNew')->willReturn($lead);
+
+        $lcSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $lcSelectBuilder->method('findOne')->willReturn($leadCapture);
+
+        $lcRepo = $this->createMock(RDBRepository::class);
+        $lcRepo->method('where')->willReturn($lcSelectBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->willReturnCallback(function (string $className) use ($lcRepo, $leadRepo) {
+                if ($className === LeadCapture::class) {
+                    return $lcRepo;
+                }
+
+                return $leadRepo;
+            });
+
+        // Realistic EspoCRM FieldUtil::getActualAttributeList('Lead', 'name') for personName!
+        $this->fieldUtil->method('getActualAttributeList')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn(['salutationName', 'firstName', 'lastName', 'middleName']);
+        $this->fieldUtil->method('getFieldType')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn('personName');
+
+        $recordService = $this->createMock(RecordService::class);
+        $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(BadRequest::class);
+        $this->expectExceptionMessage('empty');
+
+        $this->service->capture('valid-api-key', (object) [
+            'firstName' => '   ',
+            'lastName' => " \t\xC2\xA0 ",
+        ]);
+    }
 }

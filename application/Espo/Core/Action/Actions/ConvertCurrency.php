@@ -54,6 +54,9 @@ use stdClass;
  */
 class ConvertCurrency implements Action
 {
+    private const float MIN_RATE = 1e-12;
+    private const float MAX_RATE = 1e12;
+
     public function __construct(
         private EntityConverterFactory $converterFactory,
         private Acl $acl,
@@ -181,8 +184,8 @@ class ConvertCurrency implements Action
 
             if (
                 !is_finite($floatRate) ||
-                $floatRate <= 0.0 ||
-                preg_match('/^\d+(?:\.\d+)?$/', (string) $floatRate) !== 1
+                $floatRate < self::MIN_RATE ||
+                $floatRate > self::MAX_RATE
             ) {
                 throw new BadRequest("Invalid currency rate for '{$code}'.");
             }

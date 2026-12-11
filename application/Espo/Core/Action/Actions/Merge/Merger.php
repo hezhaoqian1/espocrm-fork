@@ -30,6 +30,7 @@
 namespace Espo\Core\Action\Actions\Merge;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Action\Params;
@@ -39,6 +40,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
+use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\DeleteParams;
@@ -51,15 +53,20 @@ use Espo\Entities\EmailAddress;
 use Espo\Entities\Note;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\Portal;
+use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\RelationType;
+use PDO;
 use stdClass;
 
 class Merger
 {
+    private const int PREFETCH_CHUNK_SIZE = 200;
+
     public function __construct(
         private Acl $acl,
         private Metadata $metadata,
@@ -397,7 +404,39 @@ class Merger
             ->getRelation($sourceEntity, $link)
             ->find();
 
+        /** @var Entity[] $relatedEntityList */
+        $relatedEntityList = [];
+
         foreach ($collection as $relatedEntity) {
+            $relatedEntityList[] = $relatedEntity;
+        }
+
+        $willCheckForeignRecords =
+            $relatedEntityList !== [] &&
+            $foreignEntityType !== null &&
+            !$foreignCheckDisabled &&
+            !in_array($link, [Field::TEAMS, Field::ASSIGNED_USERS, Field::COLLABORATORS], true) &&
+            (
+                $relationType === Entity::HAS_MANY ||
+                $relationType === Entity::HAS_CHILDREN ||
+                ($relationType === Entity::MANY_MANY && ($explicitForeignAction !== null || $hasForeignScopeRead))
+            );
+
+        if ($willCheckForeignRecords) {
+            $checkedActions = [Table::ACTION_READ];
+
+            if ($relationType === Entity::MANY_MANY) {
+                if ($explicitForeignAction !== null && $explicitForeignAction !== Table::ACTION_READ) {
+                    $checkedActions[] = $explicitForeignAction;
+                }
+            } elseif ($requiredForeignAction !== Table::ACTION_READ) {
+                $checkedActions[] = $requiredForeignAction;
+            }
+
+            $this->preloadRelatedAclLinks($relatedEntityList, $foreignEntityType, $checkedActions);
+        }
+
+        foreach ($relatedEntityList as $relatedEntity) {
             if (
                 !$this->canRelateEntity(
                     $relatedEntity,
@@ -421,6 +460,167 @@ class Merger
             $this->entityManager
                 ->getRelation($targetEntity, $link)
                 ->relate($relatedEntity, $map);
+        }
+    }
+
+    /**
+     * @param Entity[] $entityList
+     * @param Table::ACTION_*[] $checkedActions
+     */
+    private function preloadRelatedAclLinks(
+        array $entityList,
+        string $foreignEntityType,
+        array $checkedActions
+    ): void {
+        if ($this->acl->checkAdmin()) {
+            return;
+        }
+
+        $needsTeamPrefetch = false;
+        $needsCollaboratorPrefetch = false;
+
+        foreach ($checkedActions as $action) {
+            if ($this->acl->getLevel($foreignEntityType, $action) !== Table::LEVEL_ALL) {
+                $needsTeamPrefetch = true;
+
+                if ($action === Table::ACTION_READ || $action === Table::ACTION_STREAM) {
+                    $needsCollaboratorPrefetch = true;
+                }
+            }
+        }
+
+        if (!$needsTeamPrefetch && !$needsCollaboratorPrefetch) {
+            return;
+        }
+
+        /** @var CoreEntity[] $coreEntityList */
+        $coreEntityList = [];
+
+        foreach ($entityList as $entity) {
+            if ($entity instanceof CoreEntity && $entity->hasId() && !$entity->isNew()) {
+                $coreEntityList[] = $entity;
+            }
+        }
+
+        if ($coreEntityList === []) {
+            return;
+        }
+
+        if ($needsTeamPrefetch && $foreignEntityType !== User::ENTITY_TYPE) {
+            $this->preloadEntityLinkIds(
+                $coreEntityList,
+                $foreignEntityType,
+                Field::TEAMS,
+                Team::RELATIONSHIP_ENTITY_TEAM,
+                'teamId'
+            );
+        }
+
+        if (
+            $needsCollaboratorPrefetch &&
+            (bool) $this->metadata->get(['scopes', $foreignEntityType, 'collaborators'])
+        ) {
+            $this->preloadEntityLinkIds(
+                $coreEntityList,
+                $foreignEntityType,
+                Field::COLLABORATORS,
+                User::RELATIONSHIP_ENTITY_COLLABORATOR,
+                'userId'
+            );
+        }
+    }
+
+    /**
+     * @param CoreEntity[] $entityList
+     */
+    private function preloadEntityLinkIds(
+        array $entityList,
+        string $foreignEntityType,
+        string $linkField,
+        string $relationshipEntityType,
+        string $targetColumn
+    ): void {
+        $idsAttribute = $linkField . 'Ids';
+        $expectedRelationName = strtolower($relationshipEntityType);
+
+        /** @var array<string, CoreEntity[]> $entitiesById */
+        $entitiesById = [];
+        /** @var string[] $idList */
+        $idList = [];
+
+        foreach ($entityList as $entity) {
+            if (
+                !$entity->hasRelation($linkField) ||
+                !$entity->hasAttribute($idsAttribute) ||
+                $entity->has($idsAttribute)
+            ) {
+                continue;
+            }
+
+            $relationName = $entity->getRelationParam($linkField, 'relationName');
+
+            if (!is_string($relationName) || strtolower($relationName) !== $expectedRelationName) {
+                continue;
+            }
+
+            $id = $entity->getId();
+
+            if (!isset($entitiesById[$id])) {
+                $idList[] = $id;
+            }
+
+            $entitiesById[$id][] = $entity;
+        }
+
+        if ($idList === []) {
+            return;
+        }
+
+        foreach (array_chunk($idList, self::PREFETCH_CHUNK_SIZE) as $idChunk) {
+            /** @var array<string, string[]> $idMap */
+            $idMap = [];
+
+            foreach ($idChunk as $entityId) {
+                $idMap[$entityId] = [];
+            }
+
+            $query = SelectBuilder::create()
+                ->from($relationshipEntityType)
+                ->select(['entityId', $targetColumn])
+                ->where([
+                    'entityType' => $foreignEntityType,
+                    'entityId' => $idChunk,
+                    'deleted' => false,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+            /** @var array<int, array<string, mixed>> $rows */
+            $rows = $sth->fetchAll(PDO::FETCH_ASSOC);
+
+            foreach ($rows as $row) {
+                $entityId = $row['entityId'] ?? null;
+                $relatedId = $row[$targetColumn] ?? null;
+
+                if (
+                    is_string($entityId) &&
+                    is_string($relatedId) &&
+                    isset($idMap[$entityId]) &&
+                    !in_array($relatedId, $idMap[$entityId], true)
+                ) {
+                    $idMap[$entityId][] = $relatedId;
+                }
+            }
+
+            foreach ($idChunk as $entityId) {
+                $ids = $idMap[$entityId];
+
+                foreach ($entitiesById[$entityId] as $entity) {
+                    $entity->set($idsAttribute, $ids);
+                    $entity->setFetched($idsAttribute, $ids);
+                }
+            }
         }
     }
 
@@ -478,13 +678,21 @@ class Merger
             return true;
         }
 
-        if ($relationType === Entity::MANY_MANY && $hasForeignScopeRead) {
-            if (!$this->acl->tryCheck($relatedEntity, Table::ACTION_READ)) {
-                return false;
+        if ($relationType === Entity::MANY_MANY) {
+            if ($explicitForeignAction !== null) {
+                if (!$this->acl->tryCheck($relatedEntity, Table::ACTION_READ)) {
+                    return false;
+                }
+
+                if ($explicitForeignAction !== Table::ACTION_READ) {
+                    return $this->acl->tryCheck($relatedEntity, $explicitForeignAction);
+                }
+
+                return true;
             }
 
-            if ($explicitForeignAction !== null && $explicitForeignAction !== Table::ACTION_READ) {
-                return $this->acl->tryCheck($relatedEntity, $explicitForeignAction);
+            if ($hasForeignScopeRead) {
+                return $this->acl->tryCheck($relatedEntity, Table::ACTION_READ);
             }
         }
 
@@ -538,7 +746,10 @@ class Merger
             'phoneNumbers',
         ];
 
-        $forbiddenEditLinkList = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_EDIT);
+        $isAdmin = $this->acl->checkAdmin();
+        $nonAdminReadOnlyLinkList = $isAdmin
+            ? []
+            : $this->acl->getScopeRestrictedLinkList($entityType, GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY);
 
         foreach ($entityDefs->getRelationList() as $relationDefs) {
             $name = $relationDefs->getName();
@@ -550,7 +761,8 @@ class Merger
 
             if (
                 !$this->acl->checkLink($entityType, $name) ||
-                in_array($name, $forbiddenEditLinkList, true)
+                (!$isAdmin && in_array($name, $nonAdminReadOnlyLinkList, true)) ||
+                (bool) $this->metadata->get(['entityAcl', $entityType, 'links', $name, 'readOnly'])
             ) {
                 continue;
             }
@@ -574,7 +786,7 @@ class Merger
                 continue;
             }
 
-            if (in_array($name, ['roles', 'portalRoles'], true) && !$this->acl->checkAdmin()) {
+            if (in_array($name, ['roles', 'portalRoles'], true) && !$isAdmin) {
                 continue;
             }
 
@@ -618,6 +830,24 @@ class Merger
                 if (
                     !$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ) ||
                     ($requiredAction !== Table::ACTION_READ && !$this->acl->tryCheck($foreignEntityType, $requiredAction))
+                ) {
+                    continue;
+                }
+            }
+
+            if (
+                $type === Entity::MANY_MANY &&
+                !$foreignCheckDisabled &&
+                $foreignEntityType !== null
+            ) {
+                $explicitForeignAction = $this->getExplicitLinkRequiredForeignAction($entityType, $name);
+
+                if (
+                    $explicitForeignAction !== null &&
+                    (
+                        !$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ) ||
+                        ($explicitForeignAction !== Table::ACTION_READ && !$this->acl->tryCheck($foreignEntityType, $explicitForeignAction))
+                    )
                 ) {
                     continue;
                 }

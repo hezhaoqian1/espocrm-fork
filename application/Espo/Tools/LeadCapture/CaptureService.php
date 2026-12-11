@@ -65,6 +65,7 @@ use Espo\Tools\Captcha\Checker as CaptchaChecker;
 use Espo\Tools\Pipeline\MetadataProvider as PipelineMetadataProvider;
 use stdClass;
 use DateTime;
+use DateTimeZone;
 
 class CaptureService
 {
@@ -208,7 +209,7 @@ class CaptureService
             $lifetime = 100;
         }
 
-        $dt = new DateTime();
+        $dt = new DateTime('now', new DateTimeZone('UTC'));
 
         $dt->modify('+' . $lifetime . ' hours');
 
@@ -571,6 +572,10 @@ class CaptureService
 
         $uniqueIdData = $uniqueId->has('data') ? $uniqueId->get('data') : $uniqueId->getData();
 
+        if ($targetType === null && $uniqueIdData === null) {
+            throw new NotFound("LeadCapture Confirm: UniqueId not found.");
+        }
+
         if (!$uniqueIdData instanceof stdClass) {
             throw new Error("LeadCapture Confirm: data not found.");
         }
@@ -643,7 +648,7 @@ class CaptureService
         }
 
         $this->sanitizePhoneNumber($fieldList, $data, $leadCapture);
-        $this->validateSanitizableFieldTypes($fieldList, $data);
+        $this->validateInputFieldTypes($fieldList, $data);
         $this->serviceContainer->getByClass(Lead::class)->sanitizeInput($data);
 
         $this->setFields($fieldList, $data, $lead);
@@ -845,6 +850,16 @@ class CaptureService
                     continue;
                 }
 
+                if (
+                    is_string($value) &&
+                    (
+                        trim($value) === '' ||
+                        preg_replace('/^[\s\x00]+|[\s\x00]+$/u', '', $value) === ''
+                    )
+                ) {
+                    continue;
+                }
+
                 $lead->set($attribute, $value);
 
                 if (!empty($value)) {
@@ -888,32 +903,129 @@ class CaptureService
      * @param string[] $fieldList
      * @throws BadRequest
      */
-    private function validateSanitizableFieldTypes(array $fieldList, stdClass $data): void
+    private function validateInputFieldTypes(array $fieldList, stdClass $data): void
     {
         foreach ($fieldList as $field) {
             $type = $this->fieldUtil->getFieldType(Lead::ENTITY_TYPE, $field);
 
+            if ($type === null) {
+                continue;
+            }
+
             if (in_array($type, ['phone', 'date', 'datetime', 'datetimeOptional'], true)) {
-                if (
-                    property_exists($data, $field) &&
-                    $data->$field !== null &&
-                    !is_string($data->$field)
-                ) {
-                    throw new BadRequest("Invalid {$field}.");
+                $this->assertStringOrNullAttribute($data, $field);
+
+                if ($type === 'datetimeOptional') {
+                    $this->assertStringOrNullAttribute($data, $field . 'Date');
                 }
+
+                continue;
             }
 
-            if ($type === 'datetimeOptional') {
-                $dateAttribute = $field . 'Date';
+            if (in_array($type, ['link', 'linkOne', 'file', 'image'], true)) {
+                $this->assertStringOrNullAttribute($data, $field . 'Id');
+                $this->assertStringOrNullAttribute($data, $field . 'Name');
 
-                if (
-                    property_exists($data, $dateAttribute) &&
-                    $data->$dateAttribute !== null &&
-                    !is_string($data->$dateAttribute)
-                ) {
-                    throw new BadRequest("Invalid {$dateAttribute}.");
-                }
+                continue;
             }
+
+            if ($type === 'linkParent') {
+                $this->assertStringOrNullAttribute($data, $field . 'Id');
+                $this->assertStringOrNullAttribute($data, $field . 'Type');
+                $this->assertStringOrNullAttribute($data, $field . 'Name');
+
+                continue;
+            }
+
+            if (in_array($type, ['int', 'float', 'decimal', 'enumInt', 'enumFloat', 'duration', 'currency'], true)) {
+                if (property_exists($data, $field) && $data->$field !== null) {
+                    $value = $data->$field;
+
+                    if (
+                        !is_int($value) &&
+                        !(is_float($value) && is_finite($value)) &&
+                        !(is_string($value) && ($value === '' || (is_numeric($value) && is_finite((float) $value))))
+                    ) {
+                        throw new BadRequest("Invalid {$field}.");
+                    }
+                }
+
+                if ($type === 'currency') {
+                    $this->assertStringOrNullAttribute($data, $field . 'Currency');
+                }
+
+                continue;
+            }
+
+            if ($type === 'personName') {
+                $this->assertScalarOrNullAttribute($data, $field);
+
+                foreach ($this->fieldUtil->getActualAttributeList(Lead::ENTITY_TYPE, $field) as $attribute) {
+                    $this->assertScalarOrNullAttribute($data, $attribute);
+                }
+
+                continue;
+            }
+
+            if ($type === 'address') {
+                foreach ($this->fieldUtil->getActualAttributeList(Lead::ENTITY_TYPE, $field) as $attribute) {
+                    $this->assertScalarOrNullAttribute($data, $attribute);
+                }
+
+                continue;
+            }
+
+            if (
+                in_array(
+                    $type,
+                    [
+                        'varchar',
+                        'text',
+                        'wysiwyg',
+                        'enum',
+                        'email',
+                        'url',
+                        'barcode',
+                        'colorpicker',
+                        'number',
+                        'password',
+                        'autoincrement',
+                        'bool',
+                        'foreign',
+                    ],
+                    true
+                )
+            ) {
+                $this->assertScalarOrNullAttribute($data, $field);
+            }
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function assertStringOrNullAttribute(stdClass $data, string $attribute): void
+    {
+        if (
+            property_exists($data, $attribute) &&
+            $data->$attribute !== null &&
+            !is_string($data->$attribute)
+        ) {
+            throw new BadRequest("Invalid {$attribute}.");
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function assertScalarOrNullAttribute(stdClass $data, string $attribute): void
+    {
+        if (
+            property_exists($data, $attribute) &&
+            $data->$attribute !== null &&
+            !is_scalar($data->$attribute)
+        ) {
+            throw new BadRequest("Invalid {$attribute}.");
         }
     }
 
