@@ -32,15 +32,21 @@ namespace Espo\Tools\Dashboard;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
+use Espo\Core\Utils\ObjectUtil;
 use Espo\Entities\DashboardTemplate;
 use Espo\Entities\Preferences;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\Repositories\Preferences as PreferencesRepository;
+use stdClass;
 
 class Service
 {
+    private const int BATCH_SIZE = 500;
+
     private EntityManager $entityManager;
 
     public function __construct(EntityManager $entityManager)
@@ -55,15 +61,37 @@ class Service
      */
     public function deployTemplateToUsers(string $id, array $userIdList, bool $append = false): void
     {
+        /** @var ?DashboardTemplate $template */
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
         if (!$template) {
             throw new NotFound();
         }
 
+        if ($userIdList === []) {
+            return;
+        }
+
+        $uniqueUserIdList = $this->getUniqueIdList($userIdList);
+        $userMap = [];
+
+        foreach (array_chunk($uniqueUserIdList, self::BATCH_SIZE) as $chunk) {
+            $userList = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->select([Attribute::ID, User::ATTR_TYPE])
+                ->where([
+                    Attribute::ID => $chunk,
+                ])
+                ->find();
+
+            foreach ($userList as $user) {
+                $userMap["\0" . $user->getId()] = $user;
+            }
+        }
+
         foreach ($userIdList as $userId) {
             /** @var ?User $user */
-            $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+            $user = $this->isValidId($userId) ? ($userMap["\0" . $userId] ?? null) : null;
 
             if (!$user) {
                 throw new NotFound("User not found.");
@@ -74,17 +102,7 @@ class Service
             }
         }
 
-        foreach ($userIdList as $userId) {
-            $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
-
-            if (!$preferences) {
-                continue;
-            }
-
-            $this->applyTemplate($preferences, $template, $append);
-
-            $this->entityManager->saveEntity($preferences);
-        }
+        $this->deployToUserIdList($template, $userIdList, $append);
     }
 
     /**
@@ -107,6 +125,7 @@ class Service
 
         $userList = $this->entityManager
             ->getRDBRepository(User::ENTITY_TYPE)
+            ->select([Attribute::ID])
             ->join(Field::TEAMS)
             ->distinct()
             ->where([
@@ -114,8 +133,28 @@ class Service
             ])
             ->find();
 
+        $userIdList = [];
+
         foreach ($userList as $user) {
-            $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+            $userIdList[] = $user->getId();
+        }
+
+        $this->deployToUserIdList($template, $userIdList, $append);
+    }
+
+    /**
+     * @param string[] $userIdList
+     */
+    private function deployToUserIdList(DashboardTemplate $template, array $userIdList, bool $append): void
+    {
+        if ($userIdList === []) {
+            return;
+        }
+
+        $preferencesMap = $this->getPreferencesMap($userIdList);
+
+        foreach ($userIdList as $userId) {
+            $preferences = $preferencesMap[$userId] ?? null;
 
             if (!$preferences) {
                 continue;
@@ -127,17 +166,88 @@ class Service
         }
     }
 
+    /**
+     * @param string[] $userIdList
+     * @return array<string, Entity>
+     */
+    private function getPreferencesMap(array $userIdList): array
+    {
+        $uniqueUserIdList = $this->getUniqueIdList($userIdList);
+
+        if ($uniqueUserIdList === []) {
+            return [];
+        }
+
+        $repository = $this->entityManager->getRepository(Preferences::ENTITY_TYPE);
+
+        if ($repository instanceof PreferencesRepository) {
+            return $repository->getByIdList($uniqueUserIdList);
+        }
+
+        $map = [];
+
+        foreach ($uniqueUserIdList as $userId) {
+            $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+
+            if ($preferences) {
+                $map[$userId] = $preferences;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param array<mixed> $idList
+     * @return string[]
+     */
+    private function getUniqueIdList(array $idList): array
+    {
+        $uniqueIdList = [];
+        $seenMap = [];
+
+        foreach ($idList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $key = "\0" . $id;
+
+            if (isset($seenMap[$key])) {
+                continue;
+            }
+
+            $seenMap[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        return $uniqueIdList;
+    }
+
+    private function isValidId(mixed $id): bool
+    {
+        return is_string($id) && $id !== '';
+    }
+
     private function applyTemplate(Entity $preferences, DashboardTemplate $template, bool $append): void
     {
         if (!$append) {
+            $dashletsOptions = $template->get('dashletsOptions');
+
+            if ($dashletsOptions instanceof stdClass) {
+                $dashletsOptions = ObjectUtil::clone($dashletsOptions);
+            }
+
             $preferences->setMultiple([
                 'dashboardLayout' => $template->get('layout'),
-                'dashletsOptions' => $template->get('dashletsOptions'),
+                'dashletsOptions' => $dashletsOptions,
             ]);
         } else {
             $dashletsOptions = $preferences->get('dashletsOptions');
 
-            if (!$dashletsOptions) {
+            if ($dashletsOptions instanceof stdClass) {
+                $dashletsOptions = ObjectUtil::clone($dashletsOptions);
+            } elseif (!$dashletsOptions) {
                 $dashletsOptions = (object) [];
             }
 
@@ -147,7 +257,7 @@ class Service
                 $dashboardLayout = [];
             }
 
-            foreach ($template->get('layout') as $item) {
+            foreach ($template->get('layout') ?? [] as $item) {
                 $exists = false;
 
                 foreach ($dashboardLayout as $k => $item2) {
@@ -164,7 +274,7 @@ class Service
                 }
             }
 
-            foreach ($template->get('dashletsOptions') as $id => $item) {
+            foreach ($template->get('dashletsOptions') ?? (object) [] as $id => $item) {
                 $dashletsOptions->$id = $item;
             }
 

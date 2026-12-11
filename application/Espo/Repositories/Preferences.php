@@ -37,10 +37,12 @@ use Espo\ORM\EntityFactory;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Repository;
 use Espo\Core\Utils\Json;
+use Espo\Core\Utils\ObjectUtil;
 
 use Espo\Entities\Preferences as PreferencesEntity;
 use Espo\Entities\User;
 
+use PDO;
 use RuntimeException;
 use stdClass;
 
@@ -58,6 +60,8 @@ class Preferences implements Repository,
     use Di\MetadataSetter;
     use Di\ConfigSetter;
     use Di\EntityManagerSetter;
+
+    private const int BATCH_SIZE = 500;
 
     /**
      * @var EntityFactory
@@ -104,13 +108,90 @@ class Preferences implements Repository,
             $this->loadData($id);
         }
 
-        $entity->set($this->data[$id]);
+        $entity->set($this->cloneDataArray($this->data[$id]));
 
         $this->fetchAutoFollowEntityTypeList($entity);
 
         $entity->setAsFetched();
 
         return $entity;
+    }
+
+    /**
+     * Batch-load preferences entities by a list of user IDs.
+     *
+     * @param string[] $idList
+     * @return array<string, PreferencesEntity>
+     */
+    public function getByIdList(array $idList): array
+    {
+        $uniqueIdList = $this->normalizeIdList($idList);
+
+        if ($uniqueIdList === []) {
+            return [];
+        }
+
+        $uncachedIdList = [];
+
+        foreach ($uniqueIdList as $id) {
+            if (!isset($this->data[$id])) {
+                $uncachedIdList[] = $id;
+            }
+        }
+
+        if ($uncachedIdList !== []) {
+            $this->loadDataByIdList($uncachedIdList);
+        }
+
+        $autoFollowMap = $this->fetchAutoFollowEntityTypeListMap($uniqueIdList);
+
+        $entityMap = [];
+
+        foreach ($uniqueIdList as $id) {
+            /** @var PreferencesEntity $entity */
+            $entity = $this->entityFactory->create(PreferencesEntity::ENTITY_TYPE);
+
+            $entity->set(Attribute::ID, $id);
+            $entity->set($this->cloneDataArray($this->data[$id]));
+
+            $autoFollowEntityTypeList = $autoFollowMap[$id] ?? [];
+
+            $this->data[$id]['autoFollowEntityTypeList'] = $autoFollowEntityTypeList;
+            $entity->set('autoFollowEntityTypeList', $autoFollowEntityTypeList);
+
+            $entity->setAsFetched();
+
+            $entityMap[$id] = $entity;
+        }
+
+        return $entityMap;
+    }
+
+    /**
+     * @param array<mixed> $idList
+     * @return string[]
+     */
+    private function normalizeIdList(array $idList): array
+    {
+        $uniqueIdList = [];
+        $seenMap = [];
+
+        foreach ($idList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $key = "\0" . $id;
+
+            if (isset($seenMap[$key])) {
+                continue;
+            }
+
+            $seenMap[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        return $uniqueIdList;
     }
 
     /**
@@ -154,8 +235,73 @@ class Preferences implements Repository,
             return;
         }
 
+        $this->data[$id] = $this->cloneDataArray($this->buildDefaultData());
+    }
+
+    /**
+     * @param string[] $idList
+     */
+    private function loadDataByIdList(array $idList): void
+    {
+        foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
+            $select = $this->entityManager->getQueryBuilder()
+                ->select()
+                ->from(PreferencesEntity::ENTITY_TYPE)
+                ->select([Attribute::ID, 'data'])
+                ->where([
+                    Attribute::ID => $chunk,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+
+            while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
+                if (!is_array($row)) {
+                    continue;
+                }
+
+                $rowId = (string) ($row[Attribute::ID] ?? '');
+
+                if ($rowId === '') {
+                    continue;
+                }
+
+                $rawData = $row['data'] ?? null;
+
+                if (!is_string($rawData)) {
+                    continue;
+                }
+
+                $data = Json::decode($rawData);
+
+                if ($data instanceof stdClass) {
+                    $this->data[$rowId] = get_object_vars($data);
+                }
+            }
+        }
+
+        $defaults = null;
+
+        foreach ($idList as $id) {
+            if (isset($this->data[$id])) {
+                continue;
+            }
+
+            if ($defaults === null) {
+                $defaults = $this->buildDefaultData();
+            }
+
+            $this->data[$id] = $this->cloneDataArray($defaults);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildDefaultData(): array
+    {
         /** @var array<string, array<string, mixed>> $fields */
-        $fields = $this->metadata->get('entityDefs.Preferences.fields');
+        $fields = $this->metadata->get('entityDefs.Preferences.fields') ?? [];
 
         $defaults = [];
 
@@ -184,7 +330,84 @@ class Preferences implements Repository,
             $defaults[$attr] = $this->config->get($attr);
         }
 
-        $this->data[$id] = $defaults;
+        return $defaults;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function cloneDataArray(array $data): array
+    {
+        $cloned = [];
+
+        foreach ($data as $key => $value) {
+            $cloned[$key] = $this->cloneDataValue($value);
+        }
+
+        return $cloned;
+    }
+
+    private function cloneDataValue(mixed $value): mixed
+    {
+        if ($value instanceof stdClass) {
+            return ObjectUtil::clone($value);
+        }
+
+        if (is_array($value)) {
+            $cloned = [];
+
+            foreach ($value as $k => $v) {
+                $cloned[$k] = $this->cloneDataValue($v);
+            }
+
+            return $cloned;
+        }
+
+        if (is_object($value)) {
+            return clone $value;
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param string[] $idList
+     * @return array<string, list<string>>
+     */
+    private function fetchAutoFollowEntityTypeListMap(array $idList): array
+    {
+        $map = [];
+
+        foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
+            $select = $this->entityManager->getQueryBuilder()
+                ->select()
+                ->from(Autofollow::ENTITY_TYPE)
+                ->select(['userId', 'entityType'])
+                ->where([
+                    'userId' => $chunk,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+
+            while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
+                if (!is_array($row)) {
+                    continue;
+                }
+
+                $userId = (string) ($row['userId'] ?? '');
+                $entityType = $row['entityType'] ?? null;
+
+                if ($userId === '' || !is_string($entityType)) {
+                    continue;
+                }
+
+                $map[$userId][] = $entityType;
+            }
+        }
+
+        return $map;
     }
 
     protected function fetchAutoFollowEntityTypeList(PreferencesEntity $entity): void
@@ -249,7 +472,7 @@ class Preferences implements Repository,
             throw new RuntimeException("ID is not set.");
         }
 
-        $this->data[$entity->getId()] = get_object_vars($entity->getValueMap());
+        $this->data[$entity->getId()] = $this->cloneDataArray(get_object_vars($entity->getValueMap()));
 
         $fields = $this->metadata->get('entityDefs.Preferences.fields');
 
@@ -278,11 +501,13 @@ class Preferences implements Repository,
 
         $this->entityManager->getQueryExecutor()->execute($insert);
 
-        /** @var User|null $user */
-        $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $entity->getId());
+        if ($entity->isAttributeChanged('autoFollowEntityTypeList')) {
+            /** @var User|null $user */
+            $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $entity->getId());
 
-        if ($user && !$user->isPortal()) {
-            $this->storeAutoFollowEntityTypeList($entity);
+            if ($user && !$user->isPortal()) {
+                $this->storeAutoFollowEntityTypeList($entity);
+            }
         }
     }
 

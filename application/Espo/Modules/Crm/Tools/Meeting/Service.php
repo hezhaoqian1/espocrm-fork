@@ -51,6 +51,7 @@ use LogicException;
 class Service
 {
     private const string NOTE_TYPE_EVENT_CONFIRMATION = 'EventConfirmation';
+    private const int MASS_SET_BATCH_SIZE = 200;
 
     public function __construct(
         private User $user,
@@ -152,25 +153,7 @@ class Service
      */
     public function massSetHeld(string $entityType, array $ids): void
     {
-        if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
-            throw new Forbidden();
-        }
-
-        if (!$this->acl->checkField($entityType, Meeting::FIELD_STATUS, Acl\Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access to 'status' field.");
-        }
-
-        foreach ($ids as $id) {
-            $entity = $this->entityManager->getEntityById($entityType, $id);
-
-            if (!$entity || !$this->acl->checkEntityEdit($entity)) {
-                continue;
-            }
-
-            $entity->set(Meeting::FIELD_STATUS, Meeting::STATUS_HELD);
-
-            $this->entityManager->saveEntity($entity);
-        }
+        $this->massSetStatus($entityType, $ids, Meeting::STATUS_HELD);
     }
 
     /**
@@ -178,6 +161,15 @@ class Service
      * @throws Forbidden
      */
     public function massSetNotHeld(string $entityType, array $ids): void
+    {
+        $this->massSetStatus($entityType, $ids, Meeting::STATUS_NOT_HELD);
+    }
+
+    /**
+     * @param array<mixed> $ids
+     * @throws Forbidden
+     */
+    private function massSetStatus(string $entityType, array $ids, string $status): void
     {
         if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
             throw new Forbidden();
@@ -187,16 +179,66 @@ class Service
             throw new Forbidden("No edit access to 'status' field.");
         }
 
-        foreach ($ids as $id) {
-            $entity = $this->entityManager->getEntityById($entityType, $id);
+        if ($ids === []) {
+            return;
+        }
 
-            if (!$entity || !$this->acl->checkEntityEdit($entity)) {
+        $repository = $this->entityManager->getRDBRepository($entityType);
+
+        foreach (array_chunk($ids, self::MASS_SET_BATCH_SIZE) as $idChunk) {
+            $uniqueIds = [];
+            $seenMap = [];
+
+            foreach ($idChunk as $id) {
+                if (!is_string($id) || $id === '') {
+                    continue;
+                }
+
+                $key = "\0" . $id;
+
+                if (isset($seenMap[$key])) {
+                    continue;
+                }
+
+                $seenMap[$key] = true;
+                $uniqueIds[] = $id;
+            }
+
+            if ($uniqueIds === []) {
                 continue;
             }
 
-            $entity->set(Meeting::FIELD_STATUS, Meeting::STATUS_NOT_HELD);
+            $collection = $repository
+                ->where([
+                    Attribute::ID => $uniqueIds,
+                ])
+                ->find();
 
-            $this->entityManager->saveEntity($entity);
+            $entityMap = [];
+
+            foreach ($collection as $entity) {
+                $entityMap["\0" . $entity->getId()] = $entity;
+            }
+
+            foreach ($idChunk as $id) {
+                if (!is_string($id) || $id === '') {
+                    continue;
+                }
+
+                $entity = $entityMap["\0" . $id] ?? null;
+
+                if (!$entity) {
+                    continue;
+                }
+
+                if (!$this->acl->checkEntityEdit($entity)) {
+                    continue;
+                }
+
+                $entity->set(Meeting::FIELD_STATUS, $status);
+
+                $this->entityManager->saveEntity($entity);
+            }
         }
     }
 
