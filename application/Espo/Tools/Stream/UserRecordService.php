@@ -807,7 +807,7 @@ class UserRecordService
      */
     private function getAccessEntityTypeLists(User $user, array &$cache): array
     {
-        $key = $user->getId() !== '' ? $user->getId() : (string) spl_object_id($user);
+        $key = $user->hasId() ? 'id:' . $user->getId() : 'obj:' . spl_object_id($user);
 
         if (!isset($cache[$key])) {
             $own = array_values(array_unique($this->helper->getOnlyOwnEntityTypeList($user)));
@@ -827,6 +827,14 @@ class UserRecordService
 
     private function applyTeamAccessCondition(SelectBuilder $builder, User $user): void
     {
+        $teamIdList = $user->getTeamIdList();
+
+        if ($teamIdList === []) {
+            $this->applyOwnAccessCondition($builder, $user);
+
+            return;
+        }
+
         $builder->where(
             OrGroup::create(
                 Cond::in(
@@ -834,7 +842,7 @@ class UserRecordService
                     SelectBuilder::create()
                         ->from('NoteTeam')
                         ->select('noteId')
-                        ->where(['teamId' => $user->getTeamIdList()])
+                        ->where(['teamId' => $teamIdList])
                         ->build()
                 ),
                 Cond::in(

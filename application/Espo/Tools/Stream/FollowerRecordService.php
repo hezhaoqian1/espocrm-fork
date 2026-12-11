@@ -109,12 +109,23 @@ class FollowerRecordService
             }
         }
 
+        $accessMap = $this->service->checkUsersCanFollowEntity($entity, $users);
+
+        foreach ($users as $user) {
+            if (!($accessMap[$user->getId()] ?? false)) {
+                throw $this->createCannotAddFollowerException($user);
+            }
+        }
+
+        $targetUserIdList = array_map(
+            static fn (User $user): string => $user->getId(),
+            $users
+        );
+
         $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($entity, $users): void {
-                foreach ($users as $user) {
-                    $this->follow($entity, $user);
-                }
+            ->run(function () use ($entity, $targetUserIdList): void {
+                $this->service->followEntityMass($entity, $targetUserIdList, true);
             });
     }
 
@@ -150,9 +161,16 @@ class FollowerRecordService
 
         $users = $this->loadAndAuthorizeUsers($uniqueUserIdList);
 
-        foreach ($users as $user) {
-            $this->service->unfollowEntity($entity, $user->getId());
-        }
+        $targetUserIdList = array_map(
+            static fn (User $user): string => $user->getId(),
+            $users
+        );
+
+        $this->entityManager
+            ->getTransactionManager()
+            ->run(function () use ($entity, $targetUserIdList): void {
+                $this->service->unfollowEntityMass($entity, $targetUserIdList);
+            });
     }
 
     private function hasStream(string $entityType): bool
@@ -216,20 +234,6 @@ class FollowerRecordService
         } catch (Acl\Exceptions\NotImplemented) {
             throw new Forbidden("No 'stream' access to $entityType scope.");
         }
-    }
-
-    /**
-     * @throws Forbidden
-     */
-    private function follow(Entity $entity, User $user): void
-    {
-        $result = $this->service->followEntity($entity, $user->getId());
-
-        if ($result) {
-            return;
-        }
-
-        throw $this->createCannotAddFollowerException($user);
     }
 
     private function createCannotAddFollowerException(User $user): Forbidden

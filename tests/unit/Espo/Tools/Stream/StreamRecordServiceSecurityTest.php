@@ -45,6 +45,7 @@ use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
+use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
@@ -54,6 +55,7 @@ use Espo\ORM\CollectionFactory;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Union;
@@ -71,6 +73,8 @@ use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 use Espo\Tools\Stream\UserRecordService;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use RuntimeException;
 use TypeError;
 
 class StreamRecordServiceSecurityTest extends TestCase
@@ -2796,6 +2800,53 @@ class StreamRecordServiceSecurityTest extends TestCase
         $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
         $this->assertCount(4, $subQueries);
 
+        $regularRaw = $subQueries[0]->getRaw();
+        $regularJoinsJson = json_encode($regularRaw['joins'] ?? []);
+        $regularWhereJson = json_encode($regularRaw['whereClause'] ?? []);
+        $this->assertIsString($regularJoinsJson);
+        $this->assertIsString($regularWhereJson);
+        $this->assertStringContainsString('StreamSubscription', $regularJoinsJson);
+        $this->assertStringContainsString('"subscription"', $regularJoinsJson);
+        $this->assertStringContainsString('"subscription.userId":"target-1"', $regularJoinsJson);
+        $this->assertStringContainsString('"entityType:":"parentType"', $regularJoinsJson);
+        $this->assertStringContainsString('"entityId:":"parentId"', $regularJoinsJson);
+        $this->assertStringContainsString('"relatedId!=":null', $regularWhereJson);
+        $this->assertStringContainsString('"relatedType!="', $regularWhereJson);
+        $this->assertStringContainsString('"relatedId=":null', $regularWhereJson);
+        $this->assertStringNotContainsString('"parentType!="', $regularWhereJson);
+
+        $superRaw = $subQueries[1]->getRaw();
+        $superJoins = $superRaw['joins'] ?? [];
+        $superWhereJson = json_encode($superRaw['whereClause'] ?? []);
+        $this->assertIsString($superWhereJson);
+        $this->assertIsArray($superJoins);
+        $this->assertCount(3, $superJoins);
+        $this->assertSame('createdBy', $superJoins[0][0] ?? null);
+        $this->assertSame(StreamSubscription::ENTITY_TYPE, $superJoins[1][0] ?? null);
+        $this->assertSame('subscription', $superJoins[1][1] ?? null);
+        $this->assertSame(
+            [
+                'entityType' => Account::ENTITY_TYPE,
+                'entityId:' => 'superParentId',
+                'subscription.userId' => 'target-1',
+            ],
+            $superJoins[1][2] ?? null,
+        );
+        $this->assertSame(StreamSubscription::ENTITY_TYPE, $superJoins[2][0] ?? null);
+        $this->assertSame('subscriptionExclude', $superJoins[2][1] ?? null);
+        $this->assertSame(
+            [
+                'entityType:' => 'parentType',
+                'entityId:' => 'parentId',
+                'subscriptionExclude.userId' => 'target-1',
+            ],
+            $superJoins[2][2] ?? null,
+        );
+        $this->assertSame(JoinType::left, $superJoins[2][3]['type'] ?? null);
+        $this->assertStringContainsString('"superParentType":"Account"', $superWhereJson);
+        $this->assertStringContainsString('"subscriptionExclude.id":null', $superWhereJson);
+        $this->assertStringContainsString('"parentType!="', $superWhereJson);
+
         // 2. PHP access check STILL enforces caller's ACL on parent & related entities, and NoteAccessControl uses caller.
         $this->assertSame([$allowedNote], iterator_to_array($result->getCollection()));
         $this->assertSame([$caller], $noteAccessControlUsers);
@@ -5043,6 +5094,314 @@ class StreamRecordServiceSecurityTest extends TestCase
         $this->assertSame([$note1, $note2, $note3], iterator_to_array($result->getCollection()));
     }
 
+    public function testUserRecordServiceGetAccessEntityTypeListsHandlesUserWithoutIdWithoutThrowing(): void
+    {
+        $userWithoutIdA = $this->createMock(User::class);
+        $userWithoutIdA->method('hasId')->willReturn(false);
+        $userWithoutIdA->method('getId')->willThrowException(new RuntimeException("No 'id' attribute."));
+
+        $userWithoutIdB = $this->createMock(User::class);
+        $userWithoutIdB->method('hasId')->willReturn(false);
+        $userWithoutIdB->method('getId')->willThrowException(new RuntimeException("No 'id' attribute."));
+
+        $teamCalls = [];
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getOnlyTeamEntityTypeList')
+            ->willReturnCallback(function (User $u) use ($userWithoutIdA, &$teamCalls): array {
+                $teamCalls[] = $u;
+
+                return $u === $userWithoutIdA ? [Lead::ENTITY_TYPE] : [Opportunity::ENTITY_TYPE];
+            });
+        $helper->method('getOnlyOwnEntityTypeList')
+            ->willReturnCallback(fn (User $u): array => $u === $userWithoutIdA ? [Email::ENTITY_TYPE] : []);
+
+        $service = $this->createUserRecordService(
+            entityManager: $this->createMock(EntityManager::class),
+            caller: $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false),
+            acl: $this->createMock(Acl::class),
+            helper: $helper,
+        );
+
+        $method = new ReflectionMethod(UserRecordService::class, 'getAccessEntityTypeLists');
+        $cache = [];
+
+        $firstA = $method->invokeArgs($service, [$userWithoutIdA, &$cache]);
+        $secondA = $method->invokeArgs($service, [$userWithoutIdA, &$cache]);
+        $firstB = $method->invokeArgs($service, [$userWithoutIdB, &$cache]);
+
+        $this->assertSame(['team' => [Lead::ENTITY_TYPE], 'own' => [Email::ENTITY_TYPE]], $firstA);
+        $this->assertSame($firstA, $secondA);
+        $this->assertSame(['team' => [Opportunity::ENTITY_TYPE], 'own' => []], $firstB);
+        $this->assertCount(2, $teamCalls, 'Cached per object ID without calling getId() when hasId() is false.');
+    }
+
+    public function testUserRecordServiceCrossUserEmptyTeamListOmitsDeadNoteTeamSubquery(): void
+    {
+        // Target has NO teams, caller has a team -> target team bucket must omit NoteTeam, caller team bucket keeps NoteTeam.
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-caller']);
+        $targetUser = $this->createUserMock('target-1', isPortal: false, isEffectiveAdmin: false, teamIdList: []);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('target-1')->willReturn($targetUser);
+
+        $sthEmpty = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthEmpty);
+
+        $capturedUnion = null;
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnion): string {
+                $capturedUnion = $u;
+
+                return 'SELECT 1';
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthEmpty)
+            ->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($targetUser, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->with($targetUser)->willReturn(true);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+        $helper->method('getOnlyTeamEntityTypeList')
+            ->willReturnCallback(fn (User $u): array => $u === $targetUser ? [Lead::ENTITY_TYPE] : [Opportunity::ENTITY_TYPE]);
+        $helper->method('getOnlyOwnEntityTypeList')->willReturn([]);
+
+        $realQueryHelper = new QueryHelper(
+            entityManager: $entityManager,
+            selectBuilderFactory: $this->createMock(SelectBuilderFactory::class),
+            aclManager: $this->createMock(AclManager::class),
+            helper: $helper,
+            scanner: $this->createMock(Scanner::class),
+        );
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $realQueryHelper,
+        );
+
+        $service->find('target-1', SearchParams::create()->withMaxSize(10));
+
+        $this->assertInstanceOf(Union::class, $capturedUnion);
+        /** @var Select[] $subQueries */
+        $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
+
+        $normalizeRaw = null;
+        $normalizeRaw = function (mixed $value) use (&$normalizeRaw): mixed {
+            if ($value instanceof Select) {
+                return $normalizeRaw($value->getRaw());
+            }
+
+            if (is_array($value)) {
+                $out = [];
+                foreach ($value as $k => $v) {
+                    $out[$k] = $normalizeRaw($v);
+                }
+
+                return $out;
+            }
+
+            return $value;
+        };
+
+        $subscriptionQueries = [];
+        foreach ($subQueries as $query) {
+            $raw = $query->getRaw();
+            $joinsJson = json_encode($normalizeRaw($raw['joins'] ?? []));
+            $whereJson = json_encode($normalizeRaw($raw['whereClause'] ?? []));
+            $this->assertIsString($joinsJson);
+            $this->assertIsString($whereJson);
+
+            if (!str_contains($joinsJson, 'subscriptionExclude') && str_contains($joinsJson, 'subscription')) {
+                $subscriptionQueries[] = $whereJson;
+            }
+        }
+
+        // 3 branches: (all, all), (team=Lead [target has NO teams], all), (all, team=Opportunity [caller has team-caller]).
+        $this->assertCount(3, $subscriptionQueries);
+
+        // Target Lead bucket MUST omit dead NoteTeam subquery and keep NoteUser for target-1!
+        $this->assertStringContainsString('"Lead"', $subscriptionQueries[1]);
+        $this->assertStringNotContainsString('NoteTeam', $subscriptionQueries[1]);
+        $this->assertStringContainsString('NoteUser', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"target-1"', $subscriptionQueries[1]);
+
+        // Caller Opportunity bucket MUST keep NoteTeam(team-caller) + NoteUser(caller-1)!
+        $this->assertStringContainsString('"Opportunity"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('NoteTeam', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"team-caller"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"caller-1"', $subscriptionQueries[2]);
+    }
+
+    public function testUserRecordServiceCrossUserAsymmetricTeamOwnIntersectionEmitsExactBuckets(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-caller']);
+        $targetUser = $this->createUserMock('target-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-target']);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('target-1')->willReturn($targetUser);
+
+        $sthEmpty = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthEmpty);
+
+        $capturedUnion = null;
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnion): string {
+                $capturedUnion = $u;
+
+                return 'SELECT 1';
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthEmpty)
+            ->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($targetUser, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->with($targetUser)->willReturn(true);
+
+        // Asymmetric cross-intersections:
+        // Target: team=[Lead], own=[Opportunity]
+        // Caller: team=[Opportunity], own=[Lead]
+        // Non-empty buckets: (all, all), (team, own)=[Lead], (own, team)=[Opportunity].
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+        $helper->method('getOnlyTeamEntityTypeList')
+            ->willReturnCallback(fn (User $u): array => $u === $targetUser ? [Lead::ENTITY_TYPE] : [Opportunity::ENTITY_TYPE]);
+        $helper->method('getOnlyOwnEntityTypeList')
+            ->willReturnCallback(fn (User $u): array => $u === $targetUser ? [Opportunity::ENTITY_TYPE] : [Lead::ENTITY_TYPE]);
+
+        $realQueryHelper = new QueryHelper(
+            entityManager: $entityManager,
+            selectBuilderFactory: $this->createMock(SelectBuilderFactory::class),
+            aclManager: $this->createMock(AclManager::class),
+            helper: $helper,
+            scanner: $this->createMock(Scanner::class),
+        );
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $realQueryHelper,
+        );
+
+        $service->find('target-1', SearchParams::create()->withMaxSize(10));
+
+        $this->assertInstanceOf(Union::class, $capturedUnion);
+        /** @var Select[] $subQueries */
+        $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
+
+        $normalizeRaw = null;
+        $normalizeRaw = function (mixed $value) use (&$normalizeRaw): mixed {
+            if ($value instanceof Select) {
+                return $normalizeRaw($value->getRaw());
+            }
+
+            if (is_array($value)) {
+                $out = [];
+                foreach ($value as $k => $v) {
+                    $out[$k] = $normalizeRaw($v);
+                }
+
+                return $out;
+            }
+
+            return $value;
+        };
+
+        $subscriptionQueries = [];
+        $superQueries = [];
+        foreach ($subQueries as $query) {
+            $raw = $query->getRaw();
+            $joinsJson = json_encode($normalizeRaw($raw['joins'] ?? []));
+            $whereJson = json_encode($normalizeRaw($raw['whereClause'] ?? []));
+            $this->assertIsString($joinsJson);
+            $this->assertIsString($whereJson);
+
+            if (str_contains($joinsJson, 'subscriptionExclude')) {
+                $superQueries[] = $whereJson;
+            } elseif (str_contains($joinsJson, 'subscription')) {
+                $subscriptionQueries[] = $whereJson;
+            }
+        }
+
+        $this->assertCount(3, $subscriptionQueries);
+        $this->assertCount(3, $superQueries);
+
+        // (all, all) excludes both Lead and Opportunity.
+        $this->assertStringContainsString('"Lead"', $subscriptionQueries[0]);
+        $this->assertStringContainsString('"Opportunity"', $subscriptionQueries[0]);
+        $this->assertStringContainsString('"relatedType!="', $subscriptionQueries[0]);
+
+        // (team, own) on Lead: target gets team-target + target-1; caller gets ONLY caller-1 (NOT team-caller).
+        $this->assertStringContainsString('"Lead"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"team-target"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"target-1"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"caller-1"', $subscriptionQueries[1]);
+        $this->assertStringNotContainsString('"team-caller"', $subscriptionQueries[1]);
+
+        // (own, team) on Opportunity: target gets ONLY target-1 (NOT team-target); caller gets team-caller + caller-1.
+        $this->assertStringContainsString('"Opportunity"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"target-1"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"team-caller"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"caller-1"', $subscriptionQueries[2]);
+        $this->assertStringNotContainsString('"team-target"', $subscriptionQueries[2]);
+
+        // Super-subscription branches match the exact same asymmetric buckets with parentType= / parentType!=.
+        $this->assertStringContainsString('"parentType!="', $superQueries[0]);
+        $this->assertStringContainsString('"parentType="', $superQueries[1]);
+        $this->assertStringContainsString('"Lead"', $superQueries[1]);
+        $this->assertStringNotContainsString('"team-caller"', $superQueries[1]);
+        $this->assertStringContainsString('"parentType="', $superQueries[2]);
+        $this->assertStringContainsString('"Opportunity"', $superQueries[2]);
+        $this->assertStringNotContainsString('"team-target"', $superQueries[2]);
+    }
+
     /**
      * @param string[] $ignoreParentScopes
      * @param string[] $ignoreRelatedScopes
@@ -5136,6 +5495,7 @@ class StreamRecordServiceSecurityTest extends TestCase
     ): User {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn($id);
+        $user->method('hasId')->willReturn($id !== '');
         $user->method('isPortal')->willReturn($isPortal);
         $user->method('isEffectiveAdmin')->willReturn($isEffectiveAdmin);
         $user->method('isAdmin')->willReturn($isEffectiveAdmin);

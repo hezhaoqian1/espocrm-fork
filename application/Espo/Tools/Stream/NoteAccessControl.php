@@ -41,6 +41,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use RuntimeException;
 use stdClass;
 
@@ -474,38 +475,47 @@ class NoteAccessControl
                 $map[$id] = null;
             }
 
-            $failed = false;
+            $rdbRepository = $this->getWithDeletedRDBRepository($personEntityType);
 
-            foreach (array_chunk($ids, self::PREFETCH_CHUNK_SIZE) as $chunkIds) {
-                $query = SelectBuilder::create()
-                    ->from($personEntityType)
-                    ->where([Attribute::ID => $chunkIds])
-                    ->withDeleted()
-                    ->build();
+            if ($rdbRepository !== null) {
+                foreach (array_chunk($ids, self::PREFETCH_CHUNK_SIZE) as $chunkIds) {
+                    $query = SelectBuilder::create()
+                        ->from($personEntityType)
+                        ->where([Attribute::ID => $chunkIds])
+                        ->withDeleted()
+                        ->build();
 
-                try {
-                    $collection = $this->entityManager
-                        ->getRDBRepository($personEntityType)
-                        ->clone($query)
-                        ->find();
-                } catch (RuntimeException) {
-                    $failed = true;
+                    try {
+                        $collection = $rdbRepository
+                            ->clone($query)
+                            ->find();
+                    } catch (RuntimeException) {
+                        foreach ($chunkIds as $id) {
+                            $map[$id] = $this->safeGetEntityById($personEntityType, $id);
+                        }
 
-                    break;
-                }
+                        continue;
+                    }
 
-                foreach ($collection as $entity) {
-                    $entityId = $entity->getId();
+                    foreach ($collection as $entity) {
+                        $entityId = $entity->hasId() ? $entity->getId() : '';
 
-                    if ($entityId !== '') {
-                        $map[$entityId] = $entity;
+                        if ($entityId !== '') {
+                            $map[$entityId] = $entity;
+                        }
                     }
                 }
+
+                $prefetched[$personEntityType] = $map;
+
+                continue;
             }
 
-            if (!$failed) {
-                $prefetched[$personEntityType] = $map;
+            foreach ($ids as $id) {
+                $map[$id] = $this->safeGetEntityById($personEntityType, $id);
             }
+
+            $prefetched[$personEntityType] = $map;
         }
 
         return $prefetched;
@@ -549,19 +559,56 @@ class NoteAccessControl
 
     private function loadPersonEntityWithDeleted(string $personEntityType, string $personEntityId): ?Entity
     {
-        $query = SelectBuilder::create()
-            ->from($personEntityType)
-            ->where([Attribute::ID => $personEntityId])
-            ->withDeleted()
-            ->build();
+        $rdbRepository = $this->getWithDeletedRDBRepository($personEntityType);
 
+        if ($rdbRepository !== null) {
+            $query = SelectBuilder::create()
+                ->from($personEntityType)
+                ->where([Attribute::ID => $personEntityId])
+                ->withDeleted()
+                ->build();
+
+            try {
+                return $rdbRepository
+                    ->clone($query)
+                    ->findOne();
+            } catch (RuntimeException) {
+                return $this->safeGetEntityById($personEntityType, $personEntityId);
+            }
+        }
+
+        return $this->safeGetEntityById($personEntityType, $personEntityId);
+    }
+
+    /**
+     * @return ?RDBRepository<Entity>
+     */
+    private function getWithDeletedRDBRepository(string $entityType): ?RDBRepository
+    {
         try {
-            return $this->entityManager
-                ->getRDBRepository($personEntityType)
-                ->clone($query)
-                ->findOne();
+            $repository = $this->entityManager->getRepository($entityType);
         } catch (RuntimeException) {
-            return $this->entityManager->getEntityById($personEntityType, $personEntityId);
+            return null;
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
+
+        if (
+            $repository instanceof RDBRepository &&
+            !($entityDefs?->getParam('skipRebuild'))
+        ) {
+            return $repository;
+        }
+
+        return null;
+    }
+
+    private function safeGetEntityById(string $entityType, string $entityId): ?Entity
+    {
+        try {
+            return $this->entityManager->getEntityById($entityType, $entityId);
+        } catch (RuntimeException) {
+            return null;
         }
     }
 

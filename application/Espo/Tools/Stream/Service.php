@@ -37,6 +37,8 @@ use Espo\Core\Name\Field;
 use Espo\ORM\Repository\Option\SaveContext;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
+use Espo\Entities\Portal;
 use Espo\Entities\StreamSubscription;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\ORM\Name\Attribute;
@@ -75,10 +77,13 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 
 use Espo\Tools\Object\MetadataProvider as ObjectMetadataProvider;
+use PDO;
 use stdClass;
 
 class Service
 {
+    public const int CHUNK_SIZE = 200;
+
     private const string FIELD_ASSIGNED_USERS = Field::ASSIGNED_USERS;
 
     /**
@@ -105,6 +110,7 @@ class Service
         private FieldUtil $fieldUtil,
         private SelectBuilderFactory $selectBuilderFactory,
         private UserAclManagerProvider $userAclManagerProvider,
+        private PortalAclManagerContainer $portalAclManagerContainer,
         private RecordServiceContainer $recordServiceContainer,
         private SystemUser $systemUser,
         private AssignmentHelper $assignmentHelper,
@@ -131,6 +137,37 @@ class Service
                 'entityId' => $entity->getId(),
             ])
             ->findOne();
+    }
+
+    /**
+     * Check whether each given user is active, non-system, and has both
+     * `stream` and `read` access to the entity (evaluating all active portals
+     * for portal users via batched queries).
+     *
+     * @param User[] $users
+     * @return array<string, bool>
+     */
+    public function checkUsersCanFollowEntity(Entity $entity, array $users): array
+    {
+        if (!$this->checkIsEnabled($entity->getEntityType())) {
+            $deniedMap = [];
+
+            foreach ($users as $user) {
+                if (!$user->hasId()) {
+                    continue;
+                }
+
+                $userId = $user->getId();
+
+                if ($userId !== '') {
+                    $deniedMap[$userId] = false;
+                }
+            }
+
+            return $deniedMap;
+        }
+
+        return $this->evaluateUsersCanFollowEntity($entity, $users);
     }
 
     /**
@@ -162,33 +199,10 @@ class Service
 
         if (!$skipAclCheck) {
             $usersById = $this->loadActiveUsersById($userIdList);
+            $accessMap = $this->evaluateUsersCanFollowEntity($entity, array_values($usersById));
 
             foreach ($userIdList as $i => $userId) {
-                $user = $usersById[$userId] ?? null;
-
-                if (!$user || !$user->isActive() || $user->isSystem()) {
-                    unset($userIdList[$i]);
-
-                    continue;
-                }
-
-                $aclManager = $this->getUserAclManager($user);
-
-                if (!$aclManager) {
-                    unset($userIdList[$i]);
-
-                    continue;
-                }
-
-                try {
-                    $hasAccess =
-                        $aclManager->checkEntityStream($user, $entity) &&
-                        $aclManager->checkEntityRead($user, $entity);
-                } catch (AclNotImplemented) {
-                    $hasAccess = false;
-                }
-
-                if (!$hasAccess) {
+                if (!($accessMap[$userId] ?? false)) {
                     unset($userIdList[$i]);
                 }
             }
@@ -196,37 +210,39 @@ class Service
             $userIdList = array_values($userIdList);
         }
 
-        if (empty($userIdList)) {
+        if ($userIdList === []) {
             return;
         }
 
-        $delete = $this->entityManager->getQueryBuilder()
-            ->delete()
-            ->from(StreamSubscription::ENTITY_TYPE)
-            ->where([
-                'userId' => $userIdList,
-                'entityId' => $entity->getId(),
-                'entityType' => $entity->getEntityType(),
-            ])
-            ->build();
+        foreach (array_chunk($userIdList, self::CHUNK_SIZE) as $chunk) {
+            $delete = $this->entityManager->getQueryBuilder()
+                ->delete()
+                ->from(StreamSubscription::ENTITY_TYPE)
+                ->where([
+                    'userId' => $chunk,
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                ])
+                ->build();
 
-        $this->entityManager->getQueryExecutor()->execute($delete);
+            $this->entityManager->getQueryExecutor()->execute($delete);
 
-        $collection = new EntityCollection();
+            $collection = new EntityCollection();
 
-        foreach ($userIdList as $userId) {
-            $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
+            foreach ($chunk as $userId) {
+                $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
 
-            $subscription->set([
-                'userId' => $userId,
-                'entityId' => $entity->getId(),
-                'entityType' => $entity->getEntityType(),
-            ]);
+                $subscription->set([
+                    'userId' => $userId,
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                ]);
 
-            $collection[] = $subscription;
+                $collection[] = $subscription;
+            }
+
+            $this->entityManager->getMapper()->massInsert($collection);
         }
-
-        $this->entityManager->getMapper()->massInsert($collection);
     }
 
     public function followEntity(Entity $entity, string $userId, bool $skipAclCheck = false): bool
@@ -248,25 +264,13 @@ class Service
                 ])
                 ->findOne();
 
-            if (!$user || !$user->isActive() || $user->isSystem()) {
+            if (!$user) {
                 return false;
             }
 
-            $aclManager = $this->getUserAclManager($user);
+            $accessMap = $this->evaluateUsersCanFollowEntity($entity, [$user]);
 
-            if (!$aclManager) {
-                return false;
-            }
-
-            try {
-                $hasAccess =
-                    $aclManager->checkEntityStream($user, $entity) &&
-                    $aclManager->checkEntityRead($user, $entity);
-            } catch (AclNotImplemented) {
-                $hasAccess = false;
-            }
-
-            if (!$hasAccess) {
+            if (!($accessMap[$userId] ?? false)) {
                 return false;
             }
         }
@@ -306,6 +310,49 @@ class Service
         $this->entityManager->getQueryExecutor()->execute($delete);
 
         return true;
+    }
+
+    /**
+     * Unfollow multiple users in bounded chunks.
+     * No stream check access intentionally.
+     *
+     * @param string[] $userIdList
+     */
+    public function unfollowEntityMass(Entity $entity, array $userIdList): void
+    {
+        if (!$this->checkIsEnabled($entity->getEntityType())) {
+            return;
+        }
+
+        $validUserIdList = [];
+
+        foreach ($userIdList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $validUserIdList[] = $id;
+        }
+
+        $validUserIdList = array_values(array_unique($validUserIdList));
+
+        if ($validUserIdList === []) {
+            return;
+        }
+
+        foreach (array_chunk($validUserIdList, self::CHUNK_SIZE) as $chunk) {
+            $delete = $this->entityManager->getQueryBuilder()
+                ->delete()
+                ->from(StreamSubscription::ENTITY_TYPE)
+                ->where([
+                    'userId' => $chunk,
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                ])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($delete);
+        }
     }
 
     public function unfollowAllUsersFromEntity(Entity $entity): void
@@ -1091,6 +1138,200 @@ class Service
     }
 
     /**
+     * @param User[] $users
+     * @return array<string, bool>
+     */
+    private function evaluateUsersCanFollowEntity(Entity $entity, array $users): array
+    {
+        /** @var array<string, bool> $result */
+        $result = [];
+        /** @var array<string, User> $internalUsers */
+        $internalUsers = [];
+        /** @var array<string, User> $portalUsers */
+        $portalUsers = [];
+
+        $systemUserId = $this->systemUser->getId();
+
+        foreach ($users as $user) {
+            if (!$user->hasId()) {
+                continue;
+            }
+
+            $userId = $user->getId();
+
+            if ($userId === '') {
+                continue;
+            }
+
+            $result[$userId] = false;
+
+            if ($userId === $systemUserId || !$user->isActive() || $user->isSystem()) {
+                continue;
+            }
+
+            if ($user->isPortal()) {
+                $portalUsers[$userId] = $user;
+            } else {
+                $internalUsers[$userId] = $user;
+            }
+        }
+
+        foreach ($internalUsers as $userId => $user) {
+            $result[$userId] = $this->checkInternalUserCanFollowEntity($user, $entity);
+        }
+
+        if ($portalUsers !== []) {
+            $activePortalsByUserId = $this->loadActivePortalsForUsers(array_keys($portalUsers));
+
+            foreach ($portalUsers as $userId => $user) {
+                $result[$userId] = $this->checkPortalUserCanFollowEntity(
+                    $user,
+                    $entity,
+                    $activePortalsByUserId[$userId] ?? [],
+                );
+            }
+        }
+
+        return $result;
+    }
+
+    private function checkInternalUserCanFollowEntity(User $user, Entity $entity): bool
+    {
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return false;
+        }
+
+        try {
+            return
+                $aclManager->checkEntityStream($user, $entity) &&
+                $aclManager->checkEntityRead($user, $entity);
+        } catch (AclNotImplemented) {
+            return false;
+        }
+    }
+
+    /**
+     * @param Portal[] $activePortals
+     */
+    private function checkPortalUserCanFollowEntity(User $user, Entity $entity, array $activePortals): bool
+    {
+        foreach ($activePortals as $portal) {
+            if (!$portal->isActive()) {
+                continue;
+            }
+
+            try {
+                $aclManager = $this->portalAclManagerContainer->get($portal);
+
+                if (
+                    $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity)
+                ) {
+                    return true;
+                }
+            } catch (AclNotImplemented | NotAvailable) {
+                continue;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string[] $portalUserIdList
+     * @return array<string, Portal[]>
+     */
+    private function loadActivePortalsForUsers(array $portalUserIdList): array
+    {
+        /** @var array<string, array<string, string>> $portalIdsByUserId */
+        $portalIdsByUserId = [];
+        /** @var array<string, string> $portalIdMap */
+        $portalIdMap = [];
+
+        foreach (array_chunk($portalUserIdList, self::CHUNK_SIZE) as $userIdChunk) {
+            $linkQuery = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(Portal::ENTITY_TYPE)
+                ->select('portalUser.userId', 'userId')
+                ->select(Attribute::ID, 'portalId')
+                ->join(
+                    'PortalUser',
+                    'portalUser',
+                    [
+                        'portalUser.portalId:' => Attribute::ID,
+                        'portalUser.deleted' => false,
+                    ]
+                )
+                ->where([
+                    'portalUser.userId' => $userIdChunk,
+                    'isActive' => true,
+                ])
+                ->build();
+
+            $sth = $this->entityManager
+                ->getQueryExecutor()
+                ->execute($linkQuery);
+
+            /** @var array<int, array<string, mixed>> $linkRows */
+            $linkRows = $sth->fetchAll(PDO::FETCH_ASSOC);
+            $sth->closeCursor();
+
+            foreach ($linkRows as $row) {
+                $userId = $row['userId'] ?? null;
+                $portalId = $row['portalId'] ?? null;
+
+                if (!is_string($userId) || $userId === '' || !is_string($portalId) || $portalId === '') {
+                    continue;
+                }
+
+                $portalIdsByUserId[$userId][$portalId] = $portalId;
+                $portalIdMap[$portalId] = $portalId;
+            }
+        }
+
+        /** @var array<string, Portal> $activePortalsById */
+        $activePortalsById = [];
+
+        if ($portalIdMap !== []) {
+            foreach (array_chunk(array_values($portalIdMap), self::CHUNK_SIZE) as $portalIdChunk) {
+                $portalCollection = $this->entityManager
+                    ->getRDBRepositoryByClass(Portal::class)
+                    ->where([
+                        Attribute::ID => $portalIdChunk,
+                        'isActive' => true,
+                    ])
+                    ->find();
+
+                foreach ($portalCollection as $portal) {
+                    if ($portal->hasId() && $portal->isActive()) {
+                        $activePortalsById[$portal->getId()] = $portal;
+                    }
+                }
+            }
+        }
+
+        /** @var array<string, Portal[]> $activePortalsByUserId */
+        $activePortalsByUserId = [];
+
+        foreach ($portalIdsByUserId as $userId => $userPortalIdMap) {
+            $portals = [];
+
+            foreach ($userPortalIdMap as $portalId) {
+                if (isset($activePortalsById[$portalId])) {
+                    $portals[] = $activePortalsById[$portalId];
+                }
+            }
+
+            $activePortalsByUserId[$userId] = $portals;
+        }
+
+        return $activePortalsByUserId;
+    }
+
+    /**
      * @param string[] $userIdList
      * @return array<string, User>
      */
@@ -1098,7 +1339,7 @@ class Service
     {
         $usersById = [];
 
-        foreach (array_chunk($userIdList, 200) as $chunk) {
+        foreach (array_chunk($userIdList, self::CHUNK_SIZE) as $chunk) {
             $userList = $this->entityManager
                 ->getRDBRepositoryByClass(User::class)
                 ->where([

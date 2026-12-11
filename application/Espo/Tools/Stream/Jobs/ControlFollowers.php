@@ -93,23 +93,32 @@ class ControlFollowers implements Job
             return;
         }
 
-        // Fetch lightweight (id, userId) rows in ONE single query to avoid repeated full-table
-        // scans and filesorts when stream_subscription has no index on (entityId, entityType, id).
-        $subscriptionList = $this->entityManager
-            ->getRDBRepositoryByClass(StreamSubscription::class)
+        // Fetch lightweight scalar (id, userId) rows in ONE single query to avoid repeated
+        // full-table scans/filesorts AND avoid allocating BaseEntity objects per subscription.
+        $subscriptionQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(StreamSubscription::ENTITY_TYPE)
             ->select([Attribute::ID, 'userId'])
             ->where([
                 'entityType' => $entityType,
                 'entityId' => $entityId,
             ])
-            ->find();
+            ->build();
+
+        $sth = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($subscriptionQuery);
 
         /** @var list<array{id: ?string, userId: ?string}> $rows */
         $rows = [];
 
-        foreach ($subscriptionList as $subscription) {
-            $subscriptionId = $subscription->hasId() ? $subscription->getId() : null;
-            $rawUserId = $subscription->get('userId');
+        while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+            $rawId = $row[Attribute::ID] ?? null;
+            $subscriptionId = (is_string($rawId) && $rawId !== '') || is_int($rawId)
+                ? (string) $rawId
+                : null;
+            $rawUserId = $row['userId'] ?? null;
             $userId = is_string($rawUserId) && $rawUserId !== '' ? $rawUserId : null;
 
             $rows[] = [
@@ -118,7 +127,7 @@ class ControlFollowers implements Job
             ];
         }
 
-        unset($subscriptionList);
+        $sth->closeCursor();
 
         if ($rows === []) {
             return;
@@ -296,11 +305,13 @@ class ControlFollowers implements Job
             ])
             ->build();
 
-        /** @var array<int, array<string, mixed>> $linkRows */
-        $linkRows = $this->entityManager
+        $linkSth = $this->entityManager
             ->getQueryExecutor()
-            ->execute($linkQuery)
-            ->fetchAll(PDO::FETCH_ASSOC);
+            ->execute($linkQuery);
+
+        /** @var array<int, array<string, mixed>> $linkRows */
+        $linkRows = $linkSth->fetchAll(PDO::FETCH_ASSOC);
+        $linkSth->closeCursor();
 
         /** @var array<string, array<string, string>> $portalIdsByUserId */
         $portalIdsByUserId = [];
@@ -329,17 +340,19 @@ class ControlFollowers implements Job
                 $activePortalCache[$portalId] = null;
             }
 
-            $portalCollection = $this->entityManager
-                ->getRDBRepositoryByClass(Portal::class)
-                ->where([
-                    Attribute::ID => $missingPortalIds,
-                    'isActive' => true,
-                ])
-                ->find();
+            foreach (array_chunk($missingPortalIds, self::CHUNK_SIZE) as $portalIdChunk) {
+                $portalCollection = $this->entityManager
+                    ->getRDBRepositoryByClass(Portal::class)
+                    ->where([
+                        Attribute::ID => $portalIdChunk,
+                        'isActive' => true,
+                    ])
+                    ->find();
 
-            foreach ($portalCollection as $portal) {
-                if ($portal->hasId() && $portal->isActive()) {
-                    $activePortalCache[$portal->getId()] = $portal;
+                foreach ($portalCollection as $portal) {
+                    if ($portal->hasId() && $portal->isActive()) {
+                        $activePortalCache[$portal->getId()] = $portal;
+                    }
                 }
             }
         }
