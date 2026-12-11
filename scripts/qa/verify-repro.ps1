@@ -563,12 +563,33 @@ function Parse-QaJunitFile {
         if ($null -eq $doc.DocumentElement) {
             throw "JUnit XML file '$JunitFile' has no root element."
         }
-        if ($doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
-            throw "Unexpected JUnit XML root element '<$($doc.DocumentElement.LocalName)>' in '$JunitFile' (expected 'testsuites' or 'testsuite')."
+        $rootLocalName = [string]$doc.DocumentElement.LocalName
+        $isRootTestsuites = [string]::Equals($rootLocalName, 'testsuites', [System.StringComparison]::Ordinal)
+        $isRootTestsuite = [string]::Equals($rootLocalName, 'testsuite', [System.StringComparison]::Ordinal)
+        if (-not ($isRootTestsuites -or $isRootTestsuite)) {
+            throw "Unexpected JUnit XML root element '<$rootLocalName>' in '$JunitFile' (expected exact lowercase 'testsuites' or 'testsuite')."
+        }
+        foreach ($elCheck in @($doc.SelectNodes('//*'))) {
+            if ($null -eq $elCheck) { continue }
+            $elLn = [string]$elCheck.LocalName
+            $elLnLower = $elLn.ToLowerInvariant()
+            if (
+                (
+                    [string]::Equals($elLnLower, 'testsuites', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testsuite', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                ) -and (-not [string]::Equals($elLn, $elLnLower, [System.StringComparison]::Ordinal))
+            ) {
+                throw "JUnit XML '$JunitFile' contains non-lowercase JUnit element '<$elLn>'."
+            }
         }
 
         $suiteNodesToValidate = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
-        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+        if ($isRootTestsuites) {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
         foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {

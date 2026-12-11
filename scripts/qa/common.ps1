@@ -1083,14 +1083,14 @@ function Test-QaDbRequirementsValues {
 
     $innoNorm = $InnoDbSupport.Trim().ToUpperInvariant()
     $defEngineTrim = $DefaultStorageEngine.Trim()
-    $defEngineOk = [string]::IsNullOrWhiteSpace($defEngineTrim) -or ($defEngineTrim -ieq 'InnoDB')
-    if ($innoNorm -ne 'DEFAULT' -or -not $defEngineOk) {
+    $defEngineOk = [string]::IsNullOrWhiteSpace($defEngineTrim) -or [string]::Equals($defEngineTrim, 'InnoDB', [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not [string]::Equals($innoNorm, 'DEFAULT', [System.StringComparison]::Ordinal) -or -not $defEngineOk) {
         $defNote = if (-not [string]::IsNullOrWhiteSpace($defEngineTrim)) { ", default_storage_engine='$defEngineTrim'" } else { '' }
         $failures.Add("InnoDB storage engine support='$innoNorm'$defNote (expected InnoDB=DEFAULT because EspoCRM Schema\\Builder omits ENGINE=InnoDB)")
     }
 
     $txIsoNorm = ($TransactionIsolation.Trim() -replace '\s+', '-').ToUpperInvariant()
-    if ($txIsoNorm -notin @('REPEATABLE-READ', 'READ-COMMITTED')) {
+    if (-not ([string]::Equals($txIsoNorm, 'REPEATABLE-READ', [System.StringComparison]::Ordinal) -or [string]::Equals($txIsoNorm, 'READ-COMMITTED', [System.StringComparison]::Ordinal))) {
         $isoLabel = if ([string]::IsNullOrWhiteSpace($txIsoNorm)) { '(empty)' } else { $txIsoNorm }
         $failures.Add("transaction_isolation='$isoLabel' (expected REPEATABLE-READ or READ-COMMITTED)")
     }
@@ -2889,7 +2889,35 @@ function Resolve-QaLatestTimingBaselineJunit {
                 $doc = [System.Xml.XmlDocument]::new()
                 $doc.XmlResolver = $null
                 $doc.LoadXml($rawXml)
-                if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+                if (
+                    $null -eq $doc.DocumentElement -or -not (
+                        [string]::Equals([string]$doc.DocumentElement.LocalName, 'testsuites', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals([string]$doc.DocumentElement.LocalName, 'testsuite', [System.StringComparison]::Ordinal)
+                    )
+                ) {
+                    continue
+                }
+                $hasMixedCaseJunit = $false
+                foreach ($elCheck in @($doc.SelectNodes('//*'))) {
+                    if ($null -eq $elCheck) { continue }
+                    $elLn = [string]$elCheck.LocalName
+                    $elLnLower = $elLn.ToLowerInvariant()
+                    if (
+                        (
+                            [string]::Equals($elLnLower, 'testsuites', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'testsuite', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                        ) -and (-not [string]::Equals($elLn, $elLnLower, [System.StringComparison]::Ordinal))
+                    ) {
+                        $hasMixedCaseJunit = $true
+                        break
+                    }
+                }
+                if ($hasMixedCaseJunit) {
                     continue
                 }
                 $tcNodes = @($doc.SelectNodes("//*[local-name()='testcase']"))
@@ -2958,8 +2986,37 @@ function Get-QaJunitFileTimings {
             $doc = [System.Xml.XmlDocument]::new()
             $doc.XmlResolver = $null
             $doc.LoadXml($rawXml)
-            if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+            if (
+                $null -eq $doc.DocumentElement -or -not (
+                    [string]::Equals([string]$doc.DocumentElement.LocalName, 'testsuites', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals([string]$doc.DocumentElement.LocalName, 'testsuite', [System.StringComparison]::Ordinal)
+                )
+            ) {
                 $warnings.Add("Skipped non-JUnit XML baseline file '$jf'.")
+                continue
+            }
+            $mixedCaseTag = $null
+            foreach ($elCheck in @($doc.SelectNodes('//*'))) {
+                if ($null -eq $elCheck) { continue }
+                $elLn = [string]$elCheck.LocalName
+                $elLnLower = $elLn.ToLowerInvariant()
+                if (
+                    (
+                        [string]::Equals($elLnLower, 'testsuites', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'testsuite', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                    ) -and (-not [string]::Equals($elLn, $elLnLower, [System.StringComparison]::Ordinal))
+                ) {
+                    $mixedCaseTag = $elLn
+                    break
+                }
+            }
+            if ($null -ne $mixedCaseTag) {
+                $warnings.Add("Skipped baseline JUnit file '$jf' with non-lowercase JUnit element '<$mixedCaseTag>'.")
                 continue
             }
 
@@ -3266,6 +3323,11 @@ function Test-QaLiveReproGate {
     if (-not $okPropValid) {
         $reasons.Add("report.ok is not strict boolean true")
     }
+    if ($Report.PSObject.Properties['elapsedMs']) {
+        if (-not ((& $isStrictIntVal $Report.elapsedMs) -and ([long]$Report.elapsedMs -ge 0L))) {
+            $reasons.Add('report.elapsedMs must be a non-negative integer')
+        }
+    }
 
     if (-not $Report.PSObject.Properties['results'] -or $null -eq $Report.results -or ($Report.results -isnot [System.Array])) {
         $reasons.Add('report.results is missing or not an array')
@@ -3287,9 +3349,14 @@ function Test-QaLiveReproGate {
             $actualErrors++
             continue
         }
-        $bugIdVal = if ($entry.PSObject.Properties['bugId'] -and ($entry.bugId -is [string])) { $entry.bugId.Trim() } else { '' }
+        $rawBugId = if ($entry.PSObject.Properties['bugId'] -and ($entry.bugId -is [string])) { $entry.bugId } else { $null }
+        $bugIdVal = if ($null -ne $rawBugId) { $rawBugId.Trim() } else { '' }
         if ([string]::IsNullOrWhiteSpace($bugIdVal)) {
             $reasons.Add('report.results contains an entry with missing/non-string bugId')
+            $actualErrors++
+        }
+        elseif (-not [string]::Equals($rawBugId, $bugIdVal, [System.StringComparison]::Ordinal)) {
+            $reasons.Add("report.results contains untrimmed bugId '$rawBugId'")
             $actualErrors++
         }
         elseif (-not $seenIds.Add($bugIdVal)) {
@@ -3351,10 +3418,14 @@ function Test-QaLiveReproGate {
         }
     }
 
-    $expectedClean = @($ExpectedBugIds | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $expectedClean = [System.Collections.Generic.List[string]]::new()
+    foreach ($rawEid in @($ExpectedBugIds)) {
+        if (-not [string]::IsNullOrWhiteSpace($rawEid) -and $expectedSet.Add($rawEid)) {
+            $expectedClean.Add($rawEid)
+        }
+    }
     if ($expectedClean.Count -gt 0) {
-        $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        foreach ($eid in $expectedClean) { [void]$expectedSet.Add($eid) }
         $missingIds = @($expectedClean | Where-Object { -not $seenIds.Contains($_) })
         $unexpectedIds = @($seenIds | Where-Object { -not $expectedSet.Contains($_) })
         if ($missingIds.Count -gt 0) {

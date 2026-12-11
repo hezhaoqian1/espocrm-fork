@@ -25148,8 +25148,8 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
             . 'note.super_parent_id so target Account stream receives the moved Case note without leaking on source Account (V4).',
         'actual' => sprintf(
             'ctrls(v1=%s,v2aPos=%s,v2aPre=%s,v2aValid=%s,v2b=%s,v3=%s,v4=%s); '
-            . 'V1_portalUser=%s(contactId=%s); V2a_docFile=%s(forbSilent=%s,ex=%s); '
-            . 'V2b_caseAtt=%s(parentAfter=%s,tgtAtts=%d); '
+            . 'V1_portalUser=%s(contactId=%s); V2a_docFile=%s(forbSilent=%s,ex=%s,phys=%s); '
+            . 'V2b_caseAtt=%s(parentAfter=%s,tgtAtts=%d,phys=%s); '
             . 'V3_optOut=%s(sharedA=%d,sharedB=%d,ctrlC=%d); '
             . 'V4_superParent=%s(superAfter=%s,inAcc2=%s,inAcc1=%s).',
             $v1ControlOk ? 'YES' : 'NO',
@@ -25164,9 +25164,11 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
             $v2aFailed ? 'REPRO' : 'FIXED',
             $v2aThrewForbiddenSilent ? 'Y' : 'N',
             $v2aExceptionClass !== '' ? $v2aExceptionClass : 'none',
+            $v2aFilePhysicalOk ? 'Y' : 'N',
             $v2bDropped ? 'REPRO' : 'FIXED',
             $v2bAttParentAfter,
             $v2bTargetAttCount,
+            $v2bFilePhysicalOk ? 'Y' : 'N',
             $v3OptOutLost ? 'REPRO' : 'FIXED',
             $v3aTargetOptOutAfter,
             $v3bTargetOptOutAfter,
@@ -25195,6 +25197,7 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
                 'sourceDocDeletedAfter' => $v2aSourceDocDeletedAfter,
                 'targetFileIdAfter' => $v2aTargetFileIdAfter,
                 'targetFileRelIdAfter' => $v2aTargetFileRelIdAfter,
+                'filePhysicalOk' => $v2aFilePhysicalOk,
                 'validOutcome' => $v2aValidOutcome,
                 'failed' => $v2aFailed,
             ],
@@ -25204,6 +25207,7 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
                 'targetCaseId' => $v2bTargetCase->getId(),
                 'attParentAfter' => $v2bAttParentAfter,
                 'targetAttCount' => $v2bTargetAttCount,
+                'filePhysicalOk' => $v2bFilePhysicalOk,
                 'dropped' => $v2bDropped,
             ],
             'v3' => [

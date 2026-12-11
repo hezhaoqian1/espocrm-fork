@@ -115,13 +115,15 @@ $knownLiveBugIds = @(
     'BUG-57-merge-portaluser-file-optedout-and-notes-stream-residuals',
     'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss'
 )
+$knownLiveBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+foreach ($kbId in $knownLiveBugIds) { [void]$knownLiveBugSet.Add($kbId) }
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($rawId in @($ReproBugIds)) {
     foreach ($part in ($rawId -split ',')) {
         $trimmed = $part.Trim()
         if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
-        if ($trimmed -notin $knownLiveBugIds) {
+        if (-not $knownLiveBugSet.Contains($trimmed)) {
             throw "Unknown bug ID '$trimmed' in -ReproBugIds. Available: $($knownLiveBugIds -join ', ')"
         }
         if ($seenLiveBugIds.Add($trimmed)) {
@@ -336,12 +338,36 @@ function Parse-VcJunitXml {
         $doc = [System.Xml.XmlDocument]::new()
         $doc.XmlResolver = $null
         $doc.LoadXml($rawXml)
-        if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
-            throw "Unexpected XML root element '$($doc.DocumentElement.LocalName)'; expected 'testsuites' or 'testsuite'."
+        if ($null -eq $doc.DocumentElement) {
+            throw "JUnit XML has no root element; expected 'testsuites' or 'testsuite'."
+        }
+        $rootLocalName = [string]$doc.DocumentElement.LocalName
+        $isRootTestsuites = [string]::Equals($rootLocalName, 'testsuites', [System.StringComparison]::Ordinal)
+        $isRootTestsuite = [string]::Equals($rootLocalName, 'testsuite', [System.StringComparison]::Ordinal)
+        if (-not ($isRootTestsuites -or $isRootTestsuite)) {
+            throw "Unexpected XML root element '$rootLocalName'; expected exact lowercase 'testsuites' or 'testsuite'."
+        }
+        foreach ($elCheck in @($doc.SelectNodes('//*'))) {
+            if ($null -eq $elCheck) { continue }
+            $elLn = [string]$elCheck.LocalName
+            $elLnLower = $elLn.ToLowerInvariant()
+            if (
+                (
+                    [string]::Equals($elLnLower, 'testsuites', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testsuite', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                ) -and (-not [string]::Equals($elLn, $elLnLower, [System.StringComparison]::Ordinal))
+            ) {
+                throw "JUnit XML contains non-lowercase JUnit element '<$elLn>'."
+            }
         }
 
         $suiteNodesToValidate = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
-        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+        if ($isRootTestsuites) {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
         foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {

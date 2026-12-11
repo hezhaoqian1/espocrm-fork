@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -18964,7 +18964,7 @@ echo json_encode([
         if ($qaDoc79 -notmatch ("$actualRtCount79\s*项")) { $q4105Fail.Add("qa-missing-rt-$actualRtCount79") }
         if ($winDoc79 -notmatch ("$actualRtCount79\s*项")) { $q4105Fail.Add("win-missing-rt-$actualRtCount79") }
         if ($qaDoc79 -match '104\s*项' -or $winDoc79 -match '104\s*项') { $q4105Fail.Add('stale-104-in-docs') }
-        if ($qaDoc79 -notmatch ("$actualClsCount79\s*项") -or $qaDoc79 -match '92\s*项') { $q4105Fail.Add("qa-cls-mismatch-$actualClsCount79") }
+        if ($qaDoc79 -notmatch ("$actualClsCount79\s*项") -or $qaDoc79 -match '(?:全部\s*)?92\s*项(?:均不可|核心类)') { $q4105Fail.Add("qa-cls-mismatch-$actualClsCount79") }
         if ($winDoc79 -notmatch ("$actualClsCount79\s*项核心类") -or $winDoc79 -match '92\s*项核心类') { $q4105Fail.Add("win-cls-mismatch-$actualClsCount79") }
         if ($qaDoc79 -notmatch '(?:79|[8-9][0-9])\s*项\s*`?T1\.\.T(?:79|[8-9][0-9])`?' -or $qaDoc79 -match '78\s*项\s*`?T1\.\.T78`?') { $q4105Fail.Add('qa-harness-cnt-mismatch') }
         if ($qaDoc79 -notmatch '\bRecursiveFilterIterator\b' -or $winDoc79 -notmatch '\bRecursiveFilterIterator\b') { $q4105Fail.Add('missing-RecursiveFilterIterator-doc') }
@@ -22464,6 +22464,328 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T91-AUDIT-5201' -Name 'AUDIT-5201 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T92-AUDIT-5301: Case-sensitive Ordinal JUnit XML element validation across all 5 parsers (Q53-01), http-smoke O(N) escaped-JSON whitespace/CLI/Authorization/slash-URL/uppercase-\uXXXX redaction (Q53-02), remaining U+00AD Ordinal allowlists & untrimmed bugId rejection (Q53-03), Int64-safe elapsedMs in run-live-repros & Test-QaLiveReproGate (Q53-04), BUG-57 V2a/V2b filePhysicalOk wiring into evidence & actual (Q53-05), and docs/WINDOWS.md + docs/QA.md T92 parity (Q53-06)
+try {
+    $t92Dir = Join-Path $tmpRoot ("qa-harness-t92-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t92Dir -Force | Out-Null
+    try {
+        $grPs92 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $vrPs92 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $rrPs92 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vcPs92 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $cmPs92 = Join-Path $PSScriptRoot 'common.ps1'
+        $hsPs92 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $rlrPs92 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $vlbPhp92 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $utf8NoBom92 = [System.Text.UTF8Encoding]::new($false)
+        $sh92 = [string][char]0x00AD
+
+        # Q53-01: Case-sensitive Ordinal JUnit XML validation across all 5 parsers (root <TestSuite>, nested <TestSuite>, mixed-case <TestCase>/<Failure>, plus valid lowercase control)
+        $q5301Fail = [System.Collections.Generic.List[string]]::new()
+        $xmlCases92 = [ordered]@{
+            rootMixed   = '<TestSuite name="ForgedCase" tests="99" failures="5" errors="5" skipped="3" time="-1"><testcase classname="FooTest" name="testOk" time="0.1"/></TestSuite>'
+            nestedMixed = '<testsuites><TestSuite name="NestedForged" tests="99" time="-1"><testcase classname="FooTest" name="testOk" time="0.1"/></TestSuite></testsuites>'
+            caseMixed   = '<testsuite name="CaseForged" tests="0" failures="0" errors="0" skipped="0" time="0.1"><TestCase classname="FooTest" name="testOk" time="0.1"/></testsuite>'
+            failMixed   = '<testsuite name="FailForged" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="FooTest" name="testOk" time="0.1"><Failure message="hidden"/></testcase></testsuite>'
+        }
+        $goodXml92Path = Join-Path $t92Dir 'good92.xml'
+        [System.IO.File]::WriteAllText($goodXml92Path, '<testsuites><testsuite name="GoodSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="FooTest" name="testOk" time="0.1"/></testsuite></testsuites>', $utf8NoBom92)
+
+        $vrParseFn92 = Get-AstFunctionDefinition -ScriptPath $vrPs92 -FunctionName 'Parse-QaJunitFile'
+        $rrParseFn92 = Get-AstFunctionDefinition -ScriptPath $rrPs92 -FunctionName 'Get-JunitSummary'
+        $vcParseFn92 = Get-AstFunctionDefinition -ScriptPath $vcPs92 -FunctionName 'Parse-VcJunitXml'
+        $cmTimingsFn92 = Get-AstFunctionDefinition -ScriptPath $cmPs92 -FunctionName 'Get-QaJunitFileTimings'
+        $cmResolveFn92 = Get-AstFunctionDefinition -ScriptPath $cmPs92 -FunctionName 'Resolve-QaLatestTimingBaselineJunit'
+        if ($null -eq $vrParseFn92 -or $null -eq $rrParseFn92 -or $null -eq $vcParseFn92 -or $null -eq $cmTimingsFn92 -or $null -eq $cmResolveFn92) {
+            $q5301Fail.Add('missing-junit-parser-ast')
+        }
+        else {
+            foreach ($xKey in $xmlCases92.Keys) {
+                $xPath = Join-Path $t92Dir ("bad92-$xKey.xml")
+                $rPath = Join-Path $t92Dir ("rpt92-$xKey.md")
+                [System.IO.File]::WriteAllText($xPath, $xmlCases92[$xKey], $utf8NoBom92)
+                & $grPs92 -JunitFiles @($xPath) -OutputPath $rPath *> $null
+                $rTxt = if (Test-Path -LiteralPath $rPath) { Get-Content -LiteralPath $rPath -Raw -Encoding UTF8 } else { '' }
+                if ($rTxt -notmatch 'Overall Status \| \*\*FAIL\*\*' -or $rTxt -match 'Overall Status \| \*\*PASS\*\*') {
+                    $q5301Fail.Add("gr:$xKey-accepted")
+                }
+                $cmRunSubDir = Join-Path $t92Dir ("runs-$xKey")
+                New-Item -ItemType Directory -Path $cmRunSubDir -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $cmRunSubDir 'junit-integration.xml'), $xmlCases92[$xKey], $utf8NoBom92)
+                $pEval = & {
+                    Set-StrictMode -Version Latest
+                    Invoke-Expression $vrParseFn92.Extent.Text
+                    Invoke-Expression $rrParseFn92.Extent.Text
+                    Invoke-Expression $vcParseFn92.Extent.Text
+                    Invoke-Expression $cmTimingsFn92.Extent.Text
+                    Invoke-Expression $cmResolveFn92.Extent.Text
+                    $vRes = Parse-QaJunitFile -JunitFile $xPath
+                    $rRes = Get-JunitSummary -JunitFile $xPath
+                    $cRes = Parse-VcJunitXml -Path $xPath
+                    $tRes = Get-QaJunitFileTimings -JunitFiles @($xPath) -RepoRoot $repoRoot
+                    $sRes = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot $cmRunSubDir)
+                    return [PSCustomObject]@{
+                        VrErr = [bool]$vRes.ParseError
+                        RrErr = [bool]$rRes.ParseError
+                        VcErr = [bool]$cRes.ParseError
+                        TmCnt = $tRes.Timings.Count
+                        TmSrc = $tRes.SourceFiles.Count
+                        TmWrn = $tRes.Warnings.Count
+                        RsCnt = $sRes.Count
+                    }
+                }
+                if (-not $pEval.VrErr) { $q5301Fail.Add("vr:$xKey-accepted") }
+                if (-not $pEval.RrErr) { $q5301Fail.Add("rr:$xKey-accepted") }
+                if (-not $pEval.VcErr) { $q5301Fail.Add("vc:$xKey-accepted") }
+                if ($pEval.TmCnt -ne 0 -or $pEval.TmSrc -ne 0 -or $pEval.TmWrn -lt 1) { $q5301Fail.Add("cm-timings:$xKey-accepted(t=$($pEval.TmCnt),s=$($pEval.TmSrc),w=$($pEval.TmWrn))") }
+                if ($pEval.RsCnt -ne 0) { $q5301Fail.Add("cm-resolve:$xKey-accepted(cnt=$($pEval.RsCnt))") }
+            }
+            $cmGoodRunDir = Join-Path $t92Dir 'runs-good'
+            New-Item -ItemType Directory -Path $cmGoodRunDir -Force | Out-Null
+            Copy-Item -LiteralPath $goodXml92Path -Destination (Join-Path $cmGoodRunDir 'junit-integration.xml') -Force
+            $cmGoodEval92 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $cmTimingsFn92.Extent.Text
+                Invoke-Expression $cmResolveFn92.Extent.Text
+                $goodT = Get-QaJunitFileTimings -JunitFiles @($goodXml92Path) -RepoRoot $repoRoot
+                $goodR = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot $cmGoodRunDir)
+                return [PSCustomObject]@{ GoodTimings = $goodT.Timings.Count; GoodResolved = $goodR.Count }
+            }
+            if ($cmGoodEval92.GoodTimings -lt 1) { $q5301Fail.Add('cm-timings:good-rejected') }
+            if ($cmGoodEval92.GoodResolved -ne 1) { $q5301Fail.Add('cm-resolve:good-rejected') }
+            $posEval92 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $vrParseFn92.Extent.Text
+                Invoke-Expression $rrParseFn92.Extent.Text
+                Invoke-Expression $vcParseFn92.Extent.Text
+                $vOk = Parse-QaJunitFile -JunitFile $goodXml92Path
+                $rOk = Get-JunitSummary -JunitFile $goodXml92Path
+                $cOk = Parse-VcJunitXml -Path $goodXml92Path
+                return [PSCustomObject]@{ VrErr = [bool]$vOk.ParseError; RrErr = [bool]$rOk.ParseError; VcErr = [bool]$cOk.ParseError }
+            }
+            if ($posEval92.VrErr -or $posEval92.RrErr -or $posEval92.VcErr) { $q5301Fail.Add('good-lowercase-rejected') }
+        }
+        $q5301Ok = ($q5301Fail.Count -eq 0)
+
+        # Q53-02: http-smoke Protect-QaSecretText redacts escaped-JSON whitespace around :=, CLI flag \t, unquoted Authorization:\nBearer, PHP slash-escaped URL userinfo, uppercase/mixed \uXXXX long secrets, preserves benign prose, and stays O(N) (<1000ms)
+        $q5302Fail = [System.Collections.Generic.List[string]]::new()
+        $hsRegFn92 = Get-AstFunctionDefinition -ScriptPath $hsPs92 -FunctionName 'Register-QaSecretValue'
+        $hsProFn92 = Get-AstFunctionDefinition -ScriptPath $hsPs92 -FunctionName 'Protect-QaSecretText'
+        if ($null -eq $hsRegFn92 -or $null -eq $hsProFn92) {
+            $q5302Fail.Add('hs:missing-helpers')
+        }
+        else {
+            $hsEval92 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $hsRegFn92.Extent.Text
+                Invoke-Expression $hsProFn92.Extent.Text
+                Register-QaSecretValue -Value 'ab' -MinLength 1
+                Register-QaSecretValue -Value ("caf$([char]0x00E9)1234") -MinLength 4
+                Register-QaSecretValue -Value ("caf$([char]0x00E9)$([char]0x00C9)99") -MinLength 4
+                $sp20k = ' ' * 20000
+                $tb5k = '\t' * 5000
+                $sw92 = [System.Diagnostics.Stopwatch]::StartNew()
+                $null = Protect-QaSecretText -Text ('password = ' + $sp20k + 'nomatch')
+                $null = Protect-QaSecretText -Text ('password' + $sp20k + 'nomatch')
+                $null = Protect-QaSecretText -Text ('password = ' + $tb5k + 'nomatch')
+                $null = Protect-QaSecretText -Text ('--admin-password ' + $sp20k + 'nomatch')
+                $null = Protect-QaSecretText -Text ('Authorization: ' + $sp20k + 'nomatch')
+                $null = Protect-QaSecretText -Text ('Authorization: Bearer ' + $sp20k + 'nomatch')
+                $sw92.Stop()
+                return [PSCustomObject]@{
+                    SepNl       = Protect-QaSecretText -Text '{\"password\":\n  \"ab\"}'
+                    SepTabBoth  = Protect-QaSecretText -Text '{\"password\"\t:\t\"ab\"}'
+                    SepU20      = Protect-QaSecretText -Text '{\"password\":\u0020\"ab\"}'
+                    AuthSepNl   = Protect-QaSecretText -Text '{\"Authorization\":\n\"Bearer ab\"}'
+                    AuthUnqNl   = Protect-QaSecretText -Text 'Authorization:\nBearer ab'
+                    CliFlagTab  = Protect-QaSecretText -Text 'cmd: --admin-password\tab'
+                    PhpUrl1     = Protect-QaSecretText -Text '{"url":"http:\/\/admin:ab@127.0.0.1:8081"}'
+                    PhpUrl2     = Protect-QaSecretText -Text '{"err":"{\"url\":\"http:\\/\\/admin:ab@127.0.0.1:8081\"}"}'
+                    LongUpperU  = Protect-QaSecretText -Text '{"pw":"caf\u00E91234"}'
+                    LongMixedU  = Protect-QaSecretText -Text '{"pw":"caf\u00e9\u00C999"}'
+                    BenignCli   = Protect-QaSecretText -Text 'cmd: --admin-password\tabcd'
+                    BenignAuth  = Protect-QaSecretText -Text 'Authorization:\nBearer abcd'
+                    BenignCase  = Protect-QaSecretText -Text '{"pw":"CAF\u00E91234"}'
+                    RedosMs     = [int64]$sw92.ElapsedMilliseconds
+                }
+            }
+            $exp92Map = [ordered]@{
+                SepNl       = '{\"password\":\n  \"[REDACTED]\"}'
+                SepTabBoth  = '{\"password\"\t:\t\"[REDACTED]\"}'
+                SepU20      = '{\"password\":\u0020\"[REDACTED]\"}'
+                AuthSepNl   = '{\"Authorization\":\n\"Bearer [REDACTED]\"}'
+                AuthUnqNl   = 'Authorization:\nBearer [REDACTED]'
+                CliFlagTab  = 'cmd: --admin-password\t[REDACTED]'
+                PhpUrl1     = '{"url":"http:\/\/admin:[REDACTED]@127.0.0.1:8081"}'
+                PhpUrl2     = '{"err":"{\"url\":\"http:\\/\\/admin:[REDACTED]@127.0.0.1:8081\"}"}'
+                LongUpperU  = '{"pw":"[REDACTED]"}'
+                LongMixedU  = '{"pw":"[REDACTED]"}'
+                BenignCli   = 'cmd: --admin-password\tabcd'
+                BenignAuth  = 'Authorization:\nBearer abcd'
+                BenignCase  = '{"pw":"CAF\u00E91234"}'
+            }
+            foreach ($k92 in $exp92Map.Keys) {
+                if (-not [string]::Equals([string]$hsEval92.$k92, [string]$exp92Map[$k92], [System.StringComparison]::Ordinal)) {
+                    $q5302Fail.Add("${k92}(got=$($hsEval92.$k92))")
+                }
+            }
+            if ($hsEval92.RedosMs -ge 1000) { $q5302Fail.Add("redos-slow($($hsEval92.RedosMs)ms)") }
+        }
+        $q5302Ok = ($q5302Fail.Count -eq 0)
+
+        # Q53-03: Remaining U+00AD Ordinal allowlist guards (generate-report -OverallStatusOverride, run-live-repros -Only, verify-change -ReproBugIds, common Assert-QaDbRequirements txIso & Test-QaLiveReproGate untrimmed bugId / Ordinal ExpectedBugIds)
+        $q5303Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($badOv in @("PA${sh92}SS", "FA${sh92}IL")) {
+            $ovThrew = $false
+            try {
+                & $grPs92 -JunitFiles @($goodXml92Path) -OutputPath (Join-Path $t92Dir 'rpt92-ov.md') -OverallStatusOverride $badOv *> $null
+            }
+            catch {
+                if ($_.Exception.Message -match 'Invalid -OverallStatusOverride') { $ovThrew = $true }
+            }
+            if (-not $ovThrew) { $q5303Fail.Add('gr:override-sh-accepted') }
+        }
+        $rlrThrew92 = $false
+        try {
+            & $rlrPs92 -Only @("BUG-01-${sh92}timezone-allday-date-filter") -DbHost 'invalid host!' *> $null
+        }
+        catch {
+            if ($_.Exception.Message -match 'Unknown bug ID') { $rlrThrew92 = $true }
+        }
+        if (-not $rlrThrew92) { $q5303Fail.Add('rlr:only-sh-accepted') }
+
+        $vcThrew92 = $false
+        try {
+            & $vcPs92 -ReproBugIds @("BUG-01-${sh92}timezone-allday-date-filter") -DbHost 'invalid host!' *> $null
+        }
+        catch {
+            if ($_.Exception.Message -match 'Unknown bug ID') { $vcThrew92 = $true }
+        }
+        if (-not $vcThrew92) { $q5303Fail.Add('vc:reprobugids-sh-accepted') }
+
+        $cmGateFn92 = Get-AstFunctionDefinition -ScriptPath $cmPs92 -FunctionName 'Test-QaLiveReproGate'
+        if ($null -eq $cmGateFn92) {
+            $q5303Fail.Add('cm:missing-gate')
+        }
+        else {
+            $txBadRes92 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -SystemTimeZone 'UTC' -OffsetSeconds 0 `
+                -CharacterSetServer 'utf8mb4' -MaxAllowedPacket (64L * 1024L * 1024L) -InnoDbSupport 'DEFAULT' -DefaultStorageEngine 'InnoDB' `
+                -TransactionIsolation "REPEATABLE-${sh92}READ" -SqlMode 'STRICT_TRANS_TABLES' -GrantLines @('GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost`')
+            $innoBadRes92 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -SystemTimeZone 'UTC' -OffsetSeconds 0 `
+                -CharacterSetServer 'utf8mb4' -MaxAllowedPacket (64L * 1024L * 1024L) -InnoDbSupport "DEFA${sh92}ULT" -DefaultStorageEngine 'InnoDB' `
+                -TransactionIsolation 'REPEATABLE-READ' -SqlMode 'STRICT_TRANS_TABLES' -GrantLines @('GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost`')
+            $txGoodRes92 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -SystemTimeZone 'UTC' -OffsetSeconds 0 `
+                -CharacterSetServer 'utf8mb4' -MaxAllowedPacket (64L * 1024L * 1024L) -InnoDbSupport 'DEFAULT' -DefaultStorageEngine 'InnoDB' `
+                -TransactionIsolation 'REPEATABLE-READ' -SqlMode 'STRICT_TRANS_TABLES' -GrantLines @('GRANT ALL PRIVILEGES ON *.* TO `root`@`localhost`')
+            if ($txBadRes92.Ok -or (($txBadRes92.Failures -join ';') -notmatch 'transaction_isolation')) { $q5303Fail.Add('cm:txiso-sh-accepted') }
+            if ($innoBadRes92.Ok -or (($innoBadRes92.Failures -join ';') -notmatch 'InnoDB')) { $q5303Fail.Add('cm:inno-sh-accepted') }
+            if (-not $txGoodRes92.Ok) { $q5303Fail.Add('cm:dbreq-good-rejected') }
+            $cmOrd92 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $cmGateFn92.Extent.Text
+                $untrimGate = Test-QaLiveReproGate -PhpExitCode 0 -ExpectedBugIds @('BUG-01') -Report ([PSCustomObject]@{
+                    ok = $true
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = ' BUG-01 '; status = 'FIXED' })
+                })
+                $shExpGate = Test-QaLiveReproGate -PhpExitCode 0 -ExpectedBugIds @('BUG-01', "BUG-01${sh92}") -Report ([PSCustomObject]@{
+                    ok = $true
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-01'; status = 'FIXED' })
+                })
+                return [PSCustomObject]@{
+                    UntrimPassed = [bool]$untrimGate.GatePassed
+                    ShExpPassed = [bool]$shExpGate.GatePassed
+                }
+            }
+            if ($cmOrd92.UntrimPassed) { $q5303Fail.Add('cm:untrimmed-bugid-accepted') }
+            if ($cmOrd92.ShExpPassed) { $q5303Fail.Add('cm:expected-bugids-sh-collapsed') }
+        }
+        $q5303Ok = ($q5303Fail.Count -eq 0)
+
+        # Q53-04: Int64-safe elapsedMs / wallElapsedMs in run-live-repros.ps1 and Test-QaLiveReproGate
+        $q5304Fail = [System.Collections.Generic.List[string]]::new()
+        $rlrSrc92 = Get-Content -LiteralPath $rlrPs92 -Raw -Encoding UTF8
+        if ($rlrSrc92 -match '\[int\]\s*\$report\.elapsedMs') { $q5304Fail.Add('rlr:int32-elapsedMs-cast') }
+        if ($rlrSrc92 -match 'wallElapsedMs\s*=\s*\[int\]') { $q5304Fail.Add('rlr:int32-wallElapsedMs-cast') }
+        if ($null -ne $cmGateFn92) {
+            $emEval92 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $cmGateFn92.Extent.Text
+                $okBig = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $true; elapsedMs = [long]2147483648
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-01'; status = 'FIXED' })
+                })
+                $badNeg = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $true; elapsedMs = -1
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-01'; status = 'FIXED' })
+                })
+                $badStr = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $true; elapsedMs = 'abc'
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-01'; status = 'FIXED' })
+                })
+                return [PSCustomObject]@{ OkBig = [bool]$okBig.GatePassed; BadNeg = [bool]$badNeg.GatePassed; BadStr = [bool]$badStr.GatePassed }
+            }
+            if (-not $emEval92.OkBig) { $q5304Fail.Add('gate:big-int64-elapsedMs-rejected') }
+            if ($emEval92.BadNeg) { $q5304Fail.Add('gate:neg-elapsedMs-accepted') }
+            if ($emEval92.BadStr) { $q5304Fail.Add('gate:str-elapsedMs-accepted') }
+        }
+        $q5304Ok = ($q5304Fail.Count -eq 0)
+
+        # Q53-05: BUG-57 V2a/V2b filePhysicalOk wired into verdict booleans AND surfaced in evidence + actual
+        $q5305Fail = [System.Collections.Generic.List[string]]::new()
+        $vlbSrc92 = Get-Content -LiteralPath $vlbPhp92 -Raw -Encoding UTF8
+        $b57M92 = [regex]::Match($vlbSrc92, '(?s)function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals\(.*?(?=function runBug58)')
+        if (-not $b57M92.Success) {
+            $q5305Fail.Add('vlb:bug57-missing')
+        }
+        else {
+            $b57Body92 = $b57M92.Value
+            if ($b57Body92 -notmatch '\$v2aFixedOutcome\s*=[^;]*\$v2aFilePhysicalOk') { $q5305Fail.Add('bug57:v2a-phys-not-in-verdict') }
+            if ($b57Body92 -notmatch '\$v2bDropped\s*=[^;]*!\$v2bFilePhysicalOk') { $q5305Fail.Add('bug57:v2b-phys-not-in-verdict') }
+            if ($b57Body92 -notmatch '''filePhysicalOk''\s*=>\s*\$v2aFilePhysicalOk') { $q5305Fail.Add('bug57:v2a-phys-not-in-evidence') }
+            if ($b57Body92 -notmatch '''filePhysicalOk''\s*=>\s*\$v2bFilePhysicalOk') { $q5305Fail.Add('bug57:v2b-phys-not-in-evidence') }
+            if ($b57Body92 -notmatch 'V2a_docFile=%s\([^)]*phys=%s' -or $b57Body92 -notmatch 'V2b_caseAtt=%s\([^)]*phys=%s') {
+                $q5305Fail.Add('bug57:phys-not-in-actual')
+            }
+        }
+        $q5305Ok = ($q5305Fail.Count -eq 0)
+
+        # Q53-06: docs/WINDOWS.md env-var parity (split ESPO_QA_DB_PASSWORD/ESPO_QA_ADMIN_PASSWORD, MYSQL_PWD check-env.php, QA_CHECK_ENV_LIB_ONLY defined+SCRIPT_FILENAME) & docs/QA.md 92 checks T1..T92
+        $q5306Fail = [System.Collections.Generic.List[string]]::new()
+        $winDoc92 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaDoc92 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($winDoc92 -notmatch '(?m)^\| `ESPO_QA_DB_PASSWORD` \|') { $q5306Fail.Add('win:db-pwd-not-split') }
+        if ($winDoc92 -notmatch '(?m)^\| `ESPO_QA_ADMIN_PASSWORD` \|[^\r\n]*install-app\.php[^\r\n]*verify-live-bugs\.php') { $q5306Fail.Add('win:admin-pwd-row') }
+        if ($winDoc92 -match '(?m)^\| `ESPO_QA_ADMIN_PASSWORD` \|[^\r\n]*(?:check-env\.php|common\.ps1)') { $q5306Fail.Add('win:admin-pwd-overbroad') }
+        if ($winDoc92 -notmatch '(?m)^\| `MYSQL_PWD` \|[^\r\n]*check-env\.php') { $q5306Fail.Add('win:mysql-pwd-missing-check-env') }
+        if ($winDoc92 -notmatch '(?m)^\| `QA_CHECK_ENV_LIB_ONLY` \|[^\r\n]*defined[^\r\n]*constant[^\r\n]*get_included_files' -or $winDoc92 -notmatch '(?m)^\| `QA_CHECK_ENV_LIB_ONLY` \|[^\r\n]*SCRIPT_FILENAME') {
+            $q5306Fail.Add('win:lib-only-missing-defined-or-scriptfilename')
+        }
+        if ($qaDoc92 -notmatch '(?:9[2-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[2-9]|1[0-9]{2})`?' -or $qaDoc92 -match '91\s*项\s*`?T1\.\.T91`?') {
+            $q5306Fail.Add('qa:t92-count')
+        }
+        $q5306Ok = ($q5306Fail.Count -eq 0)
+
+        $ok92 = $q5301Ok -and $q5302Ok -and $q5303Ok -and $q5304Ok -and $q5305Ok -and $q5306Ok
+        Add-HarnessTestResult `
+            -Id 'T92-AUDIT-5301' `
+            -Name 'AUDIT-5301 Q53-01..Q53-06 (Ordinal case-sensitive JUnit XML validation across all 5 parsers, http-smoke O(N) escaped-JSON/CLI/Auth/slash-URL/uppercase-\uXXXX redaction, U+00AD Ordinal allowlists & untrimmed bugId, Int64-safe elapsedMs, BUG-57 filePhysicalOk evidence/actual wiring, docs/WINDOWS.md + docs/QA.md T92 parity)' `
+            -Passed $ok92 `
+            -Detail "q5301=$q5301Ok([$($q5301Fail -join ';')]), q5302=$q5302Ok([$($q5302Fail -join ';')]), q5303=$q5303Ok([$($q5303Fail -join ';')]), q5304=$q5304Ok([$($q5304Fail -join ';')]), q5305=$q5305Ok([$($q5305Fail -join ';')]), q5306=$q5306Ok([$($q5306Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t92Dir) { Remove-QaDirectorySafe -Path $t92Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T92-AUDIT-5301' -Name 'AUDIT-5301 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

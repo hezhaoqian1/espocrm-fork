@@ -262,13 +262,40 @@ foreach ($junitFile in @($JunitFiles)) {
             $parseErrors.Add("JUnit XML file '$junitFile' has no root element.")
             continue
         }
-        if ($doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
-            $parseErrors.Add("Unexpected JUnit XML root element '<$($doc.DocumentElement.LocalName)>' in '$junitFile' (expected 'testsuites' or 'testsuite').")
+        $rootLocalName = [string]$doc.DocumentElement.LocalName
+        $isRootTestsuites = [string]::Equals($rootLocalName, 'testsuites', [System.StringComparison]::Ordinal)
+        $isRootTestsuite = [string]::Equals($rootLocalName, 'testsuite', [System.StringComparison]::Ordinal)
+        if (-not ($isRootTestsuites -or $isRootTestsuite)) {
+            $parseErrors.Add("Unexpected JUnit XML root element '<$rootLocalName>' in '$junitFile' (expected exact lowercase 'testsuites' or 'testsuite').")
+            continue
+        }
+        $mixedCaseJunitTag = $null
+        foreach ($elCheck in @($doc.SelectNodes('//*'))) {
+            if ($null -eq $elCheck) { continue }
+            $elLn = [string]$elCheck.LocalName
+            $elLnLower = $elLn.ToLowerInvariant()
+            if (
+                (
+                    [string]::Equals($elLnLower, 'testsuites', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testsuite', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                ) -and (-not [string]::Equals($elLn, $elLnLower, [System.StringComparison]::Ordinal))
+            ) {
+                $mixedCaseJunitTag = $elLn
+                break
+            }
+        }
+        if ($null -ne $mixedCaseJunitTag) {
+            $parseErrors.Add("JUnit XML '$junitFile' contains non-lowercase JUnit element '<$mixedCaseJunitTag>'.")
             continue
         }
 
         $suiteNodesToValidate = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
-        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+        if ($isRootTestsuites) {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
         foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
@@ -330,11 +357,11 @@ foreach ($junitFile in @($JunitFiles)) {
 
         $topSuites = @()
         $directRootCases = @()
-        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+        if ($isRootTestsuites) {
             $topSuites = @($doc.DocumentElement.SelectNodes(".//*[local-name()='testsuite' and not(ancestor::*[local-name()='testsuite'])]"))
             $directRootCases = @($doc.DocumentElement.SelectNodes(".//*[local-name()='testcase' and not(ancestor::*[local-name()='testsuite'])]"))
         }
-        elseif ($doc.DocumentElement.LocalName -eq 'testsuite') {
+        elseif ($isRootTestsuite) {
             $topSuites = @($doc.DocumentElement)
         }
 
@@ -1031,19 +1058,22 @@ else {
 # it can force FAIL or WARN on PASS, but can NEVER upgrade a computed FAIL or EMPTY status to PASS,
 # and rejects arbitrary/unvalidated strings that could spoof status or inject Markdown.
 $trimmedOverride = if ($null -eq $OverallStatusOverride) { '' } else { $OverallStatusOverride.Trim().ToUpperInvariant() }
-if (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and ($trimmedOverride -notin @('PASS', 'WARN', 'FAIL'))) {
+$ovIsPass = [string]::Equals($trimmedOverride, 'PASS', [System.StringComparison]::Ordinal)
+$ovIsWarn = [string]::Equals($trimmedOverride, 'WARN', [System.StringComparison]::Ordinal)
+$ovIsFail = [string]::Equals($trimmedOverride, 'FAIL', [System.StringComparison]::Ordinal)
+if (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and (-not ($ovIsPass -or $ovIsWarn -or $ovIsFail))) {
     throw "Invalid -OverallStatusOverride value '$OverallStatusOverride': allowed values are PASS, WARN, or FAIL."
 }
-$overallStatus = if ($computedStatus -eq 'FAIL') {
+$overallStatus = if ([string]::Equals($computedStatus, 'FAIL', [System.StringComparison]::Ordinal)) {
     'FAIL'
 }
-elseif ($trimmedOverride -eq 'FAIL') {
+elseif ($ovIsFail) {
     'FAIL'
 }
-elseif ($computedStatus -eq 'EMPTY') {
+elseif ([string]::Equals($computedStatus, 'EMPTY', [System.StringComparison]::Ordinal)) {
     'EMPTY'
 }
-elseif ($trimmedOverride -eq 'WARN') {
+elseif ($ovIsWarn) {
     'WARN'
 }
 else {

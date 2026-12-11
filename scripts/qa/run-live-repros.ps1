@@ -93,6 +93,8 @@ $knownBugIds = @(
     'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss'
 )
 
+$knownBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+foreach ($kbId in $knownBugIds) { [void]$knownBugSet.Add($kbId) }
 $requestedIds = [System.Collections.Generic.List[string]]::new()
 $seenRequestedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($rawEntry in @($Only)) {
@@ -104,7 +106,7 @@ foreach ($rawEntry in @($Only)) {
         if ([string]::IsNullOrWhiteSpace($trimmed)) {
             continue
         }
-        if ($trimmed -notin $knownBugIds) {
+        if (-not $knownBugSet.Contains($trimmed)) {
             throw "Unknown bug ID '$trimmed' in -Only. Available: $($knownBugIds -join ', ')"
         }
         if ($seenRequestedIds.Add($trimmed)) {
@@ -718,8 +720,8 @@ try {
             phpVersion     = if ($report.PSObject.Properties['phpVersion']) { [string]$report.phpVersion } else { '' }
             mariaDbVersion = $mariaDbVersion
             database       = $DbName
-            elapsedMs      = if ($report.PSObject.Properties['elapsedMs']) { [int]$report.elapsedMs } else { 0 }
-            wallElapsedMs  = [int][Math]::Round($stopwatch.Elapsed.TotalMilliseconds)
+            elapsedMs      = if ($report.PSObject.Properties['elapsedMs'] -and (($report.elapsedMs -is [int]) -or ($report.elapsedMs -is [long])) -and ([long]$report.elapsedMs -ge 0L)) { [long]$report.elapsedMs } else { 0L }
+            wallElapsedMs  = [long][Math]::Round($stopwatch.Elapsed.TotalMilliseconds)
             summary        = [ordered]@{
                 total      = $totalCount
                 reproduced = $reproducedCount
