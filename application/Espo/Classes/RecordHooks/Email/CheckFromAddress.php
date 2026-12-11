@@ -36,6 +36,7 @@ use Espo\Core\Mail\Account\SendingAccountProvider;
 use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Entities\Email;
+use Espo\Entities\Import;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 
@@ -60,7 +61,10 @@ class CheckFromAddress implements SaveHook
         $fromAddress = $entity->getFromAddress();
 
         // Should be after 'getFromAddress'.
-        if (!$entity->isAttributeChanged('from')) {
+        if (
+            !$entity->isAttributeChanged('from') &&
+            $entity->getStatus() !== Email::STATUS_SENDING
+        ) {
             return;
         }
 
@@ -68,7 +72,10 @@ class CheckFromAddress implements SaveHook
             throw new BadRequest("No 'from' address");
         }
 
-        if ($this->acl->checkScope('Import')) {
+        if (
+            $entity->getStatus() === Email::STATUS_ARCHIVED &&
+            $this->acl->checkScope(Import::ENTITY_TYPE)
+        ) {
             return;
         }
 
