@@ -34,6 +34,7 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 
 use Espo\Core\Exceptions\NotFound;
@@ -63,27 +64,37 @@ class Pdf
     {
         $data = $request->getParsedBody();
 
-        if (empty($data->idList) || !is_array($data->idList)) {
+        $idList = $data->idList ?? null;
+        $entityType = $data->entityType ?? null;
+        $templateId = $data->templateId ?? null;
+
+        if (!is_string($entityType) || $entityType === '' || trim($entityType) !== $entityType) {
             throw new BadRequest();
         }
 
-        if (empty($data->entityType)) {
+        if (!is_string($templateId) || $templateId === '' || trim($templateId) !== $templateId) {
             throw new BadRequest();
         }
 
-        if (empty($data->templateId)) {
+        if (!is_array($idList) || $idList === [] || !array_is_list($idList)) {
             throw new BadRequest();
         }
 
-        if (!$this->acl->checkScope(TemplateEntity::ENTITY_TYPE)) {
+        if (!$this->acl->tryCheck(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
             throw new Forbidden();
         }
 
-        if (!$this->acl->checkScope($data->entityType)) {
+        if (!$this->acl->tryCheck($entityType, Table::ACTION_READ)) {
             throw new Forbidden();
         }
 
-        $id = $this->service->generate($data->entityType, $data->idList, $data->templateId);
+        foreach ($idList as $itemId) {
+            if (!is_string($itemId) || $itemId === '' || trim($itemId) !== $itemId) {
+                throw new BadRequest();
+            }
+        }
+
+        $id = $this->service->generate($entityType, $idList, $templateId);
 
         return (object) [
             'id' => $id,

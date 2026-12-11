@@ -29,15 +29,15 @@
 
 namespace Espo\EntryPoints;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Util;
-use Espo\Entities\Template;
 use Espo\ORM\Entity;
 use Espo\Tools\Pdf\Service;
 
@@ -46,6 +46,7 @@ class Pdf implements EntryPoint
     public function __construct(
         private EntityManager $entityManager,
         private Service $service,
+        private Acl $acl,
     ) {}
 
     public function run(Request $request, Response $response): void
@@ -54,25 +55,29 @@ class Pdf implements EntryPoint
         $entityType = $request->getQueryParam('entityType');
         $templateId = $request->getQueryParam('templateId');
 
-        if (!$entityId || !$entityType || !$templateId) {
+        if (
+            !is_string($entityId) ||
+            $entityId === '' ||
+            trim($entityId) !== $entityId ||
+            !is_string($entityType) ||
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            !is_string($templateId) ||
+            $templateId === '' ||
+            trim($templateId) !== $templateId
+        ) {
             throw new BadRequest("No entityId or entityType or templateId.");
-        }
-
-        $entity = $this->entityManager->getEntityById($entityType, $entityId);
-        /** @var ?Template $template */
-        $template = $this->entityManager->getEntityById(Template::ENTITY_TYPE, $templateId);
-
-        if (!$entity) {
-            throw new NotFound("Record not found.");
-        }
-
-        if (!$template) {
-            throw new NotFound("Template not found.");
         }
 
         $result = $this->service->generate($entityType, $entityId, $templateId);
 
-        $fileName = $result->getFilename() ?? $this->composeFileName($entity);
+        $fileName = $result->getFilename();
+
+        if ($fileName === null) {
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
+            $fileName = $entity !== null ? $this->composeFileName($entity) : ($entityId . '.pdf');
+        }
+
         $fileName = Util::sanitizeFileName($fileName);
 
         $response
@@ -91,7 +96,17 @@ class Pdf implements EntryPoint
 
     private function composeFileName(Entity $entity): string
     {
-        $name = $entity->get(Field::NAME) ?? $entity->getId();
+        $entityType = $entity->getEntityType();
+
+        $canReadName =
+            $this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ) &&
+            !in_array(Field::NAME, $this->acl->getScopeForbiddenAttributeList($entityType), true);
+
+        $name = $canReadName ? $entity->get(Field::NAME) : null;
+
+        if (!is_string($name) || trim($name) === '') {
+            $name = $entity->getId();
+        }
 
         return $name . '.pdf';
     }

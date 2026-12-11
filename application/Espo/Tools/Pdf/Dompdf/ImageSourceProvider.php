@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Pdf\Dompdf;
 
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
@@ -37,6 +38,7 @@ use Espo\Entities\Attachment;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Attachment\Checker;
+use Throwable;
 
 /**
  * @internal
@@ -64,13 +66,17 @@ class ImageSourceProvider
             return null;
         }
 
+        if ($attachment->isBeingUploaded()) {
+            return null;
+        }
+
         try {
             $this->checker->checkTypeImage($attachment);
         } catch (Forbidden) {
             return null;
         }
 
-        if ($applyAcl && !$this->aclManager->checkEntityRead($this->user, $attachment)) {
+        if ($applyAcl && !$this->aclManager->tryCheck($this->user, $attachment, Table::ACTION_READ)) {
             $this->log->notice("PDF: User does not have access to the image attachment '{$attachment->getId()}'.");
 
             return null;
@@ -82,7 +88,13 @@ class ImageSourceProvider
             return null;
         }
 
-        $contents = $this->fileStorageManager->getContents($attachment);
+        try {
+            $contents = $this->fileStorageManager->getContents($attachment);
+        } catch (Throwable $e) {
+            $this->log->warning("PDF: Could not read image attachment '{$attachment->getId()}': " . $e->getMessage());
+
+            return null;
+        }
 
         return 'data:' . $type . ';base64,' . base64_encode($contents);
     }

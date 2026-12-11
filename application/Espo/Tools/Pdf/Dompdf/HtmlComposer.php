@@ -40,20 +40,29 @@ use Espo\Tools\Pdf\Template;
 use Espo\Tools\Pdf\Util\InlineAttachmentUtil;
 use Espo\Tools\Pdf\Util\RegExp;
 use Picqer\Barcode\BarcodeGeneratorSVG;
-use Picqer\Barcode\Exceptions\UnknownTypeException;
+use Picqer\Barcode\Exceptions\BarcodeException;
 
 use chillerlan\QRCode\QRCode;
+use chillerlan\QRCode\QRCodeException;
 use chillerlan\QRCode\QROptions;
 use chillerlan\QRCode\Common\EccLevel;
 use chillerlan\QRCode\Output\QROutputInterface;
-
-use RuntimeException;
 
 /**
  * If ever implementing passing a user (for ACL), then need to also pass it to the ImageSourceProvider.
  */
 class HtmlComposer
 {
+    /** @var string[] */
+    private const ALLOWED_BARCODE_COLORS = [
+        'black',
+        'white',
+        'red',
+        'green',
+        'blue',
+        'yellow',
+    ];
+
     public function __construct(
         private Config $config,
         private TemplateRendererFactory $templateRendererFactory,
@@ -83,6 +92,7 @@ class HtmlComposer
         }
 
         $templateStyle = $template->getStyle() ?? '';
+        $templateStyle = preg_replace('/<\/style/i', '<\/style', $templateStyle) ?? '';
 
         return <<<EOF
             <head>
@@ -205,6 +215,12 @@ class HtmlComposer
 
             $data = json_decode(urldecode($dataString), true);
 
+            if (!is_array($data)) {
+                $this->log->warning("Invalid barcode data.");
+
+                return '';
+            }
+
             return $this->composeBarcode($data);
         }, $html) ?? '';
 
@@ -245,13 +261,23 @@ class HtmlComposer
      */
     private function composeBarcode(array $data): string
     {
-        $value = $data['value'] ?? null;
+        $rawValue = $data['value'] ?? null;
 
-        if ($value === null) {
+        if (!is_string($rawValue) && !is_int($rawValue) && !is_float($rawValue)) {
+            return '';
+        }
+
+        $value = (string) $rawValue;
+
+        if ($value === '') {
             return '';
         }
 
         $codeType = $data['type'] ?? 'CODE128';
+
+        if (!is_string($codeType)) {
+            return '';
+        }
 
         /** @noinspection SpellCheckingInspection */
         $typeMap = [
@@ -274,9 +300,8 @@ class HtmlComposer
 
         /** @noinspection SpellCheckingInspection */
         if ($codeType === 'QRcode') {
-            $width = $data['width'] ?? 40;
-            $height = $data['height'] ?? 40;
-            //$color = $data['color'] ?? '#000';
+            $width = $this->sanitizeBarcodeDimension($data['width'] ?? null, 40.0);
+            $height = $this->sanitizeBarcodeDimension($data['height'] ?? null, 40.0);
 
             $options = new QROptions();
 
@@ -286,7 +311,13 @@ class HtmlComposer
             /** @phpstan-ignore-next-line property.protected */
             $options->eccLevel = EccLevel::H;
 
-            $code = (new QRCode($options))->render($value);
+            try {
+                $code = (new QRCode($options))->render($value);
+            } catch (QRCodeException $e) {
+                $this->log->warning("Barcode print error: " . $e->getMessage());
+
+                return '';
+            }
 
             $css = "width: {$width}mm; height: {$height}mm;";
 
@@ -300,14 +331,16 @@ class HtmlComposer
             return '';
         }
 
-        $width = $data['width'] ?? 60;
-        $height = $data['height'] ?? 30;
-        $color = $data['color'] ?? '#000';
+        $width = $this->sanitizeBarcodeDimension($data['width'] ?? null, 60.0);
+        $height = $this->sanitizeBarcodeDimension($data['height'] ?? null, 30.0);
+        $color = $this->sanitizeBarcodeColor($data['color'] ?? null, '#000');
 
         try {
             $code = (new BarcodeGeneratorSVG())->getBarcode($value, $type, 2, $height, $color);
-        } catch (UnknownTypeException $e) {
-            throw new RuntimeException("Barcode print error.", previous: $e);
+        } catch (BarcodeException $e) {
+            $this->log->warning("Barcode print error: " . $e->getMessage());
+
+            return '';
         }
 
         $encoded = base64_encode($code);
@@ -316,6 +349,43 @@ class HtmlComposer
 
         /** @noinspection HtmlRequiredAltAttribute */
         return "<img src=\"data:image/svg+xml;base64,$encoded\" style=\"$css\">";
+    }
+
+    private function sanitizeBarcodeDimension(mixed $raw, float $default): float
+    {
+        if (is_int($raw) || is_float($raw)) {
+            $value = (float) $raw;
+        } else if (is_string($raw) && preg_match('/^\d+(?:\.\d+)?$/', trim($raw)) === 1) {
+            $value = (float) trim($raw);
+        } else {
+            return $default;
+        }
+
+        if (!is_finite($value) || $value <= 0.0 || $value > 1000.0) {
+            return $default;
+        }
+
+        return $value;
+    }
+
+    private function sanitizeBarcodeColor(mixed $raw, string $default): string
+    {
+        if (!is_string($raw)) {
+            return $default;
+        }
+
+        $trimmed = trim($raw);
+        $lower = strtolower($trimmed);
+
+        if (in_array($lower, self::ALLOWED_BARCODE_COLORS, true)) {
+            return $lower;
+        }
+
+        if (preg_match('/^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/', $trimmed) !== 1) {
+            return $default;
+        }
+
+        return $trimmed;
     }
 
     private function replacePlaceholders(string $string, Entity $entity): string

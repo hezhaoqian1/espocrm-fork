@@ -31,6 +31,7 @@ namespace Espo\Tools\Pdf;
 
 use DateTime;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Binding\Attributes\Qualify;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
@@ -48,10 +49,14 @@ use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Attachment;
 use Espo\Entities\Template as TemplateEntity;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
 use Espo\Tools\Pdf\Jobs\RemoveMassFile;
+use Throwable;
 
 class MassService
 {
@@ -90,7 +95,40 @@ class MassService
         bool $withAcl = true
     ): string {
 
-        $service = $this->serviceContainer->get($entityType);
+        if (
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            $templateId === '' ||
+            trim($templateId) !== $templateId ||
+            $idList === [] ||
+            !array_is_list($idList)
+        ) {
+            throw new BadRequest("Invalid mass PDF generation parameters.");
+        }
+
+        $params = Params::create();
+
+        if ($withAcl) {
+            if (!$this->acl->tryCheck(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+
+            if (!$this->acl->tryCheck($entityType, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+
+            $params = $params->withAcl();
+        }
+
+        foreach ($idList as $itemId) {
+            if (!is_string($itemId) || $itemId === '' || trim($itemId) !== $itemId) {
+                throw new BadRequest("Invalid record ID in idList.");
+            }
+        }
+
+        if (!$this->isValidEntityType($entityType)) {
+            throw new NotFound("Entity type not found.");
+        }
 
         $maxCount = $this->config->get('massPrintPdfMaxCount');
 
@@ -105,19 +143,21 @@ class MassService
             throw new NotFound();
         }
 
-        $params = Params::create();
-
-        if ($withAcl) {
-            if (!$this->acl->check($template)) {
-                throw new Forbidden();
-            }
-
-            if (!$this->acl->checkScope($entityType)) {
-                throw new Forbidden();
-            }
-
-            $params = $params->withAcl();
+        if ($withAcl && !$this->acl->tryCheck($template, Table::ACTION_READ)) {
+            throw new Forbidden();
         }
+
+        if (!$template->isActive()) {
+            throw new Forbidden("Template is not active.");
+        }
+
+        if ($template->getTargetEntityType() !== $entityType) {
+            throw new Error("Not matching entity types.");
+        }
+
+        $service = $this->serviceContainer->get($entityType);
+
+        $uniqueIdList = array_values(array_unique($idList, SORT_STRING));
 
         $selectBuilder = $this->selectBuilderFactory
             ->create()
@@ -131,7 +171,7 @@ class MassService
             ->getRDBRepository($entityType)
             ->clone($selectBuilder->build())
             ->where([
-                Attribute::ID => $idList,
+                Attribute::ID => $uniqueIdList,
             ])
             ->find();
 
@@ -141,7 +181,14 @@ class MassService
 
         $params = $params->withPdfA($pdfA);
 
+        /** @var Entity[] $allowedEntities */
+        $allowedEntities = [];
+
         foreach ($collection as $entity) {
+            if ($withAcl && !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
+                continue;
+            }
+
             $service->loadAdditionalFields($entity);
 
             $idDataMap->set(
@@ -153,7 +200,15 @@ class MassService
             if (method_exists($service, 'loadAdditionalFieldsForPdf')) {
                 $service->loadAdditionalFieldsForPdf($entity);
             }
+
+            $allowedEntities[] = $entity;
         }
+
+        if ($allowedEntities === []) {
+            throw new NotFound("No accessible records found.");
+        }
+
+        $filteredCollection = new EntityCollection($allowedEntities, $entityType);
 
         $templateWrapper = new TemplateWrapper($template);
 
@@ -164,7 +219,7 @@ class MassService
             ->setEngine($engine)
             ->build();
 
-        $contents = $printer->printCollection($collection, $params, $idDataMap);
+        $contents = $printer->printCollection($filteredCollection, $params, $idDataMap);
 
         $entityTypeTranslated = $this->defaultLanguage->translateLabel($entityType, 'scopeNamesPlural');
 
@@ -179,31 +234,67 @@ class MassService
         /** @var Attachment $attachment */
         $attachment = $this->entityManager->getNewEntity(Attachment::ENTITY_TYPE);
 
-        $attachment
-            ->setName($filename)
-            ->setType($type)
-            ->setRole(self::ATTACHMENT_MASS_PDF_ROLE)
-            ->setSize($contents->getStream()->getSize());
+        $stream = $contents->getStream();
 
-        $this->entityManager->saveEntity($attachment);
+        $attachmentSaved = false;
 
-        $this->fileStorageManager->putStream($attachment, $contents->getStream());
+        try {
+            $attachment
+                ->setName($filename)
+                ->setType($type)
+                ->setRole(self::ATTACHMENT_MASS_PDF_ROLE)
+                ->setSize($stream->getSize());
 
-        $this->jobSchedulerFactory
-            ->create()
-            ->setClassName(RemoveMassFile::class)
-            ->setData(
-                JobData
-                    ::create()
-                    ->withTargetId($attachment->getId())
-                    ->withTargetType(Attachment::ENTITY_TYPE)
-            )
-            ->setTime(
-                (new DateTime())->modify('+' . self::REMOVE_MASS_PDF_PERIOD)
-            )
-            ->setQueue(QueueName::Q1)
-            ->schedule();
+            $this->entityManager->saveEntity($attachment);
+            $attachmentSaved = true;
+
+            $this->fileStorageManager->putStream($attachment, $stream);
+
+            $this->jobSchedulerFactory
+                ->create()
+                ->setClassName(RemoveMassFile::class)
+                ->setData(
+                    JobData
+                        ::create()
+                        ->withTargetId($attachment->getId())
+                        ->withTargetType(Attachment::ENTITY_TYPE)
+                )
+                ->setTime(
+                    (new DateTime())->modify('+' . self::REMOVE_MASS_PDF_PERIOD)
+                )
+                ->setQueue(QueueName::Q1)
+                ->schedule();
+        } catch (Throwable $e) {
+            if ($attachmentSaved) {
+                try {
+                    $this->entityManager->removeEntity($attachment);
+                } catch (Throwable) {
+                    // Best-effort cleanup of orphan attachment record.
+                }
+            }
+
+            throw $e;
+        } finally {
+            $stream->close();
+        }
 
         return $attachment->getId();
+    }
+
+    private function isValidEntityType(string $entityType): bool
+    {
+        if (!(bool) $this->metadata->get(['scopes', $entityType, 'entity'])) {
+            return false;
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return false;
+        }
+
+        if ($this->entityManager->getDefs()->tryGetEntity($entityType)?->getParam('skipRebuild')) {
+            return false;
+        }
+
+        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
     }
 }
