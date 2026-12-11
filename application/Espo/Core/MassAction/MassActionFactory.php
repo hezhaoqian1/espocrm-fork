@@ -53,6 +53,94 @@ class MassActionFactory
      */
     public function create(string $action, string $entityType): MassAction
     {
+        $className = $this->resolveClassName($action, $entityType);
+
+        return $this->injectableFactory->create($className);
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function createForUser(string $action, string $entityType, User $user): MassAction
+    {
+        $className = $this->resolveClassName($action, $entityType);
+
+        $acl = $this->aclManager->createUserAcl($user);
+
+        if (!$acl->checkScope($entityType)) {
+            throw new Forbidden("No access to '{$entityType}'.");
+        }
+
+        $bindingContainer = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(Acl::class, $acl)
+            ->build();
+
+        return $this->injectableFactory->createWithBinding($className, $bindingContainer);
+    }
+
+    /**
+     * @param array<string, mixed> $with
+     * @throws Forbidden
+     * @throws NotFound
+     * @todo Remove.
+     * @deprecated As of v7.1. Use create.
+     */
+    public function createWith(string $action, string $entityType, array $with): MassAction
+    {
+        $className = $this->resolveClassName($action, $entityType);
+
+        return $this->injectableFactory->createWith($className, $with);
+    }
+
+    /**
+     * Validate that a mass action exists and is not disabled for an entity type.
+     *
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function validate(string $action, string $entityType): void
+    {
+        $this->resolveClassName($action, $entityType);
+    }
+
+    public function isDisabled(string $action, string $entityType): bool
+    {
+        $actionsDisabled = (bool) (
+            $this->metadata->get(['recordDefs', $entityType, 'actionsDisabled']) ?? false
+        );
+
+        if ($actionsDisabled) {
+            return true;
+        }
+
+        $massActionsDisabled = (bool) (
+            $this->metadata->get(['recordDefs', $entityType, 'massActionsDisabled']) ?? false
+        );
+
+        if ($massActionsDisabled) {
+            return true;
+        }
+
+        if ($this->needsToBeAllowed($entityType)) {
+            if (!$this->isAllowed($action, $entityType)) {
+                return true;
+            }
+        }
+
+        return (bool) (
+            $this->metadata->get(['recordDefs', $entityType, 'massActions', $action, 'disabled']) ?? false
+        );
+    }
+
+    /**
+     * @return class-string<MassAction>
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function resolveClassName(string $action, string $entityType): string
+    {
         $className = $this->getClassName($action, $entityType);
 
         if (!$className) {
@@ -63,40 +151,7 @@ class MassActionFactory
             throw new Forbidden("Mass action '{$action}' is disabled for '{$entityType}'.");
         }
 
-        return $this->injectableFactory->create($className);
-    }
-
-    public function createForUser(string $action, string $entityType, User $user): MassAction
-    {
-        $className = $this->getClassName($action, $entityType);
-
-        if (!$className) {
-            throw new NotFound("Mass action '{$action}' not found.");
-        }
-
-        $bindingContainer = BindingContainerBuilder::create()
-            ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $this->aclManager->createUserAcl($user))
-            ->build();
-
-        return $this->injectableFactory->createWithBinding($className, $bindingContainer);
-    }
-
-    /**
-     * @param array<string, mixed> $with
-     * @throws NotFound
-     * @todo Remove.
-     * @deprecated As of v7.1. Use create.
-     */
-    public function createWith(string $action, string $entityType, array $with): MassAction
-    {
-        $className = $this->getClassName($action, $entityType);
-
-        if (!$className) {
-            throw new NotFound("Mass action '{$action}' not found.");
-        }
-
-        return $this->injectableFactory->createWith($className, $with);
+        return $className;
     }
 
     /**
@@ -128,47 +183,25 @@ class MassActionFactory
         );
     }
 
-    private function isDisabled(string $action, string $entityType): bool
-    {
-        $actionsDisabled = $this->metadata
-            ->get(['recordDefs', $entityType, 'actionsDisabled']) ?? false;
-
-        if ($actionsDisabled) {
-            return true;
-        }
-
-        $massActionsDisabled = $this->metadata
-            ->get(['recordDefs', $entityType, 'massActionsDisabled']) ?? false;
-
-        if ($massActionsDisabled) {
-            return true;
-        }
-
-        if ($this->needsToBeAllowed($entityType)) {
-            if (!$this->isAllowed($action, $entityType)) {
-                return true;
-            }
-        }
-
-        return $this->metadata
-            ->get(['recordDefs', $entityType, 'massActions', $action, 'disabled']) ?? false;
-    }
-
     private function needsToBeAllowed(string $entityType): bool
     {
-        $isObject = $this->metadata->get(['scopes', $entityType, 'object']) ?? false;
+        $isObject = (bool) (
+            $this->metadata->get(['scopes', $entityType, 'object']) ?? false
+        );
 
         if (!$isObject) {
             return true;
         }
 
-        return $this->metadata
-            ->get(['recordDefs', $entityType, 'notAllowedActionsDisabled']) ?? false;
+        return (bool) (
+            $this->metadata->get(['recordDefs', $entityType, 'notAllowedActionsDisabled']) ?? false
+        );
     }
 
     private function isAllowed(string $action, string $entityType): bool
     {
-        return $this->metadata
-            ->get(['recordDefs', $entityType, 'massActions', $action, 'allowed']) ?? false;
+        return (bool) (
+            $this->metadata->get(['recordDefs', $entityType, 'massActions', $action, 'allowed']) ?? false
+        );
     }
 }

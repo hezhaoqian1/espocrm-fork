@@ -73,6 +73,12 @@ class Service
 
         $params = $serviceParams->getParams();
 
+        if ($params->getEntityType() !== $entityType) {
+            throw new BadRequest("Entity type mismatch.");
+        }
+
+        $this->factory->validate($action, $entityType);
+
         if ($serviceParams->isIdle()) {
             if ($this->user->isPortal()) {
                 throw new Forbidden("Idle mass actions are not allowed for portal users.");
