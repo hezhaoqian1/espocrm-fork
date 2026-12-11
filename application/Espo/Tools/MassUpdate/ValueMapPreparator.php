@@ -32,6 +32,7 @@ namespace Espo\Tools\MassUpdate;
 use Espo\Core\ORM\Defs\AttributeParam;
 use Espo\ORM\Entity;
 use Espo\ORM\Defs as OrmDefs;
+use Espo\ORM\Type\AttributeType;
 
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Utils\ObjectUtil;
@@ -60,7 +61,9 @@ class ValueMapPreparator
                 continue;
             }
 
-            if ($data->getValue($attribute) === null) {
+            $value = $data->getValue($attribute);
+
+            if ($value === null) {
                 continue;
             }
 
@@ -68,20 +71,74 @@ class ValueMapPreparator
                 continue;
             }
 
-            if ($data->getAction($attribute) === Action::ADD) {
-                $map->$attribute = $this->prepareItemAdd($entity->get($attribute), $data->getValue($attribute));
+            $action = $data->getAction($attribute);
+
+            if ($action !== Action::ADD && $action !== Action::REMOVE) {
+                continue;
+            }
+
+            $existing = $entity->get($attribute);
+            $attributeType = $this->getAttributeType($entity, $attribute);
+
+            if (!$this->isCollectionActionAllowed($attributeType, $existing, $value)) {
+                continue;
+            }
+
+            if ($action === Action::ADD) {
+                $map->$attribute = $this->prepareItemAdd($existing, $value);
 
                 continue;
             }
 
-            if ($data->getAction($attribute) === Action::REMOVE) {
-                $map->$attribute = $this->prepareItemRemove($entity->get($attribute), $data->getValue($attribute));
-
-                continue;
-            }
+            $map->$attribute = $this->prepareItemRemove($existing, $value);
         }
 
         return $map;
+    }
+
+    private function getAttributeType(Entity $entity, string $attribute): ?string
+    {
+        $type = $entity->getAttributeType($attribute);
+
+        if ($type !== null) {
+            return $type;
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if ($entityType === '') {
+            return null;
+        }
+
+        return $this->ormDefs
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute)
+            ?->getType();
+    }
+
+    private function isCollectionActionAllowed(?string $attributeType, mixed $existing, mixed $value): bool
+    {
+        if ($attributeType === AttributeType::JSON_ARRAY) {
+            return is_array($value) && ($existing === null || is_array($existing));
+        }
+
+        if ($attributeType === AttributeType::JSON_OBJECT) {
+            return $value instanceof stdClass && ($existing === null || $existing instanceof stdClass);
+        }
+
+        if ($attributeType !== null) {
+            return false;
+        }
+
+        if (is_array($value)) {
+            return $existing === null || is_array($existing);
+        }
+
+        if ($value instanceof stdClass) {
+            return $existing === null || $existing instanceof stdClass;
+        }
+
+        return false;
     }
 
     private function loadAdditionalFields(Entity $entity, Data $data): void
@@ -156,7 +213,7 @@ class ValueMapPreparator
         $result = $set;
 
         foreach ($ch as $value) {
-            if (in_array($value, $result)) {
+            if (in_array($value, $result, true)) {
                 continue;
             }
 
@@ -227,7 +284,7 @@ class ValueMapPreparator
         $result = $set;
 
         foreach ($result as $i => $value) {
-            if (!in_array($value, $ch)) {
+            if (!in_array($value, $ch, true)) {
                 continue;
             }
 

@@ -61,8 +61,8 @@ use stdClass;
  */
 class LinkCheck
 {
-    /** @var array<string, LinkChecker<Entity, Entity>> */
-    private $linkCheckerCache = [];
+    /** @var array<string, ?LinkChecker<Entity, Entity>> */
+    private array $linkCheckerCache = [];
 
     /** @var string[] */
     private array $oneFieldTypeList = [
@@ -549,12 +549,14 @@ class LinkCheck
         }
 
         if (!$this->linkCheckerFactory->isCreatable($entityType, $link)) {
+            $this->linkCheckerCache[$key] = null;
+
             return null;
         }
 
         $checker = $this->linkCheckerFactory->create($entityType, $link);
 
-        $this->linkCheckerCache[$link] = $checker;
+        $this->linkCheckerCache[$key] = $checker;
 
         return $checker;
     }
@@ -654,6 +656,10 @@ class LinkCheck
 
             $id = $entity->get($attribute);
 
+            if (!is_string($id) || $id === '') {
+                throw new ForbiddenSilent("Invalid foreign ID for link '$name'.");
+            }
+
             $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $id, true);
 
             if (!$foreignEntity) {
@@ -663,7 +669,7 @@ class LinkCheck
             $nameAttributeDefs = $entityDefs->tryGetAttribute($nameAttribute);
 
             if (!$nameAttributeDefs) {
-                return;
+                continue;
             }
 
             if (

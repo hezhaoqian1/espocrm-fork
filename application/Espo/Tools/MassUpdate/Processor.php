@@ -53,7 +53,6 @@ use Espo\Entities\Attachment;
 use Espo\Core\ORM\Type\FieldType;
 
 use Exception;
-use RuntimeException;
 use stdClass;
 
 class Processor
@@ -108,13 +107,16 @@ class Processor
         $ids = [];
         $count = 0;
 
-        foreach ($collection as $i => $entity) {
+        /** @var array<string, string> $boundOriginalAttachmentEntityIdMap */
+        $boundOriginalAttachmentEntityIdMap = [];
+
+        foreach ($collection as $entity) {
             $itemResult = $this->processEntity(
                 entity: $entity,
                 data: $filteredData,
-                i: $i,
                 fieldToCopyList: $copyFieldList,
                 service: $service,
+                boundOriginalAttachmentEntityIdMap: $boundOriginalAttachmentEntityIdMap,
             );
 
             if (!$itemResult) {
@@ -160,13 +162,14 @@ class Processor
     /**
      * @param string[] $fieldToCopyList
      * @param Service<Entity> $service
+     * @param array<string, string> $boundOriginalAttachmentEntityIdMap
      */
     private function processEntity(
         Entity $entity,
         Data $data,
-        int $i,
         array $fieldToCopyList,
         Service $service,
+        array &$boundOriginalAttachmentEntityIdMap,
     ): bool {
 
         $service->loadAdditionalFields($entity);
@@ -175,54 +178,115 @@ class Processor
             return false;
         }
 
-        try {
-            $values = $this->prepareItemValueMap($entity, $data, $i, $fieldToCopyList);
-        } catch (Forbidden $e) {
-            $this->log->notice("Mass update forbidden. Record: {id}.", [
-                'exception' => $e,
-                'id' => $entity->getId(),
-            ]);
-
-            return false;
-        }
-
-        $service->filterInputReadOnlySaved($entity, $values);
-
-        if (count(get_object_vars($values)) === 0) {
-            return false;
-        }
-
-        $entity->setMultiple($values);
+        /** @var array<string, list<string>> $usedOriginalAttachmentIdsByAttribute */
+        $usedOriginalAttachmentIdsByAttribute = [];
+        /** @var array<string, list<Attachment>> $copiedAttachmentsByAttribute */
+        $copiedAttachmentsByAttribute = [];
+        $saved = false;
 
         try {
-            $service->processValidation($entity, $values);
-        } catch (Exception) {
-            return false;
-        }
+            try {
+                $values = $this->prepareItemValueMap(
+                    $entity,
+                    $data,
+                    $fieldToCopyList,
+                    $boundOriginalAttachmentEntityIdMap,
+                    $usedOriginalAttachmentIdsByAttribute,
+                    $copiedAttachmentsByAttribute,
+                );
+            } catch (Forbidden $e) {
+                $this->log->notice("Mass update forbidden. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
 
-        if (!$service->checkAssignment($entity)) {
-            return false;
-        }
+                return false;
+            }
 
-        try {
-            $this->linkCheck->processFields($entity);
-        } catch (Forbidden) {
-            return false;
-        }
+            $service->filterInputReadOnlySaved($entity, $values);
 
-        try {
-            $this->entityManager->saveEntity($entity, [
-                SaveOption::MASS_UPDATE => true,
-                SaveOption::MODIFIED_BY_ID => $this->user->getId(),
-                'skipStreamNotesAcl' => true,
-            ]);
-        } catch (Exception $e) {
-            $this->log->info("Mass update save exception. Record: {id}.", [
-                'exception' => $e,
-                'id' => $entity->getId(),
-            ]);
+            foreach ($copiedAttachmentsByAttribute as $attribute => $attachmentList) {
+                $retainedList = [];
+                $unretainedList = [];
 
-            return false;
+                foreach ($attachmentList as $attachment) {
+                    if (
+                        $attachment->hasId() &&
+                        $this->isAttachmentIdRetainedInValues($values, $attribute, $attachment->getId())
+                    ) {
+                        $retainedList[] = $attachment;
+                    } else {
+                        $unretainedList[] = $attachment;
+                    }
+                }
+
+                if ($unretainedList !== []) {
+                    $this->removeCopiedAttachments($unretainedList);
+                }
+
+                if ($retainedList === []) {
+                    unset($copiedAttachmentsByAttribute[$attribute]);
+                } else {
+                    $copiedAttachmentsByAttribute[$attribute] = $retainedList;
+                }
+            }
+
+            if (count(get_object_vars($values)) === 0) {
+                return false;
+            }
+
+            $entity->setMultiple($values);
+
+            try {
+                $service->processValidation($entity, $values);
+            } catch (Exception) {
+                return false;
+            }
+
+            if (!$service->checkAssignment($entity)) {
+                return false;
+            }
+
+            try {
+                $this->linkCheck->processFields($entity);
+            } catch (Forbidden) {
+                return false;
+            }
+
+            try {
+                $this->entityManager->saveEntity($entity, [
+                    SaveOption::MASS_UPDATE => true,
+                    SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                    'skipStreamNotesAcl' => true,
+                ]);
+            } catch (Exception $e) {
+                $this->log->info("Mass update save exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
+
+            $saved = true;
+
+            foreach ($usedOriginalAttachmentIdsByAttribute as $attribute => $idList) {
+                foreach ($idList as $id) {
+                    if (!$this->isAttachmentIdRetainedInValues($values, $attribute, $id)) {
+                        continue;
+                    }
+
+                    if (!array_key_exists($id, $boundOriginalAttachmentEntityIdMap)) {
+                        $boundOriginalAttachmentEntityIdMap[$id] = $entity->getId();
+                    }
+                }
+            }
+        } finally {
+            if (!$saved) {
+                foreach ($copiedAttachmentsByAttribute as $attachmentList) {
+                    $this->removeCopiedAttachments($attachmentList);
+                }
+            }
         }
 
         $service->processActionHistoryRecord(RecordAction::UPDATE, $entity);
@@ -232,11 +296,28 @@ class Processor
 
     /**
      * @param string[] $copyFieldList
+     * @param array<string, string> $boundOriginalAttachmentEntityIdMap
+     * @param array<string, list<string>> $usedOriginalAttachmentIdsByAttribute
+     * @param array<string, list<Attachment>> $copiedAttachmentsByAttribute
      * @throws Forbidden
      */
-    private function prepareItemValueMap(Entity $entity, Data $data, int $i, array $copyFieldList): stdClass
-    {
-        $dataModified = $this->copy($entity->getEntityType(), $data, $i, $copyFieldList);
+    private function prepareItemValueMap(
+        Entity $entity,
+        Data $data,
+        array $copyFieldList,
+        array $boundOriginalAttachmentEntityIdMap,
+        array &$usedOriginalAttachmentIdsByAttribute,
+        array &$copiedAttachmentsByAttribute,
+    ): stdClass {
+
+        $dataModified = $this->copy(
+            $entity->getEntityType(),
+            $data,
+            $copyFieldList,
+            $boundOriginalAttachmentEntityIdMap,
+            $usedOriginalAttachmentIdsByAttribute,
+            $copiedAttachmentsByAttribute,
+        );
 
         $values = $this->valueMapPreparator->prepare($entity, $dataModified);
 
@@ -245,31 +326,54 @@ class Processor
 
     /**
      * @param string[] $copyFieldList
+     * @param array<string, string> $boundOriginalAttachmentEntityIdMap
+     * @param array<string, list<string>> $usedOriginalAttachmentIdsByAttribute
+     * @param array<string, list<Attachment>> $copiedAttachmentsByAttribute
      * @throws Forbidden
      */
-    private function copy(string $entityType, Data $data, int $i, array $copyFieldList): Data
-    {
+    private function copy(
+        string $entityType,
+        Data $data,
+        array $copyFieldList,
+        array $boundOriginalAttachmentEntityIdMap,
+        array &$usedOriginalAttachmentIdsByAttribute,
+        array &$copiedAttachmentsByAttribute,
+    ): Data {
+
         if (!count($copyFieldList)) {
             return $data;
         }
 
-        if ($i === 0) {
-            return $data;
-        }
+        /** @var array<string, true> $claimedOriginalAttachmentIds */
+        $claimedOriginalAttachmentIds = [];
 
         foreach ($copyFieldList as $field) {
             $type = $this->fieldUtil->getEntityTypeFieldParam($entityType, $field, 'type');
 
             if ($type === FieldType::FILE || $type === FieldType::IMAGE) {
-                $data = $this->copyFileField($field, $data);
+                $data = $this->copyFileField(
+                    $entityType,
+                    $field,
+                    $data,
+                    $boundOriginalAttachmentEntityIdMap,
+                    $claimedOriginalAttachmentIds,
+                    $usedOriginalAttachmentIdsByAttribute,
+                    $copiedAttachmentsByAttribute,
+                );
 
                 continue;
             }
 
-             if ($type === FieldType::ATTACHMENT_MULTIPLE) {
-                $data = $this->copyAttachmentMultipleField($field, $data);
-
-                //continue;
+            if ($type === FieldType::ATTACHMENT_MULTIPLE) {
+                $data = $this->copyAttachmentMultipleField(
+                    $entityType,
+                    $field,
+                    $data,
+                    $boundOriginalAttachmentEntityIdMap,
+                    $claimedOriginalAttachmentIds,
+                    $usedOriginalAttachmentIdsByAttribute,
+                    $copiedAttachmentsByAttribute,
+                );
             }
         }
 
@@ -277,75 +381,266 @@ class Processor
     }
 
     /**
+     * @param array<string, string> $boundOriginalAttachmentEntityIdMap
+     * @param array<string, true> $claimedOriginalAttachmentIds
+     * @param array<string, list<string>> $usedOriginalAttachmentIdsByAttribute
+     * @param array<string, list<Attachment>> $copiedAttachmentsByAttribute
      * @throws Forbidden
      */
-    private function copyFileField(string $field, Data $data): Data
-    {
+    private function copyFileField(
+        string $entityType,
+        string $field,
+        Data $data,
+        array $boundOriginalAttachmentEntityIdMap,
+        array &$claimedOriginalAttachmentIds,
+        array &$usedOriginalAttachmentIdsByAttribute,
+        array &$copiedAttachmentsByAttribute,
+    ): Data {
+
         $attribute = $field . 'Id';
 
-        $id = $data->getValue($attribute);
-
-        if (!$id) {
+        if ($data->getAction($attribute) !== Action::UPDATE) {
             return $data;
         }
 
-        $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
+        $id = $data->getValue($attribute);
 
-        if (!$attachment) {
-            return $data->with($attribute, null);
+        if ($id === null) {
+            return $data;
         }
 
-        if (!$this->acl->checkEntityRead($attachment)) {
-            throw new Forbidden("No access to attachment $id.");
+        if (!is_string($id) || $id === '') {
+            throw new Forbidden("Invalid attachment ID for field '$field'.");
         }
+
+        if (
+            !array_key_exists($id, $boundOriginalAttachmentEntityIdMap) &&
+            !array_key_exists($id, $claimedOriginalAttachmentIds)
+        ) {
+            $claimedOriginalAttachmentIds[$id] = true;
+            $usedOriginalAttachmentIdsByAttribute[$attribute][] = $id;
+
+            return $data;
+        }
+
+        $attachment = $this->fetchAndCheckSourceAttachment(
+            $entityType,
+            $field,
+            $id,
+            $boundOriginalAttachmentEntityIdMap,
+        );
 
         /** @var AttachmentRepository $attachmentRepository */
         $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
 
         $copiedAttachment = $attachmentRepository->getCopiedAttachment($attachment);
+        $copiedAttachmentsByAttribute[$attribute][] = $copiedAttachment;
+
+        $copiedAttachment->setTargetField($field);
+        $this->entityManager->saveEntity($copiedAttachment);
 
         return $data->with($attribute, $copiedAttachment->getId());
     }
 
     /**
+     * @param array<string, string> $boundOriginalAttachmentEntityIdMap
+     * @param array<string, true> $claimedOriginalAttachmentIds
+     * @param array<string, list<string>> $usedOriginalAttachmentIdsByAttribute
+     * @param array<string, list<Attachment>> $copiedAttachmentsByAttribute
      * @throws Forbidden
      */
-    private function copyAttachmentMultipleField(string $field, Data $data): Data
-    {
+    private function copyAttachmentMultipleField(
+        string $entityType,
+        string $field,
+        Data $data,
+        array $boundOriginalAttachmentEntityIdMap,
+        array &$claimedOriginalAttachmentIds,
+        array &$usedOriginalAttachmentIdsByAttribute,
+        array &$copiedAttachmentsByAttribute,
+    ): Data {
+
         $attribute = $field . 'Ids';
+
+        if (!in_array($data->getAction($attribute), [Action::UPDATE, Action::ADD], true)) {
+            return $data;
+        }
 
         $ids = $data->getValue($attribute) ?? [];
 
         if (!is_array($ids)) {
-            throw new RuntimeException("Bad link-multiple-ids value.");
+            throw new Forbidden("Invalid attachment-multiple IDs for field '$field'.");
         }
 
         if (!count($ids)) {
             return $data;
         }
 
-        /** @var AttachmentRepository $attachmentRepository */
-        $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
-
-        $copiedIds = [];
+        /** @var list<string> $uniqueIds */
+        $uniqueIds = [];
+        /** @var array<string, true> $seenIds */
+        $seenIds = [];
+        $hasDuplicates = false;
 
         foreach ($ids as $id) {
-            $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
+            if (!is_string($id) || $id === '') {
+                throw new Forbidden("Invalid attachment ID for field '$field'.");
+            }
 
-            if (!$attachment) {
+            if (isset($seenIds[$id])) {
+                $hasDuplicates = true;
+
                 continue;
             }
 
-            if (!$this->acl->checkEntityRead($attachment)) {
-                throw new Forbidden("No access to attachment $id.");
-            }
-
-            $copiedIds[] = $attachmentRepository
-                ->getCopiedAttachment($attachment)
-                ->getId();
+            $seenIds[$id] = true;
+            $uniqueIds[] = $id;
         }
 
-        return $data->with($attribute, $copiedIds);
+        /** @var AttachmentRepository $attachmentRepository */
+        $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
+
+        $resultIds = [];
+        $hasCopied = false;
+
+        foreach ($uniqueIds as $id) {
+            if (
+                !array_key_exists($id, $boundOriginalAttachmentEntityIdMap) &&
+                !array_key_exists($id, $claimedOriginalAttachmentIds)
+            ) {
+                $claimedOriginalAttachmentIds[$id] = true;
+                $usedOriginalAttachmentIdsByAttribute[$attribute][] = $id;
+                $resultIds[] = $id;
+
+                continue;
+            }
+
+            $attachment = $this->fetchAndCheckSourceAttachment(
+                $entityType,
+                $field,
+                $id,
+                $boundOriginalAttachmentEntityIdMap,
+            );
+
+            $copiedAttachment = $attachmentRepository->getCopiedAttachment($attachment);
+            $copiedAttachmentsByAttribute[$attribute][] = $copiedAttachment;
+
+            $copiedAttachment->setTargetField($field);
+            $this->entityManager->saveEntity($copiedAttachment);
+
+            $resultIds[] = $copiedAttachment->getId();
+            $hasCopied = true;
+        }
+
+        if (!$hasCopied && !$hasDuplicates) {
+            return $data;
+        }
+
+        return $data->with($attribute, $resultIds);
+    }
+
+    /**
+     * @param array<string, string> $boundOriginalAttachmentEntityIdMap
+     * @throws Forbidden
+     */
+    private function fetchAndCheckSourceAttachment(
+        string $entityType,
+        string $field,
+        string $id,
+        array $boundOriginalAttachmentEntityIdMap,
+    ): Attachment {
+
+        $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
+
+        if (!$attachment) {
+            throw new Forbidden("Attachment '$id' not found.");
+        }
+
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment '$id' is being uploaded.");
+        }
+
+        if (!$this->acl->checkEntityRead($attachment)) {
+            throw new Forbidden("No access to attachment '$id'.");
+        }
+
+        $role = $attachment->getRole();
+
+        if ($role !== null && $role !== '' && $role !== Attachment::ROLE_ATTACHMENT) {
+            throw new Forbidden("Attachment '$id' has disallowed role.");
+        }
+
+        $parentType = $attachment->getParentType();
+
+        if ($parentType !== null && $parentType !== '' && $parentType !== $entityType) {
+            throw new Forbidden("Attachment '$id' parent type mismatch.");
+        }
+
+        $relatedType = $attachment->getRelatedType();
+
+        if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entityType) {
+            throw new Forbidden("Attachment '$id' related type mismatch.");
+        }
+
+        $targetField = $attachment->getTargetField();
+
+        if ($targetField !== null && $targetField !== '' && $targetField !== $field) {
+            throw new Forbidden("Attachment '$id' target field mismatch.");
+        }
+
+        $boundEntityId = $boundOriginalAttachmentEntityIdMap[$id] ?? null;
+
+        $parentId = $attachment->getParentId();
+
+        if ($parentId !== null && $parentId !== '' && $parentId !== $boundEntityId) {
+            throw new Forbidden("Attachment '$id' is already linked to another parent record.");
+        }
+
+        $relatedId = $attachment->getRelatedId();
+
+        if ($relatedId !== null && $relatedId !== '' && $relatedId !== $boundEntityId) {
+            throw new Forbidden("Attachment '$id' is already linked to another related record.");
+        }
+
+        return $attachment;
+    }
+
+    /**
+     * @param Attachment[] $attachmentList
+     */
+    private function removeCopiedAttachments(array $attachmentList): void
+    {
+        foreach ($attachmentList as $attachment) {
+            try {
+                $this->entityManager->removeEntity($attachment);
+            } catch (Exception $e) {
+                $this->log->warning("Mass update failed to remove copied attachment '{id}'.", [
+                    'exception' => $e,
+                    'id' => $attachment->hasId() ? $attachment->getId() : null,
+                ]);
+            }
+        }
+    }
+
+    private function isAttachmentIdRetainedInValues(
+        stdClass $values,
+        string $attribute,
+        string $attachmentId,
+    ): bool {
+        if (!property_exists($values, $attribute)) {
+            return false;
+        }
+
+        $value = $values->$attribute;
+
+        if (is_string($value)) {
+            return $value === $attachmentId;
+        }
+
+        if (is_array($value)) {
+            return in_array($attachmentId, $value, true);
+        }
+
+        return false;
     }
 
     /**
@@ -355,29 +650,52 @@ class Processor
     {
         $resultFieldList = [];
 
-        $fieldList = array_merge(
+        $singleFieldList = array_merge(
             $this->fieldUtil->getFieldByTypeList($entityType, FieldType::FILE),
             $this->fieldUtil->getFieldByTypeList($entityType, FieldType::IMAGE),
-            $this->fieldUtil->getFieldByTypeList($entityType, FieldType::ATTACHMENT_MULTIPLE)
         );
 
-        foreach ($fieldList as $field) {
-            $actualAttributeList = $this->fieldUtil->getActualAttributeList($entityType, $field);
-
-            $met = false;
-
-            foreach ($actualAttributeList as $attribute) {
-                if ($data->getValue($attribute)) {
-                    $met = true;
-                }
+        foreach ($singleFieldList as $field) {
+            if ($this->hasFieldActionToCopy($entityType, $field, $data, [Action::UPDATE])) {
+                $resultFieldList[] = $field;
             }
+        }
 
-            if ($met) {
+        $multipleFieldList = $this->fieldUtil->getFieldByTypeList($entityType, FieldType::ATTACHMENT_MULTIPLE);
+
+        foreach ($multipleFieldList as $field) {
+            if ($this->hasFieldActionToCopy($entityType, $field, $data, [Action::UPDATE, Action::ADD])) {
                 $resultFieldList[] = $field;
             }
         }
 
         return $resultFieldList;
+    }
+
+    /**
+     * @param string[] $allowedActionList
+     */
+    private function hasFieldActionToCopy(
+        string $entityType,
+        string $field,
+        Data $data,
+        array $allowedActionList,
+    ): bool {
+        $actualAttributeList = $this->fieldUtil->getActualAttributeList($entityType, $field);
+
+        foreach ($actualAttributeList as $attribute) {
+            $value = $data->getValue($attribute);
+
+            if (
+                in_array($data->getAction($attribute), $allowedActionList, true) &&
+                $value !== null &&
+                $value !== []
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function filterDisabledFields(string $entityType, stdClass $values): void
