@@ -77,11 +77,27 @@ class NoteBatchLoader
         $portalsNotes = [];
 
         foreach ($noteList as $note) {
-            if ($note->getParentId() && $note->getParentType()) {
+            $parentId = $note->getParentId();
+            $parentType = $note->getParentType();
+
+            if (
+                $parentId !== null &&
+                $parentId !== '' &&
+                $parentType !== null &&
+                $parentType !== ''
+            ) {
                 $parentNotes[] = $note;
             }
 
-            if ($note->getRelatedId() && $note->getRelatedType()) {
+            $relatedId = $note->getRelatedId();
+            $relatedType = $note->getRelatedType();
+
+            if (
+                $relatedId !== null &&
+                $relatedId !== '' &&
+                $relatedType !== null &&
+                $relatedType !== ''
+            ) {
                 $relatedNotes[] = $note;
             }
 
@@ -159,15 +175,28 @@ class NoteBatchLoader
         $relatedNotes = [];
 
         foreach ($noteList as $note) {
+            $parentId = $note->getParentId();
+            $parentType = $note->getParentType();
+
             if (
-                $note->getParentId() &&
-                $note->getParentType() &&
-                ($note->getParentId() !== $id || $note->getParentType() !== $scope)
+                $parentId !== null &&
+                $parentId !== '' &&
+                $parentType !== null &&
+                $parentType !== '' &&
+                ($parentId !== $id || $parentType !== $scope)
             ) {
                 $parentNotes[] = $note;
             }
 
-            if ($note->getRelatedId() && $note->getRelatedType()) {
+            $relatedId = $note->getRelatedId();
+            $relatedType = $note->getRelatedType();
+
+            if (
+                $relatedId !== null &&
+                $relatedId !== '' &&
+                $relatedType !== null &&
+                $relatedType !== ''
+            ) {
                 $relatedNotes[] = $note;
             }
         }

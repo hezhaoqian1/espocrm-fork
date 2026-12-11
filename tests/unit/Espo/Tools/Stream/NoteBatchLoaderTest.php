@@ -664,4 +664,48 @@ class NoteBatchLoaderTest extends TestCase
             $note->get('attachmentsIds'),
         );
     }
+
+    public function testLoadAdditionalFieldsAndLoadForRecordPreserveZeroStringParentAndRelatedIds(): void
+    {
+        $note1 = $this->createNote('n-zero-1', [
+            'type' => Note::TYPE_UPDATE,
+            'parentId' => '0',
+            'parentType' => 'Account',
+            'relatedId' => '0',
+            'relatedType' => 'Case',
+        ]);
+
+        $note2 = $this->createNote('n-zero-2', [
+            'type' => Note::TYPE_UPDATE,
+            'parentId' => '0',
+            'parentType' => 'Account',
+            'relatedId' => '0',
+            'relatedType' => 'Case',
+        ]);
+
+        $capturedSelects = [];
+        $capturedNoteIds = [];
+
+        $this->linkParentLoader
+            ->expects($this->exactly(4))
+            ->method('processBatch')
+            ->willReturnCallback(
+                function (array $notes, LoaderParams $params) use (&$capturedSelects, &$capturedNoteIds): void {
+                    $capturedSelects[] = $params->getSelect();
+                    $capturedNoteIds[] = array_map(static fn (Note $n): string => $n->getId(), $notes);
+                }
+            );
+
+        $this->loader->loadAdditionalFields([$note1]);
+        $this->loader->loadForRecord([$note2], 'Account', '1');
+
+        $this->assertSame(
+            [['parentName'], ['relatedName'], ['parentName'], ['relatedName']],
+            $capturedSelects,
+        );
+        $this->assertSame(
+            [['n-zero-1'], ['n-zero-1'], ['n-zero-2'], ['n-zero-2']],
+            $capturedNoteIds,
+        );
+    }
 }
