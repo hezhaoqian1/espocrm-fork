@@ -29,7 +29,6 @@
 
 namespace tests\integration\Espo\Stream;
 
-use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
@@ -86,7 +85,7 @@ class MassNotePreparatorAccessTest extends BaseTestCase
                     Table::ACTION_READ => Table::LEVEL_TEAM,
                 ],
             ],
-            Permission::PORTAL => Table::LEVEL_NO,
+            'portalPermission' => Table::LEVEL_NO,
         ]);
 
         $viewerOwn = $this->createUser([
@@ -104,7 +103,25 @@ class MassNotePreparatorAccessTest extends BaseTestCase
                     Table::ACTION_READ => Table::LEVEL_OWN,
                 ],
             ],
-            Permission::PORTAL => Table::LEVEL_NO,
+            'portalPermission' => Table::LEVEL_NO,
+        ]);
+
+        $viewerOwnWithPortal = $this->createUser([
+            User::FIELD_USER_NAME => 'rc-viewer-own-portal',
+            'firstName' => 'OwnPortal',
+            'lastName' => 'Viewer',
+            'teamsIds' => [$teamB->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+            'portalPermission' => Table::LEVEL_YES,
         ]);
 
         $viewerNoUserScope = $this->createUser([
@@ -120,7 +137,7 @@ class MassNotePreparatorAccessTest extends BaseTestCase
                 ],
                 User::ENTITY_TYPE => false,
             ],
-            Permission::PORTAL => Table::LEVEL_NO,
+            'portalPermission' => Table::LEVEL_NO,
         ]);
 
         $teammate = $this->createUser([
@@ -187,6 +204,7 @@ class MassNotePreparatorAccessTest extends BaseTestCase
         $reactors = [
             $viewerTeam,
             $viewerOwn,
+            $viewerOwnWithPortal,
             $viewerNoUserScope,
             $teammate,
             $outsider,
@@ -271,6 +289,32 @@ class MassNotePreparatorAccessTest extends BaseTestCase
         $ownReactorsData = json_decode((string) $ownReactorsResponse->getBody());
         $this->assertSame(1, $ownReactorsData->total);
         $this->assertSame($ownReactorsData->total, $ownStreamNote->get('reactionCounts')->{self::REACTION_LIKE});
+
+        // 2b. User.read = own WITH portalPermission = yes: sees self + active portal user (count = 2),
+        //     matching GetNoteReactors (must NOT shortcut to self-only).
+        $this->authenticate('rc-viewer-own-portal');
+
+        $ownPortalStreamNote = $this->findNoteById(
+            $this->getInjectableFactory()
+                ->create(RecordService::class)
+                ->find(Account::ENTITY_TYPE, $account->getId(), SearchParams::create())
+                ->getCollection(),
+            $note->getId()
+        );
+        $this->assertNotNull($ownPortalStreamNote);
+        $this->assertSame([self::REACTION_LIKE], $ownPortalStreamNote->get('myReactions'));
+        $this->assertSame(2, $ownPortalStreamNote->get('reactionCounts')->{self::REACTION_LIKE} ?? null);
+
+        $ownPortalReactorsResponse = $this->getInjectableFactory()
+            ->create(GetNoteReactors::class)
+            ->process($this->createRequest('GET', routeParams: [
+                'id' => $note->getId(),
+                'type' => self::REACTION_LIKE,
+            ]));
+        /** @var stdClass $ownPortalReactorsData */
+        $ownPortalReactorsData = json_decode((string) $ownPortalReactorsResponse->getBody());
+        $this->assertSame(2, $ownPortalReactorsData->total);
+        $this->assertSame($ownPortalReactorsData->total, $ownPortalStreamNote->get('reactionCounts')->{self::REACTION_LIKE});
 
         // 3. User scope = false (no User read): counts ONLY self reaction (preserving myReactions/reactionCounts
         //    invariant so UI never renders -1), while excluding all other users (zero leakage).
@@ -389,17 +433,11 @@ class MassNotePreparatorAccessTest extends BaseTestCase
             ->setPost('Public post reacted by self, support staff, and isolated users');
         $em->saveEntity($noteWithSelf, [SaveOption::SILENT => true]);
 
-        $noteStaffAndIsolated = $em->getRDBRepositoryByClass(Note::class)->getNew()
+        $noteOthersOnly = $em->getRDBRepositoryByClass(Note::class)->getNew()
             ->setType(Note::TYPE_POST)
             ->setParent($case)
-            ->setPost('Public post reacted by support staff and isolated users');
-        $em->saveEntity($noteStaffAndIsolated, [SaveOption::SILENT => true]);
-
-        $noteIsolatedOnly = $em->getRDBRepositoryByClass(Note::class)->getNew()
-            ->setType(Note::TYPE_POST)
-            ->setParent($case)
-            ->setPost('Public post reacted only by isolated users');
-        $em->saveEntity($noteIsolatedOnly, [SaveOption::SILENT => true]);
+            ->setPost('Public post reacted only by internal staff and isolated users');
+        $em->saveEntity($noteOthersOnly, [SaveOption::SILENT => true]);
 
         $systemUser = $em->getRDBRepositoryByClass(User::class)->getById('system');
         $this->assertNotNull($systemUser);
@@ -433,28 +471,13 @@ class MassNotePreparatorAccessTest extends BaseTestCase
             $portalUser2,
         ] as $reactor) {
             $reaction = $em->getRDBRepositoryByClass(UserReaction::class)->getNew()
-                ->setParent($noteStaffAndIsolated)
+                ->setParent($noteOthersOnly)
                 ->setUser($reactor)
                 ->setType(self::REACTION_LIKE);
             $em->saveEntity($reaction);
         }
 
-        foreach ([
-            $deletedInternalUser,
-            $apiUser,
-            $systemUser,
-            $inactiveInternalUser,
-            $superAdminUser,
-            $portalUser2,
-        ] as $reactor) {
-            $reaction = $em->getRDBRepositoryByClass(UserReaction::class)->getNew()
-                ->setParent($noteIsolatedOnly)
-                ->setUser($reactor)
-                ->setType(self::REACTION_LIKE);
-            $em->saveEntity($reaction);
-        }
-
-        // Soft-delete the deletedInternalUser after creating reactions to verify deleted=false filtering.
+        // Soft-delete the deletedInternalUser after creating reactions.
         $em->removeEntity($deletedInternalUser, [SaveOption::SILENT => true]);
 
         $this->authenticatePortal('portal-rc-user-1', $portal->getId());
@@ -464,23 +487,41 @@ class MassNotePreparatorAccessTest extends BaseTestCase
             ->find(CaseObj::ENTITY_TYPE, $case->getId(), SearchParams::create())
             ->getCollection();
 
-        // Counts self + active regular + active admin support staff (3), excluding deleted/api/system/portal/inactive/super-admin.
+        // PortalOnlyOwn: counts ONLY self reaction (1), strictly matching GetNoteReactors->total (zero staff/peer leakage).
         $foundWithSelf = $this->findNoteById($collection, $noteWithSelf->getId());
         $this->assertNotNull($foundWithSelf);
         $this->assertSame([self::REACTION_LIKE], $foundWithSelf->get('myReactions'));
-        $this->assertEquals((object) [self::REACTION_LIKE => 3], $foundWithSelf->get('reactionCounts'));
+        $this->assertEquals((object) [self::REACTION_LIKE => 1], $foundWithSelf->get('reactionCounts'));
 
-        // Counts active regular + active admin support staff (2), excluding all isolated types.
-        $foundStaffAndIsolated = $this->findNoteById($collection, $noteStaffAndIsolated->getId());
-        $this->assertNotNull($foundStaffAndIsolated);
-        $this->assertSame([], $foundStaffAndIsolated->get('myReactions'));
-        $this->assertEquals((object) [self::REACTION_LIKE => 2], $foundStaffAndIsolated->get('reactionCounts'));
+        $reactorsWithSelfResponse = $this->getInjectableFactory()
+            ->create(GetNoteReactors::class)
+            ->process($this->createRequest('GET', routeParams: [
+                'id' => $noteWithSelf->getId(),
+                'type' => self::REACTION_LIKE,
+            ]));
+        /** @var stdClass $reactorsWithSelfData */
+        $reactorsWithSelfData = json_decode((string) $reactorsWithSelfResponse->getBody());
+        $this->assertSame(1, $reactorsWithSelfData->total);
+        $this->assertSame($portalUser1->getId(), $reactorsWithSelfData->list[0]->id);
+        $this->assertSame($reactorsWithSelfData->total, $foundWithSelf->get('reactionCounts')->{self::REACTION_LIKE});
 
-        // Deleted/api/system/other-portal/inactive/super-admin reactions are all invisible to portal user (empty).
-        $foundIsolatedOnly = $this->findNoteById($collection, $noteIsolatedOnly->getId());
-        $this->assertNotNull($foundIsolatedOnly);
-        $this->assertSame([], $foundIsolatedOnly->get('myReactions'));
-        $this->assertEquals((object) [], $foundIsolatedOnly->get('reactionCounts'));
+        // Reactions from internal staff, admins, deleted/api/system/inactive/super-admin, and other portal users
+        // are all invisible to portal user (empty), strictly matching GetNoteReactors->total = 0.
+        $foundOthersOnly = $this->findNoteById($collection, $noteOthersOnly->getId());
+        $this->assertNotNull($foundOthersOnly);
+        $this->assertSame([], $foundOthersOnly->get('myReactions'));
+        $this->assertEquals((object) [], $foundOthersOnly->get('reactionCounts'));
+
+        $reactorsOthersOnlyResponse = $this->getInjectableFactory()
+            ->create(GetNoteReactors::class)
+            ->process($this->createRequest('GET', routeParams: [
+                'id' => $noteOthersOnly->getId(),
+                'type' => self::REACTION_LIKE,
+            ]));
+        /** @var stdClass $reactorsOthersOnlyData */
+        $reactorsOthersOnlyData = json_decode((string) $reactorsOthersOnlyResponse->getBody());
+        $this->assertSame(0, $reactorsOthersOnlyData->total);
+        $this->assertSame([], $reactorsOthersOnlyData->list);
     }
 
     /**
