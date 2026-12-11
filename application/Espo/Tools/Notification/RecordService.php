@@ -32,11 +32,13 @@ namespace Espo\Tools\Notification;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
+use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -58,7 +60,10 @@ use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Query\Part\Where\AndGroup;
+use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\WhereItem;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Union;
 use Espo\ORM\Query\UnionBuilder;
@@ -68,15 +73,19 @@ use Espo\Tools\Stream\NoteAccessControl;
 use Espo\Tools\User\PreferencesProvider;
 use PDO;
 use stdClass;
-use UnexpectedValueException;
 
-class RecordService implements Di\UserAware
+class RecordService implements Di\UserAware, Di\AclManagerAware
 {
     private const string COLUMN_GROUP_TYPE = 'groupType';
     private const string COLUMN_GROUP_UNREAD_COUNT = 'groupedUnreadCount';
     private const int MAX_LOOKAHEAD_BATCHES = 20;
+    private const int NOT_READ_COUNT_BATCH_SIZE = 200;
+    private const int MAX_NOT_READ_COUNT_BATCHES = 50;
 
     private ?User $currentUser = null;
+    private ?AclManager $aclManager = null;
+    private ?Acl $activeAcl = null;
+    private ?string $activeAclUserId = null;
 
     /** @var string[] */
     private array $noGroupAttributes = [
@@ -105,6 +114,66 @@ class RecordService implements Di\UserAware
         $this->currentUser = $user;
     }
 
+    public function setAclManager(AclManager $aclManager): void
+    {
+        $this->aclManager = $aclManager;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function resolveUserAcl(User $user): Acl
+    {
+        $targetUserId = $user->getId();
+
+        if ($this->activeAcl !== null && $this->activeAclUserId === $targetUserId) {
+            return $this->activeAcl;
+        }
+
+        if ($this->currentUser === null || $targetUserId === $this->currentUser->getId()) {
+            return $this->acl;
+        }
+
+        if ($user->isPortal()) {
+            if (!$this->aclManager instanceof PortalAclManager) {
+                throw new Forbidden("Cannot evaluate Portal user notifications outside Portal ACL context.");
+            }
+
+            return $this->aclManager->createUserAcl($user);
+        }
+
+        if ($this->aclManager !== null) {
+            return $this->aclManager->createUserAcl($user);
+        }
+
+        return $this->acl;
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    private function withUserAcl(User $user, callable $fn): mixed
+    {
+        $prevAcl = $this->activeAcl;
+        $prevUserId = $this->activeAclUserId;
+        $this->activeAcl = $this->resolveUserAcl($user);
+        $this->activeAclUserId = $user->getId();
+
+        try {
+            return $fn();
+        } finally {
+            $this->activeAcl = $prevAcl;
+            $this->activeAclUserId = $prevUserId;
+        }
+    }
+
+    private function getAcl(): Acl
+    {
+        return $this->activeAcl ?? $this->acl;
+    }
+
     /**
      * Get notifications for a user.
      *
@@ -116,6 +185,19 @@ class RecordService implements Di\UserAware
      * @internal
      */
     public function get(User $user, SearchParams $searchParams, ?string $beforeNumber = null): RecordCollection
+    {
+        return $this->withUserAcl($user, function () use ($user, $searchParams, $beforeNumber): RecordCollection {
+            return $this->getInternal($user, $searchParams, $beforeNumber);
+        });
+    }
+
+    /**
+     * @return RecordCollection<Notification>
+     * @throws Error
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function getInternal(User $user, SearchParams $searchParams, ?string $beforeNumber = null): RecordCollection
     {
         $offset = $searchParams->getOffset();
         $limit = $searchParams->getMaxSize();
@@ -143,7 +225,10 @@ class RecordService implements Di\UserAware
                 $this->prepareQueryBuilder($user, $searchParams, beforeNumber: $cursorBeforeNumber);
 
             if ($hasLimit) {
-                $queryBuilder->limit($offset, $limit + 1);
+                $fetchLimit = $limit >= PHP_INT_MAX ? PHP_INT_MAX : $limit + 1;
+                $queryBuilder->limit($offset, $fetchLimit);
+            } elseif ($offset !== null && $offset > 0) {
+                $queryBuilder->limit($offset, null);
             }
 
             $query = $queryBuilder->build();
@@ -190,7 +275,7 @@ class RecordService implements Di\UserAware
 
         $hasMore = $hasLimit && (
             count($kept) > $limit ||
-            ($rawHasMore && count($kept) > 0)
+            ($rawHasMore && (count($kept) > 0 || !$canLookahead))
         );
 
         if ($hasLimit && count($kept) > $limit) {
@@ -249,24 +334,26 @@ class RecordService implements Di\UserAware
      */
     public function prepareCollection(Collection $collection, User $user): EntityCollection
     {
-        if (!$collection instanceof EntityCollection) {
-            $collection = new EntityCollection([...$collection], Notification::ENTITY_TYPE);
-        }
+        return $this->withUserAcl($user, function () use ($collection, $user): EntityCollection {
+            if (!$collection instanceof EntityCollection) {
+                $collection = new EntityCollection([...$collection], Notification::ENTITY_TYPE);
+            }
 
-        $count = count($collection);
+            $count = count($collection);
 
-        foreach ($collection as $i => $entity) {
-            $this->prepareListItem(
-                entity: $entity,
-                index: $i,
-                collection: $collection,
-                count: $count,
-                user: $user,
-            );
-        }
+            foreach ($collection as $i => $entity) {
+                $this->prepareListItem(
+                    entity: $entity,
+                    index: $i,
+                    collection: $collection,
+                    count: $count,
+                    user: $user,
+                );
+            }
 
-        /** @var EntityCollection<Notification> */
-        return new EntityCollection([...$collection], Notification::ENTITY_TYPE);
+            /** @var EntityCollection<Notification> */
+            return new EntityCollection([...$collection], Notification::ENTITY_TYPE);
+        });
     }
 
     /**
@@ -306,6 +393,29 @@ class RecordService implements Di\UserAware
         ?int &$count,
         User $user
     ): void {
+        $prevAcl = $this->activeAcl;
+        $prevUserId = $this->activeAclUserId;
+        $this->activeAcl = $this->resolveUserAcl($user);
+        $this->activeAclUserId = $user->getId();
+
+        try {
+            $this->prepareListItemInternal($entity, $index, $collection, $count, $user);
+        } finally {
+            $this->activeAcl = $prevAcl;
+            $this->activeAclUserId = $prevUserId;
+        }
+    }
+
+    /**
+     * @param EntityCollection<Notification> $collection
+     */
+    private function prepareListItemInternal(
+        Notification $entity,
+        int $index,
+        EntityCollection $collection,
+        ?int &$count,
+        User $user
+    ): void {
         $type = $entity->getType();
         $groupType = $entity->getGroupType();
 
@@ -332,7 +442,6 @@ class RecordService implements Di\UserAware
 
             if (
                 $relatedParentId !== null &&
-                $type !== Notification::TYPE_ENTITY_REMOVED &&
                 !$this->canReadRecord($relatedParentType, $relatedParentId, $user)
             ) {
                 $this->dropFromCollection($collection, $index, $count);
@@ -372,13 +481,19 @@ class RecordService implements Di\UserAware
                 return;
             }
 
-            $this->prepareSetFields($entity, null, $user);
+            $noteRelatedType = $note->getRelatedType();
+            $outerRelatedType = ($noteRelatedType !== null && $noteRelatedType !== '' && $noteRelatedType !== Note::ENTITY_TYPE)
+                ? $noteRelatedType
+                : $relatedParentType;
+
+            $noteHadCreatedBy = is_string($note->get('createdById')) && $note->get('createdById') !== '';
+            $noteHadPerson = $this->dataHasPersonAttributes($note->getData());
+
+            $this->prepareSetFields($entity, $outerRelatedType, $user);
             $this->loadNoteFields($note, $entity, $user);
 
             $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
             $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote($note, $user);
-            $noteHadCreatedBy = is_string($note->get('createdById')) && $note->get('createdById') !== '';
-            $noteHadPerson = $this->dataHasPersonAttributes($note->getData());
 
             $this->noteAccessControl->apply($note, $user);
 
@@ -401,20 +516,18 @@ class RecordService implements Di\UserAware
 
             $entity->set('noteData', $note->getValueMap());
 
-            if ($type === Notification::TYPE_USER_REACTION) {
-                $canReadParentName = $relatedParentType !== null &&
-                    $this->canReadEntityName($relatedParentType);
+            $canReadParentName = $relatedParentType !== null &&
+                $this->canReadEntityName($relatedParentType);
 
-                if ($canReadParentName) {
-                    $entity->loadParentNameField(Notification::FIELD_RELATED_PARENT);
-                } else {
-                    $data = $entity->getData();
+            if ($type === Notification::TYPE_USER_REACTION && $canReadParentName) {
+                $entity->loadParentNameField(Notification::FIELD_RELATED_PARENT);
+            } elseif ($relatedParentType !== null && !$canReadParentName) {
+                $data = $entity->getData();
 
-                    if ($data && property_exists($data, 'entityName')) {
-                        $cloned = clone $data;
-                        unset($cloned->entityName);
-                        $entity->set(Notification::FIELD_DATA, $cloned);
-                    }
+                if ($data && property_exists($data, 'entityName')) {
+                    $cloned = clone $data;
+                    unset($cloned->entityName);
+                    $entity->set(Notification::FIELD_DATA, $cloned);
                 }
             }
 
@@ -437,15 +550,37 @@ class RecordService implements Di\UserAware
         }
 
         if ($type === Notification::TYPE_EMAIL_RECEIVED) {
-            $relatedType = Email::ENTITY_TYPE;
+            if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+                $this->dropFromCollection($collection, $index, $count);
 
-            if ($relatedId === null) {
-                $rawEmailId = $data->emailId ?? null;
-                $relatedId = is_string($rawEmailId) && $rawEmailId !== '' ? $rawEmailId : null;
+                return;
             }
-        }
 
-        if ($relatedType !== null && $relatedType !== Note::ENTITY_TYPE) {
+            $relatedType = Email::ENTITY_TYPE;
+            $emailIdsToCheck = [];
+
+            if ($relatedId !== null) {
+                $emailIdsToCheck[$relatedId] = true;
+            }
+
+            $rawEmailId = $data->emailId ?? null;
+
+            if (is_string($rawEmailId) && $rawEmailId !== '') {
+                $emailIdsToCheck[$rawEmailId] = true;
+
+                if ($relatedId === null) {
+                    $relatedId = $rawEmailId;
+                }
+            }
+
+            foreach (array_map('strval', array_keys($emailIdsToCheck)) as $emId) {
+                if (!$this->canReadRecord(Email::ENTITY_TYPE, $emId, $user)) {
+                    $this->dropFromCollection($collection, $index, $count);
+
+                    return;
+                }
+            }
+        } elseif ($relatedType !== null && $relatedType !== Note::ENTITY_TYPE) {
             if (!$this->canReadScope($relatedType)) {
                 $this->dropFromCollection($collection, $index, $count);
 
@@ -454,8 +589,12 @@ class RecordService implements Di\UserAware
 
             if (
                 $relatedId !== null &&
-                $type !== Notification::TYPE_ENTITY_REMOVED &&
-                !$this->canReadRecord($relatedType, $relatedId, $user)
+                !$this->canReadRecord(
+                    $relatedType,
+                    $relatedId,
+                    $user,
+                    includeDeleted: $type === Notification::TYPE_ENTITY_REMOVED
+                )
             ) {
                 $this->dropFromCollection($collection, $index, $count);
 
@@ -471,38 +610,214 @@ class RecordService implements Di\UserAware
     }
 
     /**
+     * Read-only, zero-mutation visibility predicate mirroring prepareListItemInternal() drop logic.
+     *
+     * @param array<string, bool> $recordAccessCache
+     */
+    private function canViewNotification(
+        Notification $entity,
+        User $user,
+        array &$recordAccessCache = [],
+    ): bool {
+        $type = $entity->getType();
+        $groupType = $entity->getGroupType();
+
+        if (
+            $groupType === Notification::GROUP_TYPE_EMAIL_RECEIVED &&
+            !$this->canReadScope(Email::ENTITY_TYPE)
+        ) {
+            return false;
+        }
+
+        $rawParentType = $entity->get(Notification::ATTR_RELATED_PARENT_TYPE);
+        $rawParentId = $entity->get(Notification::ATTR_RELATED_PARENT_ID);
+        $relatedParentType = is_string($rawParentType) && $rawParentType !== '' ? $rawParentType : null;
+        $relatedParentId = is_string($rawParentId) && $rawParentId !== '' ? $rawParentId : null;
+
+        if ($relatedParentType !== null) {
+            if (!$this->canReadScope($relatedParentType)) {
+                return false;
+            }
+
+            if (
+                $relatedParentId !== null &&
+                !$this->canReadRecordCached($relatedParentType, $relatedParentId, $user, false, $recordAccessCache)
+            ) {
+                return false;
+            }
+        }
+
+        if (in_array($type, [
+            Notification::TYPE_NOTE,
+            Notification::TYPE_MENTION_IN_POST,
+            Notification::TYPE_USER_REACTION,
+        ], true)) {
+            $noteId = $this->getNoteId($entity);
+
+            if (!is_string($noteId) || $noteId === '') {
+                return false;
+            }
+
+            $note = $this->entityManager->getRDBRepositoryByClass(Note::class)->getById($noteId);
+
+            if (!$note) {
+                return false;
+            }
+
+            if (
+                ($user->isPortal() && $note->get('isInternal')) ||
+                !$this->canReadNote($note)
+            ) {
+                return false;
+            }
+
+            return true;
+        }
+
+        $data = $entity->getData();
+        $related = $entity->getRelated();
+        $relatedType = $related?->getEntityType() ?? $entity->get(Notification::ATTR_RELATED_TYPE);
+        $relatedId = $related?->getId() ?? $entity->get(Notification::ATTR_RELATED_ID);
+
+        if (!is_string($relatedType) || $relatedType === '') {
+            $rawEntityType = $data->entityType ?? null;
+            $relatedType = is_string($rawEntityType) && $rawEntityType !== '' ? $rawEntityType : null;
+        }
+
+        if (!is_string($relatedId) || $relatedId === '') {
+            $rawEntityId = $data->entityId ?? null;
+            $relatedId = is_string($rawEntityId) && $rawEntityId !== '' ? $rawEntityId : null;
+        }
+
+        if ($type === Notification::TYPE_EMAIL_RECEIVED) {
+            if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+                return false;
+            }
+
+            $emailIdsToCheck = [];
+
+            if ($relatedId !== null) {
+                $emailIdsToCheck[$relatedId] = true;
+            }
+
+            $rawEmailId = $data->emailId ?? null;
+
+            if (is_string($rawEmailId) && $rawEmailId !== '') {
+                $emailIdsToCheck[$rawEmailId] = true;
+            }
+
+            foreach (array_map('strval', array_keys($emailIdsToCheck)) as $emId) {
+                if (!$this->canReadRecordCached(Email::ENTITY_TYPE, $emId, $user, false, $recordAccessCache)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if ($relatedType !== null && $relatedType !== Note::ENTITY_TYPE) {
+            if (!$this->canReadScope($relatedType)) {
+                return false;
+            }
+
+            if (
+                $relatedId !== null &&
+                !$this->canReadRecordCached(
+                    $relatedType,
+                    $relatedId,
+                    $user,
+                    $type === Notification::TYPE_ENTITY_REMOVED,
+                    $recordAccessCache
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, bool> $recordAccessCache
+     */
+    private function canReadRecordCached(
+        string $entityType,
+        string $id,
+        User $viewer,
+        bool $includeDeleted,
+        array &$recordAccessCache,
+    ): bool {
+        $cacheKey = $entityType . "\0" . $id . "\0" . ($includeDeleted ? '1' : '0');
+
+        if (!array_key_exists($cacheKey, $recordAccessCache)) {
+            $recordAccessCache[$cacheKey] = $this->canReadRecord(
+                $entityType,
+                $id,
+                $viewer,
+                includeDeleted: $includeDeleted
+            );
+        }
+
+        return $recordAccessCache[$cacheKey];
+    }
+
+    /**
      * @throws BadRequest
      * @throws Forbidden
      */
     public function getNotReadCount(User $user): int
     {
-        $searchParams = SearchParams::create();
+        return $this->withUserAcl($user, function () use ($user): int {
+            $groupingEnabled = $this->isGroupingEnabled($user);
+            $batchParams = SearchParams::create()->withMaxSize(self::NOT_READ_COUNT_BATCH_SIZE);
+            $cursorBeforeNumber = null;
+            $count = 0;
+            $batches = 0;
+            /** @var array<string, bool> $recordAccessCache */
+            $recordAccessCache = [];
 
-        $queryBuilder = $this->isGroupingEnabled($user) ?
-            $this->prepareGroupingQueryBuilder($user, $searchParams, true) :
-            $this->prepareQueryBuilder($user, $searchParams, true);
+            while ($batches < self::MAX_NOT_READ_COUNT_BATCHES) {
+                $batches++;
 
-        $countQuery = $this->entityManager->getQueryBuilder()
-            ->select()
-            ->fromQuery($queryBuilder->build(), 'q')
-            ->select('COUNT:(q.id)', 'c')
-            ->build();
+                $queryBuilder = $groupingEnabled
+                    ? $this->prepareGroupingQueryBuilder($user, $batchParams, notRead: true, beforeNumber: $cursorBeforeNumber)
+                    : $this->prepareQueryBuilder($user, $batchParams, notRead: true, beforeNumber: $cursorBeforeNumber);
 
-        $sth = $this->entityManager->getQueryExecutor()->execute($countQuery);
+                $queryBuilder->limit(0, self::NOT_READ_COUNT_BATCH_SIZE);
+                $query = $queryBuilder->build();
 
-        $row = $sth->fetch(PDO::FETCH_ASSOC);
+                if ($query instanceof Union) {
+                    $rawCollection = $this->fetchAndPrepareCollectionFromUnion($query);
+                } else {
+                    $rawCollection = $this->entityManager
+                        ->getRDBRepositoryByClass(Notification::class)
+                        ->clone($query)
+                        ->find();
+                }
 
-        $count = $row['c'] ?? null;
+                $rawList = [...$rawCollection];
 
-        if (is_string($count) && is_numeric($count)) {
-            $count = (int) $count;
-        }
+                foreach ($rawList as $item) {
+                    if ($item instanceof Notification && $this->canViewNotification($item, $user, $recordAccessCache)) {
+                        $count++;
+                    }
+                }
 
-        if (!is_int($count)) {
-            throw new UnexpectedValueException();
-        }
+                if (count($rawList) < self::NOT_READ_COUNT_BATCH_SIZE) {
+                    break;
+                }
 
-        return $count;
+                $lastNumber = $this->extractCursorNumber($rawList);
+
+                if ($lastNumber === null || !$this->isStrictlyBeforeCursor($lastNumber, $cursorBeforeNumber)) {
+                    break;
+                }
+
+                $cursorBeforeNumber = $lastNumber;
+            }
+
+            return $count;
+        });
     }
 
     public function markAllRead(string $userId): bool
@@ -1094,36 +1409,149 @@ class RecordService implements Di\UserAware
         bool $notRead = false,
         ?string $beforeNumber = null,
     ): SelectBuilder {
+        return $this->withUserAcl($user, function () use ($user, $searchParams, $notRead, $beforeNumber): SelectBuilder {
+            $builder = $this->selectBuilderFactory
+                ->create()
+                ->from(Notification::ENTITY_TYPE)
+                ->withSearchParams($searchParams)
+                ->withComplexExpressionsForbidden()
+                ->buildQueryBuilder()
+                ->where([Notification::ATTR_USER_ID => $user->getId()])
+                ->order([])
+                ->order(Notification::ATTR_NUMBER, SearchParams::ORDER_DESC);
 
-        $builder = $this->selectBuilderFactory
+            if ($notRead) {
+                $builder->where([Notification::ATTR_READ => false]);
+            }
+
+            if ($beforeNumber !== null && $beforeNumber !== '') {
+                $builder->where([Notification::ATTR_NUMBER . '<' => $beforeNumber]);
+            }
+
+            $this->applyRelatedAccess($builder);
+
+            if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+                $builder->where([
+                    'OR' => [
+                        Notification::FIELD_TYPE => null,
+                        Notification::FIELD_TYPE . '!=' => Notification::TYPE_EMAIL_RECEIVED,
+                    ],
+                ]);
+            }
+
+            if ($this->isActionGroupingEnabled()) {
+                $builder->where($this->getActionIdWhere($user->getId()));
+            }
+
+            return $builder;
+        });
+    }
+
+    /**
+     * Strip inner offset from union branch params (only outer UnionBuilder applies offset)
+     * and expand per-branch limit to cover offset + limit + 1.
+     */
+    private function prepareUnionBranchSearchParams(SearchParams $searchParams): SearchParams
+    {
+        $branchOffset = max(0, $searchParams->getOffset() ?? 0);
+        $branchMaxSize = $searchParams->getMaxSize();
+
+        if ($searchParams->getOffset() !== null) {
+            $searchParams = $searchParams->withOffset(null);
+        }
+
+        if ($branchMaxSize !== null && $branchMaxSize > 0) {
+            $expanded = $branchOffset > PHP_INT_MAX - $branchMaxSize - 1
+                ? PHP_INT_MAX
+                : $branchOffset + $branchMaxSize + 1;
+
+            $searchParams = $searchParams->withMaxSize($expanded);
+        }
+
+        return $searchParams;
+    }
+
+    private function buildReadableEntityIdSubQuery(string $entityType, User $user): Select
+    {
+        return $this->selectBuilderFactory
             ->create()
-            ->from(Notification::ENTITY_TYPE)
-            ->withSearchParams($searchParams)
-            ->withComplexExpressionsForbidden()
+            ->from($entityType)
+            ->forUser($user)
+            ->withAccessControlFilter()
             ->buildQueryBuilder()
-            ->where([Notification::ATTR_USER_ID => $user->getId()])
+            ->select([Attribute::ID])
             ->order([])
-            ->order(Notification::ATTR_NUMBER, SearchParams::ORDER_DESC);
+            ->limit(null, null)
+            ->build();
+    }
 
-        if ($notRead) {
-            $builder->where([Notification::ATTR_READ => false]);
+    private function buildReadableEmailIdSubQuery(User $user): Select
+    {
+        return $this->buildReadableEntityIdSubQuery(Email::ENTITY_TYPE, $user);
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getRestrictedRelatedScopes(): array
+    {
+        $restricted = [];
+        $acl = $this->getAcl();
+        $scopes = $this->metadata->get('scopes', []);
+
+        if (!is_array($scopes)) {
+            return [];
         }
 
-        if ($beforeNumber !== null && $beforeNumber !== '') {
-            $builder->where([Notification::ATTR_NUMBER . '<' => $beforeNumber]);
+        foreach ($scopes as $scope => $item) {
+            if (!is_string($scope) || empty($item['entity']) || empty($item['object'])) {
+                continue;
+            }
+
+            if (!$this->canReadScope($scope)) {
+                continue;
+            }
+
+            try {
+                if ($acl->getLevel($scope, Table::ACTION_READ) === Table::LEVEL_ALL) {
+                    continue;
+                }
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            if (
+                !$this->entityManager->hasRepository($scope) ||
+                !$this->entityManager->getRepository($scope) instanceof RDBRepository
+            ) {
+                continue;
+            }
+
+            $restricted[] = $scope;
         }
 
-        $this->applyRelatedAccess($builder);
+        return $restricted;
+    }
 
-        if (!$this->canReadScope(Email::ENTITY_TYPE)) {
-            $builder->where([Notification::FIELD_TYPE . '!=' => Notification::TYPE_EMAIL_RECEIVED]);
+    /**
+     * @param string[] $restrictedScopes
+     */
+    private function buildRestrictedRelatedTypeGuard(array $restrictedScopes, User $user): OrGroup
+    {
+        $orBranches = [
+            Expr::isNull(Expr::column('relatedId')),
+            Expr::isNull(Expr::column('relatedType')),
+            Cond::notIn(Expr::column('relatedType'), $restrictedScopes),
+        ];
+
+        foreach ($restrictedScopes as $scope) {
+            $orBranches[] = AndGroup::create(
+                Cond::equal(Expr::column('relatedType'), Expr::value($scope)),
+                Cond::in(Expr::column('relatedId'), $this->buildReadableEntityIdSubQuery($scope, $user))
+            );
         }
 
-        if ($this->isActionGroupingEnabled()) {
-            $builder->where($this->getActionIdWhere($user->getId()));
-        }
-
-        return $builder;
+        return OrGroup::create(...$orBranches);
     }
 
     /**
@@ -1136,117 +1564,235 @@ class RecordService implements Di\UserAware
         bool $notRead,
         ?string $beforeNumber,
     ): SelectBuilder {
+        return $this->withUserAcl($user, function () use ($searchParams, $user, $notRead, $beforeNumber): SelectBuilder {
+            $searchParams = $this->prepareUnionBranchSearchParams($searchParams);
 
-        if ($searchParams->getMaxSize() !== null && $searchParams->getMaxSize() > 0) {
-            $searchParams = $searchParams->withMaxSize($searchParams->getMaxSize() + 1);
-        }
-
-        $builder = $this->selectBuilderFactory
-            ->create()
-            ->from(Notification::ENTITY_TYPE)
-            ->withComplexExpressionsForbidden()
-            ->withSearchParams($searchParams)
-            ->buildQueryBuilder()
-            ->select([
-                Selection::create(
-                    Expr::value(Notification::GROUP_TYPE_RECORD),
-                    self::COLUMN_GROUP_TYPE
-                ),
-                Selection::create(
-                    Expr::concat(
+            $builder = $this->selectBuilderFactory
+                ->create()
+                ->from(Notification::ENTITY_TYPE)
+                ->withComplexExpressionsForbidden()
+                ->withSearchParams($searchParams)
+                ->buildQueryBuilder()
+                ->select([
+                    Selection::create(
                         Expr::value(Notification::GROUP_TYPE_RECORD),
-                        Expr::value('_'),
-                        Expr::column(Notification::ATTR_RELATED_PARENT_TYPE),
-                        Expr::value('_'),
-                        Expr::column(Notification::ATTR_RELATED_PARENT_ID),
+                        self::COLUMN_GROUP_TYPE
                     ),
-                    Attribute::ID
-                ),
-                Selection::create(
-                    $this->getMaxNumberExpr(),
-                    Notification::ATTR_NUMBER
-                ),
-                Notification::ATTR_RELATED_PARENT_ID,
-                Notification::ATTR_RELATED_PARENT_TYPE,
-                Selection::create(
-                    Expr::switch(
-                        Expr::greater(
-                            Expr::sum(
-                                Expr::switch(
-                                    Expr::column(Notification::ATTR_READ),
-                                    Expr::value(0),
-                                    Expr::value(1),
-                                ),
-                            ),
-                            0
+                    Selection::create(
+                        Expr::concat(
+                            Expr::value(Notification::GROUP_TYPE_RECORD),
+                            Expr::value('_'),
+                            Expr::column(Notification::ATTR_RELATED_PARENT_TYPE),
+                            Expr::value('_'),
+                            Expr::column(Notification::ATTR_RELATED_PARENT_ID),
                         ),
-                        Expr::value(false),
-                        Expr::value(true),
+                        Attribute::ID
                     ),
-                    Notification::ATTR_READ
-                ),
-                Selection::create(
-                    Expr::sum(
+                    Selection::create(
+                        $this->getMaxNumberExpr(),
+                        Notification::ATTR_NUMBER
+                    ),
+                    Notification::ATTR_RELATED_PARENT_ID,
+                    Notification::ATTR_RELATED_PARENT_TYPE,
+                    Selection::create(
                         Expr::switch(
-                            Expr::column(Notification::ATTR_READ),
-                            Expr::value(0),
-                            Expr::value(1),
-                        ),
-                    ),
-                    self::COLUMN_GROUP_UNREAD_COUNT
-                ),
-                Selection::create(
-                    Expr::max(Expr::column(Field::CREATED_AT)),
-                    Field::CREATED_AT,
-                ),
-                Selection::create(
-                    Expr::switch(
-                        Expr::greater(
-                            Expr::sum(
-                                Expr::switch(
-                                    Expr::and(
-                                        Expr::not(Expr::column(Notification::ATTR_READ)),
-                                        Expr::column(Notification::FIELD_IS_FEATURED),
+                            Expr::greater(
+                                Expr::sum(
+                                    Expr::switch(
+                                        Expr::column(Notification::ATTR_READ),
+                                        Expr::value(0),
+                                        Expr::value(1),
                                     ),
-                                    Expr::value(1),
-                                    Expr::value(0),
                                 ),
+                                0
                             ),
-                            0
+                            Expr::value(false),
+                            Expr::value(true),
                         ),
-                        true,
-                        false,
+                        Notification::ATTR_READ
                     ),
-                    Notification::FIELD_IS_FEATURED
-                ),
-                ...$this->getNullNoGroupSelections(),
-            ])
-            ->where([
-                Notification::ATTR_RELATED_PARENT_ID . '!=' => null,
-                Notification::FIELD_TYPE => $this->getRecordGroupNoteTypes(),
-            ])
-            ->where([Notification::ATTR_USER_ID => $user->getId()])
-            ->group(Notification::ATTR_RELATED_PARENT_ID)
-            ->group(Notification::ATTR_RELATED_PARENT_TYPE)
-            ->order([])
-            ->order($this->getMaxNumberExpr(), Order::DESC);
+                    Selection::create(
+                        Expr::sum(
+                            Expr::switch(
+                                Expr::column(Notification::ATTR_READ),
+                                Expr::value(0),
+                                Expr::value(1),
+                            ),
+                        ),
+                        self::COLUMN_GROUP_UNREAD_COUNT
+                    ),
+                    Selection::create(
+                        Expr::max(Expr::column(Field::CREATED_AT)),
+                        Field::CREATED_AT,
+                    ),
+                    Selection::create(
+                        Expr::switch(
+                            Expr::greater(
+                                Expr::sum(
+                                    Expr::switch(
+                                        Expr::and(
+                                            Expr::not(Expr::column(Notification::ATTR_READ)),
+                                            Expr::column(Notification::FIELD_IS_FEATURED),
+                                        ),
+                                        Expr::value(1),
+                                        Expr::value(0),
+                                    ),
+                                ),
+                                0
+                            ),
+                            true,
+                            false,
+                        ),
+                        Notification::FIELD_IS_FEATURED
+                    ),
+                    ...$this->getNullNoGroupSelections(),
+                ])
+                ->where([
+                    Notification::ATTR_RELATED_PARENT_ID . '!=' => null,
+                    Notification::ATTR_RELATED_PARENT_TYPE . '!=' => null,
+                    Notification::ATTR_RELATED_ID . '!=' => null,
+                    Notification::FIELD_TYPE => $this->getRecordGroupNoteTypes(),
+                ])
+                ->where([Notification::ATTR_USER_ID => $user->getId()])
+                ->group(Notification::ATTR_RELATED_PARENT_ID)
+                ->group(Notification::ATTR_RELATED_PARENT_TYPE)
+                ->order([])
+                ->order($this->getMaxNumberExpr(), Order::DESC);
 
-        if ($beforeNumber !== null && $beforeNumber !== '') {
-            $builder->having(
-                Cond::less(
-                    $this->getMaxNumberExpr(),
-                    Expr::value($beforeNumber)
+            if ($beforeNumber !== null && $beforeNumber !== '') {
+                $builder->having(
+                    Cond::less(
+                        $this->getMaxNumberExpr(),
+                        Expr::value($beforeNumber)
+                    )
+                );
+            }
+
+            $this->applyRelatedAccess($builder);
+
+            $noteBackedGroupTypes = [
+                Notification::TYPE_NOTE,
+                Notification::TYPE_USER_REACTION,
+            ];
+
+            $builder->where(
+                OrGroup::create(
+                    Cond::notIn(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                    Cond::equal(Expr::column(Notification::ATTR_RELATED_TYPE), Expr::value(Note::ENTITY_TYPE))
                 )
             );
-        }
 
-        $this->applyRelatedAccess($builder);
+            $restrictedRelatedScopes = $this->getRestrictedRelatedScopes();
 
-        if ($notRead) {
-            $builder->where([Notification::ATTR_READ => false]);
-        }
+            if ($restrictedRelatedScopes !== []) {
+                $builder->where(
+                    OrGroup::create(
+                        Cond::in(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                        $this->buildRestrictedRelatedTypeGuard($restrictedRelatedScopes, $user)
+                    )
+                );
+            }
 
-        return $builder;
+            if (!$this->canReadScope(Note::ENTITY_TYPE)) {
+                $builder->where(
+                    Cond::notIn(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes)
+                );
+            } else {
+                $noteSubBuilder = SelectBuilder::create()
+                    ->from(Note::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::DELETED => false]);
+
+                if ($user->isPortal()) {
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            Note::FIELD_IS_INTERNAL => null,
+                            Note::FIELD_IS_INTERNAL . '=' => false,
+                        ],
+                    ]);
+                }
+
+                $ignoreScopeList = $this->getIgnoreScopeList();
+
+                if ($ignoreScopeList !== []) {
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            'parentType' => null,
+                            'parentType!=' => $ignoreScopeList,
+                        ],
+                    ]);
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            'relatedType' => null,
+                            'relatedType!=' => $ignoreScopeList,
+                        ],
+                    ]);
+                }
+
+                if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            Note::FIELD_TYPE => null,
+                            Note::FIELD_TYPE . '!=' => [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT],
+                        ],
+                    ]);
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            'relatedType' => null,
+                            'relatedType!=' => Email::ENTITY_TYPE,
+                        ],
+                    ]);
+                } elseif ($this->getAcl()->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+                    $readableEmailSub = $this->buildReadableEmailIdSubQuery($user);
+
+                    $noteSubBuilder->where(
+                        OrGroup::create(
+                            AndGroup::create(
+                                OrGroup::create(
+                                    Expr::isNull(Expr::column(Note::FIELD_TYPE)),
+                                    Cond::notIn(
+                                        Expr::column(Note::FIELD_TYPE),
+                                        [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT]
+                                    )
+                                ),
+                                OrGroup::create(
+                                    Expr::isNull(Expr::column('relatedType')),
+                                    Cond::notEqual(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE))
+                                )
+                            ),
+                            AndGroup::create(
+                                Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                                Cond::in(Expr::column('relatedId'), $readableEmailSub)
+                            )
+                        )
+                    );
+                }
+
+                $nonEmailRestrictedScopes = array_values(array_filter(
+                    $restrictedRelatedScopes,
+                    static fn (string $s): bool => $s !== Email::ENTITY_TYPE
+                ));
+
+                if ($nonEmailRestrictedScopes !== []) {
+                    $noteSubBuilder->where(
+                        $this->buildRestrictedRelatedTypeGuard($nonEmailRestrictedScopes, $user)
+                    );
+                }
+
+                $builder->where(
+                    OrGroup::create(
+                        Cond::notIn(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                        Cond::in(Expr::column(Notification::ATTR_RELATED_ID), $noteSubBuilder->build())
+                    )
+                );
+            }
+
+            if ($notRead) {
+                $builder->where([Notification::ATTR_READ => false]);
+            }
+
+            return $builder;
+        });
     }
 
     /**
@@ -1259,106 +1805,113 @@ class RecordService implements Di\UserAware
         bool $notRead,
         ?string $beforeNumber,
     ): SelectBuilder {
+        return $this->withUserAcl($user, function () use ($searchParams, $user, $notRead, $beforeNumber): SelectBuilder {
+            $searchParams = $this->prepareUnionBranchSearchParams($searchParams);
 
-        if ($searchParams->getMaxSize() !== null && $searchParams->getMaxSize() > 0) {
-            $searchParams = $searchParams->withMaxSize($searchParams->getMaxSize() + 1);
-        }
-
-        $builder = $this->selectBuilderFactory
-            ->create()
-            ->from(Notification::ENTITY_TYPE)
-            ->withSearchParams($searchParams)
-            ->withComplexExpressionsForbidden()
-            ->buildQueryBuilder()
-            ->select([
-                Selection::create(
-                    Expr::value(Notification::GROUP_TYPE_EMAIL_RECEIVED),
-                    self::COLUMN_GROUP_TYPE
-                ),
-                Selection::create(
-                    Expr::concat(
+            $builder = $this->selectBuilderFactory
+                ->create()
+                ->from(Notification::ENTITY_TYPE)
+                ->withSearchParams($searchParams)
+                ->withComplexExpressionsForbidden()
+                ->buildQueryBuilder()
+                ->select([
+                    Selection::create(
                         Expr::value(Notification::GROUP_TYPE_EMAIL_RECEIVED),
-                        Expr::value('_'),
+                        self::COLUMN_GROUP_TYPE
                     ),
-                    Attribute::ID
-                ),
-                Selection::create(
-                    $this->getMaxNumberExpr(),
-                    Notification::ATTR_NUMBER
-                ),
-                Selection::create(
-                    Expr::value(null),
-                    Notification::ATTR_RELATED_PARENT_ID,
-                ),
-                Selection::create(
-                    Expr::value(null),
-                    Notification::ATTR_RELATED_PARENT_TYPE,
-                ),
-                Selection::create(
-                    Expr::switch(
-                        Expr::greater(
-                            Expr::sum(
-                                Expr::switch(
-                                    Expr::column(Notification::ATTR_READ),
-                                    Expr::value(0),
-                                    Expr::value(1),
-                                ),
-                            ),
-                            0
+                    Selection::create(
+                        Expr::concat(
+                            Expr::value(Notification::GROUP_TYPE_EMAIL_RECEIVED),
+                            Expr::value('_'),
                         ),
-                        Expr::value(false),
-                        Expr::value(true),
+                        Attribute::ID
                     ),
-                    Notification::ATTR_READ
-                ),
-                Selection::create(
-                    Expr::sum(
+                    Selection::create(
+                        $this->getMaxNumberExpr(),
+                        Notification::ATTR_NUMBER
+                    ),
+                    Selection::create(
+                        Expr::value(null),
+                        Notification::ATTR_RELATED_PARENT_ID,
+                    ),
+                    Selection::create(
+                        Expr::value(null),
+                        Notification::ATTR_RELATED_PARENT_TYPE,
+                    ),
+                    Selection::create(
                         Expr::switch(
-                            Expr::column(Notification::ATTR_READ),
-                            Expr::value(0),
-                            Expr::value(1),
+                            Expr::greater(
+                                Expr::sum(
+                                    Expr::switch(
+                                        Expr::column(Notification::ATTR_READ),
+                                        Expr::value(0),
+                                        Expr::value(1),
+                                    ),
+                                ),
+                                0
+                            ),
+                            Expr::value(false),
+                            Expr::value(true),
                         ),
+                        Notification::ATTR_READ
                     ),
-                    self::COLUMN_GROUP_UNREAD_COUNT
-                ),
-                Selection::create(
-                    Expr::max(Expr::column(Field::CREATED_AT)),
-                    Field::CREATED_AT,
-                ),
-                Selection::create(
-                    Expr::value(false),
-                    Notification::FIELD_IS_FEATURED,
-                ),
-                ...$this->getNullNoGroupSelections(),
-            ])
-            ->where([
-                Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
-            ])
-            ->where([Notification::ATTR_USER_ID => $user->getId()])
-            ->group(Notification::FIELD_TYPE)
-            ->order([])
-            ->order($this->getMaxNumberExpr(), Order::DESC);
+                    Selection::create(
+                        Expr::sum(
+                            Expr::switch(
+                                Expr::column(Notification::ATTR_READ),
+                                Expr::value(0),
+                                Expr::value(1),
+                            ),
+                        ),
+                        self::COLUMN_GROUP_UNREAD_COUNT
+                    ),
+                    Selection::create(
+                        Expr::max(Expr::column(Field::CREATED_AT)),
+                        Field::CREATED_AT,
+                    ),
+                    Selection::create(
+                        Expr::value(false),
+                        Notification::FIELD_IS_FEATURED,
+                    ),
+                    ...$this->getNullNoGroupSelections(),
+                ])
+                ->where([
+                    Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
+                    Notification::ATTR_RELATED_ID . '!=' => null,
+                ])
+                ->where([Notification::ATTR_USER_ID => $user->getId()])
+                ->group(Notification::FIELD_TYPE)
+                ->order([])
+                ->order($this->getMaxNumberExpr(), Order::DESC);
 
-        if ($beforeNumber !== null && $beforeNumber !== '') {
-            $builder->having(
-                Cond::less(
-                    $this->getMaxNumberExpr(),
-                    Expr::value($beforeNumber)
-                )
-            );
-        }
+            if ($beforeNumber !== null && $beforeNumber !== '') {
+                $builder->having(
+                    Cond::less(
+                        $this->getMaxNumberExpr(),
+                        Expr::value($beforeNumber)
+                    )
+                );
+            }
 
-        if ($notRead) {
-            $builder->where([Notification::ATTR_READ => false]);
-        }
+            if ($notRead) {
+                $builder->where([Notification::ATTR_READ => false]);
+            }
 
-        $this->applyRelatedAccess($builder);
+            $this->applyRelatedAccess($builder);
 
-        if (!$this->canReadScope(Email::ENTITY_TYPE)) {
-            $builder->where(Cond::equal(Expr::value(1), Expr::value(0)));
-        }
+            if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+                $builder->where(Cond::equal(Expr::value(1), Expr::value(0)));
+            } else {
+                $builder->where(
+                    Cond::in(
+                        Expr::column(Notification::ATTR_RELATED_ID),
+                        $this->buildReadableEmailIdSubQuery($user)
+                    )
+                );
+            }
 
-        return $builder;
+            return $builder;
+        });
     }
 
     /**
@@ -1371,66 +1924,84 @@ class RecordService implements Di\UserAware
         bool $notRead,
         ?string $beforeNumber,
     ): SelectBuilder {
+        return $this->withUserAcl($user, function () use ($searchParams, $user, $notRead, $beforeNumber): SelectBuilder {
+            $searchParams = $this->prepareUnionBranchSearchParams($searchParams);
 
-        if ($searchParams->getMaxSize() !== null && $searchParams->getMaxSize() > 0) {
-            $searchParams = $searchParams->withMaxSize($searchParams->getMaxSize() + 1);
-        }
-
-        $builder = $this->selectBuilderFactory
-            ->create()
-            ->from(Notification::ENTITY_TYPE)
-            ->withSearchParams($searchParams)
-            ->withComplexExpressionsForbidden()
-            ->buildQueryBuilder()
-            ->select([
-                Selection::create(
-                    Expr::value(null),
-                    self::COLUMN_GROUP_TYPE,
-                ),
-                Attribute::ID,
-                Notification::ATTR_NUMBER,
-                Notification::ATTR_RELATED_PARENT_ID,
-                Notification::ATTR_RELATED_PARENT_TYPE,
-                Notification::ATTR_READ,
-                Selection::create(
-                    Expr::switch(
-                        Expr::column(Notification::ATTR_READ),
-                        Expr::value(0),
-                        Expr::value(1),
+            $builder = $this->selectBuilderFactory
+                ->create()
+                ->from(Notification::ENTITY_TYPE)
+                ->withSearchParams($searchParams)
+                ->withComplexExpressionsForbidden()
+                ->buildQueryBuilder()
+                ->select([
+                    Selection::create(
+                        Expr::value(null),
+                        self::COLUMN_GROUP_TYPE,
                     ),
-                    self::COLUMN_GROUP_UNREAD_COUNT
-                ),
-                Field::CREATED_AT,
-                Selection::create(
-                    Expr::value(null),
-                    Notification::FIELD_IS_FEATURED,
-                ),
-                ...$this->noGroupAttributes,
-            ])
-            ->where([
-                [
-                    'OR' => [
-                        Notification::FIELD_TYPE . '!=' => $this->getRecordGroupNoteTypes(),
-                        Notification::ATTR_RELATED_PARENT_ID => null,
+                    Attribute::ID,
+                    Notification::ATTR_NUMBER,
+                    Notification::ATTR_RELATED_PARENT_ID,
+                    Notification::ATTR_RELATED_PARENT_TYPE,
+                    Notification::ATTR_READ,
+                    Selection::create(
+                        Expr::switch(
+                            Expr::column(Notification::ATTR_READ),
+                            Expr::value(0),
+                            Expr::value(1),
+                        ),
+                        self::COLUMN_GROUP_UNREAD_COUNT
+                    ),
+                    Field::CREATED_AT,
+                    Selection::create(
+                        Expr::value(null),
+                        Notification::FIELD_IS_FEATURED,
+                    ),
+                    ...$this->noGroupAttributes,
+                ])
+                ->where([
+                    [
+                        'OR' => [
+                            Notification::FIELD_TYPE => null,
+                            Notification::FIELD_TYPE . '!=' => $this->getRecordGroupNoteTypes(),
+                            Notification::ATTR_RELATED_PARENT_ID => null,
+                            Notification::ATTR_RELATED_PARENT_TYPE => null,
+                            Notification::ATTR_RELATED_ID => null,
+                            [
+                                Notification::FIELD_TYPE => [
+                                    Notification::TYPE_NOTE,
+                                    Notification::TYPE_USER_REACTION,
+                                ],
+                                'OR' => [
+                                    Notification::ATTR_RELATED_TYPE => null,
+                                    Notification::ATTR_RELATED_TYPE . '!=' => Note::ENTITY_TYPE,
+                                ],
+                            ],
+                        ],
                     ],
-                ],
-                Notification::FIELD_TYPE . '!=' => Notification::TYPE_EMAIL_RECEIVED,
-            ])
-            ->where([Notification::ATTR_USER_ID => $user->getId()])
-            ->order([])
-            ->order(Notification::ATTR_NUMBER, Order::DESC);
+                    [
+                        'OR' => [
+                            Notification::FIELD_TYPE => null,
+                            Notification::FIELD_TYPE . '!=' => Notification::TYPE_EMAIL_RECEIVED,
+                            Notification::ATTR_RELATED_ID => null,
+                        ],
+                    ],
+                ])
+                ->where([Notification::ATTR_USER_ID => $user->getId()])
+                ->order([])
+                ->order(Notification::ATTR_NUMBER, Order::DESC);
 
-        if ($notRead) {
-            $builder->where([Notification::ATTR_READ => false]);
-        }
+            if ($notRead) {
+                $builder->where([Notification::ATTR_READ => false]);
+            }
 
-        if ($beforeNumber !== null && $beforeNumber !== '') {
-            $builder->where([Notification::ATTR_NUMBER . '<' => $beforeNumber]);
-        }
+            if ($beforeNumber !== null && $beforeNumber !== '') {
+                $builder->where([Notification::ATTR_NUMBER . '<' => $beforeNumber]);
+            }
 
-        $this->applyRelatedAccess($builder);
+            $this->applyRelatedAccess($builder);
 
-        return $builder;
+            return $builder;
+        });
     }
 
     /**
@@ -1448,14 +2019,18 @@ class RecordService implements Di\UserAware
     private function canReadScope(string $scope): bool
     {
         try {
-            return $this->acl->checkScope($scope, Table::ACTION_READ);
+            return $this->getAcl()->checkScope($scope, Table::ACTION_READ);
         } catch (AclNotImplemented) {
             return false;
         }
     }
 
-    private function canReadRecord(string $entityType, string $id, ?User $viewer = null): bool
-    {
+    private function canReadRecord(
+        string $entityType,
+        string $id,
+        ?User $viewer = null,
+        bool $includeDeleted = false,
+    ): bool {
         if ($entityType === User::ENTITY_TYPE) {
             return $this->resolveUserActorAccess($id, $viewer) === 'readable';
         }
@@ -1472,16 +2047,30 @@ class RecordService implements Di\UserAware
 
         $record = $this->entityManager->getEntityById($entityType, $id);
 
-        if ($record) {
-            return $this->acl->tryCheck($record, Table::ACTION_READ);
+        if (!$record && $includeDeleted) {
+            $record = $repository
+                ->clone(
+                    SelectBuilder::create()
+                        ->from($entityType)
+                        ->where([Attribute::ID => $id])
+                        ->withDeleted()
+                        ->build()
+                )
+                ->findOne();
         }
 
-        return $this->acl->getLevel($entityType, Table::ACTION_READ) === Table::LEVEL_ALL;
+        $acl = $this->getAcl();
+
+        if ($record) {
+            return $acl->tryCheck($record, Table::ACTION_READ);
+        }
+
+        return $acl->getLevel($entityType, Table::ACTION_READ) === Table::LEVEL_ALL;
     }
 
     private function canReadNote(Note $note): bool
     {
-        if (!$this->acl->tryCheck($note, Table::ACTION_READ)) {
+        if (!$this->getAcl()->tryCheck($note, Table::ACTION_READ)) {
             return false;
         }
 
@@ -1510,12 +2099,13 @@ class RecordService implements Di\UserAware
             return false;
         }
 
-        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
-        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
-        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+        $acl = $this->getAcl();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
 
         if (
-            !$this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+            !$acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
             in_array(Field::NAME, $forbiddenFields, true) ||
             in_array(Field::NAME, $forbiddenAttrs, true)
         ) {
@@ -1524,7 +2114,7 @@ class RecordService implements Di\UserAware
 
         if ($entityType === Email::ENTITY_TYPE) {
             if (
-                !$this->acl->checkField($entityType, 'subject', Table::ACTION_READ) ||
+                !$acl->checkField($entityType, 'subject', Table::ACTION_READ) ||
                 in_array('subject', $forbiddenFields, true) ||
                 in_array('subject', $forbiddenAttrs, true)
             ) {
@@ -1542,7 +2132,7 @@ class RecordService implements Di\UserAware
 
             foreach ($requiredParts as $part) {
                 if (
-                    !$this->acl->checkField($entityType, $part, Table::ACTION_READ) ||
+                    !$acl->checkField($entityType, $part, Table::ACTION_READ) ||
                     in_array($part, $forbiddenFields, true) ||
                     in_array($part, $forbiddenAttrs, true)
                 ) {
@@ -1572,7 +2162,7 @@ class RecordService implements Di\UserAware
 
         foreach (array_keys($dependees) as $dep) {
             if (
-                !$this->acl->checkField($entityType, $dep, Table::ACTION_READ) ||
+                !$acl->checkField($entityType, $dep, Table::ACTION_READ) ||
                 in_array($dep, $forbiddenFields, true) ||
                 in_array($dep, $forbiddenAttrs, true)
             ) {
@@ -1609,9 +2199,10 @@ class RecordService implements Di\UserAware
 
     private function canReadEmailFrom(): bool
     {
-        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $acl = $this->getAcl();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
 
         if (in_array('fromEmailAddress', $forbiddenLinks, true)) {
             return false;
@@ -1634,7 +2225,7 @@ class RecordService implements Di\UserAware
             }
         }
 
-        return $this->acl->checkField(Email::ENTITY_TYPE, 'from', Table::ACTION_READ);
+        return $acl->checkField(Email::ENTITY_TYPE, 'from', Table::ACTION_READ);
     }
 
     private function canReadEmailAttachments(): bool
@@ -1643,9 +2234,10 @@ class RecordService implements Di\UserAware
             return false;
         }
 
-        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $acl = $this->getAcl();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
 
         if (in_array('attachments', $forbiddenLinks, true)) {
             return false;
@@ -1660,14 +2252,15 @@ class RecordService implements Di\UserAware
             }
         }
 
-        return $this->acl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
+        return $acl->checkField(Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
     }
 
     private function canReadNoteLinkField(string $field): bool
     {
-        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Note::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $acl = $this->getAcl();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList(Note::ENTITY_TYPE, Table::ACTION_READ);
 
         if (
             in_array($field, $forbiddenLinks, true) ||
@@ -1679,7 +2272,7 @@ class RecordService implements Di\UserAware
             return false;
         }
 
-        return $this->acl->checkField(Note::ENTITY_TYPE, $field, Table::ACTION_READ);
+        return $acl->checkField(Note::ENTITY_TYPE, $field, Table::ACTION_READ);
     }
 
     /**
@@ -1725,28 +2318,31 @@ class RecordService implements Di\UserAware
             return 'denied';
         }
 
+        $acl = $this->getAcl();
+
         if ($record) {
-            return $this->acl->tryCheck($record, Table::ACTION_READ) ? 'readable' : 'denied';
+            return $acl->tryCheck($record, Table::ACTION_READ) ? 'readable' : 'denied';
         }
 
-        $hasAllUsersLevel = $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+        $hasAllUsersLevel = $acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
 
         $isEffectiveSuperAdmin = $viewer !== null
             ? (
                 $viewer->isSuperAdmin() &&
                 $viewer->isEffectiveAdmin() &&
                 (
+                    $acl !== $this->acl ||
                     $this->currentUser === null ||
                     ($this->currentUser->isSuperAdmin() && $this->currentUser->isEffectiveAdmin())
                 ) &&
-                $this->acl->checkAdmin() &&
+                $acl->checkAdmin() &&
                 $hasAllUsersLevel
             )
             : (
                 $this->currentUser !== null &&
                 $this->currentUser->isSuperAdmin() &&
                 $this->currentUser->isEffectiveAdmin() &&
-                $this->acl->checkAdmin() &&
+                $acl->checkAdmin() &&
                 $hasAllUsersLevel
             );
 
@@ -1755,8 +2351,9 @@ class RecordService implements Di\UserAware
 
     private function canReadUserGender(): bool
     {
-        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
-        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $acl = $this->getAcl();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(User::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE, Table::ACTION_READ);
 
         if (
             in_array('gender', $forbiddenFields, true) ||
@@ -1765,7 +2362,7 @@ class RecordService implements Di\UserAware
             return false;
         }
 
-        return $this->acl->checkField(User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
+        return $acl->checkField(User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
     }
 
     private function canReadPersonEntity(string $entityType, string $id, ?User $viewer = null): bool
@@ -1778,9 +2375,10 @@ class RecordService implements Di\UserAware
             return false;
         }
 
-        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
-        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
-        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+        $acl = $this->getAcl();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
 
         if (in_array('emailAddresses', $forbiddenLinks, true)) {
             return false;
@@ -1795,7 +2393,7 @@ class RecordService implements Di\UserAware
             }
         }
 
-        return $this->acl->checkField($entityType, 'emailAddress', Table::ACTION_READ);
+        return $acl->checkField($entityType, 'emailAddress', Table::ACTION_READ);
     }
 
     /**
@@ -1867,7 +2465,7 @@ class RecordService implements Di\UserAware
         }
 
         if ($emailIdList === []) {
-            return $this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+            return $this->getAcl()->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
         }
 
         foreach ($emailIdList as $emailId) {

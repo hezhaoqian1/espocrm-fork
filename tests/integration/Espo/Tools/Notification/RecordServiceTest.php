@@ -217,4 +217,192 @@ class RecordServiceTest extends BaseTestCase
         // 4. Live unreadable related Task: Note\AccessChecker denies entire notification.
         $this->assertArrayNotHasKey($liveUnreadableRelatedNotif->getId(), $byId);
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave166GroupedPaginationOffsetTypeEntityRemovedAndUnreadCountAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity('Team', ['name' => 'Wave166 Team A']);
+        $teamB = $em->createEntity('Team', ['name' => 'Wave166 Team B']);
+
+        $viewer = $this->createUser(
+            [
+                'userName' => 'wave166_notif_viewer',
+                'teamsIds' => [$teamA->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_STREAM => Table::LEVEL_TEAM,
+                    ],
+                    Task::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_STREAM => Table::LEVEL_TEAM,
+                    ],
+                    \Espo\Entities\Email::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_OWN,
+                    ],
+                ],
+            ]
+        );
+
+        $otherUser = $this->createUser(
+            [
+                'userName' => 'wave166_notif_other',
+                'teamsIds' => [$teamB->getId()],
+            ],
+            []
+        );
+
+        // Enable notificationGrouping = true for viewer!
+        $prefs = $em->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $viewer->getId());
+        if ($prefs) {
+            $prefs->set('notificationGrouping', true);
+            $em->saveEntity($prefs);
+        }
+
+        // Create 3 readable Accounts (2 with Note groups -> 2 Record groups) + 1 readable Email + 1 unreadable Email + 1 Rest assign notification = 4 visible grouped items total!
+        $acc1 = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'W166 Acc 1', 'teamsIds' => [$teamA->getId()]]);
+        $acc2 = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'W166 Acc 2', 'teamsIds' => [$teamA->getId()]]);
+        $accSecret = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'W166 Secret Acc', 'teamsIds' => [$teamB->getId()]]);
+
+        $note1 = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc1->getId(),
+            'post' => 'Group 1 note',
+        ], [SaveOption::SILENT => true]);
+        $note2 = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc2->getId(),
+            'post' => 'Group 2 note',
+        ], [SaveOption::SILENT => true]);
+
+        $ownEmail = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'W166 Own Email',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+        $secretEmail = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'W166 Secret Email',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $deletedSecretTask = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'W166 Deleted Secret Task',
+            'teamsIds' => [$teamB->getId()],
+        ], [SaveOption::SILENT => true]);
+        $em->removeEntity($deletedSecretTask);
+
+        // 1. Readable Record group 1 (acc1)
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $note1->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $acc1->getId(),
+            'data' => (object) ['noteId' => $note1->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 2. Readable Record group 2 (acc2)
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $note2->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $acc2->getId(),
+            'data' => (object) ['noteId' => $note2->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 3. Readable EmailReceived group (1 own email) + 1 unreadable EmailReceived (must NOT inflate groupedUnreadCount!)
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $ownEmail->getId(),
+            'data' => (object) ['emailId' => $ownEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $secretEmail->getId(),
+            'data' => (object) ['emailId' => $secretEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 4. Readable Rest Assign notification (acc1)
+        $assignReadable = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_ASSIGN,
+            'userId' => $viewer->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => $acc1->getId(),
+            'data' => (object) ['entityType' => Account::ENTITY_TYPE, 'entityId' => $acc1->getId(), 'entityName' => 'W166 Acc 1'],
+        ], [SaveOption::SILENT => true]);
+
+        // 5. Unreadable TYPE_ENTITY_REMOVED notifications (revoked live parent + soft-deleted unreadable task) -> MUST NOT appear or count!
+        $remSecretParent = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_ENTITY_REMOVED,
+            'userId' => $viewer->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $accSecret->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => $acc1->getId(),
+            'data' => (object) ['entityType' => Account::ENTITY_TYPE, 'entityId' => $acc1->getId()],
+        ], [SaveOption::SILENT => true]);
+        $remSecretTask = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_ENTITY_REMOVED,
+            'userId' => $viewer->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $acc1->getId(),
+            'relatedType' => Task::ENTITY_TYPE,
+            'relatedId' => $deletedSecretTask->getId(),
+            'data' => (object) ['entityType' => Task::ENTITY_TYPE, 'entityId' => $deletedSecretTask->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Audit #4: Still authenticated as ADMIN -> calling getNotReadCount($viewer) MUST resolve $viewer's ACL (4, not 6)!
+        $adminService = $this->getInjectableFactory()->create(RecordService::class);
+        $fetchedViewer = $em->getEntityById(User::ENTITY_TYPE, $viewer->getId());
+        $this->assertInstanceOf(User::class, $fetchedViewer);
+        $this->assertSame(
+            4,
+            $adminService->getNotReadCount($fetchedViewer),
+            'Audit #4/#5/#6: Admin calling getNotReadCount($viewer) must enforce $viewer ACL (4 readable grouped items, excluding 2 forbidden TYPE_ENTITY_REMOVED).'
+        );
+
+        // Now authenticate as $viewer and verify grouped pagination Page 1 (offset=0, maxSize=2) + Page 2 (offset=2, maxSize=2)!
+        $this->authenticate('wave166_notif_viewer');
+        $viewerService = $this->getInjectableFactory()->create(RecordService::class);
+        $currentViewer = $this->getContainer()->getByClass(User::class);
+
+        $this->assertSame(4, $viewerService->getNotReadCount($currentViewer));
+
+        // Fetch Page 1 (2 items) and Page 2 (offset=2, 2 items) -> previously double-OFFSET dropped Page 2 completely!
+        $page1 = $viewerService->get($currentViewer, SearchParams::fromRaw(['offset' => 0, 'maxSize' => 2]));
+        $page2 = $viewerService->get($currentViewer, SearchParams::fromRaw(['offset' => 2, 'maxSize' => 2]));
+
+        $allItems = array_merge([...$page1->getCollection()], [...$page2->getCollection()]);
+        $allIds = array_map(static fn (Notification $n): string => $n->getId(), $allItems);
+
+        $this->assertCount(2, [...$page1->getCollection()], 'Audit #3: Grouped page 1 must return 2 items.');
+        $this->assertCount(2, [...$page2->getCollection()], 'Audit #3: Grouped page 2 (offset=2) must NOT be silently dropped by double-applied OFFSET.');
+        $this->assertContains($assignReadable->getId(), $allIds);
+        $this->assertNotContains($remSecretParent->getId(), $allIds, 'Audit #5: TYPE_ENTITY_REMOVED with unreadable live relatedParent must be excluded.');
+        $this->assertNotContains($remSecretTask->getId(), $allIds, 'Audit #5: TYPE_ENTITY_REMOVED with soft-deleted unreadable related Task must be excluded.');
+
+        // Verify EmailReceived group has groupedUnreadCount === 1 (unreadable secretEmail excluded from SQL group!).
+        $emailGroup = null;
+        foreach ($allItems as $item) {
+            if ($item->getGroupType() === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+                $emailGroup = $item;
+            }
+        }
+        $this->assertNotNull($emailGroup, 'Readable EmailReceived group must be returned across grouped pages.');
+        $this->assertSame(1, (int) $emailGroup->get('groupedUnreadCount'), 'Audit #6: Unreadable EmailReceived notification must be excluded from Email group count.');
+    }
 }
