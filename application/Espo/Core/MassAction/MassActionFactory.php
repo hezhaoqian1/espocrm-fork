@@ -38,6 +38,7 @@ use Espo\Core\InjectableFactory;
 use Espo\Core\AclManager;
 use Espo\Core\Acl;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\ORM\Name\Attribute;
 
 class MassActionFactory
 {
@@ -65,6 +66,18 @@ class MassActionFactory
     public function createForUser(string $action, string $entityType, User $user): MassAction
     {
         $className = $this->resolveClassName($action, $entityType);
+
+        if ((bool) $user->get(Attribute::DELETED)) {
+            throw new Forbidden("User is deleted.");
+        }
+
+        if (!$user->isActive()) {
+            throw new Forbidden("User is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new Forbidden("Mass actions are not allowed for portal users.");
+        }
 
         $acl = $this->aclManager->createUserAcl($user);
 

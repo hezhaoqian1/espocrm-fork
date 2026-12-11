@@ -72,10 +72,7 @@ class Process implements Job
 
             $params = $entity->getParams();
 
-            if (
-                $entity->get('entityType') !== null &&
-                $entity->getTargetEntityType() !== $params->getEntityType()
-            ) {
+            if ($entity->getTargetEntityType() !== $params->getEntityType()) {
                 throw new RuntimeException("MassAction '{$entity->getId()}', entity type mismatch.");
             }
 
