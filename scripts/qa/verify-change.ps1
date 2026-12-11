@@ -3245,22 +3245,23 @@ function Resolve-VcLiveBugTransition {
         [Parameter(Mandatory = $true)][bool]$IsExplicitBug
     )
 
-    if ($BaseStatus -ceq 'ERROR' -or $TargetStatus -ceq 'ERROR') {
+    $ordEq = [System.StringComparison]::Ordinal
+    if ([string]::Equals($BaseStatus, 'ERROR', $ordEq) -or [string]::Equals($TargetStatus, 'ERROR', $ordEq)) {
         return [PSCustomObject]@{ Verdict = 'ERROR'; TransitionOk = $false }
     }
-    elseif ($BaseStatus -ceq 'REPRODUCED' -and $TargetStatus -ceq 'FIXED') {
+    elseif ([string]::Equals($BaseStatus, 'REPRODUCED', $ordEq) -and [string]::Equals($TargetStatus, 'FIXED', $ordEq)) {
         return [PSCustomObject]@{ Verdict = 'FIXED_VERIFIED'; TransitionOk = $true }
     }
-    elseif ($BaseStatus -ceq 'FIXED' -and $TargetStatus -ceq 'FIXED') {
+    elseif ([string]::Equals($BaseStatus, 'FIXED', $ordEq) -and [string]::Equals($TargetStatus, 'FIXED', $ordEq)) {
         if ($IsExplicitBug) {
             return [PSCustomObject]@{ Verdict = 'NOT_REPRODUCED_ON_BASE'; TransitionOk = $false }
         }
         return [PSCustomObject]@{ Verdict = 'STAYS_FIXED'; TransitionOk = $true }
     }
-    elseif ($BaseStatus -ceq 'FIXED' -and $TargetStatus -ceq 'REPRODUCED') {
+    elseif ([string]::Equals($BaseStatus, 'FIXED', $ordEq) -and [string]::Equals($TargetStatus, 'REPRODUCED', $ordEq)) {
         return [PSCustomObject]@{ Verdict = 'REGRESSED'; TransitionOk = $false }
     }
-    elseif ($BaseStatus -ceq 'REPRODUCED' -and $TargetStatus -ceq 'REPRODUCED') {
+    elseif ([string]::Equals($BaseStatus, 'REPRODUCED', $ordEq) -and [string]::Equals($TargetStatus, 'REPRODUCED', $ordEq)) {
         # Informational when auto-detected by file overlap, strict FAIL if explicitly requested via -ReproBugIds
         return [PSCustomObject]@{
             Verdict      = if ($IsExplicitBug) { 'NOT_FIXED' } else { 'STILL_OPEN' }

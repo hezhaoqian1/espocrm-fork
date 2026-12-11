@@ -1660,13 +1660,24 @@ function qaCompareVersionTuple(string $a, string $b): int
     return 0;
 }
 
-if (
-    function_exists('defined')
-    && defined('QA_CHECK_ENV_LIB_ONLY')
-    /** @phpstan-ignore constant.notFound */
-    && QA_CHECK_ENV_LIB_ONLY === true
-) {
-    return;
+if (function_exists('defined')) {
+    if (
+        defined('QA_CHECK_ENV_LIB_ONLY')
+        /** @phpstan-ignore constant.notFound */
+        && QA_CHECK_ENV_LIB_ONLY === true
+    ) {
+        return;
+    }
+} else {
+    try {
+        /** @phpstan-ignore constant.notFound */
+        if (QA_CHECK_ENV_LIB_ONLY === true) {
+            return;
+        }
+    /** @phpstan-ignore catch.neverThrown */
+    } catch (\Error) {
+        // Constant not defined when invoked directly as CLI with defined() disabled.
+    }
 }
 
 $thisFileNorm = qaNormalizePathForCompare(__FILE__);

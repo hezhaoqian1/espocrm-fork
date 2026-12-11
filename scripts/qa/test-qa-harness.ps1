@@ -4479,8 +4479,8 @@ echo $hasValid ? '1' : '0';
 '@
         $hostHasDefaultCa = ((@(& $toolchain.PhpBin -r $hostDefaultCaLibCode -- $checkEnvPhp 2>$null) -join '').Trim() -eq '1')
 
-        # Case A: Both openssl.cafile and curl.cainfo empty -> FAIL with cacert.pem remediation on hosts without system CA, or PASS with default=/default_dir= on hosts with valid system CA
-        $rawMissing = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        # Case A: Both openssl.cafile and curl.cainfo empty (and openssl.capath cleared) -> FAIL with cacert.pem remediation on hosts without system CA, or PASS with default=/default_dir= on hosts with valid system CA
+        $rawMissing = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
         $codeMissing = $LASTEXITCODE
         $objMissing = $rawMissing.Substring($rawMissing.IndexOf('{')) | ConvertFrom-Json
         $caCheckMissing = @($objMissing.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4492,14 +4492,14 @@ echo $hasValid ? '1' : '0';
         }
 
         # Case B: Nonexistent openssl.cafile -> MUST FAIL
-        $rawBadOpenSsl = (@(& $toolchain.PhpBin -d 'openssl.cafile=D:/nonexistent-qa-ca-t32/cacert.pem' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $rawBadOpenSsl = (@(& $toolchain.PhpBin -d 'openssl.cafile=D:/nonexistent-qa-ca-t32/cacert.pem' -d 'openssl.capath=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
         $codeBadOpenSsl = $LASTEXITCODE
         $objBadOpenSsl = $rawBadOpenSsl.Substring($rawBadOpenSsl.IndexOf('{')) | ConvertFrom-Json
         $caCheckBadOpenSsl = @($objBadOpenSsl.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
         $badOpenSslFails = ($codeBadOpenSsl -ne 0) -and ($null -ne $caCheckBadOpenSsl) -and ($caCheckBadOpenSsl.status -eq 'FAIL')
 
         # Case C: Nonexistent curl.cainfo -> MUST FAIL
-        $rawBadCurl = (@(& $toolchain.PhpBin -d 'curl.cainfo=D:/nonexistent-qa-ca-t32/cacert.pem' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $rawBadCurl = (@(& $toolchain.PhpBin -d 'openssl.capath=' -d 'curl.cainfo=D:/nonexistent-qa-ca-t32/cacert.pem' $checkEnvPhp --json 2>&1) -join "`n").Trim()
         $codeBadCurl = $LASTEXITCODE
         $objBadCurl = $rawBadCurl.Substring($rawBadCurl.IndexOf('{')) | ConvertFrom-Json
         $caCheckBadCurl = @($objBadCurl.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4507,7 +4507,7 @@ echo $hasValid ? '1' : '0';
 
         # Case C2: Nonexistent SSL_CERT_FILE -> MUST FAIL
         $env:SSL_CERT_FILE = 'D:/nonexistent-qa-ca-t32/env-cacert.pem'
-        $rawBadEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $rawBadEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
         $codeBadEnvCa = $LASTEXITCODE
         $objBadEnvCa = $rawBadEnvCa.Substring($rawBadEnvCa.IndexOf('{')) | ConvertFrom-Json
         $caCheckBadEnvCa = @($objBadEnvCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4543,7 +4543,7 @@ echo $hasValid ? '1' : '0';
             $emptyCaPath = Join-Path $t32TmpDir 'empty.pem'
             [System.IO.File]::WriteAllBytes($emptyCaPath, [byte[]]@())
             Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
-            $rawEmptyCa = (@(& $toolchain.PhpBin -d "openssl.cafile=$emptyCaPath" -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawEmptyCa = (@(& $toolchain.PhpBin -d "openssl.cafile=$emptyCaPath" -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeEmptyCa = $LASTEXITCODE
             $objEmptyCa = $rawEmptyCa.Substring($rawEmptyCa.IndexOf('{')) | ConvertFrom-Json
             $chkEmptyCa = @($objEmptyCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4552,7 +4552,7 @@ echo $hasValid ? '1' : '0';
             $htmlCaPath = Join-Path $t32TmpDir 'error.html'
             [System.IO.File]::WriteAllText($htmlCaPath, "<!DOCTYPE html><html><body>404 Not Found</body></html>`n", [System.Text.UTF8Encoding]::new($false))
             # Provide synthetic valid openssl.cafile so Case C0b isolates curl.cainfo rejection without host CA dependency
-            $rawHtmlCa = (@(& $toolchain.PhpBin -d "openssl.cafile=$validPemPath" -d "curl.cainfo=$htmlCaPath" $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawHtmlCa = (@(& $toolchain.PhpBin -d "openssl.cafile=$validPemPath" -d 'openssl.capath=' -d "curl.cainfo=$htmlCaPath" $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeHtmlCa = $LASTEXITCODE
             $objHtmlCa = $rawHtmlCa.Substring($rawHtmlCa.IndexOf('{')) | ConvertFrom-Json
             $chkHtmlCa = @($objHtmlCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4561,7 +4561,7 @@ echo $hasValid ? '1' : '0';
             $corruptPemPath = Join-Path $t32TmpDir 'corrupt.pem'
             [System.IO.File]::WriteAllText($corruptPemPath, "-----BEGIN CERTIFICATE-----`nMIIB`n-----END CERTIFICATE-----`n", [System.Text.UTF8Encoding]::new($false))
             $env:SSL_CERT_FILE = $corruptPemPath
-            $rawCorruptCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawCorruptCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeCorruptCa = $LASTEXITCODE
             $objCorruptCa = $rawCorruptCa.Substring($rawCorruptCa.IndexOf('{')) | ConvertFrom-Json
             $chkCorruptCa = @($objCorruptCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4569,7 +4569,7 @@ echo $hasValid ? '1' : '0';
 
             # Case C3: Valid parseable X.509 PEM certificate via SSL_CERT_FILE with empty php.ini directives -> MUST PASS
             $env:SSL_CERT_FILE = $validPemPath
-            $rawGoodEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawGoodEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeGoodEnvCa = $LASTEXITCODE
             $objGoodEnvCa = $rawGoodEnvCa.Substring($rawGoodEnvCa.IndexOf('{')) | ConvertFrom-Json
             $caCheckGoodEnvCa = @($objGoodEnvCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4584,7 +4584,7 @@ echo $hasValid ? '1' : '0';
             [System.IO.File]::WriteAllText((Join-Path $badCaDir 'README.txt'), "not a certificate`n", [System.Text.UTF8Encoding]::new($false))
             [System.IO.File]::WriteAllBytes((Join-Path $badCaDir 'empty.pem'), [byte[]]@())
             $env:SSL_CERT_DIR = $badCaDir
-            $rawBadCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawBadCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeBadCaDir = $LASTEXITCODE
             $objBadCaDir = $rawBadCaDir.Substring($rawBadCaDir.IndexOf('{')) | ConvertFrom-Json
             $chkBadCaDir = @($objBadCaDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4596,7 +4596,7 @@ echo $hasValid ? '1' : '0';
             New-Item -ItemType Directory -Path $nestedSubCaDir -Force | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $nestedSubCaDir 'nested.pem'), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             $env:SSL_CERT_DIR = $subOnlyCaDir
-            $rawSubOnlyCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawSubOnlyCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeSubOnlyCaDir = $LASTEXITCODE
             $objSubOnlyCaDir = $rawSubOnlyCaDir.Substring($rawSubOnlyCaDir.IndexOf('{')) | ConvertFrom-Json
             $chkSubOnlyCaDir = @($objSubOnlyCaDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4607,7 +4607,7 @@ echo $hasValid ? '1' : '0';
             New-Item -ItemType Directory -Path $unhashedCaDir -Force | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $unhashedCaDir 'root.pem'), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             $env:SSL_CERT_DIR = $unhashedCaDir
-            $rawUnhashedDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawUnhashedDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeUnhashedDir = $LASTEXITCODE
             $objUnhashedDir = $rawUnhashedDir.Substring($rawUnhashedDir.IndexOf('{')) | ConvertFrom-Json
             $chkUnhashedDir = @($objUnhashedDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4625,7 +4625,7 @@ echo $hasValid ? '1' : '0';
             New-Item -ItemType Directory -Path $wrongHashCaDir -Force | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $wrongHashCaDir "$wrongHash32.0"), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             $env:SSL_CERT_DIR = $wrongHashCaDir
-            $rawWrongHashDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawWrongHashDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeWrongHashDir = $LASTEXITCODE
             $objWrongHashDir = $rawWrongHashDir.Substring($rawWrongHashDir.IndexOf('{')) | ConvertFrom-Json
             $chkWrongHashDir = @($objWrongHashDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4637,7 +4637,7 @@ echo $hasValid ? '1' : '0';
             [System.IO.File]::WriteAllText((Join-Path $dotOneOnlyCaDir "$certHash32.1"), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             [System.IO.File]::WriteAllText((Join-Path $dotOneOnlyCaDir "$certHash32.00"), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             $env:SSL_CERT_DIR = $dotOneOnlyCaDir
-            $rawDotOneDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawDotOneDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeDotOneDir = $LASTEXITCODE
             $objDotOneDir = $rawDotOneDir.Substring($rawDotOneDir.IndexOf('{')) | ConvertFrom-Json
             $chkDotOneDir = @($objDotOneDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4651,7 +4651,7 @@ echo $hasValid ? '1' : '0';
             [System.IO.File]::WriteAllText((Join-Path $goodCaDir2 "$certHash32.0"), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             $checkPurposeRealOk = ((@(& $toolchain.PhpBin -r 'echo openssl_x509_checkpurpose(file_get_contents($argv[1]), X509_PURPOSE_ANY, [$argv[2]]) === true ? "1" : "0";' -- $validPemPath $goodCaDir 2>$null) -join '').Trim() -eq '1')
             $env:SSL_CERT_DIR = $goodCaDir
-            $rawGoodCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawGoodCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeGoodCaDir = $LASTEXITCODE
             $objGoodCaDir = $rawGoodCaDir.Substring($rawGoodCaDir.IndexOf('{')) | ConvertFrom-Json
             $chkGoodCaDir = @($objGoodCaDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4666,7 +4666,7 @@ echo $hasValid ? '1' : '0';
             New-Item -ItemType Directory -Path $multiCertCaDir -Force | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $multiCertCaDir "$certHash32.0"), "$otherCertPem`n$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
             $env:SSL_CERT_DIR = $multiCertCaDir
-            $rawMultiCertDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawMultiCertDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeMultiCertDir = $LASTEXITCODE
             $objMultiCertDir = $rawMultiCertDir.Substring($rawMultiCertDir.IndexOf('{')) | ConvertFrom-Json
             $chkMultiCertDir = @($objMultiCertDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -4675,14 +4675,14 @@ echo $hasValid ? '1' : '0';
             # C5b: PATH_SEPARATOR multi-directory SSL_CERT_DIR (both valid hashed -> PASS; mixed valid+invalid -> FAIL)
             $pathSep32 = [System.IO.Path]::PathSeparator
             $env:SSL_CERT_DIR = "$goodCaDir$pathSep32$goodCaDir2"
-            $rawMultiGood = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawMultiGood = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeMultiGood = $LASTEXITCODE
             $objMultiGood = $rawMultiGood.Substring($rawMultiGood.IndexOf('{')) | ConvertFrom-Json
             $chkMultiGood = @($objMultiGood.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
             $multiGoodDirPasses = ($codeMultiGood -eq 0) -and ($null -ne $chkMultiGood) -and ($chkMultiGood.status -eq 'PASS')
 
             $env:SSL_CERT_DIR = "$goodCaDir$pathSep32$badCaDir"
-            $rawMultiBad = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $rawMultiBad = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'openssl.capath=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeMultiBad = $LASTEXITCODE
             $objMultiBad = $rawMultiBad.Substring($rawMultiBad.IndexOf('{')) | ConvertFrom-Json
             $chkMultiBad = @($objMultiBad.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -12991,7 +12991,7 @@ echo json_encode(['dom' => $domOk, 'phys' => $physOk]);
         # Q24-04: docs/QA.md line 47 & docs/WINDOWS.md document disable_classes (ZipArchive, finfo, Dom\HTMLDocument) + 62 项 T1..T62
         $qaDoc62 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc62 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $qaCheckEnvLine62 = (@($qaDoc62 -split "`r?`n") | Where-Object { $_ -match 'check-env\.ps1.*check-env\.php' } | Select-Object -First 1)
+        $qaCheckEnvLine62 = (@($qaDoc62 -split "`r?`n") | Where-Object { $_ -match 'check-env\.ps1.*\+\s*`?check-env\.php' } | Select-Object -First 1)
         $q2404Qa = ($null -ne $qaCheckEnvLine62) -and ($qaCheckEnvLine62 -match 'disable_classes') `
             -and ($qaCheckEnvLine62 -match 'ZipArchive') -and ($qaCheckEnvLine62 -match 'finfo') -and ($qaCheckEnvLine62 -match 'HTMLDocument')
         $q2404Win = ($winDoc62 -match 'disable_classes') -and ($winDoc62 -match 'disable_classes[^\r\n]*ZipArchive') `
@@ -19651,7 +19651,7 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
             $q4306Fail.Add('http-smoke-short-secret-minlength')
         }
         $vlbSrc82 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') -Raw -Encoding UTF8
-        if ($vlbSrc82 -notmatch '\$v2bDropped\s*=\s*\(?\$v2bTargetAttCount\s*<\s*1\)?;') {
+        if ($vlbSrc82 -notmatch '\$v2bDropped\s*=\s*\(?\$v2bTargetAttCount\s*<\s*1\)?(?:\s*\|\|\s*!\$v2bFilePhysicalOk)?;') {
             $q4306Fail.Add('bug57-v2b-dropped-guard')
         }
         $vcSrc82 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
@@ -22144,6 +22144,326 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T90-AUDIT-5101' -Name 'AUDIT-5101 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T91-AUDIT-5201: Ordinal U+00AD-proof validators across generate-report/verify-repro/common/verify-change (Q52-01), http-smoke Get-QaSafeBodySnippet pre-collapse redaction + PHP \uXXXX & unquoted/form-feed whitespace redaction (Q52-02), Int64/long overflow-safe & legacy count/signature validation in Test-QaFixedRunsDeterministic & Test-QaLiveReproGate (Q52-03), T32 openssl.capath='' isolation (Q52-04), check-env QA_CHECK_ENV_LIB_ONLY with defined+constant+get_included_files disabled & docs/QA.md MYSQL_PWD/91-check parity (Q52-05), and BUG-57 V2a/V2b physical FileStorage existence & content verification (Q52-06)
+try {
+    $t91Dir = Join-Path $tmpRoot ("qa-harness-t91-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t91Dir -Force | Out-Null
+    try {
+        $phpExe91 = $toolchain.PhpBin
+        $cePhp91 = Join-Path $PSScriptRoot 'check-env.php'
+        $grPs91 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $vrPs91 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $hsPs91 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $cmPs91 = Join-Path $PSScriptRoot 'common.ps1'
+        $vcPs91 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vlbPhp91 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $sh91 = [char]0x00AD
+
+        # Q52-01: Ordinal validation blocks U+00AD bypasses in generate-report, verify-repro (Test-QaUnfixedFaultsCoveredByFixed), common.ps1 (Test-QaLiveReproGate), and verify-change (Resolve-VcLiveBugTransition)
+        $q5201Fail = [System.Collections.Generic.List[string]]::new()
+        $j91Path = Join-Path $t91Dir 'ok.xml'
+        @'
+<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="S" tests="1" failures="0" errors="0" skipped="0" time="0.01"><testcase name="testA" classname="Foo" time="0.01"/></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $j91Path -Encoding UTF8 -NoNewline
+
+        $grShCases = @(
+            @{
+                Tag = 'status-sh'
+                Runs = @(
+                    [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "Foo::testA=P$sh91"; testOutcomes = @([ordered]@{ test = 'Foo::testA'; status = "P$sh91" }) },
+                    [ordered]@{ run = 2; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "Foo::testA=P$sh91"; testOutcomes = @([ordered]@{ test = 'Foo::testA'; status = "P$sh91" }) }
+                )
+                FailTest = 'Foo::testA'
+            },
+            @{
+                Tag = 'crossrun-sh-pos'
+                Runs = @(
+                    [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "Foo::testA with data set `"x${sh91}y`"=P"; testOutcomes = @([ordered]@{ test = "Foo::testA with data set `"x${sh91}y`""; status = 'P' }) },
+                    [ordered]@{ run = 2; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "Foo::testA with data set `"xy${sh91}`"=P"; testOutcomes = @([ordered]@{ test = "Foo::testA with data set `"xy${sh91}`""; status = 'P' }) }
+                )
+                FailTest = "Foo::testA with data set `"x${sh91}y`""
+            },
+            @{
+                Tag = 'sig-mismatch-sh'
+                Runs = @(
+                    [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "Foo::testA with data set `"ab`"=P"; testOutcomes = @([ordered]@{ test = "Foo::testA with data set `"a${sh91}b`""; status = 'P' }) }
+                )
+                FailTest = "Foo::testA with data set `"a${sh91}b`""
+            },
+            @{
+                Tag = 'kind-sh'
+                Runs = @(
+                    [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = 'Foo::testA=P'; testOutcomes = @([ordered]@{ test = 'Foo::testA'; status = 'P' }) }
+                )
+                FailTest = 'Foo::testA'
+                FailKind = "failure$sh91"
+            }
+        )
+        foreach ($gc91 in $grShCases) {
+            $fk91 = if ($gc91.ContainsKey('FailKind')) { $gc91.FailKind } else { 'failure' }
+            $pObj91 = [ordered]@{
+                verified = $true; fixShortSha = 'a1b2c3d4e5'; fixSubject = 'Q52 sh'; testPath = 't.php'; filter = ''; parentCommit = 'a1b2c3d4e5~1'; touchedApplicationFiles = @('a.php'); repeatFixed = $gc91.Runs.Count; allowUnfixedError = $false; expectedErrorPattern = ''; testCountParity = $true; unfixedFaultsCovered = $true
+                unfixed = [ordered]@{ exitCode = 1; expectedFailure = $true; actualFailed = $true; total = 1; passed = 0; failed = 1; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; failures = @([ordered]@{ test = $gc91.FailTest; kind = $fk91; type = 'F'; message = 'fail' }) }
+                fixed = [ordered]@{ allPassed = $true; deterministic = $true; runs = $gc91.Runs }
+            }
+            $pPath91 = Join-Path $t91Dir ("p91-$($gc91.Tag).json")
+            $rPath91 = Join-Path $t91Dir ("r91-$($gc91.Tag).md")
+            [System.IO.File]::WriteAllText($pPath91, ($pObj91 | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+            & $grPs91 -JunitFiles @($j91Path) -ProofJson @($pPath91) -OutputPath $rPath91 *> $null
+            $rTxt91 = if (Test-Path -LiteralPath $rPath91) { Get-Content -LiteralPath $rPath91 -Raw -Encoding UTF8 } else { '' }
+            if ($rTxt91 -match 'Overall Status \| \*\*PASS\*\*') { $q5201Fail.Add("gr:$($gc91.Tag)-passed") }
+        }
+
+        $vrCovFn91 = Get-AstFunctionDefinition -ScriptPath $vrPs91 -FunctionName 'Test-QaUnfixedFaultsCoveredByFixed'
+        $cmGateFn91 = Get-AstFunctionDefinition -ScriptPath $cmPs91 -FunctionName 'Test-QaLiveReproGate'
+        $vcTransFn91 = Get-AstFunctionDefinition -ScriptPath $vcPs91 -FunctionName 'Resolve-VcLiveBugTransition'
+        if ($null -eq $vrCovFn91 -or $null -eq $cmGateFn91 -or $null -eq $vcTransFn91) {
+            $q5201Fail.Add('missing-ast-helpers')
+        }
+        else {
+            $ordEval91 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $vrCovFn91.Extent.Text
+                Invoke-Expression $cmGateFn91.Extent.Text
+                Invoke-Expression $vcTransFn91.Extent.Text
+                $cStatusSh = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @([PSCustomObject]@{ test = 'Foo::testA'; kind = 'failure' }) -FixedSignature "Foo::testA=P$sh91" -FixedTestOutcomes @([PSCustomObject]@{ test = 'Foo::testA'; status = "P$sh91" })
+                $cSigMisSh = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @([PSCustomObject]@{ test = "Foo::testA with data set `"a${sh91}b`""; kind = 'failure' }) -FixedSignature "Foo::testA with data set `"ab`"=P" -FixedTestOutcomes @([PSCustomObject]@{ test = "Foo::testA with data set `"a${sh91}b`""; status = 'P' })
+                $cKindSh = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @([PSCustomObject]@{ test = 'Foo::testA'; kind = "failure$sh91" }) -FixedSignature 'Foo::testA=P' -FixedTestOutcomes @([PSCustomObject]@{ test = 'Foo::testA'; status = 'P' })
+                $gSh = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $true
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-01'; status = "FIXED$sh91" })
+                })
+                $tSh = Resolve-VcLiveBugTransition -BaseStatus "REPRODUCED$sh91" -TargetStatus 'FIXED' -IsExplicitBug $true
+                return [PSCustomObject]@{
+                    CStatusSh = [bool]$cStatusSh
+                    CSigMisSh = [bool]$cSigMisSh
+                    CKindSh   = [bool]$cKindSh
+                    GateSh    = [bool]$gSh.GatePassed
+                    TransShOk = [bool]$tSh.TransitionOk
+                }
+            }
+            if ($ordEval91.CStatusSh) { $q5201Fail.Add('vr-cov:status-sh-accepted') }
+            if ($ordEval91.CSigMisSh) { $q5201Fail.Add('vr-cov:sig-mismatch-sh-accepted') }
+            if ($ordEval91.CKindSh) { $q5201Fail.Add('vr-cov:kind-sh-accepted') }
+            if ($ordEval91.GateSh) { $q5201Fail.Add('cm-gate:status-sh-accepted') }
+            if ($ordEval91.TransShOk) { $q5201Fail.Add('vc-trans:status-sh-accepted') }
+        }
+        $q5201Ok = ($q5201Fail.Count -eq 0)
+
+        # Q52-02: http-smoke Get-QaSafeBodySnippet redacts BEFORE collapsing whitespace + Protect-QaSecretText redacts PHP \uXXXX non-ASCII secrets, unquoted Bearer\t / Bearer\u0020 / password = \t, and \f / \u000b
+        $q5202Fail = [System.Collections.Generic.List[string]]::new()
+        $hsRegFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Register-QaSecretValue'
+        $hsProFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Protect-QaSecretText'
+        $hsSnipFn91 = Get-AstFunctionDefinition -ScriptPath $hsPs91 -FunctionName 'Get-QaSafeBodySnippet'
+        if ($null -eq $hsRegFn91 -or $null -eq $hsProFn91 -or $null -eq $hsSnipFn91) {
+            $q5202Fail.Add('hs:missing-helpers')
+        }
+        else {
+            $hsEval91 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $hsRegFn91.Extent.Text
+                Invoke-Expression $hsProFn91.Extent.Text
+                Invoke-Expression $hsSnipFn91.Extent.Text
+                Register-QaSecretValue -Value 'ab' -MinLength 1
+                Register-QaSecretValue -Value "my  secret`tpass" -MinLength 4
+                Register-QaSecretValue -Value ("p$([char]0x00E9)ss123") -MinLength 4
+                $redosInput1 = 'password = ' + (' ' * 20000) + 'nomatch'
+                $redosInput2 = '--admin-password ' + (' ' * 20000) + 'nomatch'
+                $redosInput3 = 'Authorization: Bearer ' + (' ' * 20000) + 'nomatch'
+                $swRedos = [System.Diagnostics.Stopwatch]::StartNew()
+                $null = Protect-QaSecretText -Text $redosInput1
+                $null = Protect-QaSecretText -Text $redosInput2
+                $null = Protect-QaSecretText -Text $redosInput3
+                $swRedos.Stop()
+                return [PSCustomObject]@{
+                    SnipMultiWs    = Get-QaSafeBodySnippet -Body "Error: password=my  secret`tpass failed"
+                    PhpUniLong     = Protect-QaSecretText -Text '{"password":"p\u00e9ss123"}'
+                    PhpUniDblLong  = Protect-QaSecretText -Text '{"err":"{\"password\":\"p\\u00e9ss123\"}"}'
+                    AuthUnqTab     = Protect-QaSecretText -Text '{"err":"Authorization: Bearer\tab\n"}'
+                    AuthUnqU20     = Protect-QaSecretText -Text '{"err":"Authorization: Bearer\u0020ab\n"}'
+                    PwdUnqTab      = Protect-QaSecretText -Text '{"err":"password = \tab\n"}'
+                    PwdFormFeed    = Protect-QaSecretText -Text '{"password":"\fab"}'
+                    PwdVertTab     = Protect-QaSecretText -Text '{"password":"\u000bab"}'
+                    BenignProse91  = Protect-QaSecretText -Text 'password = \tabcd and Authorization: Bearer\tabcd'
+                    RedosMs        = [int64]$swRedos.ElapsedMilliseconds
+                }
+            }
+            $exp91Map = [ordered]@{
+                SnipMultiWs    = 'Error: password=[REDACTED] failed'
+                PhpUniLong     = '{"password":"[REDACTED]"}'
+                PhpUniDblLong  = '{"err":"{\"password\":\"[REDACTED]\"}"}'
+                AuthUnqTab     = '{"err":"Authorization: Bearer\t[REDACTED]\n"}'
+                AuthUnqU20     = '{"err":"Authorization: Bearer\u0020[REDACTED]\n"}'
+                PwdUnqTab      = '{"err":"password = \t[REDACTED]\n"}'
+                PwdFormFeed    = '{"password":"\f[REDACTED]"}'
+                PwdVertTab     = '{"password":"\u000b[REDACTED]"}'
+                BenignProse91  = 'password = \tabcd and Authorization: Bearer\tabcd'
+            }
+            foreach ($k91 in $exp91Map.Keys) {
+                if ([string]$hsEval91.$k91 -cne [string]$exp91Map[$k91]) {
+                    $q5202Fail.Add("${k91}(got=$($hsEval91.$k91))")
+                }
+            }
+            if ($hsEval91.RedosMs -ge 500) {
+                $q5202Fail.Add("redos-slow($($hsEval91.RedosMs)ms)")
+            }
+        }
+        $q5202Ok = ($q5202Fail.Count -eq 0)
+
+        # Q52-03: Int64 > Int32.MaxValue never throws in Test-QaFixedRunsDeterministic & Test-QaLiveReproGate + legacy Test-QaFixedRunsDeterministic rejects impossible counts & malformed signatures
+        $q5203Fail = [System.Collections.Generic.List[string]]::new()
+        $vrDetFn91 = Get-AstFunctionDefinition -ScriptPath $vrPs91 -FunctionName 'Test-QaFixedRunsDeterministic'
+        if ($null -eq $vrDetFn91 -or $null -eq $cmGateFn91) {
+            $q5203Fail.Add('missing-det-or-gate')
+        }
+        else {
+            $ovEval91 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $vrDetFn91.Extent.Text
+                Invoke-Expression $cmGateFn91.Extent.Text
+                $big = [long]2147483648
+                $detBigThrew = $false; $detBigVal = $true
+                try {
+                    $detBigVal = [bool](Test-QaFixedRunsDeterministic -FixedRuns @(
+                        [PSCustomObject]@{ parseError = $false; signature = 'C::t=P'; exitCode = 0; total = $big; passed = $big; failed = 0; errors = 0; skipped = 0; testOutcomes = @([PSCustomObject]@{ test = 'C::t'; status = 'P' }) },
+                        [PSCustomObject]@{ parseError = $false; signature = 'C::t=P'; exitCode = 0; total = $big; passed = $big; failed = 0; errors = 0; skipped = 0; testOutcomes = @([PSCustomObject]@{ test = 'C::t'; status = 'P' }) }
+                    ))
+                }
+                catch { $detBigThrew = $true }
+                $gateBigThrew = $false; $gateBigVal = $true
+                try {
+                    $gBig = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                        ok = $true
+                        summary = [PSCustomObject]@{ total = $big; reproduced = 0; fixed = $big; errors = 0 }
+                        results = @([PSCustomObject]@{ bugId = 'BUG-01'; status = 'FIXED' })
+                    })
+                    $gateBigVal = [bool]$gBig.GatePassed
+                }
+                catch { $gateBigThrew = $true }
+                $legacyBadCounts = [bool](Test-QaFixedRunsDeterministic -FixedRuns @(
+                    [PSCustomObject]@{ parseError = $false; signature = 'C::t=P'; exitCode = 0; total = 1; passed = 99; failed = 99; errors = 99; skipped = 99 },
+                    [PSCustomObject]@{ parseError = $false; signature = 'C::t=P'; exitCode = 0; total = 1; passed = 99; failed = 99; errors = 99; skipped = 99 }
+                ))
+                $legacyBadSig = [bool](Test-QaFixedRunsDeterministic -FixedRuns @(
+                    [PSCustomObject]@{ parseError = $false; signature = 'NOT_A_VALID_SIGNATURE'; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0 },
+                    [PSCustomObject]@{ parseError = $false; signature = 'NOT_A_VALID_SIGNATURE'; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0 }
+                ))
+                return [PSCustomObject]@{
+                    DetBigThrew = $detBigThrew; DetBigVal = $detBigVal
+                    GateBigThrew = $gateBigThrew; GateBigVal = $gateBigVal
+                    LegacyBadCounts = $legacyBadCounts
+                    LegacyBadSig = $legacyBadSig
+                }
+            }
+            if ($ovEval91.DetBigThrew -or $ovEval91.DetBigVal) { $q5203Fail.Add("det-big(threw=$($ovEval91.DetBigThrew),val=$($ovEval91.DetBigVal))") }
+            if ($ovEval91.GateBigThrew -or $ovEval91.GateBigVal) { $q5203Fail.Add("gate-big(threw=$($ovEval91.GateBigThrew),val=$($ovEval91.GateBigVal))") }
+            if ($ovEval91.LegacyBadCounts) { $q5203Fail.Add('legacy-bad-counts-accepted') }
+            if ($ovEval91.LegacyBadSig) { $q5203Fail.Add('legacy-bad-sig-accepted') }
+        }
+        # End-to-end generate-report.ps1 Int64 > Int32.MaxValue overflow resilience (ProofJson unfixed + fixed.runs + InstallSmokeJson statusCode)
+        $bigProof91 = [ordered]@{
+            verified = $true; fixShortSha = 'a1b2c3d4e5'; fixSubject = 'Q52 big64'; testPath = 't.php'; filter = ''; parentCommit = 'a1b2c3d4e5~1'; touchedApplicationFiles = @('a.php'); repeatFixed = 1; allowUnfixedError = $false; expectedErrorPattern = ''; testCountParity = $true; unfixedFaultsCovered = $true
+            unfixed = [ordered]@{ exitCode = 2147483648; expectedFailure = $true; actualFailed = $true; total = 2147483648; passed = 0; failed = 2147483648; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; failures = @([ordered]@{ test = 'Foo::testA'; kind = 'failure'; type = 'F'; message = 'fail' }) }
+            fixed = [ordered]@{ allPassed = $true; deterministic = $true; runs = @([ordered]@{ run = 1; exitCode = 0; total = 2147483648; passed = 2147483648; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = 'Foo::testA=P'; testOutcomes = @([ordered]@{ test = 'Foo::testA'; status = 'P' }) }) }
+        }
+        $bigSmoke91 = [ordered]@{
+            installed = $true
+            httpProbes = @([ordered]@{ ok = $true; url = 'http://127.0.0.1:8081/'; statusCode = 2147483648; expected = '200'; bodyError = '' })
+        }
+        $bigProofPath91 = Join-Path $t91Dir 'p91-big64.json'
+        $bigSmokePath91 = Join-Path $t91Dir 's91-big64.json'
+        $bigRptPath91 = Join-Path $t91Dir 'r91-big64.md'
+        [System.IO.File]::WriteAllText($bigProofPath91, ($bigProof91 | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($bigSmokePath91, ($bigSmoke91 | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        $bigGrOut91 = ''
+        $bigGrThrew91 = $false
+        try {
+            $bigGrOut91 = (& $grPs91 -JunitFiles @($j91Path) -ProofJson @($bigProofPath91) -InstallSmokeJson $bigSmokePath91 -OutputPath $bigRptPath91 2>&1 | Out-String)
+        }
+        catch {
+            $bigGrThrew91 = $true
+            $bigGrOut91 = $_.Exception.Message
+        }
+        $bigRptTxt91 = if (Test-Path -LiteralPath $bigRptPath91) { Get-Content -LiteralPath $bigRptPath91 -Raw -Encoding UTF8 } else { '' }
+        if ($bigGrThrew91 -or $bigGrOut91 -match 'System\.Int32|Cannot convert value' -or $bigRptTxt91 -match 'System\.Int32|Cannot convert value' -or $bigRptTxt91 -notmatch 'Overall Status \| \*\*FAIL\*\*') {
+            $q5203Fail.Add("gr-big64(threw=$bigGrThrew91)")
+        }
+        $q5203Ok = ($q5203Fail.Count -eq 0)
+
+        # Q52-04: T32 clears -d 'openssl.capath=' on every isolated check-env.php invocation so host php.ini openssl.capath cannot leak into Case A/C3/C5
+        $q5204Fail = [System.Collections.Generic.List[string]]::new()
+        $selfSrc91 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $t32SecM91 = [regex]::Match($selfSrc91, '(?s)# T32 \(W14-1.*?(?=# T33 \(W15-1)')
+        if (-not $t32SecM91.Success) {
+            $q5204Fail.Add('t32:missing-section')
+        }
+        else {
+            $t32Lines91 = @($t32SecM91.Value -split "`r?`n")
+            $isoCallLines91 = @($t32Lines91 | Where-Object { $_ -match '\$checkEnvPhp\s+--json' -and $_ -match 'openssl\.cafile=|curl\.cainfo=' })
+            if ($isoCallLines91.Count -lt 15) {
+                $q5204Fail.Add("t32:too-few-iso-calls($($isoCallLines91.Count))")
+            }
+            foreach ($il91 in $isoCallLines91) {
+                if ($il91 -notmatch 'openssl\.capath=') {
+                    $q5204Fail.Add('t32:missing-openssl.capath-reset')
+                    break
+                }
+            }
+        }
+        $q5204Ok = ($q5204Fail.Count -eq 0)
+
+        # Q52-05: check-env.php QA_CHECK_ENV_LIB_ONLY honored even when defined, constant, and get_included_files are ALL disabled + docs/QA.md lists check-env.php for MYSQL_PWD and 91 checks T1..T91
+        $q5205Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhpEsc91 = $cePhp91.Replace('\', '/').Replace("'", "\'")
+        $libOut91 = (& $phpExe91 -d opcache.enable_cli=0 -d disable_functions=defined,constant,get_included_files -r "unset(`$_SERVER['SCRIPT_FILENAME']); define('QA_CHECK_ENV_LIB_ONLY', true); require '$cePhpEsc91'; echo json_encode(['libOnlyNoDefined' => function_exists('qaValidatePemCaBundleDir')]);" 2>&1 | Out-String).Trim()
+        $libEc91 = $LASTEXITCODE
+        $libObj91 = $null
+        if ($libOut91.StartsWith('{') -and $libOut91.EndsWith('}')) {
+            try { $libObj91 = $libOut91 | ConvertFrom-Json -ErrorAction Stop } catch { $libObj91 = $null }
+        }
+        if ($libEc91 -ne 0 -or $null -eq $libObj91 -or -not ($libObj91.PSObject.Properties['libOnlyNoDefined'] -and [bool]$libObj91.libOnlyNoDefined)) {
+            $q5205Fail.Add("lib-only-no-defined(ec=$libEc91,raw=$($libOut91.Substring(0, [Math]::Min(120, $libOut91.Length))))")
+        }
+        $qaDoc91 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($qaDoc91 -notmatch '(?m)^\| `MYSQL_PWD` \|[^\r\n]*check-env\.php') { $q5205Fail.Add('qa-doc:mysql-pwd-missing-check-env-php') }
+        if ($qaDoc91 -notmatch '(?:9[1-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[1-9]|1[0-9]{2})`?' -or $qaDoc91 -match '90\s*项\s*`?T1\.\.T90`?') { $q5205Fail.Add('qa-doc:t91-count') }
+        $q5205Ok = ($q5205Fail.Count -eq 0)
+
+        # Q52-06: BUG-57 V2a and V2b verify physical FileStorage survival and exact contents (and track V2b target attachment IDs for cleanup)
+        $q5206Fail = [System.Collections.Generic.List[string]]::new()
+        $vlbSrc91 = Get-Content -LiteralPath $vlbPhp91 -Raw -Encoding UTF8
+        $b57M91 = [regex]::Match($vlbSrc91, '(?s)function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals\(.*?(?=function runBug58)')
+        if (-not $b57M91.Success) {
+            $q5206Fail.Add('vlb:bug57-not-found')
+        }
+        else {
+            $b57Body91 = $b57M91.Value
+            if ($b57Body91 -notmatch 'fileStorage->exists\([^\)]+\)' -or $b57Body91 -notmatch 'fileStorage->getContents\([^\)]+\)\s*===\s*''BUG57 doc2 content''') {
+                $q5206Fail.Add('bug57:v2a-missing-physical-content-check')
+            }
+            if ($b57Body91 -notmatch 'fileStorage->getContents\([^\)]+\)\s*===\s*''BUG57 source case attachment''') {
+                $q5206Fail.Add('bug57:v2b-missing-physical-content-check')
+            }
+        }
+        $q5206Ok = ($q5206Fail.Count -eq 0)
+
+        $ok91 = $q5201Ok -and $q5202Ok -and $q5203Ok -and $q5204Ok -and $q5205Ok -and $q5206Ok
+        Add-HarnessTestResult `
+            -Id 'T91-AUDIT-5201' `
+            -Name 'AUDIT-5201 Q52-01..Q52-06 (Ordinal U+00AD-proof validators across generate-report/verify-repro/common/verify-change, http-smoke Get-QaSafeBodySnippet pre-collapse & PHP \uXXXX/whitespace redaction, Int64-safe & legacy count/signature checks, T32 openssl.capath isolation, check-env LIB_ONLY without defined() & docs91, BUG-57 V2a/V2b physical FileStorage check)' `
+            -Passed $ok91 `
+            -Detail "q5201=$q5201Ok([$($q5201Fail -join ';')]), q5202=$q5202Ok([$($q5202Fail -join ';')]), q5203=$q5203Ok([$($q5203Fail -join ';')]), q5204=$q5204Ok([$($q5204Fail -join ';')]), q5205=$q5205Ok([$($q5205Fail -join ';')]), q5206=$q5206Ok([$($q5206Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t91Dir) { Remove-QaDirectorySafe -Path $t91Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T91-AUDIT-5201' -Name 'AUDIT-5201 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

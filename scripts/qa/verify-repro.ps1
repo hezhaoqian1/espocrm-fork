@@ -265,6 +265,16 @@ function Test-QaFixedRunsDeterministic {
             $cv = $runObj.$cntProp
             if ((-not (& $isStrictInt $cv)) -or ([long]$cv -lt 0)) { return $false }
         }
+        $t = [long]$runObj.total
+        $p = [long]$runObj.passed
+        $f = [long]$runObj.failed
+        $e = [long]$runObj.errors
+        $s = [long]$runObj.skipped
+        if ($p -gt $t -or $f -gt $t -or $e -gt $t -or $s -gt $t) { return $false }
+        $rem = $t - $p
+        if ($s -gt $rem) { return $false }
+        $faultSlots = $rem - $s
+        if ($f -gt $faultSlots -or $e -gt $faultSlots -or $f -lt ($faultSlots - $e)) { return $false }
         return $true
     }
 
@@ -274,6 +284,43 @@ function Test-QaFixedRunsDeterministic {
     }
     $baselineSig = [string]$base.signature
     $hasAnyOutcomesProp = @($FixedRuns | Where-Object { $null -ne $_ -and $_.PSObject.Properties['testOutcomes'] }).Count -gt 0
+    if (-not $hasAnyOutcomesProp) {
+        $legacyIdCorePat = '(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?<ds>(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^";\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:(?:P|F|E|FE|S)(?![A-Za-z0-9_])|[^;"\r\n]*;[^;:"\r\n]*::|[^;"\r\n]*\z)))*)"))?'
+        $legacyDsNestedPrefixPat = ';[^;:"\r\n]*::[^;:"\r\n]* with data set "'
+        $legacySigEntryPat = '(?:\A|(?!\A)\G;)(?<id>' + $legacyIdCorePat + ')=(?<st>FE|P|F|E|S)'
+        $legacyMatches = [regex]::Matches($baselineSig, $legacySigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
+        if ([long]$legacyMatches.Count -ne [long]$base.total -or $legacyMatches.Count -eq 0) {
+            return $false
+        }
+        $lastLegacyMatch = $legacyMatches[$legacyMatches.Count - 1]
+        if (($lastLegacyMatch.Index + $lastLegacyMatch.Length) -ne $baselineSig.Length) {
+            return $false
+        }
+        $seenLegacyIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $lP = [long]0; $lF = [long]0; $lE = [long]0; $lS = [long]0
+        foreach ($lm in $legacyMatches) {
+            if ($lm.Groups['ds'].Success) {
+                $lds = $lm.Groups['ds'].Value
+                $lpm = [regex]::Match($lds, $legacyDsNestedPrefixPat)
+                if ($lpm.Success -and [regex]::IsMatch($lds.Substring($lpm.Index + $lpm.Length), '"\s*=')) {
+                    return $false
+                }
+            }
+            if (-not $seenLegacyIds.Add($lm.Groups['id'].Value)) {
+                return $false
+            }
+            $lst = $lm.Groups['st'].Value
+            if ([string]::Equals($lst, 'P', [System.StringComparison]::Ordinal)) { $lP++ }
+            elseif ([string]::Equals($lst, 'F', [System.StringComparison]::Ordinal)) { $lF++ }
+            elseif ([string]::Equals($lst, 'E', [System.StringComparison]::Ordinal)) { $lE++ }
+            elseif ([string]::Equals($lst, 'FE', [System.StringComparison]::Ordinal)) { $lF++; $lE++ }
+            elseif ([string]::Equals($lst, 'S', [System.StringComparison]::Ordinal)) { $lS++ }
+            else { return $false }
+        }
+        if ($lP -ne [long]$base.passed -or $lF -ne [long]$base.failed -or $lE -ne [long]$base.errors -or $lS -ne [long]$base.skipped) {
+            return $false
+        }
+    }
     $buildOutcomesKey = {
         param($runObj)
         if ($null -eq $runObj -or -not $runObj.PSObject.Properties['testOutcomes'] -or $null -eq $runObj.testOutcomes) {
@@ -283,13 +330,13 @@ function Test-QaFixedRunsDeterministic {
             return $null
         }
         $arr = $runObj.testOutcomes
-        if ($arr.Count -eq 0 -or $arr.Count -ne [int]$runObj.total) {
+        if ($arr.Count -eq 0 -or [long]$arr.Count -ne [long]$runObj.total) {
             return $null
         }
         $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $rebuiltSigParts = [System.Collections.Generic.List[string]]::new()
         $canonParts = [System.Collections.Generic.List[string]]::new()
-        $cntP = 0; $cntF = 0; $cntE = 0; $cntS = 0
+        $cntP = [long]0; $cntF = [long]0; $cntE = [long]0; $cntS = [long]0
         foreach ($item in $arr) {
             if ($null -eq $item -or $item -isnot [PSCustomObject]) { return $null }
             if (-not ($item.PSObject.Properties['test'] -and ($item.test -is [string]))) { return $null }
@@ -299,17 +346,16 @@ function Test-QaFixedRunsDeterministic {
             if ($oTest -cnotmatch $strictStructuredTestIdPat) { return $null }
             if ($oStatus -cnotmatch '\A(?:P|F|E|FE|S)\z') { return $null }
             if (-not $seenIds.Add($oTest)) { return $null }
-            switch -CaseSensitive ($oStatus) {
-                'P'  { $cntP++ }
-                'F'  { $cntF++ }
-                'E'  { $cntE++ }
-                'FE' { $cntF++; $cntE++ }
-                'S'  { $cntS++ }
-            }
+            if ([string]::Equals($oStatus, 'P', [System.StringComparison]::Ordinal)) { $cntP++ }
+            elseif ([string]::Equals($oStatus, 'F', [System.StringComparison]::Ordinal)) { $cntF++ }
+            elseif ([string]::Equals($oStatus, 'E', [System.StringComparison]::Ordinal)) { $cntE++ }
+            elseif ([string]::Equals($oStatus, 'FE', [System.StringComparison]::Ordinal)) { $cntF++; $cntE++ }
+            elseif ([string]::Equals($oStatus, 'S', [System.StringComparison]::Ordinal)) { $cntS++ }
+            else { return $null }
             $rebuiltSigParts.Add("${oTest}=${oStatus}")
             $canonParts.Add("$($oTest.Length):${oTest}=${oStatus}")
         }
-        if ($cntP -ne [int]$runObj.passed -or $cntF -ne [int]$runObj.failed -or $cntE -ne [int]$runObj.errors -or $cntS -ne [int]$runObj.skipped) {
+        if ($cntP -ne [long]$runObj.passed -or $cntF -ne [long]$runObj.failed -or $cntE -ne [long]$runObj.errors -or $cntS -ne [long]$runObj.skipped) {
             return $null
         }
         if (-not [string]::Equals(($rebuiltSigParts -join ';'), [string]$runObj.signature, [System.StringComparison]::Ordinal)) {
@@ -332,12 +378,12 @@ function Test-QaFixedRunsDeterministic {
             return $false
         }
         if (
-            ($runItem.exitCode -ne $base.exitCode) -or
-            ($runItem.total -ne $base.total) -or
-            ($runItem.passed -ne $base.passed) -or
-            ($runItem.failed -ne $base.failed) -or
-            ($runItem.errors -ne $base.errors) -or
-            ($runItem.skipped -ne $base.skipped)
+            ([long]$runItem.exitCode -ne [long]$base.exitCode) -or
+            ([long]$runItem.total -ne [long]$base.total) -or
+            ([long]$runItem.passed -ne [long]$base.passed) -or
+            ([long]$runItem.failed -ne [long]$base.failed) -or
+            ([long]$runItem.errors -ne [long]$base.errors) -or
+            ([long]$runItem.skipped -ne [long]$base.skipped)
         ) {
             return $false
         }
@@ -365,7 +411,7 @@ function Test-QaUnfixedFaultsCoveredByFixed {
     if ($failArr.Count -eq 0 -or [string]::IsNullOrWhiteSpace($FixedSignature)) {
         return $false
     }
-    if ($FixedSignature -cne $FixedSignature.Trim() -or $FixedSignature -match '[\r\n]' -or $FixedSignature -ieq 'parse-error') {
+    if ((-not [string]::Equals($FixedSignature, $FixedSignature.Trim(), [System.StringComparison]::Ordinal)) -or $FixedSignature -match '[\r\n]' -or $FixedSignature -ieq 'parse-error') {
         return $false
     }
 
@@ -396,7 +442,7 @@ function Test-QaUnfixedFaultsCoveredByFixed {
             }
             $oTest = if ($item.PSObject.Properties['test'] -and ($item.test -is [string])) { $item.test } else { '' }
             $oStatus = if ($item.PSObject.Properties['status'] -and ($item.status -is [string])) { $item.status } else { '' }
-            if ($oStatus -cne 'P' -or $oTest -cnotmatch $strictStructuredTestIdPat) {
+            if ((-not [string]::Equals($oStatus, 'P', [System.StringComparison]::Ordinal)) -or $oTest -cnotmatch $strictStructuredTestIdPat) {
                 return $false
             }
             if (-not $fixedIds.Add($oTest)) {
@@ -404,7 +450,7 @@ function Test-QaUnfixedFaultsCoveredByFixed {
             }
             $rebuiltParts.Add("${oTest}=${oStatus}")
         }
-        if (($rebuiltParts -join ';') -cne $FixedSignature) {
+        if (-not [string]::Equals(($rebuiltParts -join ';'), $FixedSignature, [System.StringComparison]::Ordinal)) {
             return $false
         }
     }
@@ -435,7 +481,7 @@ function Test-QaUnfixedFaultsCoveredByFixed {
         }
         $frKind = if ($fr.PSObject.Properties['kind'] -and ($fr.kind -is [string])) { $fr.kind } else { '' }
         $frTest = if ($fr.PSObject.Properties['test'] -and ($fr.test -is [string])) { $fr.test } else { '' }
-        if ($frKind -notin @('failure', 'error')) {
+        if (-not ([string]::Equals($frKind, 'failure', [System.StringComparison]::Ordinal) -or [string]::Equals($frKind, 'error', [System.StringComparison]::Ordinal))) {
             return $false
         }
         if ($useStructuredOutcomes) {

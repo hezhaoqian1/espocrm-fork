@@ -3298,14 +3298,18 @@ function Test-QaLiveReproGate {
         }
 
         $statusVal = if ($entry.PSObject.Properties['status'] -and ($entry.status -is [string])) { $entry.status } else { '' }
-        switch -CaseSensitive ($statusVal) {
-            'REPRODUCED' { $actualReproduced++ }
-            'FIXED'      { $actualFixed++ }
-            'ERROR'      { $actualErrors++ }
-            default      {
-                $reasons.Add("invalid status '$statusVal' for bugId '$bugIdVal' (expected REPRODUCED|FIXED|ERROR)")
-                $actualErrors++
-            }
+        if ([string]::Equals($statusVal, 'REPRODUCED', [System.StringComparison]::Ordinal)) {
+            $actualReproduced++
+        }
+        elseif ([string]::Equals($statusVal, 'FIXED', [System.StringComparison]::Ordinal)) {
+            $actualFixed++
+        }
+        elseif ([string]::Equals($statusVal, 'ERROR', [System.StringComparison]::Ordinal)) {
+            $actualErrors++
+        }
+        else {
+            $reasons.Add("invalid status '$statusVal' for bugId '$bugIdVal' (expected REPRODUCED|FIXED|ERROR)")
+            $actualErrors++
         }
     }
 
@@ -3329,17 +3333,17 @@ function Test-QaLiveReproGate {
             $reasons.Add('report.summary has missing or non-integer total/reproduced/fixed/errors fields')
         }
         else {
-            if ([int]$sumObj.total -ne $actualTotal) {
-                $reasons.Add("summary.total ($([int]$sumObj.total)) != results.Count ($actualTotal)")
+            if ([long]$sumObj.total -ne [long]$actualTotal) {
+                $reasons.Add("summary.total ($([long]$sumObj.total)) != results.Count ($actualTotal)")
             }
-            if ([int]$sumObj.reproduced -ne $actualReproduced) {
-                $reasons.Add("summary.reproduced ($([int]$sumObj.reproduced)) != recomputed ($actualReproduced)")
+            if ([long]$sumObj.reproduced -ne [long]$actualReproduced) {
+                $reasons.Add("summary.reproduced ($([long]$sumObj.reproduced)) != recomputed ($actualReproduced)")
             }
-            if ([int]$sumObj.fixed -ne $actualFixed) {
-                $reasons.Add("summary.fixed ($([int]$sumObj.fixed)) != recomputed ($actualFixed)")
+            if ([long]$sumObj.fixed -ne [long]$actualFixed) {
+                $reasons.Add("summary.fixed ($([long]$sumObj.fixed)) != recomputed ($actualFixed)")
             }
-            if ([int]$sumObj.errors -ne $actualErrors) {
-                $reasons.Add("summary.errors ($([int]$sumObj.errors)) != recomputed ($actualErrors)")
+            if ([long]$sumObj.errors -ne [long]$actualErrors) {
+                $reasons.Add("summary.errors ($([long]$sumObj.errors)) != recomputed ($actualErrors)")
             }
             if (($actualReproduced + $actualFixed + $actualErrors) -ne $actualTotal) {
                 $reasons.Add("status sum ($actualReproduced+$actualFixed+$actualErrors) != total ($actualTotal)")

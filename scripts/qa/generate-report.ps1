@@ -518,9 +518,13 @@ $probeStatusMatchesExpected = {
     $tokens = @($ExpectedVal.Trim() -split '[/,|]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
     if ($tokens.Count -eq 0) { return $false }
     foreach ($tok in $tokens) {
-        if ($tok -notmatch '^\d{3}$') { return $false }
+        if ($tok -cnotmatch '\A[0-9]{3}\z') { return $false }
     }
-    return ($tokens -contains ([string][int]$StatusCodeVal))
+    $statusStr = [string][long]$StatusCodeVal
+    foreach ($tok in $tokens) {
+        if ([string]::Equals($tok, $statusStr, [System.StringComparison]::Ordinal)) { return $true }
+    }
+    return $false
 }
 
 # Pre-parse optional Install & HTTP Smoke JSON before finalizing Overall Status
@@ -693,20 +697,34 @@ foreach ($pf in $validProofFiles) {
         )
         $errPatternMatched = ($uObj.PSObject.Properties['errorPatternMatched']) -and (& $isStrictTrue $uObj.errorPatternMatched)
         $unfixedSkipValid = (-not $uObj.PSObject.Properties['skipped']) -or (
-            (& $isStrictInt $uObj.skipped) -and ([int]$uObj.skipped -ge 0)
+            (& $isStrictInt $uObj.skipped) -and ([long]$uObj.skipped -ge 0L)
         )
-        $uSkippedCount = if ($uObj.PSObject.Properties['skipped'] -and $unfixedSkipValid) { [int]$uObj.skipped } else { 0 }
-        $unfixedCountsValid = (& $isStrictInt $uObj.exitCode) -and ([int]$uObj.exitCode -ne 0) `
-            -and (& $isStrictInt $uObj.total) -and ([int]$uObj.total -gt 0) `
-            -and (& $isStrictInt $uObj.passed) -and ([int]$uObj.passed -ge 0) `
-            -and (& $isStrictInt $uObj.failed) -and ([int]$uObj.failed -ge 0) `
-            -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0) `
+        $uSkippedCount = if ($uObj.PSObject.Properties['skipped'] -and $unfixedSkipValid) { [long]$uObj.skipped } else { 0L }
+        $unfixedCountsValid = $false
+        if (
+            (& $isStrictInt $uObj.exitCode) -and ([long]$uObj.exitCode -ne 0L) `
+            -and (& $isStrictInt $uObj.total) -and ([long]$uObj.total -gt 0L) `
+            -and (& $isStrictInt $uObj.passed) -and ([long]$uObj.passed -ge 0L) `
+            -and (& $isStrictInt $uObj.failed) -and ([long]$uObj.failed -ge 0L) `
+            -and (& $isStrictInt $uObj.errors) -and ([long]$uObj.errors -ge 0L) `
             -and (& $isStrictNumber $uObj.durationSec) `
             -and $unfixedSkipValid `
-            -and ($uSkippedCount -eq 0) `
-            -and (([int]$uObj.passed + [int]$uObj.failed + $uSkippedCount) -le [int]$uObj.total) `
-            -and (([int]$uObj.passed + [int]$uObj.errors + $uSkippedCount) -le [int]$uObj.total) `
-            -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -ge [int]$uObj.total)
+            -and ($uSkippedCount -eq 0L)
+        ) {
+            $uT = [long]$uObj.total
+            $uP = [long]$uObj.passed
+            $uF = [long]$uObj.failed
+            $uE = [long]$uObj.errors
+            if ($uP -le $uT) {
+                $uRem = $uT - $uP
+                if ($uSkippedCount -le $uRem) {
+                    $uFaultSlots = $uRem - $uSkippedCount
+                    if ($uF -le $uFaultSlots -and $uE -le $uFaultSlots -and $uF -ge ($uFaultSlots - $uE)) {
+                        $unfixedCountsValid = $true
+                    }
+                }
+            }
+        }
         $unfixedFailuresValid = $false
         $unfixedErrRecs = [System.Collections.Generic.List[object]]::new()
         $unfixedFailedTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -738,7 +756,9 @@ foreach ($pf in $validProofFiles) {
                 }
                 $frKind = if ($frItem.PSObject.Properties['kind'] -and ($frItem.kind -is [string])) { $frItem.kind } else { '' }
                 $frTest = if ($frItem.PSObject.Properties['test'] -and ($frItem.test -is [string])) { $frItem.test } else { '' }
-                if ($frKind -notin @('failure', 'error')) {
+                $isFailKind = [string]::Equals($frKind, 'failure', [System.StringComparison]::Ordinal)
+                $isErrKind = [string]::Equals($frKind, 'error', [System.StringComparison]::Ordinal)
+                if (-not ($isFailKind -or $isErrKind)) {
                     $allFailRecsWellFormed = $false
                     break
                 }
@@ -755,20 +775,20 @@ foreach ($pf in $validProofFiles) {
                         break
                     }
                 }
-                if ($frKind -eq 'failure') {
+                if ($isFailKind) {
                     [void]$unfixedFailedTestIds.Add($frTest)
                     [void]$unfixedAllFaultTestIds.Add($frTest)
                 }
-                elseif ($frKind -eq 'error') {
+                elseif ($isErrKind) {
                     [void]$unfixedErrorTestIds.Add($frTest)
                     [void]$unfixedAllFaultTestIds.Add($frTest)
                     $unfixedErrRecs.Add($frItem)
                 }
             }
             if ($allFailRecsWellFormed -and $unfixedCountsValid) {
-                $failCountMatch = ($unfixedFailedTestIds.Count -eq [int]$uObj.failed)
-                $errCountMatch = ($unfixedErrorTestIds.Count -eq [int]$uObj.errors)
-                $unionCountMatch = ($unfixedAllFaultTestIds.Count -eq ([int]$uObj.total - [int]$uObj.passed - $uSkippedCount))
+                $failCountMatch = ([long]$unfixedFailedTestIds.Count -eq [long]$uObj.failed)
+                $errCountMatch = ([long]$unfixedErrorTestIds.Count -eq [long]$uObj.errors)
+                $unionCountMatch = ([long]$unfixedAllFaultTestIds.Count -eq ([long]$uObj.total - [long]$uObj.passed - [long]$uSkippedCount))
                 $unfixedFailuresValid = $failCountMatch -and $errCountMatch -and $unionCountMatch
             }
         }
@@ -805,21 +825,21 @@ foreach ($pf in $validProofFiles) {
             }
         }
         $unfixedFailureKindValid = $unfixedCountsValid -and $unfixedFailuresValid -and (
-            (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
-            ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([int]$uObj.errors -gt 0))
+            (([long]$uObj.failed -gt 0) -and ([long]$uObj.errors -eq 0)) -or
+            ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([long]$uObj.errors -gt 0))
         )
         $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) -and $unfixedNoParseErr -and $unfixedExpFailOk -and $unfixedFailureKindValid
 
         $repeatCountValid = $proofObj.PSObject.Properties['repeatFixed'] `
             -and (& $isStrictInt $proofObj.repeatFixed) `
-            -and ([int]$proofObj.repeatFixed -ge 1) `
-            -and ($fObj.runs.Count -eq [int]$proofObj.repeatFixed)
+            -and ([long]$proofObj.repeatFixed -ge 1) `
+            -and ([long]$fObj.runs.Count -eq [long]$proofObj.repeatFixed)
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
         $coveredPropValid = (-not $proofObj.PSObject.Properties['unfixedFaultsCovered']) -or (& $isStrictTrue $proofObj.unfixedFaultsCovered)
 
         $runsAllGreen = $true
         $runsDeterministic = $true
-        $expectedRunNum = 1
+        $expectedRunNum = [long]1
         $firstRunSignature = $null
         $firstRunOutcomesKey = $null
         $firstRunSigIds = $null
@@ -828,7 +848,7 @@ foreach ($pf in $validProofFiles) {
             $runOutcomesKey = $null
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             $runCountsStrict = (& $isStrictInt $runItem.run) `
-                -and ([int]$runItem.run -eq $expectedRunNum) `
+                -and ([long]$runItem.run -eq $expectedRunNum) `
                 -and (& $isStrictInt $runItem.exitCode) `
                 -and (& $isStrictInt $runItem.total) `
                 -and (& $isStrictInt $runItem.passed) `
@@ -838,17 +858,17 @@ foreach ($pf in $validProofFiles) {
             $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
             $runSigOk = ($null -ne $sigVal) -and ($sigVal -is [string]) -and (-not [string]::IsNullOrWhiteSpace($sigVal))
             if ($runSigOk) {
-                if ($sigVal -cne $sigVal.Trim() -or $sigVal -match '[\r\n]' -or $sigVal -ieq 'parse-error') {
+                if ((-not [string]::Equals($sigVal, $sigVal.Trim(), [System.StringComparison]::Ordinal)) -or $sigVal -match '[\r\n]' -or $sigVal -ieq 'parse-error') {
                     $runSigOk = $false
                 }
-                elseif (-not $runCountsStrict -or [int]$runItem.total -le 0) {
+                elseif (-not $runCountsStrict -or [long]$runItem.total -le 0) {
                     $runSigOk = $false
                 }
                 elseif ($hasAnyStructuredOutcomes) {
                     if (-not ($runItem.PSObject.Properties['testOutcomes'] -and ($runItem.testOutcomes -is [System.Array]))) {
                         $runSigOk = $false
                     }
-                    elseif ($runItem.testOutcomes.Count -ne [int]$runItem.total) {
+                    elseif ([long]$runItem.testOutcomes.Count -ne [long]$runItem.total) {
                         $runSigOk = $false
                     }
                     else {
@@ -862,14 +882,14 @@ foreach ($pf in $validProofFiles) {
                             }
                             $toTest = if ($toItem.PSObject.Properties['test'] -and ($toItem.test -is [string])) { $toItem.test } else { '' }
                             $toStatus = if ($toItem.PSObject.Properties['status'] -and ($toItem.status -is [string])) { $toItem.status } else { '' }
-                            if ($toStatus -cne 'P' -or $toTest -cnotmatch $strictStructuredTestIdPat -or (-not $seenSigIds.Add($toTest))) {
+                            if ((-not [string]::Equals($toStatus, 'P', [System.StringComparison]::Ordinal)) -or $toTest -cnotmatch $strictStructuredTestIdPat -or (-not $seenSigIds.Add($toTest))) {
                                 $runSigOk = $false
                                 break
                             }
                             $rebuiltParts.Add("${toTest}=${toStatus}")
                             $rebuiltCanonParts.Add("$($toTest.Length):${toTest}=${toStatus}")
                         }
-                        if ($runSigOk -and (($rebuiltParts -join ';') -cne $sigVal)) {
+                        if ($runSigOk -and (-not [string]::Equals(($rebuiltParts -join ';'), $sigVal, [System.StringComparison]::Ordinal))) {
                             $runSigOk = $false
                         }
                         if ($runSigOk) {
@@ -877,7 +897,7 @@ foreach ($pf in $validProofFiles) {
                             if ($null -eq $firstRunOutcomesKey) {
                                 $firstRunOutcomesKey = $runOutcomesKey
                             }
-                            elseif ($runOutcomesKey -cne $firstRunOutcomesKey) {
+                            elseif (-not [string]::Equals($runOutcomesKey, $firstRunOutcomesKey, [System.StringComparison]::Ordinal)) {
                                 $runSigOk = $false
                             }
                         }
@@ -889,7 +909,7 @@ foreach ($pf in $validProofFiles) {
                 else {
                     $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?<ds>(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^";\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:(?:P|F|E|FE|S)(?![A-Za-z0-9_])|[^;"\r\n]*;[^;:"\r\n]*::|[^;"\r\n]*\z)))*)"))?)=P'
                     $sigMatches = [regex]::Matches($sigVal, '(?:\A|(?!\A)\G;)' + $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
-                    if ($sigMatches.Count -ne [int]$runItem.total) {
+                    if ([long]$sigMatches.Count -ne [long]$runItem.total) {
                         $runSigOk = $false
                     }
                     else {
@@ -921,18 +941,18 @@ foreach ($pf in $validProofFiles) {
                 if ($null -eq $firstRunSignature) {
                     $firstRunSignature = $sigVal
                 }
-                elseif ($sigVal -cne $firstRunSignature) {
+                elseif (-not [string]::Equals($sigVal, $firstRunSignature, [System.StringComparison]::Ordinal)) {
                     $runSigOk = $false
                 }
             }
             $runOutcomeConsistent = $false
             if ($runNoParseErr -and $runSigOk -and $runCountsStrict) {
-                $runOutcomeKey = "$([int]$runItem.exitCode)|$([int]$runItem.total)|$([int]$runItem.passed)|$([int]$runItem.failed)|$([int]$runItem.errors)|$([int]$runItem.skipped)"
+                $runOutcomeKey = "$([long]$runItem.exitCode)|$([long]$runItem.total)|$([long]$runItem.passed)|$([long]$runItem.failed)|$([long]$runItem.errors)|$([long]$runItem.skipped)"
                 if ($null -eq $firstRunOutcome) {
                     $firstRunOutcome = $runOutcomeKey
                     $runOutcomeConsistent = $true
                 }
-                elseif ($runOutcomeKey -ceq $firstRunOutcome) {
+                elseif ([string]::Equals($runOutcomeKey, $firstRunOutcome, [System.StringComparison]::Ordinal)) {
                     $runOutcomeConsistent = $true
                 }
             }
@@ -944,14 +964,14 @@ foreach ($pf in $validProofFiles) {
                 -not $runSigOk -or
                 -not $runCountsStrict -or
                 -not (& $isStrictNumber $runItem.durationSec) -or
-                ([int]$runItem.exitCode -ne 0) -or
-                ([int]$runItem.failed -ne 0) -or
-                ([int]$runItem.errors -ne 0) -or
-                ([int]$runItem.skipped -ne 0) -or
-                ([int]$runItem.total -le 0) -or
-                ([int]$runItem.passed -le 0) -or
-                ([int]$runItem.passed -ne [int]$runItem.total) -or
-                ($unfixedCountsValid -and ([int]$runItem.total -ne [int]$uObj.total))
+                ([long]$runItem.exitCode -ne 0L) -or
+                ([long]$runItem.failed -ne 0L) -or
+                ([long]$runItem.errors -ne 0L) -or
+                ([long]$runItem.skipped -ne 0L) -or
+                ([long]$runItem.total -le 0L) -or
+                ([long]$runItem.passed -le 0L) -or
+                ([long]$runItem.passed -ne [long]$runItem.total) -or
+                ($unfixedCountsValid -and ([long]$runItem.total -ne [long]$uObj.total))
             ) {
                 $runsAllGreen = $false
             }

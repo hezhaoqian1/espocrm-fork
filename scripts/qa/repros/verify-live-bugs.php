@@ -24725,13 +24725,20 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
                 [$v2aTargetFileIdAfter],
             )
             : '';
+        $v2aTargetAttAfter = $v2aTargetFileIdAfter !== ''
+            ? $em->getRDBRepositoryByClass(Attachment::class)->getById($v2aTargetFileIdAfter)
+            : null;
+        $v2aFilePhysicalOk = ($v2aTargetAttAfter instanceof Attachment)
+            && $fileStorage->exists($v2aTargetAttAfter)
+            && ($fileStorage->getContents($v2aTargetAttAfter) === 'BUG57 doc2 content');
 
         $v2aFixedOutcome = !$v2aThrewForbiddenSilent
             && !$v2aThrewUnexpected
             && $v2aSourceDocDeletedAfter === 1
             && $v2aTargetFileIdAfter !== ''
             && $v2aTargetFileIdAfter !== $v2aFile1->getId()
-            && $v2aTargetFileRelIdAfter === $v2aTargetDoc->getId();
+            && $v2aTargetFileRelIdAfter === $v2aTargetDoc->getId()
+            && $v2aFilePhysicalOk;
         $v2aValidOutcome = ($v2aThrewForbiddenSilent && $v2aSourceDocDeletedAfter === 0) || $v2aFixedOutcome;
         $v2aFailed = $v2aThrewForbiddenSilent || !$v2aFixedOutcome;
 
@@ -24791,13 +24798,36 @@ function runBug57MergePortalUserFileOptedOutAndNotesStreamResiduals(
             'SELECT parent_id FROM `attachment` WHERE id = ? AND deleted = 0',
             [$v2bSourceAtt->getId()],
         );
-        $v2bTargetAttCount = $fetchIntCol(
-            "SELECT COUNT(*) FROM `attachment` WHERE parent_type = 'Case' AND parent_id = ? AND field = 'attachments' AND deleted = 0",
-            [$v2bTargetCase->getId()],
+        $stmtV2bAtts = $pdo->prepare(
+            "SELECT id FROM `attachment` WHERE parent_type = 'Case' AND parent_id = ? AND field = 'attachments' AND deleted = 0"
         );
+        $stmtV2bAtts->execute([$v2bTargetCase->getId()]);
+        $v2bTargetAttIds = [];
+        foreach ($stmtV2bAtts->fetchAll(PDO::FETCH_COLUMN) as $attIdRow) {
+            $attIdStr = (string) $attIdRow;
+            if ($attIdStr !== '') {
+                $v2bTargetAttIds[] = $attIdStr;
+                if (!in_array($attIdStr, $createdAttachmentIds, true)) {
+                    $createdAttachmentIds[] = $attIdStr;
+                }
+            }
+        }
+        $v2bTargetAttCount = count($v2bTargetAttIds);
+        $v2bFilePhysicalOk = false;
+        foreach ($v2bTargetAttIds as $v2bAttId) {
+            $v2bAttEntity = $em->getRDBRepositoryByClass(Attachment::class)->getById($v2bAttId);
+            if (
+                $v2bAttEntity instanceof Attachment
+                && $fileStorage->exists($v2bAttEntity)
+                && ($fileStorage->getContents($v2bAttEntity) === 'BUG57 source case attachment')
+            ) {
+                $v2bFilePhysicalOk = true;
+                break;
+            }
+        }
 
         $v2bControlOk = $v2bBeforeOk && $v2bSourceCaseDeleted && ($v2bCtrlTaskParentAfter === $v2bTargetCase->getId());
-        $v2bDropped = ($v2bTargetAttCount < 1);
+        $v2bDropped = ($v2bTargetAttCount < 1) || !$v2bFilePhysicalOk;
 
         // -----------------------------------------------------------------
         // V3: Shared TargetList contact_target_list.opted_out drop / clobber
