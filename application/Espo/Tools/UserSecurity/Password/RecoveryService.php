@@ -60,6 +60,7 @@ use Espo\Core\Utils\Log;
 use Espo\Core\Utils\TemplateFileManager;
 use Espo\Tools\UserSecurity\Password\Jobs\RemoveRecoveryRequest;
 use Espo\Tools\UserSecurity\Password\Recovery\UrlValidator;
+use Throwable;
 
 class RecoveryService
 {
@@ -89,33 +90,124 @@ class RecoveryService
      * @throws Error
      * @throws NotFound
      */
-    public function getRequest(string $id): PasswordChangeRequest
-    {
+    public function getRequest(
+        string $id,
+        bool $forUpdate = false,
+        bool $checkExpired = true,
+    ): PasswordChangeRequest {
         $this->assertNotDisabled();
 
-        $request = $this->entityManager
-            ->getRDBRepositoryByClass(PasswordChangeRequest::class)
-            ->where([PasswordChangeRequest::FIELD_REQUEST_ID => $id])
-            ->findOne();
-
-        if (!$request) {
+        if ($id === '' || trim($id) !== $id) {
             throw new NotFound("Password recovery: Request not found by ID.");
         }
 
-        $request->getUserId();
+        $builder = $this->entityManager
+            ->getRDBRepositoryByClass(PasswordChangeRequest::class)
+            ->where([PasswordChangeRequest::FIELD_REQUEST_ID => $id]);
+
+        if ($forUpdate) {
+            $builder->forUpdate();
+        }
+
+        $request = $builder->findOne();
+
+        if (!$request || !hash_equals($request->getRequestId(), $id)) {
+            throw new NotFound("Password recovery: Request not found by ID.");
+        }
+
+        if ($checkExpired) {
+            if ($this->isRequestExpired($request)) {
+                $this->entityManager->removeEntity($request);
+
+                throw new NotFound("Password recovery: Request expired.");
+            }
+
+            $request->getUserId();
+        }
 
         return $request;
     }
 
+    /**
+     * Enforce a hard expiry upper bound derived from `createdAt` and the maximum configured
+     * request lifetime. Computing expiry from `createdAt` intentionally preserves the existing
+     * `PasswordChangeRequest` DB schema without adding an `expiresAt` column.
+     */
+    public function isRequestExpired(PasswordChangeRequest $request): bool
+    {
+        $createdAt = $request->get(Field::CREATED_AT);
+
+        if (!is_string($createdAt) || $createdAt === '') {
+            return true;
+        }
+
+        try {
+            $createdAtDateTime = DateTime::fromString($createdAt);
+        } catch (Throwable) {
+            return true;
+        }
+
+        $now = DateTime::createNow();
+
+        $lifetimes = [
+            $this->config->get('passwordRecoveryRequestLifetime') ?? self::REQUEST_LIFETIME,
+            $this->config->get('passwordChangeRequestNewUserLifetime') ?? self::NEW_USER_REQUEST_LIFETIME,
+            $this->config->get('passwordChangeRequestExistingUserLifetime') ?? self::EXISTING_USER_REQUEST_LIFETIME,
+        ];
+
+        $maxExpiresAt = null;
+
+        foreach ($lifetimes as $lifetime) {
+            if (!is_string($lifetime) || $lifetime === '') {
+                continue;
+            }
+
+            try {
+                $expiresAt = $createdAtDateTime->modify('+' . $lifetime);
+            } catch (Throwable) {
+                continue;
+            }
+
+            if ($maxExpiresAt === null || $expiresAt->isGreaterThan($maxExpiresAt)) {
+                $maxExpiresAt = $expiresAt;
+            }
+        }
+
+        if ($maxExpiresAt === null) {
+            $maxExpiresAt = $createdAtDateTime->modify('+' . self::NEW_USER_REQUEST_LIFETIME);
+        }
+
+        return $now->isGreaterThan($maxExpiresAt);
+    }
+
+    /**
+     * @throws NotFound
+     */
     public function removeRequest(string $id): void
     {
+        if ($id === '' || trim($id) !== $id) {
+            throw new NotFound("Password recovery: Request not found by ID.");
+        }
+
         $request = $this->entityManager
             ->getRDBRepositoryByClass(PasswordChangeRequest::class)
             ->where([PasswordChangeRequest::FIELD_REQUEST_ID => $id])
             ->findOne();
 
-        if ($request) {
+        if ($request && hash_equals($request->getRequestId(), $id)) {
             $this->entityManager->removeEntity($request);
+        }
+    }
+
+    public function removeRequestsForUser(string $userId): void
+    {
+        $requestList = $this->entityManager
+            ->getRDBRepositoryByClass(PasswordChangeRequest::class)
+            ->where([PasswordChangeRequest::ATTR_USER_ID => $userId])
+            ->find();
+
+        foreach ($requestList as $item) {
+            $this->entityManager->removeEntity($item);
         }
     }
 
@@ -132,8 +224,10 @@ class RecoveryService
 
         $this->assertNotDisabled();
 
-        if ($url) {
+        if ($url !== null && $url !== '') {
             $this->urlValidator->validate($url);
+        } else {
+            $url = null;
         }
 
         $user = $this->entityManager
@@ -204,14 +298,40 @@ class RecoveryService
 
                 return false;
             }
+
+            $activePortal = $this->entityManager
+                ->getRDBRepositoryByClass(Portal::class)
+                ->where([
+                    'id' => $portalId,
+                    'isActive' => true,
+                ])
+                ->findOne();
+
+            if (!$activePortal) {
+                $this->fail("Portal $portalId is not active.");
+
+                return false;
+            }
         }
 
-        $existingRequest = $this->entityManager
+        $existingRequestList = $this->entityManager
             ->getRDBRepositoryByClass(PasswordChangeRequest::class)
-            ->where([PasswordChangeRequest::ATTR_USER_ID=> $user->getId()])
-            ->findOne();
+            ->where([PasswordChangeRequest::ATTR_USER_ID => $user->getId()])
+            ->find();
 
-        if ($existingRequest) {
+        $hasExistingRequest = false;
+
+        foreach ($existingRequestList as $existingRequest) {
+            if ($this->isRequestExpired($existingRequest)) {
+                $this->entityManager->removeEntity($existingRequest);
+
+                continue;
+            }
+
+            $hasExistingRequest = true;
+        }
+
+        if ($hasExistingRequest) {
             if (!$noExposure) {
                 throw new ForbiddenSilent('Already-Sent');
             }
@@ -241,10 +361,10 @@ class RecoveryService
 
         $this->createCleanupRequestJob($request->getId(), $lifetime);
 
-        $timeDiff = $this->getDelay() - floor((microtime(true) - $microtime) / 1000);
+        $timeDiff = $this->getDelay() - (int) floor((microtime(true) - $microtime) * 1000);
 
         if ($noExposure && $timeDiff > 0) {
-            $this->delay((int) $timeDiff);
+            $this->delay($timeDiff);
         }
 
         return true;
@@ -302,15 +422,21 @@ class RecoveryService
         $lifetime = $this->config->get('passwordChangeRequestExistingUserLifetime') ??
             self::EXISTING_USER_REQUEST_LIFETIME;
 
-        $this->createCleanupRequestJob($entity->getId(), $lifetime);
-
         try {
             $this->send($entity->getRequestId(), $emailAddress, $user);
         } catch (SendingError $e) {
+            $this->entityManager->removeEntity($entity);
+
             $this->log->error("Email sending error. " . $e->getMessage());
 
             throw new Error("Email sending error.");
+        } catch (Throwable $e) {
+            $this->entityManager->removeEntity($entity);
+
+            throw $e;
         }
+
+        $this->createCleanupRequestJob($entity->getId(), $lifetime);
 
         return $entity;
     }
@@ -322,6 +448,9 @@ class RecoveryService
     {
         if (
             !$user->isActive() ||
+            $user->isApi() ||
+            $user->isSystem() ||
+            $user->isSuperAdmin() ||
             !(
                 $user->isAdmin() ||
                 $user->isRegular() ||
@@ -390,14 +519,20 @@ class RecoveryService
         $siteUrl = $this->applicationConfig->getSiteUrl();
 
         if ($user->isPortal()) {
+            $where = [
+                'isActive' => true,
+                'users.id' => $user->getId(),
+            ];
+
+            if ($this->applicationState->isPortal()) {
+                $where['id'] = $this->applicationState->getPortalId();
+            }
+
             $portal = $this->entityManager
                 ->getRDBRepositoryByClass(Portal::class)
                 ->distinct()
                 ->join('users')
-                ->where([
-                    'isActive' => true,
-                    'users.id' => $user->getId(),
-                ])
+                ->where($where)
                 ->findOne();
 
             if (!$portal) {

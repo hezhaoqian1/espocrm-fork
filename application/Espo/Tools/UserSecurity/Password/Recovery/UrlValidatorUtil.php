@@ -30,7 +30,6 @@
 namespace Espo\Tools\UserSecurity\Password\Recovery;
 
 use const FILTER_VALIDATE_URL;
-use const PHP_URL_HOST;
 
 /**
  * @internal
@@ -39,18 +38,75 @@ class UrlValidatorUtil
 {
     public static function validate(string $url, string $siteUrl): bool
     {
-        $host = parse_url($url, PHP_URL_HOST);
-        $siteHost = parse_url($siteUrl, PHP_URL_HOST);
-
-        if ($host !== $siteHost) {
+        if ($url === '' || $siteUrl === '') {
             return false;
         }
 
-        if (!filter_var($url, FILTER_VALIDATE_URL)) {
+        if (
+            preg_match('/[\x00-\x1F\x7F\s\\\\]/', $url) ||
+            preg_match('/[\x00-\x1F\x7F\s\\\\]/', $siteUrl)
+        ) {
             return false;
         }
 
-        if (!str_starts_with($url, $siteUrl)) {
+        if (
+            filter_var($url, FILTER_VALIDATE_URL) === false ||
+            filter_var($siteUrl, FILTER_VALIDATE_URL) === false
+        ) {
+            return false;
+        }
+
+        $urlParts = parse_url($url);
+        $siteParts = parse_url($siteUrl);
+
+        if (!is_array($urlParts) || !is_array($siteParts)) {
+            return false;
+        }
+
+        if (
+            array_key_exists('user', $urlParts) ||
+            array_key_exists('pass', $urlParts) ||
+            array_key_exists('user', $siteParts) ||
+            array_key_exists('pass', $siteParts)
+        ) {
+            return false;
+        }
+
+        $urlScheme = isset($urlParts['scheme']) ? strtolower($urlParts['scheme']) : '';
+        $siteScheme = isset($siteParts['scheme']) ? strtolower($siteParts['scheme']) : '';
+
+        if (!in_array($urlScheme, ['http', 'https'], true) || $urlScheme !== $siteScheme) {
+            return false;
+        }
+
+        $urlHost = isset($urlParts['host']) ? strtolower($urlParts['host']) : '';
+        $siteHost = isset($siteParts['host']) ? strtolower($siteParts['host']) : '';
+
+        if ($urlHost === '' || $urlHost !== $siteHost) {
+            return false;
+        }
+
+        $defaultPort = $urlScheme === 'https' ? 443 : 80;
+        $urlPort = $urlParts['port'] ?? $defaultPort;
+        $sitePort = $siteParts['port'] ?? $defaultPort;
+
+        if ($urlPort !== $sitePort) {
+            return false;
+        }
+
+        $sitePath = rtrim($siteParts['path'] ?? '', '/');
+        $urlPath = $urlParts['path'] ?? '';
+        $decodedPath = rawurldecode($urlPath);
+
+        if (
+            str_contains($decodedPath, '\\') ||
+            preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $urlPath) ||
+            preg_match('#(^|[/\\\\])\.\.([/\\\\]|$)#', $decodedPath)
+        ) {
+            return false;
+        }
+
+        if ($sitePath !== '' && $urlPath !== $sitePath && !str_starts_with($urlPath, $sitePath . '/')) {
             return false;
         }
 

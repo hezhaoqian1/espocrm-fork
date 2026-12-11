@@ -56,7 +56,7 @@ class PostPasswordGenerate implements Action
 
         $id = $request->getParsedBody()->id ?? null;
 
-        if (!$id) {
+        if (!is_string($id) || $id === '' || trim($id) !== $id) {
             throw new BadRequest();
         }
 

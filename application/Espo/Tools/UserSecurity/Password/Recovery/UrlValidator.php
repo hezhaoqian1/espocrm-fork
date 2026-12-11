@@ -46,21 +46,23 @@ class UrlValidator
      */
     public function validate(string $url): void
     {
-        $siteUrl = rtrim($this->config->get('siteUrl') ?? '', '/');
+        $rawSiteUrl = $this->config->get('siteUrl');
+        $siteUrl = is_string($rawSiteUrl) ? rtrim($rawSiteUrl, '/') : '';
 
-        if (UrlValidatorUtil::validate($url, $siteUrl)) {
+        if ($siteUrl !== '' && UrlValidatorUtil::validate($url, $siteUrl)) {
             return;
         }
 
         /** @var iterable<Portal> $portals */
         $portals = $this->entityManager
             ->getRDBRepositoryByClass(Portal::class)
+            ->where(['isActive' => true])
             ->find();
 
         foreach ($portals as $portal) {
-            $siteUrl = rtrim($portal->getUrl() ?? '', '/');
+            $portalUrl = rtrim($portal->getUrl() ?? '', '/');
 
-            if (UrlValidatorUtil::validate($url, $siteUrl)) {
+            if ($portalUrl !== '' && UrlValidatorUtil::validate($url, $portalUrl)) {
                 return;
             }
         }

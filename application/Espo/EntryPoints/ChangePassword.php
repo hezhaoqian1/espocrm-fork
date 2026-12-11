@@ -38,6 +38,7 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\ORM\EntityManager;
 use Espo\Tools\UserSecurity\Password\ConfigProvider;
+use Espo\Tools\UserSecurity\Password\RecoveryService;
 
 /**
  * @noinspection PhpUnused
@@ -50,13 +51,14 @@ class ChangePassword implements EntryPoint
         private EntityManager $entityManager,
         private ActionRenderer $actionRenderer,
         private ConfigProvider $configProvider,
+        private RecoveryService $recoveryService,
     ) {}
 
     public function run(Request $request, Response $response): void
     {
         $requestId = $request->getQueryParam('id');
 
-        if (!$requestId) {
+        if (!is_string($requestId) || $requestId === '' || trim($requestId) !== $requestId) {
             throw new BadRequest("No request ID.");
         }
 
@@ -66,6 +68,16 @@ class ChangePassword implements EntryPoint
                 PasswordChangeRequest::FIELD_REQUEST_ID => $requestId,
             ])
             ->findOne();
+
+        $notFound = true;
+
+        if ($passwordChangeRequest && hash_equals($passwordChangeRequest->getRequestId(), $requestId)) {
+            if ($this->recoveryService->isRequestExpired($passwordChangeRequest)) {
+                $this->entityManager->removeEntity($passwordChangeRequest);
+            } else {
+                $notFound = false;
+            }
+        }
 
         $strengthParams = [
             'passwordGenerateLength' => $this->configProvider->getGenerateLength(),
@@ -81,7 +93,7 @@ class ChangePassword implements EntryPoint
         $options = [
             'id' => $requestId,
             'strengthParams' => $strengthParams,
-            'notFound' => !$passwordChangeRequest,
+            'notFound' => $notFound,
         ];
 
         $params = new ActionRenderer\Params('controllers/password-change-request', 'passwordChange', $options);

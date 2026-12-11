@@ -56,9 +56,9 @@ class PostApiKeyGenerate implements Action
 
         $data = $request->getParsedBody();
 
-        $id = $data->id;
+        $id = $data->id ?? null;
 
-        if (!$id) {
+        if (!is_string($id) || $id === '' || trim($id) !== $id) {
             throw new BadRequest();
         }
 

@@ -48,6 +48,7 @@ use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\EntityManager;
 use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
 use SensitiveParameter;
+use Throwable;
 
 class Service
 {
@@ -92,9 +93,14 @@ class Service
         }
 
         if (
-            !$user->isRegular() &&
-            !$user->isAdmin() &&
-            !$user->isPortal()
+            $user->isApi() ||
+            $user->isSystem() ||
+            $user->isSuperAdmin() ||
+            (
+                !$user->isRegular() &&
+                !$user->isAdmin() &&
+                !$user->isPortal()
+            )
         ) {
             throw new Forbidden();
         }
@@ -115,14 +121,75 @@ class Service
      */
     public function changePasswordByRecovery(string $requestId, #[SensitiveParameter] string $password): ?string
     {
-        $request = $this->recovery->getRequest($requestId);
+        /** @var array{expired: bool, userId: ?string, url: ?string} $result */
+        $result = $this->entityManager->getTransactionManager()->run(
+            function () use ($requestId, $password): array {
+                $request = $this->recovery->getRequest($requestId, true, false);
 
-        $this->changePassword($request->getUserId(), $password);
-        $this->recovery->removeRequest($requestId);
+                if ($this->recovery->isRequestExpired($request)) {
+                    $this->entityManager->removeEntity($request);
 
-        $this->revokeAuthenticationTokensService->revokeAll($request->getUserId());
+                    return [
+                        'expired' => true,
+                        'userId' => null,
+                        'url' => null,
+                    ];
+                }
 
-        return $request->getUrl();
+                $userId = $request->getUserId();
+
+                $this->assertUserAllowedForRecovery($userId);
+
+                $this->changePassword($userId, $password, false);
+
+                $this->entityManager->removeEntity($request);
+                $this->recovery->removeRequestsForUser($userId);
+
+                return [
+                    'expired' => false,
+                    'userId' => $userId,
+                    'url' => $request->getUrl(),
+                ];
+            }
+        );
+
+        if ($result['expired'] || $result['userId'] === null) {
+            throw new NotFound("Password recovery: Request expired.");
+        }
+
+        $this->revokeAuthenticationTokensService->revokeAll($result['userId']);
+
+        return $result['url'];
+    }
+
+    /**
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    private function assertUserAllowedForRecovery(string $userId): void
+    {
+        $user = $this->entityManager->getRepositoryByClass(User::class)->getById($userId);
+
+        if (!$user) {
+            throw new NotFound();
+        }
+
+        if (!$user->isActive()) {
+            throw new Forbidden("User is not active.");
+        }
+
+        if (
+            $user->isApi() ||
+            $user->isSystem() ||
+            $user->isSuperAdmin() ||
+            (
+                !$user->isRegular() &&
+                !$user->isAdmin() &&
+                !$user->isPortal()
+            )
+        ) {
+            throw new Forbidden();
+        }
     }
 
     /**
@@ -148,9 +215,12 @@ class Service
      * @throws NotFound
      * @throws Error
      */
-    private function changePassword(string $userId, #[SensitiveParameter] string $password): void
-    {
-        $this->changePasswordInternal($userId, $password);
+    private function changePassword(
+        string $userId,
+        #[SensitiveParameter] string $password,
+        bool $removeRecoveryRequests = true,
+    ): void {
+        $this->changePasswordInternal($userId, $password, removeRecoveryRequests: $removeRecoveryRequests);
     }
 
     /**
@@ -162,13 +232,22 @@ class Service
         string $userId,
         #[SensitiveParameter] string $password,
         bool $checkCurrentPassword = false,
-        #[SensitiveParameter] ?string $currentPassword = null
+        #[SensitiveParameter] ?string $currentPassword = null,
+        bool $removeRecoveryRequests = true,
     ): void {
 
         $user = $this->entityManager->getRepositoryByClass(User::class)->getById($userId);
 
         if (!$user) {
             throw new NotFound();
+        }
+
+        if (!$user->isActive()) {
+            throw new Forbidden("User is not active.");
+        }
+
+        if ($user->isApi() || $user->isSystem()) {
+            throw new Forbidden();
         }
 
         if (
@@ -188,7 +267,7 @@ class Service
             throw new Forbidden("Authentication method is not `Espo`.");
         }
 
-        if (empty($password)) {
+        if ($password === '') {
             throw new Error("Password can't be empty.");
         }
 
@@ -222,6 +301,10 @@ class Service
         }
 
         $this->savePassword($user, $password);
+
+        if ($removeRecoveryRequests) {
+            $this->recovery->removeRequestsForUser($userId);
+        }
     }
 
     /**
@@ -248,7 +331,13 @@ class Service
 
         $request = $this->recovery->createRequestForNewUser($user);
 
-        $this->sender->sendAccessInfo($user, $request);
+        try {
+            $this->sender->sendAccessInfo($user, $request);
+        } catch (Throwable $e) {
+            $this->entityManager->removeEntity($request);
+
+            throw $e;
+        }
     }
 
     /**
@@ -268,6 +357,10 @@ class Service
 
         if (!$user) {
             throw new NotFound();
+        }
+
+        if (!$user->isActive()) {
+            throw new Forbidden("User is not active.");
         }
 
         if ($user->isApi()) {
@@ -299,6 +392,10 @@ class Service
         }
 
         $this->savePassword($user, $password);
+
+        $this->recovery->removeRequestsForUser($user->getId());
+
+        $this->revokeAuthenticationTokensService->revokeAll($user->getId());
     }
 
     private function savePassword(User $user, #[SensitiveParameter] string $password): void

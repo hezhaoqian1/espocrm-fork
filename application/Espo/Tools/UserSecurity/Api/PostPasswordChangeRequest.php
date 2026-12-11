@@ -51,11 +51,15 @@ class PostPasswordChangeRequest implements Action
         $emailAddress = $data->emailAddress ?? null;
         $url = $data->url ?? null;
 
-        if (!$userName || !$emailAddress) {
-            throw new BadRequest();
-        }
-
-        if (!is_string($userName) || !is_string($emailAddress)) {
+        if (
+            !is_string($userName) ||
+            $userName === '' ||
+            trim($userName) !== $userName ||
+            !is_string($emailAddress) ||
+            $emailAddress === '' ||
+            trim($emailAddress) !== $emailAddress ||
+            ($url !== null && !is_string($url))
+        ) {
             throw new BadRequest();
         }
 

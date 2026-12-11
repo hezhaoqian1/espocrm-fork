@@ -67,12 +67,25 @@ class PostRevokeAllAuthenticationTokens implements Action
      */
     private function fetchUser(Request $request): User
     {
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
+        $id = $request->getRouteParam('id');
+
+        if ($id === null || $id === '' || trim($id) !== $id) {
+            throw new BadRequest();
+        }
 
         if ($id !== $this->user->getId() && !$this->user->isEffectiveAdmin()) {
             throw new Forbidden();
         }
 
-        return $this->entityProvider->getByClass(User::class, $id);
+        $user = $this->entityProvider->getByClass(User::class, $id);
+
+        if (
+            ($user->isSuperAdmin() && !$this->user->isSuperAdmin()) ||
+            $user->isSystem()
+        ) {
+            throw new Forbidden();
+        }
+
+        return $user;
     }
 }
