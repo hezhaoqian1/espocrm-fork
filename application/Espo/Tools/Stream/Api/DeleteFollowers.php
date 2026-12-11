@@ -80,7 +80,7 @@ class DeleteFollowers implements Action
         }
 
         foreach ($ids as $userId) {
-            if (!is_string($userId)) {
+            if (!is_string($userId) || $userId === '') {
                 throw new BadRequest("Bad id item.");
             }
         }

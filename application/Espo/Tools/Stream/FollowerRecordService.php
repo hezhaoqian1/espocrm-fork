@@ -245,10 +245,13 @@ class FollowerRecordService
     private function getUser(string $userId): User
     {
         $isSelf = $this->user->getId() === $userId;
+        $followerManagementLevel = $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT);
+        $portalLevel = $this->acl->getPermissionLevel(Acl\Permission::PORTAL);
 
         if (
             !$isSelf &&
-            $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT) === Acl\Table::LEVEL_NO
+            $followerManagementLevel === Acl\Table::LEVEL_NO &&
+            $portalLevel !== Acl\Table::LEVEL_YES
         ) {
             throw new Forbidden("No 'followerManagement' permission.");
         }
@@ -259,17 +262,10 @@ class FollowerRecordService
             throw new Forbidden("No access to user.");
         }
 
-        if (!$this->acl->tryCheck($user, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No access to user.");
-        }
-
         if ($user->isPortal()) {
             if (
-                $this->acl->getPermissionLevel(Acl\Permission::PORTAL) !== Acl\Table::LEVEL_YES ||
-                (
-                    !$isSelf &&
-                    $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT) !== Acl\Table::LEVEL_ALL
-                )
+                $portalLevel !== Acl\Table::LEVEL_YES ||
+                (!$this->user->isEffectiveAdmin() && !$user->isActive())
             ) {
                 throw new Forbidden("No access to user.");
             }
@@ -277,9 +273,16 @@ class FollowerRecordService
             return $user;
         }
 
+        if (!$this->acl->tryCheck($user, Acl\Table::ACTION_READ)) {
+            throw new Forbidden("No access to user.");
+        }
+
         if (
             !$isSelf &&
-            !$this->acl->checkUserPermission($user, Acl\Permission::FOLLOWER_MANAGEMENT)
+            (
+                $followerManagementLevel === Acl\Table::LEVEL_NO ||
+                !$this->acl->checkUserPermission($user, Acl\Permission::FOLLOWER_MANAGEMENT)
+            )
         ) {
             throw new Forbidden("No access to user.");
         }

@@ -323,7 +323,7 @@ class FollowerRecordServiceTest extends TestCase
         $this->service->link('Preferences', 'id-1', 'caller-1');
     }
 
-    public function testLinkRejectsOtherUserBeforeUserDbQueryWhenFollowerManagementIsNo(): void
+    public function testLinkRejectsOtherUserBeforeUserDbQueryWhenFollowerManagementAndPortalAreNo(): void
     {
         $this->caller->method('isPortal')->willReturn(false);
 
@@ -333,7 +333,7 @@ class FollowerRecordServiceTest extends TestCase
         $this->acl->method('getPermissionLevel')
             ->willReturnMap([
                 [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_NO],
-                [Permission::PORTAL, Table::LEVEL_YES],
+                [Permission::PORTAL, Table::LEVEL_NO],
             ]);
 
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
@@ -345,7 +345,7 @@ class FollowerRecordServiceTest extends TestCase
         $this->service->link('Account', 'acc-1', 'portal-target-1');
     }
 
-    public function testUnlinkRejectsOtherUserBeforeUserDbQueryWhenFollowerManagementIsNo(): void
+    public function testUnlinkRejectsOtherUserBeforeUserDbQueryWhenFollowerManagementAndPortalAreNo(): void
     {
         $this->caller->method('isPortal')->willReturn(false);
 
@@ -355,7 +355,7 @@ class FollowerRecordServiceTest extends TestCase
         $this->acl->method('getPermissionLevel')
             ->willReturnMap([
                 [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_NO],
-                [Permission::PORTAL, Table::LEVEL_YES],
+                [Permission::PORTAL, Table::LEVEL_NO],
             ]);
 
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
@@ -397,34 +397,96 @@ class FollowerRecordServiceTest extends TestCase
         $this->service->unlink('Account', 'acc-1', 'caller-1');
     }
 
-    public function testLinkAndUnlinkRejectPortalTargetWhenFollowerManagementIsTeam(): void
+    public function testLinkAndUnlinkAllowActivePortalTargetWhenFollowerManagementIsNoOrTeamAndUserScopeDisabled(): void
     {
         $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
 
         $entity = $this->createMock(Entity::class);
-        $portalTarget = $this->createTargetUser('portal-1', isPortal: true);
+        $portalTarget = $this->createTargetUser('portal-1', isPortal: true, isActive: true);
 
-        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['portal-1' => true]);
+        // User scope read is disabled (tryCheck returns false for User), yet portalPermission=yes allows active portal user.
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['portal-1' => false]);
         $this->mockUserLookup('portal-1', $portalTarget);
 
         $this->acl->method('getPermissionLevel')
             ->willReturnMap([
-                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_TEAM],
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_NO],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+
+        $this->streamService->expects($this->once())
+            ->method('followEntity')
+            ->with($entity, 'portal-1')
+            ->willReturn(true);
+
+        $this->streamService->expects($this->once())
+            ->method('unfollowEntity')
+            ->with($entity, 'portal-1')
+            ->willReturn(true);
+
+        $this->service->link('Account', 'acc-1', 'portal-1');
+        $this->service->unlink('Account', 'acc-1', 'portal-1');
+    }
+
+    public function testLinkAndUnlinkRejectInactivePortalTargetForNonAdminWithUniformMessage(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $inactivePortal = $this->createTargetUser('portal-inactive', isPortal: true, isActive: false);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['portal-inactive' => true]);
+        $this->mockUserLookup('portal-inactive', $inactivePortal);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
                 [Permission::PORTAL, Table::LEVEL_YES],
             ]);
 
         $this->streamService->expects($this->never())->method('followEntity');
         $this->streamService->expects($this->never())->method('unfollowEntity');
 
-        $linkError = $this->captureForbidden(
-            fn () => $this->service->link('Account', 'acc-1', 'portal-1')
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(fn () => $this->service->link('Account', 'acc-1', 'portal-inactive'))->getMessage()
         );
-        $unlinkError = $this->captureForbidden(
-            fn () => $this->service->unlink('Account', 'acc-1', 'portal-1')
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(fn () => $this->service->unlink('Account', 'acc-1', 'portal-inactive'))->getMessage()
         );
+    }
 
-        $this->assertSame('No access to user.', $linkError->getMessage());
-        $this->assertSame('No access to user.', $unlinkError->getMessage());
+    public function testLinkAndUnlinkRejectRegularUserWhenFollowerManagementIsNoAndPortalPermissionIsYes(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $regularTarget = $this->createTargetUser('regular-1', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['regular-1' => true]);
+        $this->mockUserLookup('regular-1', $regularTarget);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_NO],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+
+        $this->streamService->expects($this->never())->method('followEntity');
+        $this->streamService->expects($this->never())->method('unfollowEntity');
+
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(fn () => $this->service->link('Account', 'acc-1', 'regular-1'))->getMessage()
+        );
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(fn () => $this->service->unlink('Account', 'acc-1', 'regular-1'))->getMessage()
+        );
     }
 
     public function testLinkAndUnlinkAllowActivePortalTargetWithAllFollowerManagementAndPortalPermission(): void
@@ -460,18 +522,17 @@ class FollowerRecordServiceTest extends TestCase
     public function testUniformForbiddenMessageEliminatesUserExistenceAndTypeOracle(): void
     {
         $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
 
         $entity = $this->createMock(Entity::class);
-        $deniedReadRegular = $this->createTargetUser('u-denied-read', isPortal: false);
-        $deniedFmRegular = $this->createTargetUser('u-denied-fm', isPortal: false);
-        $inactiveOrDeniedReadPortal = $this->createTargetUser('u-portal-inactive', isPortal: true);
-        $activePortal = $this->createTargetUser('u-portal-active', isPortal: true);
+        $deniedReadRegular = $this->createTargetUser('u-denied-read', isPortal: false, isActive: true);
+        $deniedFmRegular = $this->createTargetUser('u-denied-fm', isPortal: false, isActive: true);
+        $inactivePortal = $this->createTargetUser('u-portal-inactive', isPortal: true, isActive: false);
 
         $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
             'u-denied-read' => false,
             'u-denied-fm' => true,
-            'u-portal-inactive' => false,
-            'u-portal-active' => true,
+            'u-portal-inactive' => true,
         ]);
 
         $this->entityManager->method('getRDBRepositoryByClass')
@@ -483,8 +544,7 @@ class FollowerRecordServiceTest extends TestCase
                 ['u-missing', null],
                 ['u-denied-read', $deniedReadRegular],
                 ['u-denied-fm', $deniedFmRegular],
-                ['u-portal-inactive', $inactiveOrDeniedReadPortal],
-                ['u-portal-active', $activePortal],
+                ['u-portal-inactive', $inactivePortal],
             ]);
 
         $this->acl->method('getPermissionLevel')
@@ -505,7 +565,6 @@ class FollowerRecordServiceTest extends TestCase
             'u-denied-read',
             'u-denied-fm',
             'u-portal-inactive',
-            'u-portal-active',
         ];
 
         $messages = [];
@@ -618,6 +677,40 @@ class FollowerRecordServiceTest extends TestCase
         $this->captureForbidden(fn () => $deleteAction->process($request));
     }
 
+    public function testPostAndDeleteFollowersRejectEmptyStringUserIdWithBadRequest(): void
+    {
+        $internalUser = $this->createMock(User::class);
+        $internalUser->method('isPortal')->willReturn(false);
+
+        $followerService = $this->createMock(FollowerRecordService::class);
+        $followerService->expects($this->never())->method('link');
+        $followerService->expects($this->never())->method('unlink');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+
+        $postAction = new PostFollowers($followerService, $acl, $internalUser);
+        $deleteAction = new DeleteFollowers($followerService, $acl, $internalUser);
+
+        foreach ([(object) ['id' => ''], (object) ['ids' => ['']]] as $payload) {
+            $request = $this->createApiRequest('Account', 'acc-1', $payload);
+
+            try {
+                $postAction->process($request);
+                $this->fail('Expected BadRequest for PostFollowers empty userId.');
+            } catch (\Espo\Core\Exceptions\BadRequest $e) {
+                $this->assertSame('Bad id item.', $e->getMessage());
+            }
+
+            try {
+                $deleteAction->process($request);
+                $this->fail('Expected BadRequest for DeleteFollowers empty userId.');
+            } catch (\Espo\Core\Exceptions\BadRequest $e) {
+                $this->assertSame('Bad id item.', $e->getMessage());
+            }
+        }
+    }
+
     private function allowStreamMetadata(string $entityType): void
     {
         $this->metadata->method('get')
@@ -678,11 +771,12 @@ class FollowerRecordServiceTest extends TestCase
     /**
      * @return User&MockObject
      */
-    private function createTargetUser(string $id, bool $isPortal): User
+    private function createTargetUser(string $id, bool $isPortal, bool $isActive = true): User
     {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn($id);
         $user->method('isPortal')->willReturn($isPortal);
+        $user->method('isActive')->willReturn($isActive);
         $user->method('getUserName')->willReturn($id);
 
         return $user;

@@ -460,38 +460,76 @@ class FollowerAccessTest extends BaseTestCase
             'id' => $case->getId(),
         ];
 
-        // 1. followerManagement = no, portalPermission = yes: MUST NOT add or remove portal user.
-        $this->authenticate('fm-no-portal-yes');
+        $internalTarget = $this->createUser([
+            User::FIELD_USER_NAME => 'internal-target-for-fm-check',
+            'lastName' => 'InternalTarget',
+            'teamsIds' => [$team->getId()],
+        ], [
+            Role::FIELD_DATA => $caseScope,
+        ]);
 
-        $this->captureForbidden(
+        // 1. followerManagement = no, portalPermission = yes:
+        //    - MUST allow adding & removing active portal user (matches frontend activePortal filter contract).
+        //    - MUST reject regular internal user & inactive portal user with uniform 'No access to user.'.
+        $this->authenticate('fm-no-portal-yes');
+        $streamService = $this->getInjectableFactory()->create(StreamService::class);
+
+        $this->getInjectableFactory()
+            ->create(PostFollowers::class)
+            ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()]));
+
+        $this->assertTrue($streamService->checkIsFollowed($case, $activePortalUser->getId()));
+
+        $this->getInjectableFactory()
+            ->create(DeleteFollowers::class)
+            ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()]));
+
+        $this->assertFalse($streamService->checkIsFollowed($case, $activePortalUser->getId()));
+
+        $fmNoInternalErr = $this->captureForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(PostFollowers::class)
-                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()])),
-            'followerManagement=no must not add portal user to followers.'
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $internalTarget->getId()])),
+            'followerManagement=no must not add regular internal user to followers.'
         );
-
-        $this->captureForbidden(
+        $fmNoInactivePortalErr = $this->captureForbidden(
             fn () => $this->getInjectableFactory()
-                ->create(DeleteFollowers::class)
-                ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()])),
-            'followerManagement=no must not remove portal user from followers.'
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $inactivePortalUser->getId()])),
+            'followerManagement=no must not add inactive portal user to followers.'
         );
+        $fmNoMissingErr = $this->captureForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => 'nonexistent-user-id-xyz'])),
+            'followerManagement=no must reject nonexistent user with uniform message.'
+        );
+        $this->assertSame('No access to user.', $fmNoInternalErr->getMessage());
+        $this->assertSame('No access to user.', $fmNoInactivePortalErr->getMessage());
+        $this->assertSame('No access to user.', $fmNoMissingErr->getMessage());
 
-        // 2. followerManagement = team, portalPermission = yes: MUST NOT add or remove portal user.
+        // 2. followerManagement = team, portalPermission = yes:
+        //    - MUST allow adding & removing active portal user.
+        //    - MUST reject inactive portal user.
         $this->authenticate('fm-team-portal-yes');
 
-        $this->captureForbidden(
-            fn () => $this->getInjectableFactory()
-                ->create(PostFollowers::class)
-                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()])),
-            'followerManagement=team must not add portal user to followers.'
-        );
+        $this->getInjectableFactory()
+            ->create(PostFollowers::class)
+            ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()]));
+
+        $this->assertTrue($streamService->checkIsFollowed($case, $activePortalUser->getId()));
+
+        $this->getInjectableFactory()
+            ->create(DeleteFollowers::class)
+            ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()]));
+
+        $this->assertFalse($streamService->checkIsFollowed($case, $activePortalUser->getId()));
 
         $this->captureForbidden(
             fn () => $this->getInjectableFactory()
-                ->create(DeleteFollowers::class)
-                ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()])),
-            'followerManagement=team must not remove portal user from followers.'
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $inactivePortalUser->getId()])),
+            'followerManagement=team must not add inactive portal user to followers.'
         );
 
         // 3. followerManagement = all, portalPermission = no: MUST NOT add or remove portal user.
@@ -511,21 +549,34 @@ class FollowerAccessTest extends BaseTestCase
             'portalPermission=no must not remove portal user from followers.'
         );
 
-        // 4. User scope disabled, followerManagement = all, portalPermission = yes: MUST NOT bypass User read ACL.
+        // 4. User scope disabled, followerManagement = all, portalPermission = yes:
+        //    - MUST still allow managing active portal follower via portalPermission=yes.
+        //    - MUST block inactive portal user and regular internal user (User scope read disabled).
         $this->authenticate('fm-all-portal-yes-no-user-read');
+
+        $this->getInjectableFactory()
+            ->create(PostFollowers::class)
+            ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()]));
+
+        $this->assertTrue($streamService->checkIsFollowed($case, $activePortalUser->getId()));
+
+        $this->getInjectableFactory()
+            ->create(DeleteFollowers::class)
+            ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()]));
+
+        $this->assertFalse($streamService->checkIsFollowed($case, $activePortalUser->getId()));
 
         $this->captureForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(PostFollowers::class)
-                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()])),
-            'User scope disabled must block adding portal user to followers.'
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $inactivePortalUser->getId()])),
+            'User scope disabled must still reject inactive portal user.'
         );
-
         $this->captureForbidden(
             fn () => $this->getInjectableFactory()
-                ->create(DeleteFollowers::class)
-                ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()])),
-            'User scope disabled must block removing portal user from followers.'
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $internalTarget->getId()])),
+            'User scope disabled must still reject regular internal user.'
         );
 
         // 5. followerManagement = all, portalPermission = yes, User read = all:
@@ -706,7 +757,6 @@ class FollowerAccessTest extends BaseTestCase
             $nonExistentUserId,
             $otherTeamTarget->getId(),
             $inactiveRegular->getId(),
-            $activePortal->getId(),
             $inactivePortal->getId(),
             $superAdminTarget->getId(),
             'system',
