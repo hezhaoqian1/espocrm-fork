@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\Bool\Filters\OnlyMy;
 use Espo\Core\Select\Bool\Filters\Shared;
@@ -50,7 +51,10 @@ use Espo\Modules\Crm\Tools\Activities\Upcoming\Params;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Query\Union;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\Where\Item as WhereItem;
@@ -67,6 +71,7 @@ class UpcomingService
 {
     private const UPCOMING_ACTIVITIES_FUTURE_DAYS = 1;
     private const UPCOMING_ACTIVITIES_TASK_FUTURE_DAYS = 7;
+    private const int BATCH_SIZE = 200;
 
     public function __construct(
         private WhereConverterFactory $whereConverterFactory,
@@ -104,6 +109,7 @@ class UpcomingService
             $this->config->get('activitiesUpcomingFutureDays', self::UPCOMING_ACTIVITIES_FUTURE_DAYS);
 
         $queryList = [];
+        $timeZone = null;
 
         foreach ($entityTypeList as $entityType) {
             if (
@@ -121,7 +127,15 @@ class UpcomingService
                 continue;
             }
 
-            $queryList[] = $this->getEntityTypeQuery($entityType, $user, $futureDays, $params->includeShared);
+            $timeZone ??= $this->getUserTimeZone($user);
+
+            $queryList[] = $this->getEntityTypeQuery(
+                $entityType,
+                $user,
+                $futureDays,
+                $params->includeShared,
+                $timeZone
+            );
         }
 
         if ($queryList === []) {
@@ -138,20 +152,15 @@ class UpcomingService
 
         $unionCountQuery = $builder->build();
 
-        $countQuery = $this->entityManager->getQueryBuilder()
-            ->select()
-            ->fromQuery($unionCountQuery, 'c')
-            ->select('COUNT:(c.id)', 'count')
-            ->build();
-
-        $countSth = $this->entityManager->getQueryExecutor()->execute($countQuery);
-
-        $row = $countSth->fetch(PDO::FETCH_ASSOC);
-
-        $totalCount = $row['count'];
-
         $offset = $params->offset ?? 0;
         $maxSize = $params->maxSize ?? 0;
+
+        if ($maxSize === 0) {
+            $totalCount = $this->executeCountQuery($unionCountQuery);
+
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create(new EntityCollection(), $totalCount);
+        }
 
         $unionQuery = $builder
             ->order('dateEndIsNull')
@@ -166,31 +175,31 @@ class UpcomingService
 
         $rows = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
+        if ($offset === 0 && $maxSize > 0 && count($rows) < $maxSize) {
+            $totalCount = count($rows);
+        } else {
+            $totalCount = $this->executeCountQuery($unionCountQuery);
+        }
+
+        if ($rows === []) {
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create(new EntityCollection(), $totalCount);
+        }
+
+        $items = $this->hydrateEntities($rows);
+
+        $this->loadParentNameFields(
+            array_map(static fn (array $item): Entity => $item[1], $items)
+        );
+
         $collection = new EntityCollection();
 
-        foreach ($rows as $row) {
-            /** @var string $itemEntityType */
-            $itemEntityType = $row['entityType'];
-            /** @var string $itemId */
-            $itemId = $row['id'];
+        /** @var array<string, RecordService<Entity>> $servicesByType */
+        $servicesByType = [];
 
-            $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
-
-            if (!$entity) {
-                // @todo Revise.
-                $entity = $this->entityManager->getNewEntity($itemEntityType);
-
-                $entity->set('id', $itemId);
-            }
-
-            if (
-                $entity instanceof CoreEntity &&
-                $entity->hasLinkParentField(Field::PARENT)
-            ) {
-                $entity->loadParentNameField(Field::PARENT);
-            }
-
-            $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
+        foreach ($items as [$itemEntityType, $entity]) {
+            $servicesByType[$itemEntityType] ??= $this->serviceContainer->get($itemEntityType);
+            $servicesByType[$itemEntityType]->prepareEntityForOutput($entity);
 
             $collection->append($entity);
         }
@@ -199,12 +208,250 @@ class UpcomingService
         return RecordCollection::create($collection, $totalCount);
     }
 
+    private function executeCountQuery(Union $unionCountQuery): int
+    {
+        $countQuery = $this->entityManager->getQueryBuilder()
+            ->select()
+            ->fromQuery($unionCountQuery, 'c')
+            ->select('COUNT:(c.id)', 'count')
+            ->build();
+
+        $countSth = $this->entityManager->getQueryExecutor()->execute($countQuery);
+
+        $row = $countSth->fetch(PDO::FETCH_ASSOC);
+
+        if (!is_array($row)) {
+            return 0;
+        }
+
+        return (int) ($row['count'] ?? 0);
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $rows
+     * @return list<array{string, Entity}>
+     */
+    private function hydrateEntities(array $rows): array
+    {
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        /** @var list<array{string, string, string}> $rowRefs */
+        $rowRefs = [];
+
+        foreach ($rows as $row) {
+            /** @var string $itemEntityType */
+            $itemEntityType = $row['entityType'];
+            /** @var string|int $rawId */
+            $rawId = $row['id'];
+            $itemId = (string) $rawId;
+            $key = "\0" . $itemId;
+
+            $rowRefs[] = [$itemEntityType, $itemId, $key];
+            $idsByType[$itemEntityType][$key] = $itemId;
+        }
+
+        /** @var array<string, array<string, Entity>> $hydratedByType */
+        $hydratedByType = [];
+
+        foreach ($idsByType as $itemEntityType => $idMap) {
+            $repository = $this->entityManager->getRepository($itemEntityType);
+
+            if (!$repository instanceof RDBRepository) {
+                foreach ($idMap as $key => $itemId) {
+                    $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
+
+                    if ($entity) {
+                        $hydratedByType[$itemEntityType][$key] = $entity;
+                    }
+                }
+
+                continue;
+            }
+
+            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                $fetched = $repository
+                    ->where([Attribute::ID => $chunk])
+                    ->sth()
+                    ->find();
+
+                foreach ($fetched as $entity) {
+                    $hydratedByType[$itemEntityType]["\0" . $entity->getId()] = $entity;
+                }
+            }
+        }
+
+        /** @var list<array{string, Entity}> $items */
+        $items = [];
+
+        foreach ($rowRefs as [$itemEntityType, $itemId, $key]) {
+            $entity = $hydratedByType[$itemEntityType][$key] ?? null;
+
+            if (!$entity) {
+                // @todo Revise.
+                $entity = $this->entityManager->getNewEntity($itemEntityType);
+
+                $entity->set('id', $itemId);
+            }
+
+            $items[] = [$itemEntityType, $entity];
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param Entity[] $entities
+     */
+    private function loadParentNameFields(array $entities): void
+    {
+        $idAttribute = Field::PARENT . 'Id';
+        $typeAttribute = Field::PARENT . 'Type';
+        $nameAttribute = Field::PARENT . 'Name';
+
+        /** @var list<array{CoreEntity, string, string, bool}> $pending */
+        $pending = [];
+
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        /** @var array<string, bool> $hasRepositoryByType */
+        $hasRepositoryByType = [];
+
+        foreach ($entities as $entity) {
+            if (
+                !$entity instanceof CoreEntity ||
+                !$entity->hasLinkParentField(Field::PARENT)
+            ) {
+                continue;
+            }
+
+            $parentId = $entity->get($idAttribute);
+            $parentType = $entity->get($typeAttribute);
+
+            $toSetFetched =
+                !$entity->isNew() &&
+                !$entity->isAttributeChanged($idAttribute) &&
+                !$entity->isAttributeChanged($typeAttribute);
+
+            if (!$parentId || !$parentType) {
+                $entity->set($nameAttribute, null);
+
+                if ($toSetFetched) {
+                    $entity->setFetched($nameAttribute, null);
+                }
+
+                continue;
+            }
+
+            if (
+                !is_string($parentType) ||
+                (!is_string($parentId) && !is_int($parentId))
+            ) {
+                continue;
+            }
+
+            $hasRepositoryByType[$parentType] ??= $this->entityManager->hasRepository($parentType);
+
+            if (!$hasRepositoryByType[$parentType]) {
+                continue;
+            }
+
+            $parentIdStr = (string) $parentId;
+            $parentKey = "\0" . $parentIdStr;
+
+            $pending[] = [$entity, $parentType, $parentKey, $toSetFetched];
+            $idsByType[$parentType][$parentKey] = $parentIdStr;
+        }
+
+        if ($pending === []) {
+            return;
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        /** @var array<string, array<string, mixed>> $nameMap */
+        $nameMap = [];
+
+        /** @var array<string, true> $fallbackParentTypes */
+        $fallbackParentTypes = [];
+
+        foreach ($idsByType as $parentType => $idMap) {
+            if (!$defs->hasEntity($parentType)) {
+                $fallbackParentTypes[$parentType] = true;
+
+                continue;
+            }
+
+            $entityDefs = $defs->getEntity($parentType);
+
+            if (
+                !$entityDefs->hasAttribute(Attribute::ID) ||
+                !$entityDefs->hasAttribute(Field::NAME)
+            ) {
+                $fallbackParentTypes[$parentType] = true;
+
+                continue;
+            }
+
+            $repository = $this->entityManager->getRepository($parentType);
+
+            if (!$repository instanceof RDBRepository) {
+                $fallbackParentTypes[$parentType] = true;
+
+                continue;
+            }
+
+            $nameAttr = $entityDefs->getAttribute(Field::NAME);
+
+            $canSelectNameOnly =
+                !$nameAttr->isNotStorable() ||
+                $nameAttr->getType() === Entity::FOREIGN ||
+                (bool) $nameAttr->getParam('select');
+
+            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                $queryBuilder = $canSelectNameOnly
+                    ? $repository->select([Attribute::ID, Field::NAME])->where([Attribute::ID => $chunk])
+                    : $repository->where([Attribute::ID => $chunk]);
+
+                $collection = $queryBuilder
+                    ->sth()
+                    ->find();
+
+                foreach ($collection as $foreignEntity) {
+                    $nameMap[$parentType]["\0" . $foreignEntity->getId()] = $foreignEntity->get(Field::NAME);
+                }
+            }
+        }
+
+        foreach ($pending as [$entity, $parentType, $parentKey, $toSetFetched]) {
+            if (isset($fallbackParentTypes[$parentType])) {
+                $entity->loadParentNameField(Field::PARENT);
+
+                continue;
+            }
+
+            $entityName = $nameMap[$parentType][$parentKey] ?? null;
+
+            $entity->set($nameAttribute, $entityName);
+
+            if ($toSetFetched) {
+                $entity->setFetched($nameAttribute, $entityName);
+            }
+        }
+    }
+
     /**
      * @throws Forbidden
      * @throws BadRequest
      */
-    private function getEntityTypeQuery(string $entityType, User $user, int $futureDays, bool $includeShared): Select
-    {
+    private function getEntityTypeQuery(
+        string $entityType,
+        User $user,
+        int $futureDays,
+        bool $includeShared,
+        string $timeZone
+    ): Select {
         try {
             $beforeString = (new DateTime())->modify('+' . $futureDays . ' days')
                 ->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
@@ -235,7 +482,7 @@ class UpcomingService
 
         $queryBuilder = $builder->buildQueryBuilder();
 
-        $this->apply($entityType, $user, $queryBuilder, $beforeString);
+        $this->apply($entityType, $user, $queryBuilder, $beforeString, $timeZone);
 
         $queryBuilder->select([
             'id',
@@ -289,11 +536,11 @@ class UpcomingService
     private function applyTask(
         User $user,
         SelectBuilder $queryBuilder,
-        string $beforeString
+        string $beforeString,
+        string $timeZone
     ): void {
 
         $converter = $this->whereConverterFactory->create(Task::ENTITY_TYPE, $user);
-        $timeZone = $this->getUserTimeZone($user);
 
         $upcomingTaskFutureDays = $this->config->get(
             'activitiesUpcomingTaskFutureDays',
@@ -362,17 +609,17 @@ class UpcomingService
         string $entityType,
         User $user,
         SelectBuilder $queryBuilder,
-        string $beforeString
+        string $beforeString,
+        string $timeZone
     ): void {
 
         if ($entityType === Task::ENTITY_TYPE) {
-            $this->applyTask($user, $queryBuilder, $beforeString);
+            $this->applyTask($user, $queryBuilder, $beforeString, $timeZone);
 
             return;
         }
 
         $converter = $this->whereConverterFactory->create($entityType, $user);
-        $timeZone = $this->getUserTimeZone($user);
 
         $queryBuilder->where([
             'OR' => [
