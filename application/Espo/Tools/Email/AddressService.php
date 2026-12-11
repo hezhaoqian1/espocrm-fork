@@ -47,6 +47,7 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
@@ -124,14 +125,16 @@ class AddressService
         $this->findInInboundEmail($query, $result);
 
         $finalResult = [];
+        $seenEmailAddresses = [];
 
         foreach ($result as $item) {
-            foreach ($finalResult as $item1) {
-                if ($item['emailAddress'] == $item1['emailAddress']) {
-                    continue 2;
-                }
+            $emailAddressKey = "\0" . (string) ($item['emailAddress'] ?? '');
+
+            if (isset($seenEmailAddresses[$emailAddressKey])) {
+                continue;
             }
 
+            $seenEmailAddresses[$emailAddressKey] = true;
             $finalResult[] = $item;
         }
 
@@ -270,16 +273,41 @@ class AddressService
             ->clone($builder->build())
             ->find();
 
+        /** @var list<array{Entity, string}> $entries */
+        $entries = [];
+        /** @var list<string> $entityIdList */
+        $entityIdList = [];
+
         foreach ($collection as $entity) {
             $emailAddress = $entity->get(self::ATTR_EMAIL_ADDRESS);
 
-            $emailAddressData = $this->getEmailAddressRepository()->getEmailAddressData($entity);
-
-            $skipPrimaryEmailAddress = false;
-
-            if (!$emailAddress) {
+            if (!$emailAddress || !is_string($emailAddress)) {
                 continue;
             }
+
+            $entries[] = [$entity, $emailAddress];
+
+            if ($entity->hasId()) {
+                $entityIdList[] = $entity->getId();
+            }
+        }
+
+        if ($entries === []) {
+            return;
+        }
+
+        $emailAddressDataById = $entityIdList !== []
+            ? $this->getEmailAddressRepository()->getEmailAddressDataByEntityIdList($entityType, $entityIdList)
+            : [];
+
+        foreach ($entries as [$entity, $emailAddress]) {
+            $entityId = $entity->hasId() ? $entity->getId() : null;
+
+            $emailAddressData = $entityId !== null
+                ? ($emailAddressDataById[$entityId] ?? [])
+                : [];
+
+            $skipPrimaryEmailAddress = false;
 
             if (str_starts_with($emailAddress, self::ERASED_PREFIX)) {
                 $skipPrimaryEmailAddress = true;
@@ -306,7 +334,7 @@ class AddressService
                     'emailAddress' => $emailAddress,
                     'entityName' => $entity->get(Field::NAME),
                     'entityType' => $entityType,
-                    'entityId' => $entity->getId(),
+                    'entityId' => $entityId,
                 ];
             }
 
@@ -315,7 +343,7 @@ class AddressService
                     continue;
                 }
 
-                if (str_starts_with($item->emailAddress, self::ERASED_PREFIX)) {
+                if (!is_string($item->emailAddress) || str_starts_with($item->emailAddress, self::ERASED_PREFIX)) {
                     continue;
                 }
 
@@ -333,7 +361,7 @@ class AddressService
                     'emailAddress' => $item->emailAddress,
                     'entityName' => $entity->get(Field::NAME),
                     'entityType' => $entityType,
-                    'entityId' => $entity->getId(),
+                    'entityId' => $entityId,
                 ];
             }
         }

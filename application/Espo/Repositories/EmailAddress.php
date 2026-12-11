@@ -37,6 +37,7 @@ use Espo\Entities\EmailAddress as EmailAddressEntity;
 use Espo\Core\Di;
 
 use Espo\ORM\Name\Attribute;
+use PDO;
 use stdClass;
 
 /**
@@ -55,6 +56,7 @@ class EmailAddress extends Database implements
 
     private const LOOKUP_SMALL_MAX_SIZE = 20;
     private const LOOKUP_MAX_SIZE = 50;
+    private const int BATCH_SIZE = 500;
 
     /**
      * @param string[] $addressList
@@ -157,6 +159,109 @@ class EmailAddress extends Database implements
         }
 
         return $dataList;
+    }
+
+    /**
+     * @param string[] $entityIdList
+     * @return array<string|int, list<stdClass>>
+     */
+    public function getEmailAddressDataByEntityIdList(string $entityType, array $entityIdList): array
+    {
+        if ($entityType === '') {
+            return [];
+        }
+
+        $uniqueIdMap = [];
+
+        foreach ($entityIdList as $id) {
+            $idStr = (string) $id;
+
+            if ($idStr === '') {
+                continue;
+            }
+
+            $uniqueIdMap["\0" . $idStr] = $idStr;
+        }
+
+        if ($uniqueIdMap === []) {
+            return [];
+        }
+
+        $uniqueIds = array_values($uniqueIdMap);
+        /** @var array<string|int, list<stdClass>> $dataMap */
+        $dataMap = [];
+
+        foreach (array_chunk($uniqueIds, self::BATCH_SIZE) as $chunk) {
+            $query = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(EmailAddressEntity::ENTITY_TYPE, 'emailAddress')
+                ->select([
+                    Field::NAME,
+                    'lower',
+                    'invalid',
+                    'optOut',
+                    ['ee.primary', 'primary'],
+                    ['ee.entityId', 'entityId'],
+                ])
+                ->join(
+                    EmailAddressEntity::RELATION_ENTITY_EMAIL_ADDRESS,
+                    'ee',
+                    [
+                        'ee.emailAddressId:' => 'id',
+                    ]
+                )
+                ->where([
+                    'ee.entityId' => $chunk,
+                    'ee.entityType' => $entityType,
+                    'ee.deleted' => false,
+                ])
+                ->order('ee.primary', true)
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                $rowEntityId = $row['entityId'] ?? null;
+
+                if ($rowEntityId === null || $rowEntityId === '') {
+                    continue;
+                }
+
+                $entityId = (string) $rowEntityId;
+
+                $dataMap[$entityId][] = (object) [
+                    'emailAddress' => isset($row[Field::NAME]) ? (string) $row[Field::NAME] : null,
+                    'lower' => isset($row['lower']) ? (string) $row['lower'] : null,
+                    'primary' => self::normalizeBool($row['primary'] ?? null),
+                    'optOut' => self::normalizeBool($row['optOut'] ?? null),
+                    'invalid' => self::normalizeBool($row['invalid'] ?? null),
+                ];
+            }
+        }
+
+        return $dataMap;
+    }
+
+    private static function normalizeBool(mixed $value): ?bool
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return $value !== 0;
+        }
+
+        if (is_string($value)) {
+            return in_array(strtolower($value), ['1', 'true', 't'], true);
+        }
+
+        return (bool) $value;
     }
 
     public function getByAddress(string $address): ?EmailAddressEntity
