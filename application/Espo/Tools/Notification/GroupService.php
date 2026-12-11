@@ -116,8 +116,10 @@ class GroupService
             $rawNumber = $last->get(Notification::ATTR_NUMBER);
             $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
 
+            $this->recordService->prefetchForNotifications($this->user, $subList);
+
             foreach ($subList as $entity) {
-                if ($this->recordService->prepareListItem($entity, $this->user)) {
+                if ($this->recordService->checkListItemAccess($entity, $this->user)) {
                     $list[] = $entity;
 
                     if (count($list) >= self::LIMIT) {
@@ -130,6 +132,8 @@ class GroupService
                 break;
             }
         }
+
+        $this->recordService->prepareListItems($list, $this->user);
 
         /** @var EntityCollection<Notification> $collection */
         $collection = new EntityCollection($list, Notification::ENTITY_TYPE);

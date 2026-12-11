@@ -201,8 +201,10 @@ class GroupAllService
             $rawNumber = $last->get(Notification::ATTR_NUMBER);
             $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
 
+            $this->recordService->prefetchForNotifications($this->user, $subList);
+
             foreach ($subList as $entity) {
-                if ($this->recordService->prepareListItem($entity, $this->user)) {
+                if ($this->recordService->checkListItemAccess($entity, $this->user)) {
                     $list[] = $entity;
 
                     if ($needed !== null && count($list) >= $needed) {
@@ -228,6 +230,12 @@ class GroupAllService
                 $slicedList = array_slice($slicedList, 0, $effectiveMaxSize + 1);
             }
         }
+
+        $visibleList = $effectiveMaxSize !== null ?
+            array_slice($slicedList, 0, $effectiveMaxSize) :
+            $slicedList;
+
+        $this->recordService->prepareListItems($visibleList, $this->user);
 
         /** @var EntityCollection<Notification> $collection */
         $collection = new EntityCollection($slicedList, Notification::ENTITY_TYPE);
@@ -477,6 +485,8 @@ class GroupAllService
             $rawNumber = $last->get(Notification::ATTR_NUMBER);
             $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
 
+            $this->accessChecker->prefetchForNotifications($this->user, $subList);
+
             $ids = [];
 
             foreach ($subList as $entity) {
@@ -576,6 +586,8 @@ class GroupAllService
             $last = end($subList);
             $rawNumber = $last->get(Notification::ATTR_NUMBER);
             $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
+
+            $this->accessChecker->prefetchForNotifications($this->user, $subList);
 
             $ids = [];
 

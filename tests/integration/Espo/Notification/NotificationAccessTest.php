@@ -33,7 +33,9 @@ use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\LinkParent;
+use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ReadParams;
@@ -49,6 +51,7 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Entity;
 use Espo\Tools\Notification\GroupAllService;
@@ -1498,6 +1501,774 @@ class NotificationAccessTest extends BaseTestCase
             $em->getEntityById(Notification::ENTITY_TYPE, $caseNotif->getId())?->isRead(),
             'Out-of-scope Case notification MUST remain unread when OAuth token only has Account scope.'
         );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCollaboratingEventAttendeeAndSuperParentNoteAccessControl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'collab-super-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        // Account: READ=all, STREAM=own (so admin-owned Account is readable, NOT streamable).
+        // Case & Meeting: READ=own, STREAM=own.
+        $viewer = $this->createUser([
+            'userName' => 'collab-super-viewer',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Owned Super Account',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $noStreamAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'No-Stream Super Account',
+            'assignedUserId' => $admin->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Owned Collab Case',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $hiddenCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Hidden Collab Case',
+            'assignedUserId' => $admin->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $ownMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'Owned Attendee Meeting',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2026-05-01 10:00:00',
+            'dateEnd' => '2026-05-01 11:00:00',
+            'assignedUserId' => $viewer->getId(),
+            'usersIds' => [$viewer->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $hiddenMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => 'Hidden Attendee Meeting',
+            'status' => Meeting::STATUS_PLANNED,
+            'dateStart' => '2026-05-01 12:00:00',
+            'dateEnd' => '2026-05-01 13:00:00',
+            'assignedUserId' => $admin->getId(),
+            'usersIds' => [$admin->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 1. Collaborating: allowed (ownCase) vs denied (hiddenCase).
+        $allowedCollabNotif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+        $allowedCollabNotif
+            ->setType(Notification::TYPE_COLLABORATING)
+            ->setUserId($viewer->getId())
+            ->setRelated(LinkParent::fromEntity($ownCase))
+            ->setRelatedParent(LinkParent::fromEntity($ownCase))
+            ->setData(['relatedName' => 'Owned Collab Case']);
+        $em->saveEntity($allowedCollabNotif);
+
+        $deniedCollabNotif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+        $deniedCollabNotif
+            ->setType(Notification::TYPE_COLLABORATING)
+            ->setUserId($viewer->getId())
+            ->setRelated(LinkParent::fromEntity($hiddenCase))
+            ->setRelatedParent(LinkParent::fromEntity($hiddenCase))
+            ->setData(['relatedName' => 'Hidden Collab Case']);
+        $em->saveEntity($deniedCollabNotif);
+
+        // 2. EventAttendee: allowed (ownMeeting) vs denied (hiddenMeeting).
+        $allowedEventNotif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+        $allowedEventNotif
+            ->setType('EventAttendee')
+            ->setUserId($viewer->getId())
+            ->setRelated(LinkParent::fromEntity($ownMeeting))
+            ->setRelatedParent(LinkParent::fromEntity($ownMeeting))
+            ->setData([
+                'entityType' => Meeting::ENTITY_TYPE,
+                'entityId' => $ownMeeting->getId(),
+                'entityName' => 'Owned Attendee Meeting',
+            ]);
+        $em->saveEntity($allowedEventNotif);
+
+        $deniedEventNotif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+        $deniedEventNotif
+            ->setType('EventAttendee')
+            ->setUserId($viewer->getId())
+            ->setRelated(LinkParent::fromEntity($hiddenMeeting))
+            ->setRelatedParent(LinkParent::fromEntity($hiddenMeeting))
+            ->setData([
+                'entityType' => Meeting::ENTITY_TYPE,
+                'entityId' => $hiddenMeeting->getId(),
+                'entityName' => 'Hidden Attendee Meeting',
+            ]);
+        $em->saveEntity($deniedEventNotif);
+
+        // 3. SuperParent Note notifications (relatedParent = Account != note.parent = Case):
+        // 3a. Allowed: both ownCase (read+stream) AND ownAccount (read+stream).
+        $allowedSuperNote = $this->createNote($ownCase, 'Visible super-parent note', $admin->getId());
+        $allowedSuperNotif = $this->createNoteNotification($viewer->getId(), $allowedSuperNote, $ownAccount);
+
+        // 3b. Denied: ownCase readable/streamable, noStreamAccount readable ONLY (stream=NO on non-own).
+        $deniedNoStreamSuperNote = $this->createNote($ownCase, 'Blocked by super-parent stream', $admin->getId());
+        $deniedNoStreamSuperNotif = $this->createNoteNotification($viewer->getId(), $deniedNoStreamSuperNote, $noStreamAccount);
+
+        // 3c. Denied: ownAccount readable/streamable, BUT note.parent (hiddenCase) is NOT readable!
+        $deniedHiddenParentSuperNote = $this->createNote($hiddenCase, 'Blocked by hidden note parent', $admin->getId());
+        $deniedHiddenParentSuperNotif = $this->createNoteNotification(
+            $viewer->getId(),
+            $deniedHiddenParentSuperNote,
+            $ownAccount,
+            isFeatured: true,
+        );
+
+        $this->authenticate('collab-super-viewer');
+
+        $currentUser = $this->getContainer()->getByClass(User::class);
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $groupAllService = $this->getInjectableFactory()->create(GroupAllService::class);
+        $entityRecordService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Notification::class);
+
+        // Direct read ACL positive & negative checks.
+        $this->assertTrue($acl->checkEntityRead($allowedCollabNotif));
+        $this->assertFalse($acl->checkEntityRead($deniedCollabNotif));
+        $this->assertTrue($acl->checkEntityRead($allowedEventNotif));
+        $this->assertFalse($acl->checkEntityRead($deniedEventNotif));
+        $this->assertTrue($acl->checkEntityRead($allowedSuperNotif));
+        $this->assertFalse($acl->checkEntityRead($deniedNoStreamSuperNotif));
+        $this->assertFalse($acl->checkEntityRead($deniedHiddenParentSuperNotif));
+
+        $this->assertThrowsForbidden(fn () => $entityRecordService->getEntity($deniedCollabNotif->getId()));
+        $this->assertThrowsForbidden(fn () => $entityRecordService->getEntity($deniedEventNotif->getId()));
+        $this->assertThrowsForbidden(fn () => $entityRecordService->getEntity($deniedNoStreamSuperNotif->getId()));
+        $this->assertThrowsForbidden(fn () => $entityRecordService->getEntity($deniedHiddenParentSuperNotif->getId()));
+
+        // Flat unread count = 3.
+        $this->setNotificationGrouping($viewer->getId(), false);
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $this->assertSame(3, $recordService->getNotReadCount($currentUser));
+
+        // Grouped mode: unread count = 3 groups; only allowed groups appear with exact unreadCount = 1.
+        $this->setNotificationGrouping($viewer->getId(), true);
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $this->assertSame(3, $recordService->getNotReadCount($currentUser));
+
+        $groupedItems = iterator_to_array(
+            $recordService->get($currentUser, SearchParams::create()->withMaxSize(20))->getCollection()
+        );
+        $groupedById = [];
+
+        foreach ($groupedItems as $item) {
+            $groupedById[$item->getId()] = $item;
+        }
+
+        $ownAccountGroupId = Notification::GROUP_TYPE_RECORD . '_' . Account::ENTITY_TYPE . '_' . $ownAccount->getId();
+        $noStreamAccountGroupId = Notification::GROUP_TYPE_RECORD . '_' . Account::ENTITY_TYPE . '_' . $noStreamAccount->getId();
+        $ownCaseGroupId = Notification::GROUP_TYPE_RECORD . '_' . CaseObj::ENTITY_TYPE . '_' . $ownCase->getId();
+        $hiddenCaseGroupId = Notification::GROUP_TYPE_RECORD . '_' . CaseObj::ENTITY_TYPE . '_' . $hiddenCase->getId();
+        $ownMeetingGroupId = Notification::GROUP_TYPE_RECORD . '_' . Meeting::ENTITY_TYPE . '_' . $ownMeeting->getId();
+        $hiddenMeetingGroupId = Notification::GROUP_TYPE_RECORD . '_' . Meeting::ENTITY_TYPE . '_' . $hiddenMeeting->getId();
+
+        $this->assertCount(3, $groupedById);
+        $this->assertArrayHasKey($ownAccountGroupId, $groupedById);
+        $this->assertArrayHasKey($ownCaseGroupId, $groupedById);
+        $this->assertArrayHasKey($ownMeetingGroupId, $groupedById);
+        $this->assertArrayNotHasKey($noStreamAccountGroupId, $groupedById);
+        $this->assertArrayNotHasKey($hiddenCaseGroupId, $groupedById);
+        $this->assertArrayNotHasKey($hiddenMeetingGroupId, $groupedById);
+
+        // Hidden featured super-parent notification under ownAccount must NOT inflate count or set isFeatured.
+        $this->assertSame(1, $groupedById[$ownAccountGroupId]->get('groupedUnreadCount'));
+        $this->assertFalse((bool) $groupedById[$ownAccountGroupId]->get(Notification::FIELD_IS_FEATURED));
+        $this->assertSame(1, $groupedById[$ownCaseGroupId]->get('groupedUnreadCount'));
+        $this->assertSame(1, $groupedById[$ownMeetingGroupId]->get('groupedUnreadCount'));
+
+        // Flat RecordService::get() returns ONLY the 3 accessible notifications.
+        $this->setNotificationGrouping($viewer->getId(), false);
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $flatIds = $this->extractIds($recordService->get($currentUser, SearchParams::create()->withMaxSize(20)));
+        $this->assertCount(3, $flatIds);
+        $this->assertContains($allowedCollabNotif->getId(), $flatIds);
+        $this->assertContains($allowedEventNotif->getId(), $flatIds);
+        $this->assertContains($allowedSuperNotif->getId(), $flatIds);
+        $this->assertNotContains($deniedCollabNotif->getId(), $flatIds);
+        $this->assertNotContains($deniedEventNotif->getId(), $flatIds);
+        $this->assertNotContains($deniedNoStreamSuperNotif->getId(), $flatIds);
+        $this->assertNotContains($deniedHiddenParentSuperNotif->getId(), $flatIds);
+
+        // GroupAllService enforces exact positive/negative access per group.
+        $this->assertSame(
+            [$allowedSuperNotif->getId()],
+            $this->extractIds($groupAllService->get(Notification::GROUP_TYPE_RECORD, $ownAccountGroupId, SearchParams::create()->withMaxSize(20)))
+        );
+        $this->assertSame(
+            [],
+            $this->extractIds($groupAllService->get(Notification::GROUP_TYPE_RECORD, $noStreamAccountGroupId, SearchParams::create()->withMaxSize(20)))
+        );
+        $this->assertSame(
+            [$allowedCollabNotif->getId()],
+            $this->extractIds($groupAllService->get(Notification::GROUP_TYPE_RECORD, $ownCaseGroupId, SearchParams::create()->withMaxSize(20)))
+        );
+        $this->assertSame(
+            [],
+            $this->extractIds($groupAllService->get(Notification::GROUP_TYPE_RECORD, $hiddenCaseGroupId, SearchParams::create()->withMaxSize(20)))
+        );
+        $this->assertSame(
+            [$allowedEventNotif->getId()],
+            $this->extractIds($groupAllService->get(Notification::GROUP_TYPE_RECORD, $ownMeetingGroupId, SearchParams::create()->withMaxSize(20)))
+        );
+        $this->assertSame(
+            [],
+            $this->extractIds($groupAllService->get(Notification::GROUP_TYPE_RECORD, $hiddenMeetingGroupId, SearchParams::create()->withMaxSize(20)))
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testBatchedMultiNoteSanitizationAndMultiGroupStatsAcrossFlatAndGrouped(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Batch Notif Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Batch Notif Team B']);
+
+        $admin = $this->createUser([
+            'userName' => 'batch-notif-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $hiddenAuthor = $this->createUser([
+            'userName' => 'batch-hidden-author',
+            'firstName' => 'Hidden',
+            'lastName' => 'Author',
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        $teammate = $this->createUser([
+            'userName' => 'batch-visible-teammate',
+            'firstName' => 'Visible',
+            'lastName' => 'Teammate',
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        $viewer = $this->createUser([
+            'userName' => 'batch-notif-viewer',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+            ],
+            'fieldData' => [
+                Account::ENTITY_TYPE => [
+                    'description' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    'name' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+                Email::ENTITY_TYPE => [
+                    'subject' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+
+        $acc1 = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Batch Account One',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $acc2 = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Batch Account Two',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $hiddenAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Hidden Batch Account',
+            'assignedUserId' => $admin->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $case1 = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Secret Batch Case Name',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $secretOpp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Secret Batch Opp',
+            'assignedUserId' => $admin->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $email1 = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Confidential Batch Subject',
+            'assignedUserId' => $viewer->getId(),
+            'usersIds' => [$viewer->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Group 1 (Account acc1): 2 accessible unread (Update + EmailReceived Note) + 1 hidden featured unread.
+        $updateNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $updateNote
+            ->setType(Note::TYPE_UPDATE)
+            ->setParent($acc1)
+            ->setData([
+                'fields' => ['website', 'description'],
+                'attributes' => [
+                    'was' => ['website' => 'old.example.com', 'description' => 'secret old'],
+                    'became' => ['website' => 'new.example.com', 'description' => 'secret new'],
+                ],
+            ]);
+        $em->saveEntity($updateNote, [SaveOption::CREATED_BY_ID => $teammate->getId(), SaveOption::SILENT => true]);
+        $updateNotif = $this->createNoteNotification($viewer->getId(), $updateNote, $acc1, isFeatured: false);
+
+        $emailNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailNote
+            ->setType(Note::TYPE_EMAIL_RECEIVED)
+            ->setParent($acc1)
+            ->setRelated($email1)
+            ->setData([
+                'emailId' => $email1->getId(),
+                'emailName' => 'Confidential Batch Subject',
+            ]);
+        $em->saveEntity($emailNote, [SaveOption::CREATED_BY_ID => $hiddenAuthor->getId(), SaveOption::SILENT => true]);
+        $emailNoteNotif = $this->createNoteNotification($viewer->getId(), $emailNote, $acc1, isFeatured: false);
+
+        $hiddenRelateNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $hiddenRelateNote
+            ->setType(Note::TYPE_RELATE)
+            ->setParent($acc1)
+            ->setRelated($secretOpp);
+        $em->saveEntity($hiddenRelateNote, [SaveOption::CREATED_BY_ID => $admin->getId(), SaveOption::SILENT => true]);
+        $hiddenRelateNotif = $this->createNoteNotification($viewer->getId(), $hiddenRelateNote, $acc1, isFeatured: true);
+
+        // Group 2 (Account acc2): 1 featured unread Post Note + 1 already-read UserReaction on the SAME Note.
+        $postNote = $this->createNote($acc2, 'Hello from Account Two', $teammate->getId());
+        $postNotif = $this->createNoteNotification($viewer->getId(), $postNote, $acc2, isFeatured: true);
+
+        $reactionNotif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+        $reactionNotif
+            ->setType(Notification::TYPE_USER_REACTION)
+            ->setUserId($viewer->getId())
+            ->setRelated(LinkParent::fromEntity($postNote))
+            ->setRelatedParent(LinkParent::fromEntity($acc2))
+            ->setRead(true)
+            ->setData(['noteId' => $postNote->getId()]);
+        $em->saveEntity($reactionNotif);
+
+        // Group 3 (Case case1): 1 unread Post Note; Case.name is forbidden.
+        $casePostNote = $this->createNote($case1, 'Case note body', $teammate->getId());
+        $casePostNotif = $this->createNoteNotification($viewer->getId(), $casePostNote, $case1, isFeatured: false);
+
+        // Hidden Group (Account hiddenAcc): must be completely excluded.
+        $hiddenAccNote = $this->createNote($hiddenAcc, 'Hidden account note', $admin->getId());
+        $hiddenAccNotif = $this->createNoteNotification($viewer->getId(), $hiddenAccNote, $hiddenAcc, isFeatured: true);
+
+        // Ungrouped Assign notification with unreadable data->userId/userName.
+        $assignNotif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+        $assignNotif
+            ->setType(Notification::TYPE_ASSIGN)
+            ->setUserId($viewer->getId())
+            ->setRelated(LinkParent::fromEntity($acc1))
+            ->setData([
+                'entityType' => Account::ENTITY_TYPE,
+                'entityId' => $acc1->getId(),
+                'relatedName' => 'Batch Account One',
+                'userId' => $hiddenAuthor->getId(),
+                'userName' => 'Hidden Author',
+            ]);
+        $em->saveEntity($assignNotif);
+
+        $this->authenticate('batch-notif-viewer');
+        $currentUser = $this->getContainer()->getByClass(User::class);
+        $groupAllService = $this->getInjectableFactory()->create(GroupAllService::class);
+
+        // 1. Flat unread count = 5 (updateNotif, emailNoteNotif, postNotif, casePostNotif, assignNotif).
+        $this->setNotificationGrouping($viewer->getId(), false);
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $this->assertSame(5, $recordService->getNotReadCount($currentUser));
+
+        // 2. Grouped unread count = 4 (3 accessible record groups + 1 ungrouped assignNotif).
+        $this->setNotificationGrouping($viewer->getId(), true);
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $this->assertSame(4, $recordService->getNotReadCount($currentUser));
+
+        $groupedItems = iterator_to_array(
+            $recordService->get($currentUser, SearchParams::create()->withMaxSize(20))->getCollection()
+        );
+        $groupedById = [];
+
+        foreach ($groupedItems as $item) {
+            $groupedById[$item->getId()] = $item;
+        }
+
+        $acc1GroupId = Notification::GROUP_TYPE_RECORD . '_' . Account::ENTITY_TYPE . '_' . $acc1->getId();
+        $acc2GroupId = Notification::GROUP_TYPE_RECORD . '_' . Account::ENTITY_TYPE . '_' . $acc2->getId();
+        $case1GroupId = Notification::GROUP_TYPE_RECORD . '_' . CaseObj::ENTITY_TYPE . '_' . $case1->getId();
+        $hiddenAccGroupId = Notification::GROUP_TYPE_RECORD . '_' . Account::ENTITY_TYPE . '_' . $hiddenAcc->getId();
+
+        $this->assertCount(4, $groupedById);
+        $this->assertArrayHasKey($acc1GroupId, $groupedById);
+        $this->assertArrayHasKey($acc2GroupId, $groupedById);
+        $this->assertArrayHasKey($case1GroupId, $groupedById);
+        $this->assertArrayHasKey($assignNotif->getId(), $groupedById);
+        $this->assertArrayNotHasKey($hiddenAccGroupId, $groupedById);
+
+        // Verify batched multi-parentType group unread stats, featured flags, and field-level parentName ACL.
+        $this->assertSame(2, $groupedById[$acc1GroupId]->get('groupedUnreadCount'));
+        $this->assertFalse($groupedById[$acc1GroupId]->isRead());
+        $this->assertFalse((bool) $groupedById[$acc1GroupId]->get(Notification::FIELD_IS_FEATURED));
+        $this->assertSame('Batch Account One', $groupedById[$acc1GroupId]->get('relatedParentName'));
+
+        $this->assertSame(1, $groupedById[$acc2GroupId]->get('groupedUnreadCount'));
+        $this->assertFalse($groupedById[$acc2GroupId]->isRead());
+        $this->assertTrue((bool) $groupedById[$acc2GroupId]->get(Notification::FIELD_IS_FEATURED));
+        $this->assertSame('Batch Account Two', $groupedById[$acc2GroupId]->get('relatedParentName'));
+
+        $this->assertSame(1, $groupedById[$case1GroupId]->get('groupedUnreadCount'));
+        $this->assertFalse($groupedById[$case1GroupId]->isRead());
+        $this->assertFalse((bool) $groupedById[$case1GroupId]->get(Notification::FIELD_IS_FEATURED));
+        $this->assertNull($groupedById[$case1GroupId]->get('relatedParentName'));
+
+        // Ungrouped assignNotif in grouped response has hidden data->userName scrubbed.
+        $this->assertSame('Batch Account One', $groupedById[$assignNotif->getId()]->get('relatedName'));
+        $this->assertFalse(property_exists($groupedById[$assignNotif->getId()]->getData() ?? (object) [], 'userName'));
+
+        // 3. Flat mode: batch applyCollection() sanitizes every Note independently across 6 visible notifications.
+        $this->setNotificationGrouping($viewer->getId(), false);
+        $recordService = $this->getInjectableFactory()->create(RecordService::class);
+        $flatItems = iterator_to_array(
+            $recordService->get($currentUser, SearchParams::create()->withMaxSize(20))->getCollection()
+        );
+        $flatById = [];
+
+        foreach ($flatItems as $item) {
+            $flatById[$item->getId()] = $item;
+        }
+
+        $this->assertCount(6, $flatById);
+        $this->assertArrayNotHasKey($hiddenRelateNotif->getId(), $flatById);
+        $this->assertArrayNotHasKey($hiddenAccNotif->getId(), $flatById);
+
+        // 3a. TYPE_UPDATE note: allowed 'website' kept, forbidden 'description' scrubbed from fields/was/became.
+        $updateNoteData = $flatById[$updateNotif->getId()]->get('noteData');
+        $this->assertNotNull($updateNoteData);
+        $this->assertSame('Batch Account One', $updateNoteData->parentName ?? null);
+        $this->assertSame(['website'], $updateNoteData->data->fields ?? null);
+        $this->assertSame('old.example.com', $updateNoteData->data->attributes->was->website ?? null);
+        $this->assertSame('new.example.com', $updateNoteData->data->attributes->became->website ?? null);
+        $this->assertFalse(property_exists($updateNoteData->data->attributes->was ?? (object) [], 'description'));
+        $this->assertFalse(property_exists($updateNoteData->data->attributes->became ?? (object) [], 'description'));
+
+        // 3b. TYPE_EMAIL_RECEIVED note: Email.subject & hidden Team B author scrubbed.
+        $emailNoteData = $flatById[$emailNoteNotif->getId()]->get('noteData');
+        $this->assertNotNull($emailNoteData);
+        $this->assertSame('Batch Account One', $emailNoteData->parentName ?? null);
+        $this->assertNull($emailNoteData->relatedName ?? null);
+        $this->assertFalse(property_exists($emailNoteData->data ?? (object) [], 'emailName'));
+        $this->assertNull($emailNoteData->createdByName ?? null);
+
+        // 3c. TYPE_POST note & TYPE_USER_REACTION on same Note: independent clones, Team A author preserved.
+        $postNoteData = $flatById[$postNotif->getId()]->get('noteData');
+        $this->assertNotNull($postNoteData);
+        $this->assertSame('Hello from Account Two', $postNoteData->post ?? null);
+        $this->assertSame('Batch Account Two', $postNoteData->parentName ?? null);
+        $this->assertSame('Visible Teammate', $postNoteData->createdByName ?? null);
+
+        $reactionNoteData = $flatById[$reactionNotif->getId()]->get('noteData');
+        $this->assertNotNull($reactionNoteData);
+        $this->assertSame('Hello from Account Two', $reactionNoteData->post ?? null);
+        $this->assertSame('Batch Account Two', $flatById[$reactionNotif->getId()]->get('relatedParentName'));
+
+        // 3d. Case TYPE_POST note: Case.name scrubbed on parentName while post body preserved.
+        $caseNoteData = $flatById[$casePostNotif->getId()]->get('noteData');
+        $this->assertNotNull($caseNoteData);
+        $this->assertSame('Case note body', $caseNoteData->post ?? null);
+        $this->assertNull($caseNoteData->parentName ?? null);
+
+        // 3e. Assign notification: hidden data->userName scrubbed.
+        $this->assertFalse(property_exists($flatById[$assignNotif->getId()]->getData() ?? (object) [], 'userName'));
+
+        // 4. GroupAllService on acc1 returns exact 2 accessible notes with batch sanitization intact.
+        $groupAllAcc1Items = iterator_to_array(
+            $groupAllService->get(Notification::GROUP_TYPE_RECORD, $acc1GroupId, SearchParams::create()->withMaxSize(20))->getCollection()
+        );
+        $groupAllAcc1ById = [];
+
+        foreach ($groupAllAcc1Items as $item) {
+            $groupAllAcc1ById[$item->getId()] = $item;
+        }
+
+        $this->assertSame([$emailNoteNotif->getId(), $updateNotif->getId()], array_keys($groupAllAcc1ById));
+        $this->assertSame(['website'], $groupAllAcc1ById[$updateNotif->getId()]->get('noteData')->data->fields ?? null);
+        $this->assertNull($groupAllAcc1ById[$emailNoteNotif->getId()]->get('noteData')->relatedName ?? null);
+        $this->assertNull($groupAllAcc1ById[$emailNoteNotif->getId()]->get('noteData')->createdByName ?? null);
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPortalActorUserNameVisibilityAndUserNameAclOnListAndDirectRead(): void
+    {
+        $em = $this->getEntityManager();
+        $systemUserId = 'system';
+
+        $portalDefault = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'Portal Actor Names Default',
+            'isActive' => true,
+        ]);
+        $portalHideUserNames = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'Portal Actor Names Restricted',
+            'isActive' => true,
+        ]);
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Portal Actor Account',
+        ], [SaveOption::SILENT => true]);
+
+        $activeRegular = $this->createUser([
+            'userName' => 'portal-actor-active-reg',
+            'firstName' => 'Jane',
+            'lastName' => 'Support',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => true,
+        ]);
+
+        $activeAdmin = $this->createUser([
+            'userName' => 'portal-actor-active-admin',
+            'firstName' => 'Alex',
+            'lastName' => 'Admin',
+            'type' => User::TYPE_ADMIN,
+            'isActive' => true,
+        ]);
+
+        $inactiveStaff = $this->createUser([
+            'userName' => 'portal-actor-inactive',
+            'firstName' => 'Former',
+            'lastName' => 'Employee',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => false,
+        ]);
+
+        $portalUserDefault = $this->createUser([
+            'userName' => 'portal-actor-viewer-default',
+            'firstName' => 'Customer',
+            'lastName' => 'Default',
+            'portalsIds' => [$portalDefault->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], isPortal: true);
+
+        $portalUserHideNames = $this->createUser([
+            'userName' => 'portal-actor-viewer-hidden',
+            'firstName' => 'Customer',
+            'lastName' => 'Restricted',
+            'portalsIds' => [$portalHideUserNames->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], isPortal: true);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Portal Support Case',
+            'accountId' => $account->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $createCaseAssignNotif = function (
+            string $recipientUserId,
+            string $actorUserId,
+            string $actorDisplayName,
+        ) use ($em, $case): Notification {
+            $notif = $em->getRDBRepositoryByClass(Notification::class)->getNew();
+            $notif
+                ->setType(Notification::TYPE_ASSIGN)
+                ->setUserId($recipientUserId)
+                ->setRelated(LinkParent::fromEntity($case))
+                ->setRelatedParent(LinkParent::fromEntity($case))
+                ->setData([
+                    'entityType' => CaseObj::ENTITY_TYPE,
+                    'entityId' => $case->getId(),
+                    'relatedName' => 'Portal Support Case',
+                    'userId' => $actorUserId,
+                    'userName' => $actorDisplayName,
+                    'createdByName' => $actorDisplayName,
+                ]);
+            $em->saveEntity($notif, [SaveOption::CREATED_BY_ID => $actorUserId]);
+
+            return $notif;
+        };
+
+        // Notifications for default Portal user.
+        $activeRegNotif = $createCaseAssignNotif($portalUserDefault->getId(), $activeRegular->getId(), 'Jane Support');
+        $activeAdminNotif = $createCaseAssignNotif($portalUserDefault->getId(), $activeAdmin->getId(), 'Alex Admin');
+        $inactiveNotif = $createCaseAssignNotif($portalUserDefault->getId(), $inactiveStaff->getId(), 'Former Employee');
+        $systemNotif = $createCaseAssignNotif($portalUserDefault->getId(), $systemUserId, 'System');
+        $selfNotif = $createCaseAssignNotif($portalUserDefault->getId(), $portalUserDefault->getId(), 'Customer Default');
+
+        // Notifications for restricted aclPortal (User.name = false) test.
+        $restrictedActiveNotif = $createCaseAssignNotif($portalUserHideNames->getId(), $activeRegular->getId(), 'Jane Support');
+        $restrictedSelfNotif = $createCaseAssignNotif($portalUserHideNames->getId(), $portalUserHideNames->getId(), 'Customer Restricted');
+
+        // 1. Default Portal ACL: active regular/admin staff & self names visible; inactive & system scrubbed.
+        $this->setNotificationGrouping($portalUserDefault->getId(), false);
+        $this->setNotificationGrouping($portalUserHideNames->getId(), false);
+        $this->auth(userName: 'portal-actor-viewer-default', portalId: $portalDefault->getId());
+        $appDefault = $this->createApplication(portalId: $portalDefault->getId(), reuse: true);
+        $this->setApplication($appDefault);
+
+        $currentUserDefault = $this->getContainer()->getByClass(User::class);
+        $recordServiceDefault = $this->getInjectableFactory()->create(RecordService::class);
+        $notifCrudDefault = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Notification::class);
+
+        // 1a. Notification list (RecordService::get()).
+        $listItems = iterator_to_array(
+            $recordServiceDefault->get($currentUserDefault, SearchParams::create()->withMaxSize(20))->getCollection()
+        );
+        /** @var array<string, Notification> $byId */
+        $byId = [];
+
+        foreach ($listItems as $item) {
+            $byId[$item->getId()] = $item;
+        }
+
+        $this->assertArrayHasKey($activeRegNotif->getId(), $byId);
+        $this->assertSame('Jane Support', $byId[$activeRegNotif->getId()]->get('createdByName'));
+        $this->assertSame('Jane Support', $byId[$activeRegNotif->getId()]->getData()?->userName);
+
+        $this->assertArrayHasKey($activeAdminNotif->getId(), $byId);
+        $this->assertSame('Alex Admin', $byId[$activeAdminNotif->getId()]->get('createdByName'));
+        $this->assertSame('Alex Admin', $byId[$activeAdminNotif->getId()]->getData()?->userName);
+
+        $this->assertArrayHasKey($inactiveNotif->getId(), $byId);
+        $this->assertNull($byId[$inactiveNotif->getId()]->get('createdByName'));
+        $this->assertFalse(property_exists($byId[$inactiveNotif->getId()]->getData() ?? (object) [], 'userName'));
+        $this->assertFalse(property_exists($byId[$inactiveNotif->getId()]->getData() ?? (object) [], 'createdByName'));
+
+        $this->assertArrayHasKey($systemNotif->getId(), $byId);
+        $this->assertNull($byId[$systemNotif->getId()]->get('createdByName'));
+        $this->assertFalse(property_exists($byId[$systemNotif->getId()]->getData() ?? (object) [], 'userName'));
+        $this->assertFalse(property_exists($byId[$systemNotif->getId()]->getData() ?? (object) [], 'createdByName'));
+
+        $this->assertArrayHasKey($selfNotif->getId(), $byId);
+        $this->assertSame('Customer Default', $byId[$selfNotif->getId()]->get('createdByName'));
+        $this->assertSame('Customer Default', $byId[$selfNotif->getId()]->getData()?->userName);
+
+        // 1b. Direct GET /Notification/:id parity (ServiceContainer::get(Notification::ENTITY_TYPE)->read()).
+        $directActiveReg = $notifCrudDefault->read($activeRegNotif->getId(), ReadParams::create())->getEntity();
+        $this->assertSame('Jane Support', $directActiveReg->get('createdByName'));
+        $this->assertSame('Jane Support', $directActiveReg->getData()?->userName);
+
+        $directActiveAdmin = $notifCrudDefault->read($activeAdminNotif->getId(), ReadParams::create())->getEntity();
+        $this->assertSame('Alex Admin', $directActiveAdmin->get('createdByName'));
+        $this->assertSame('Alex Admin', $directActiveAdmin->getData()?->userName);
+
+        $directInactive = $notifCrudDefault->read($inactiveNotif->getId(), ReadParams::create())->getEntity();
+        $this->assertNull($directInactive->get('createdByName'));
+        $this->assertFalse(property_exists($directInactive->getData() ?? (object) [], 'userName'));
+        $this->assertFalse(property_exists($directInactive->getData() ?? (object) [], 'createdByName'));
+
+        $directSystem = $notifCrudDefault->read($systemNotif->getId(), ReadParams::create())->getEntity();
+        $this->assertNull($directSystem->get('createdByName'));
+        $this->assertFalse(property_exists($directSystem->getData() ?? (object) [], 'userName'));
+        $this->assertFalse(property_exists($directSystem->getData() ?? (object) [], 'createdByName'));
+
+        // 2. Restricted aclPortal mandatory.scopeFieldLevel.User.name = false:
+        //    Active staff names MUST be scrubbed on both list and direct read; own name preserved.
+        $this->authenticate(null);
+        $this->getMetadata()->set('app', 'aclPortal', [
+            'mandatory' => [
+                'scopeFieldLevel' => [
+                    User::ENTITY_TYPE => [
+                        Field::NAME => false,
+                    ],
+                ],
+            ],
+        ]);
+        $this->getMetadata()->save();
+
+        try {
+            $this->auth(userName: 'portal-actor-viewer-hidden', portalId: $portalHideUserNames->getId());
+            $appRestricted = $this->createApplication(portalId: $portalHideUserNames->getId(), reuse: true);
+            $this->setApplication($appRestricted);
+
+            $currentUserRestricted = $this->getContainer()->getByClass(User::class);
+            $recordServiceRestricted = $this->getInjectableFactory()->create(RecordService::class);
+            $notifCrudRestricted = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Notification::class);
+
+            // 2a. List scrubs active staff actor names, preserves self.
+            $restrictedItems = iterator_to_array(
+                $recordServiceRestricted->get($currentUserRestricted, SearchParams::create()->withMaxSize(20))->getCollection()
+            );
+            /** @var array<string, Notification> $restrictedById */
+            $restrictedById = [];
+
+            foreach ($restrictedItems as $item) {
+                $restrictedById[$item->getId()] = $item;
+            }
+
+            $this->assertArrayHasKey($restrictedActiveNotif->getId(), $restrictedById);
+            $this->assertNull($restrictedById[$restrictedActiveNotif->getId()]->get('createdByName'));
+            $this->assertFalse(property_exists($restrictedById[$restrictedActiveNotif->getId()]->getData() ?? (object) [], 'userName'));
+            $this->assertFalse(property_exists($restrictedById[$restrictedActiveNotif->getId()]->getData() ?? (object) [], 'createdByName'));
+
+            $this->assertArrayHasKey($restrictedSelfNotif->getId(), $restrictedById);
+            $this->assertSame('Customer Restricted', $restrictedById[$restrictedSelfNotif->getId()]->get('createdByName'));
+            $this->assertSame('Customer Restricted', $restrictedById[$restrictedSelfNotif->getId()]->getData()?->userName);
+
+            // 2b. Direct GET /Notification/:id scrubs active staff actor names, preserves self.
+            $directRestrictedStaff = $notifCrudRestricted->read($restrictedActiveNotif->getId(), ReadParams::create())->getEntity();
+            $this->assertNull($directRestrictedStaff->get('createdByName'));
+            $this->assertFalse(property_exists($directRestrictedStaff->getData() ?? (object) [], 'userName'));
+            $this->assertFalse(property_exists($directRestrictedStaff->getData() ?? (object) [], 'createdByName'));
+
+            $directRestrictedSelf = $notifCrudRestricted->read($restrictedSelfNotif->getId(), ReadParams::create())->getEntity();
+            $this->assertSame('Customer Restricted', $directRestrictedSelf->get('createdByName'));
+            $this->assertSame('Customer Restricted', $directRestrictedSelf->getData()?->userName);
+        } finally {
+            $this->authenticate(null);
+            $this->getMetadata()->delete('app', 'aclPortal', ['mandatory.scopeFieldLevel.User.name']);
+            $this->getMetadata()->save();
+        }
     }
 
     private function createNote(Entity $parent, string $post, string $createdById, bool $isInternal = false): Note

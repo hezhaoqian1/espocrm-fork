@@ -42,10 +42,14 @@ use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRepository;
 use stdClass;
 
 class AccessChecker
 {
+    private const int PREFETCH_CHUNK_SIZE = 200;
+
     /** @var string[] */
     private const array ENTITY_BOUND_TYPES = [
         Notification::TYPE_ASSIGN,
@@ -88,6 +92,243 @@ class AccessChecker
         $this->noteAccessCache = [];
         $this->fieldReadCache = [];
         $this->forbiddenAttributesCache = [];
+    }
+
+    /**
+     * Batch-prefetches entities referenced by a batch of notifications into the local entity cache
+     * to avoid N+1 database queries during access checks.
+     *
+     * @param iterable<Notification> $notifications
+     */
+    public function prefetchForNotifications(
+        User $user,
+        iterable $notifications,
+        ?AclManager $aclManager = null,
+    ): void {
+        $aclManager ??= $this->getAclManager($user);
+
+        if (!$aclManager) {
+            return;
+        }
+
+        /** @var array<string, array<string, true>> $idsByType */
+        $idsByType = [];
+        /** @var array<string, true> $noteIds */
+        $noteIds = [];
+
+        foreach ($notifications as $notification) {
+            if ($notification->getType() === Notification::TYPE_ENTITY_REMOVED) {
+                continue;
+            }
+
+            if ($this->isNoteNotification($notification)) {
+                $noteId = $this->getNoteId($notification);
+
+                if ($noteId !== null) {
+                    $noteIds[$noteId] = true;
+                    $this->collectEntityIdForPrefetch($idsByType, Note::ENTITY_TYPE, $noteId);
+                }
+
+                $relatedParentType = $notification->get(Notification::ATTR_RELATED_PARENT_TYPE);
+                $relatedParentId = $notification->get(Notification::ATTR_RELATED_PARENT_ID);
+
+                if (
+                    is_string($relatedParentType) &&
+                    $relatedParentType !== '' &&
+                    is_string($relatedParentId) &&
+                    $relatedParentId !== '' &&
+                    $this->checkScopeReadInternal($user, $relatedParentType, $aclManager)
+                ) {
+                    $this->collectEntityIdForPrefetch($idsByType, $relatedParentType, $relatedParentId);
+                }
+
+                continue;
+            }
+
+            $relatedType = $notification->get(Notification::ATTR_RELATED_TYPE);
+            $relatedId = $notification->get(Notification::ATTR_RELATED_ID);
+
+            if (
+                is_string($relatedType) &&
+                $relatedType !== '' &&
+                is_string($relatedId) &&
+                $relatedId !== '' &&
+                $this->checkScopeReadInternal($user, $relatedType, $aclManager)
+            ) {
+                $this->collectEntityIdForPrefetch($idsByType, $relatedType, $relatedId);
+            }
+
+            $data = $notification->getData();
+            $dataEntityType = $data !== null ? ($data->entityType ?? null) : null;
+            $dataEntityId = $data !== null ? ($data->entityId ?? null) : null;
+
+            if (
+                is_string($dataEntityType) &&
+                $dataEntityType !== '' &&
+                is_string($dataEntityId) &&
+                $dataEntityId !== '' &&
+                $this->checkScopeReadInternal($user, $dataEntityType, $aclManager)
+            ) {
+                $this->collectEntityIdForPrefetch($idsByType, $dataEntityType, $dataEntityId);
+            }
+
+            if (in_array($notification->getType(), [Notification::TYPE_EMAIL_RECEIVED, 'EmailInbox'], true)) {
+                $dataEmailId = $data !== null ? ($data->emailId ?? null) : null;
+
+                if (
+                    is_string($dataEmailId) &&
+                    $dataEmailId !== '' &&
+                    $this->checkScopeReadInternal($user, Email::ENTITY_TYPE, $aclManager)
+                ) {
+                    $this->collectEntityIdForPrefetch($idsByType, Email::ENTITY_TYPE, $dataEmailId);
+                }
+            }
+
+            $relatedParentType = $notification->get(Notification::ATTR_RELATED_PARENT_TYPE);
+            $relatedParentId = $notification->get(Notification::ATTR_RELATED_PARENT_ID);
+
+            if (
+                is_string($relatedParentType) &&
+                $relatedParentType !== '' &&
+                is_string($relatedParentId) &&
+                $relatedParentId !== '' &&
+                $this->checkScopeReadInternal($user, $relatedParentType, $aclManager)
+            ) {
+                $this->collectEntityIdForPrefetch($idsByType, $relatedParentType, $relatedParentId);
+            }
+        }
+
+        $this->prefetchEntitiesByTypeMap($idsByType);
+
+        if ($noteIds === []) {
+            return;
+        }
+
+        /** @var array<string, array<string, true>> $noteRefIdsByType */
+        $noteRefIdsByType = [];
+
+        foreach (array_keys($noteIds) as $noteId) {
+            $noteKey = Note::ENTITY_TYPE . ':' . $noteId;
+            $note = $this->entityCache[$noteKey] ?? null;
+
+            if (!$note instanceof Note) {
+                continue;
+            }
+
+            if ($user->isPortal() && $note->isInternal()) {
+                continue;
+            }
+
+            $noteRelatedType = $note->getRelatedType();
+            $noteRelatedId = $note->getRelatedId();
+
+            if (
+                $noteRelatedType !== null &&
+                $noteRelatedType !== '' &&
+                $noteRelatedId !== null &&
+                $noteRelatedId !== '' &&
+                $this->checkScopeReadInternal($user, $noteRelatedType, $aclManager)
+            ) {
+                $this->collectEntityIdForPrefetch($noteRefIdsByType, $noteRelatedType, $noteRelatedId);
+            }
+
+            $noteParentType = $note->getParentType();
+            $noteParentId = $note->getParentId();
+
+            if (
+                $noteParentType !== null &&
+                $noteParentType !== '' &&
+                $noteParentId !== null &&
+                $noteParentId !== '' &&
+                $this->metadata->get(['scopes', $noteParentType, 'stream']) &&
+                $this->checkScopeReadInternal($user, $noteParentType, $aclManager)
+            ) {
+                $this->collectEntityIdForPrefetch($noteRefIdsByType, $noteParentType, $noteParentId);
+            }
+        }
+
+        $this->prefetchEntitiesByTypeMap($noteRefIdsByType);
+    }
+
+    /**
+     * Batch-prefetches User and person entities needed for output sanitization and field preparation.
+     *
+     * @param iterable<Notification> $notifications
+     */
+    public function prefetchForOutput(
+        User $user,
+        iterable $notifications,
+        ?AclManager $aclManager = null,
+    ): void {
+        $aclManager ??= $this->getAclManager($user);
+
+        if (!$aclManager) {
+            return;
+        }
+
+        $currentUserId = ($user->hasId() && !$user->isSystem()) ? $user->getId() : null;
+        $canPrefetchUsers = null;
+        /** @var array<string, array<string, true>> $idsByType */
+        $idsByType = [];
+
+        foreach ($notifications as $notification) {
+            $createdById = $notification->get('createdById');
+
+            if (
+                is_string($createdById) &&
+                $createdById !== '' &&
+                $createdById !== $currentUserId
+            ) {
+                $canPrefetchUsers ??= $this->canReadActorUserNameScopeAndField($user, $aclManager);
+
+                if ($canPrefetchUsers) {
+                    $this->collectEntityIdForPrefetch($idsByType, User::ENTITY_TYPE, $createdById);
+                }
+            }
+
+            $rawData = $notification->getData();
+
+            if (!$rawData instanceof stdClass) {
+                continue;
+            }
+
+            if (property_exists($rawData, 'userName')) {
+                $dataUserId = $rawData->userId ?? null;
+
+                if (
+                    is_string($dataUserId) &&
+                    $dataUserId !== '' &&
+                    $dataUserId !== $currentUserId
+                ) {
+                    $canPrefetchUsers ??= $this->canReadActorUserNameScopeAndField($user, $aclManager);
+
+                    if ($canPrefetchUsers) {
+                        $this->collectEntityIdForPrefetch($idsByType, User::ENTITY_TYPE, $dataUserId);
+                    }
+                }
+            }
+
+            if (
+                property_exists($rawData, 'personEntityName') ||
+                property_exists($rawData, 'personEntityType') ||
+                property_exists($rawData, 'personEntityId')
+            ) {
+                $personType = $rawData->personEntityType ?? null;
+                $personId = $rawData->personEntityId ?? null;
+
+                if (
+                    is_string($personType) &&
+                    $personType !== '' &&
+                    is_string($personId) &&
+                    $personId !== '' &&
+                    $this->checkScopeReadInternal($user, $personType, $aclManager)
+                ) {
+                    $this->collectEntityIdForPrefetch($idsByType, $personType, $personId);
+                }
+            }
+        }
+
+        $this->prefetchEntitiesByTypeMap($idsByType);
     }
 
     public function check(User $user, Notification $notification, ?AclManager $aclManager = null): bool
@@ -175,6 +416,67 @@ class AccessChecker
         return $this->checkEntityNameReadInternal($user, $scope, $aclManager);
     }
 
+    public function checkActorUserNameRead(
+        User $user,
+        string $actorUserId,
+        ?AclManager $aclManager = null,
+    ): bool {
+        $aclManager ??= $this->getAclManager($user);
+
+        if (!$aclManager) {
+            return false;
+        }
+
+        return $this->checkActorUserNameReadInternal($user, $actorUserId, $aclManager);
+    }
+
+    private function checkActorUserNameReadInternal(
+        User $user,
+        string $actorUserId,
+        AclManager $aclManager,
+    ): bool {
+        if ($user->hasId() && !$user->isSystem() && $actorUserId === $user->getId()) {
+            return true;
+        }
+
+        if (!$this->canReadActorUserNameScopeAndField($user, $aclManager)) {
+            return false;
+        }
+
+        if ($user->isPortal()) {
+            $actor = $this->loadEntity(User::ENTITY_TYPE, $actorUserId);
+
+            if (!$actor instanceof User) {
+                return false;
+            }
+
+            if (!$actor->isActive()) {
+                return false;
+            }
+
+            return in_array(
+                $actor->getType(),
+                [User::TYPE_REGULAR, User::TYPE_ADMIN, User::TYPE_PORTAL],
+                true,
+            );
+        }
+
+        return $this->checkEntityReadInternal($user, User::ENTITY_TYPE, $actorUserId, $aclManager);
+    }
+
+    private function canReadActorUserNameScopeAndField(
+        User $user,
+        AclManager $aclManager,
+    ): bool {
+        return $this->checkScopeReadInternal($user, User::ENTITY_TYPE, $aclManager) &&
+            $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager) &&
+            !in_array(
+                Field::NAME,
+                $this->getScopeForbiddenAttributeListInternal($user, User::ENTITY_TYPE, $aclManager),
+                true,
+            );
+    }
+
     /**
      * @return string[]
      */
@@ -189,6 +491,17 @@ class AccessChecker
             return [];
         }
 
+        return $this->getScopeForbiddenAttributeListInternal($user, $scope, $aclManager);
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getScopeForbiddenAttributeListInternal(
+        User $user,
+        string $scope,
+        AclManager $aclManager,
+    ): array {
         $key = $this->getContextKey($user, $aclManager) . ':' . $scope;
 
         if (!array_key_exists($key, $this->forbiddenAttributesCache)) {
@@ -265,18 +578,17 @@ class AccessChecker
         $canReadCreatedByName = false;
 
         if (is_string($createdById) && $createdById !== '') {
-            if ($createdById === $user->getId()) {
-                $canReadCreatedByName = true;
-            } else {
-                $canReadCreatedByName =
-                    $this->checkEntityReadInternal($user, User::ENTITY_TYPE, $createdById, $aclManager) &&
-                    $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager);
-            }
+            $canReadCreatedByName = $this->checkActorUserNameReadInternal($user, $createdById, $aclManager);
         } elseif (
             $user->isEffectiveAdmin() ||
             (
                 $aclManager->getLevel($user, User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL &&
-                $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager)
+                $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager) &&
+                !in_array(
+                    Field::NAME,
+                    $this->getScopeForbiddenAttributeListInternal($user, User::ENTITY_TYPE, $aclManager),
+                    true,
+                )
             )
         ) {
             $canReadCreatedByName = true;
@@ -333,10 +645,7 @@ class AccessChecker
             $canReadDataUserName = false;
 
             if (is_string($dataUserId) && $dataUserId !== '') {
-                $canReadDataUserName = $dataUserId === $user->getId() || (
-                    $this->checkEntityReadInternal($user, User::ENTITY_TYPE, $dataUserId, $aclManager) &&
-                    $this->checkFieldReadInternal($user, User::ENTITY_TYPE, Field::NAME, $aclManager)
-                );
+                $canReadDataUserName = $this->checkActorUserNameReadInternal($user, $dataUserId, $aclManager);
             }
 
             if (!$canReadDataUserName) {
@@ -671,7 +980,10 @@ class AccessChecker
             return $this->parentStreamCache[$key];
         }
 
+        $scopeKey = $contextKey . ':' . $parentType;
+
         if (
+            (array_key_exists($scopeKey, $this->scopeReadCache) && !$this->scopeReadCache[$scopeKey]) ||
             !$this->metadata->get(['scopes', $parentType, 'stream']) ||
             !$this->entityManager->hasRepository($parentType)
         ) {
@@ -707,13 +1019,19 @@ class AccessChecker
         string $entityId,
         AclManager $aclManager,
     ): bool {
-        $key = $this->getContextKey($user, $aclManager) . ':' . $entityType . ':' . $entityId;
+        $contextKey = $this->getContextKey($user, $aclManager);
+        $key = $contextKey . ':' . $entityType . ':' . $entityId;
 
         if (array_key_exists($key, $this->entityReadCache)) {
             return $this->entityReadCache[$key];
         }
 
-        if (!$this->entityManager->hasRepository($entityType)) {
+        $scopeKey = $contextKey . ':' . $entityType;
+
+        if (
+            (array_key_exists($scopeKey, $this->scopeReadCache) && !$this->scopeReadCache[$scopeKey]) ||
+            !$this->entityManager->hasRepository($entityType)
+        ) {
             $this->entityReadCache[$key] = false;
 
             return false;
@@ -800,6 +1118,70 @@ class AccessChecker
         }
 
         return $this->entityCache[$key];
+    }
+
+    /**
+     * @param array<string, array<string, true>> $idsByType
+     */
+    private function collectEntityIdForPrefetch(array &$idsByType, string $entityType, string $entityId): void
+    {
+        $key = $entityType . ':' . $entityId;
+
+        if (array_key_exists($key, $this->entityCache)) {
+            return;
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
+            $this->entityCache[$key] = null;
+
+            return;
+        }
+
+        $idsByType[$entityType][$entityId] = true;
+    }
+
+    /**
+     * @param array<string, array<string, true>> $idsByType
+     */
+    private function prefetchEntitiesByTypeMap(array $idsByType): void
+    {
+        foreach ($idsByType as $entityType => $idMap) {
+            $ids = array_map(strval(...), array_keys($idMap));
+
+            if ($ids === []) {
+                continue;
+            }
+
+            if (!$this->entityManager->hasRepository($entityType)) {
+                foreach ($ids as $id) {
+                    $this->entityCache[$entityType . ':' . $id] = null;
+                }
+
+                continue;
+            }
+
+            $repository = $this->entityManager->getRepository($entityType);
+
+            if (!$repository instanceof RDBRepository) {
+                continue;
+            }
+
+            foreach (array_chunk($ids, self::PREFETCH_CHUNK_SIZE) as $chunk) {
+                $collection = $repository
+                    ->where([Attribute::ID => $chunk])
+                    ->find();
+
+                foreach ($chunk as $id) {
+                    $this->entityCache[$entityType . ':' . $id] = null;
+                }
+
+                foreach ($collection as $entity) {
+                    if ($entity->hasId()) {
+                        $this->entityCache[$entityType . ':' . $entity->getId()] = $entity;
+                    }
+                }
+            }
+        }
     }
 
     private function getAclManager(User $user): ?AclManager

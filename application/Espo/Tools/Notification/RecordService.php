@@ -160,6 +160,8 @@ class RecordService
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
 
+            $this->accessChecker->prefetchForNotifications($user, $subList);
+
             foreach ($subList as $entity) {
                 $actionId = $actionGroupingEnabled ? $this->normalizeActionId($entity->getActionId()) : null;
 
@@ -168,11 +170,7 @@ class RecordService
                         continue;
                     }
 
-                    if (!$this->accessChecker->check($user, $entity)) {
-                        if ($this->accessChecker->isNoteMissing($entity) && $entity->hasId()) {
-                            $this->entityManager->removeEntity($entity);
-                        }
-
+                    if (!$this->checkListItemAccess($entity, $user)) {
                         continue;
                     }
 
@@ -186,11 +184,9 @@ class RecordService
                         continue;
                     }
 
-                    if ($this->prepareListItem($entity, $user)) {
-                        $list[] = $entity;
-                    }
+                    $list[] = $entity;
                 } else {
-                    if ($this->prepareListItem($entity, $user)) {
+                    if ($this->checkListItemAccess($entity, $user)) {
                         $list[] = $entity;
                     }
                 }
@@ -206,14 +202,13 @@ class RecordService
         }
 
         $slicedList = array_slice($list, $offset, $limit !== null ? $limit + 1 : null);
+        $visibleList = $limit !== null ? array_slice($slicedList, 0, $limit) : $slicedList;
+
+        $this->prepareListItems($visibleList, $user);
 
         $visibleActionIds = [];
 
-        foreach ($slicedList as $i => $entity) {
-            if ($limit !== null && $i === $limit) {
-                break;
-            }
-
+        foreach ($visibleList as $entity) {
             $actionId = $actionGroupingEnabled ? $this->normalizeActionId($entity->getActionId()) : null;
 
             if ($actionId !== null) {
@@ -227,11 +222,7 @@ class RecordService
 
         $ids = [];
 
-        foreach ($slicedList as $i => $entity) {
-            if ($limit !== null && $i === $limit) {
-                break;
-            }
-
+        foreach ($visibleList as $entity) {
             $ids[] = $entity->getId();
 
             $groupedCount = null;
@@ -293,6 +284,24 @@ class RecordService
         $seenRecordParentsByType = [];
         $seenRecordParentCount = 0;
         $seenEmailGroup = false;
+        /**
+         * @var array<string, array{
+         *   row: Notification,
+         *   groupId: string,
+         *   parentType: string,
+         *   parentId: string,
+         *   maxNumber: ?string,
+         * }> $recordGroupMeta
+         */
+        $recordGroupMeta = [];
+        /**
+         * @var ?array{
+         *   row: Notification,
+         *   groupWhere: array<string, mixed>,
+         *   maxNumber: ?string,
+         * } $emailGroupMeta
+         */
+        $emailGroupMeta = null;
         $cursorNumber = null;
 
         for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
@@ -322,6 +331,8 @@ class RecordService
             }
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
+
+            $this->accessChecker->prefetchForNotifications($user, $subList);
 
             foreach ($subList as $item) {
                 $type = $item->getType();
@@ -371,7 +382,16 @@ class RecordService
                         continue;
                     }
 
-                    $list[] = $this->buildRecordGroupRow($item, $user, $baseSearchParams, $groupWhere, $parentType, $parentId);
+                    $newestNumber = $item->get(Notification::ATTR_NUMBER);
+                    $row = $this->createRecordGroupRow($item, $parentType, $parentId);
+                    $recordGroupMeta[$groupKey] = [
+                        'row' => $row,
+                        'groupId' => $groupKey,
+                        'parentType' => $parentType,
+                        'parentId' => $parentId,
+                        'maxNumber' => ($newestNumber !== null && $newestNumber !== '') ? (string) $newestNumber : null,
+                    ];
+                    $list[] = $row;
                 } elseif ($type === Notification::TYPE_EMAIL_RECEIVED) {
                     $groupKey = Notification::GROUP_TYPE_EMAIL_RECEIVED . '_';
 
@@ -399,9 +419,16 @@ class RecordService
                         continue;
                     }
 
-                    $list[] = $this->buildEmailGroupRow($item, $user, $baseSearchParams, $groupWhere);
+                    $newestNumber = $item->get(Notification::ATTR_NUMBER);
+                    $row = $this->createEmailGroupRow($item);
+                    $emailGroupMeta = [
+                        'row' => $row,
+                        'groupWhere' => $groupWhere,
+                        'maxNumber' => ($newestNumber !== null && $newestNumber !== '') ? (string) $newestNumber : null,
+                    ];
+                    $list[] = $row;
                 } else {
-                    if ($this->prepareListItem($item, $user)) {
+                    if ($this->checkListItemAccess($item, $user)) {
                         $list[] = $item;
                     }
                 }
@@ -417,14 +444,75 @@ class RecordService
         }
 
         $slicedList = array_slice($list, $offset, $limit !== null ? $limit + 1 : null);
+        $visibleList = $limit !== null ? array_slice($slicedList, 0, $limit) : $slicedList;
+
+        /**
+         * @var list<array{
+         *   row: Notification,
+         *   groupId: string,
+         *   parentType: string,
+         *   parentId: string,
+         *   maxNumber: ?string,
+         * }> $visibleRecordGroups
+         */
+        $visibleRecordGroups = [];
+        $visibleEmailGroup = null;
+        /** @var Notification[] $visibleUngrouped */
+        $visibleUngrouped = [];
+
+        foreach ($visibleList as $entity) {
+            $groupType = $entity->getGroupType();
+
+            if ($groupType === Notification::GROUP_TYPE_RECORD) {
+                $groupId = $entity->getId();
+
+                if (isset($recordGroupMeta[$groupId])) {
+                    $visibleRecordGroups[] = $recordGroupMeta[$groupId];
+                }
+            } elseif ($groupType === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+                $visibleEmailGroup = $emailGroupMeta;
+            } else {
+                $visibleUngrouped[] = $entity;
+            }
+        }
+
+        if ($visibleRecordGroups !== []) {
+            $recordStatsByGroupId = $this->computeRecordGroupsUnreadStats(
+                $user,
+                $baseSearchParams,
+                $recordGroupNoteTypes,
+                $visibleRecordGroups,
+            );
+
+            foreach ($visibleRecordGroups as $entry) {
+                $this->finalizeRecordGroupRow(
+                    $entry['row'],
+                    $user,
+                    $entry['parentType'],
+                    $entry['parentId'],
+                    $recordStatsByGroupId[$entry['groupId']] ?? ['unreadCount' => 0, 'isFeatured' => false],
+                );
+            }
+        }
+
+        if ($visibleEmailGroup !== null) {
+            $emailStats = $this->computeGroupUnreadStats(
+                $user,
+                $baseSearchParams,
+                $visibleEmailGroup['groupWhere'],
+                $visibleEmailGroup['maxNumber'],
+                checkFeatured: false,
+            );
+            $this->finalizeEmailGroupRow($visibleEmailGroup['row'], $emailStats);
+        }
+
+        if ($visibleUngrouped !== []) {
+            $this->prepareListItems($visibleUngrouped, $user);
+        }
 
         $ids = [];
 
-        foreach ($slicedList as $i => $entity) {
-            if ($limit !== null && $i === $limit) {
-                break;
-            }
-
+        foreach ($visibleList as $entity) {
             if (!$entity->getGroupType()) {
                 $ids[] = $entity->getId();
                 $entity->setGroupedCount(null);
@@ -441,36 +529,38 @@ class RecordService
         return RecordCollection::createNoCount($collection, $limit);
     }
 
-    /**
-     * @param array<string, mixed> $groupWhere
-     * @throws BadRequest
-     * @throws Forbidden
-     */
-    private function buildRecordGroupRow(
+    private function createRecordGroupRow(
         Notification $newestItem,
-        User $user,
-        SearchParams $baseSearchParams,
-        array $groupWhere,
         string $parentType,
         string $parentId,
     ): Notification {
-        $newestNumber = $newestItem->get(Notification::ATTR_NUMBER);
-        $unreadStats = $this->computeGroupUnreadStats(
-            $user,
-            $baseSearchParams,
-            $groupWhere,
-            $newestNumber !== null ? (string) $newestNumber : null,
-            checkFeatured: true,
-        );
-
         $row = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
         $row->set([
             Attribute::ID => Notification::GROUP_TYPE_RECORD . '_' . $parentType . '_' . $parentId,
             self::COLUMN_GROUP_TYPE => Notification::GROUP_TYPE_RECORD,
-            Notification::ATTR_NUMBER => $newestNumber,
+            Notification::ATTR_NUMBER => $newestItem->get(Notification::ATTR_NUMBER),
             Field::CREATED_AT => $newestItem->get(Field::CREATED_AT),
             Notification::ATTR_RELATED_PARENT_TYPE => $parentType,
             Notification::ATTR_RELATED_PARENT_ID => $parentId,
+            self::COLUMN_GROUP_UNREAD_COUNT => 0,
+            Notification::ATTR_READ => true,
+            Notification::FIELD_IS_FEATURED => false,
+        ]);
+
+        return $row;
+    }
+
+    /**
+     * @param array{unreadCount: int, isFeatured: bool} $unreadStats
+     */
+    private function finalizeRecordGroupRow(
+        Notification $row,
+        User $user,
+        string $parentType,
+        string $parentId,
+        array $unreadStats,
+    ): void {
+        $row->set([
             self::COLUMN_GROUP_UNREAD_COUNT => $unreadStats['unreadCount'],
             Notification::ATTR_READ => $unreadStats['unreadCount'] === 0,
             Notification::FIELD_IS_FEATURED => $unreadStats['isFeatured'],
@@ -488,45 +578,243 @@ class RecordService
         } else {
             $row->set(Notification::FIELD_RELATED_PARENT . 'Name', null);
         }
+    }
+
+    private function createEmailGroupRow(Notification $newestItem): Notification
+    {
+        $row = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
+        $row->set([
+            Attribute::ID => Notification::GROUP_TYPE_EMAIL_RECEIVED . '_',
+            self::COLUMN_GROUP_TYPE => Notification::GROUP_TYPE_EMAIL_RECEIVED,
+            Notification::ATTR_NUMBER => $newestItem->get(Notification::ATTR_NUMBER),
+            Field::CREATED_AT => $newestItem->get(Field::CREATED_AT),
+            Notification::ATTR_RELATED_PARENT_TYPE => null,
+            Notification::ATTR_RELATED_PARENT_ID => null,
+            self::COLUMN_GROUP_UNREAD_COUNT => 0,
+            Notification::ATTR_READ => true,
+            Notification::FIELD_IS_FEATURED => false,
+        ]);
 
         return $row;
     }
 
     /**
-     * @param array<string, mixed> $groupWhere
-     * @throws BadRequest
-     * @throws Forbidden
+     * @param array{unreadCount: int, isFeatured: bool} $unreadStats
      */
-    private function buildEmailGroupRow(
-        Notification $newestItem,
-        User $user,
-        SearchParams $baseSearchParams,
-        array $groupWhere,
-    ): Notification {
-        $newestNumber = $newestItem->get(Notification::ATTR_NUMBER);
-        $unreadStats = $this->computeGroupUnreadStats(
-            $user,
-            $baseSearchParams,
-            $groupWhere,
-            $newestNumber !== null ? (string) $newestNumber : null,
-            checkFeatured: false,
-        );
-
-        $row = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
+    private function finalizeEmailGroupRow(Notification $row, array $unreadStats): void
+    {
         $row->set([
-            Attribute::ID => Notification::GROUP_TYPE_EMAIL_RECEIVED . '_',
-            self::COLUMN_GROUP_TYPE => Notification::GROUP_TYPE_EMAIL_RECEIVED,
-            Notification::ATTR_NUMBER => $newestNumber,
-            Field::CREATED_AT => $newestItem->get(Field::CREATED_AT),
-            Notification::ATTR_RELATED_PARENT_TYPE => null,
-            Notification::ATTR_RELATED_PARENT_ID => null,
             self::COLUMN_GROUP_UNREAD_COUNT => $unreadStats['unreadCount'],
             Notification::ATTR_READ => $unreadStats['unreadCount'] === 0,
             Notification::FIELD_IS_FEATURED => false,
         ]);
         $row->setAsFetched();
+    }
 
-        return $row;
+    /**
+     * Batch-computes unread counts and featured flags for all visible record groups on the current page,
+     * grouped by relatedParentType to eliminate per-group N+1 unread stat queries.
+     *
+     * @param string[] $recordGroupNoteTypes
+     * @param list<array{
+     *   row: Notification,
+     *   groupId: string,
+     *   parentType: string,
+     *   parentId: string,
+     *   maxNumber: ?string,
+     * }> $recordGroups
+     * @return array<string, array{unreadCount: int, isFeatured: bool}>
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function computeRecordGroupsUnreadStats(
+        User $user,
+        SearchParams $baseSearchParams,
+        array $recordGroupNoteTypes,
+        array $recordGroups,
+    ): array {
+        /** @var array<string, array{unreadCount: int, isFeatured: bool}> $stats */
+        $stats = [];
+        /** @var array<string, array<string, array{groupId: string, parentId: string, maxNumber: ?string}>> $groupsByParentType */
+        $groupsByParentType = [];
+
+        foreach ($recordGroups as $entry) {
+            $stats[$entry['groupId']] = [
+                'unreadCount' => 0,
+                'isFeatured' => false,
+            ];
+            $groupsByParentType[$entry['parentType']][$entry['parentId']] = [
+                'groupId' => $entry['groupId'],
+                'parentId' => $entry['parentId'],
+                'maxNumber' => $entry['maxNumber'],
+            ];
+        }
+
+        foreach ($groupsByParentType as $parentType => $parentGroups) {
+            foreach (array_chunk($parentGroups, self::FILTER_BATCH_MAX_SIZE, true) as $parentGroupChunk) {
+                $parentIds = array_map(strval(...), array_keys($parentGroupChunk));
+
+                $baseBuilder = $this->selectBuilderFactory
+                    ->create()
+                    ->from(Notification::ENTITY_TYPE)
+                    ->withSearchParams($baseSearchParams)
+                    ->withComplexExpressionsForbidden()
+                    ->buildQueryBuilder()
+                    ->where([
+                        Notification::ATTR_USER_ID => $user->getId(),
+                        Notification::FIELD_TYPE => $recordGroupNoteTypes,
+                        Notification::ATTR_RELATED_PARENT_TYPE => $parentType,
+                        Notification::ATTR_RELATED_PARENT_ID => $parentIds,
+                        Notification::ATTR_READ => false,
+                    ])
+                    ->order([])
+                    ->order(Notification::ATTR_NUMBER, Order::DESC);
+
+                $batchMaxNumber = null;
+                $allHaveMaxNumber = true;
+
+                foreach ($parentGroupChunk as $groupInfo) {
+                    $groupMax = $groupInfo['maxNumber'];
+
+                    if ($groupMax === null || $groupMax === '') {
+                        $allHaveMaxNumber = false;
+                        $batchMaxNumber = null;
+
+                        break;
+                    }
+
+                    if ($batchMaxNumber === null || $this->compareNumberStrings($groupMax, $batchMaxNumber) > 0) {
+                        $batchMaxNumber = $groupMax;
+                    }
+                }
+
+                if ($allHaveMaxNumber && $batchMaxNumber !== null) {
+                    $baseBuilder->where([Notification::ATTR_NUMBER . '<=' => $batchMaxNumber]);
+                }
+
+                $cursorNumber = null;
+                $truncated = false;
+
+                for ($i = 0; $i < self::COUNT_ITERATION_LIMIT; $i++) {
+                    $unreadBuilder = (clone $baseBuilder)->limit(0, self::FILTER_BATCH_MAX_SIZE);
+
+                    if ($cursorNumber !== null) {
+                        $unreadBuilder->where([Notification::ATTR_NUMBER . '<' => $cursorNumber]);
+                    }
+
+                    $batch = $this->entityManager
+                        ->getRDBRepositoryByClass(Notification::class)
+                        ->clone($unreadBuilder->build())
+                        ->find();
+
+                    /** @var Notification[] $subList */
+                    $subList = iterator_to_array($batch);
+
+                    if ($subList === []) {
+                        break;
+                    }
+
+                    $cursorNumber = $this->extractLastCursorNumber($subList);
+
+                    /** @var list<array{item: Notification, groupId: string}> $eligibleItems */
+                    $eligibleItems = [];
+                    /** @var Notification[] $itemsToPrefetch */
+                    $itemsToPrefetch = [];
+
+                    foreach ($subList as $item) {
+                        $itemParentId = $item->get(Notification::ATTR_RELATED_PARENT_ID);
+
+                        if (!is_string($itemParentId) || !isset($parentGroupChunk[$itemParentId])) {
+                            continue;
+                        }
+
+                        $groupInfo = $parentGroupChunk[$itemParentId];
+                        $groupMaxNumber = $groupInfo['maxNumber'];
+
+                        if ($groupMaxNumber !== null && $groupMaxNumber !== '') {
+                            $rawItemNumber = $item->get(Notification::ATTR_NUMBER);
+
+                            if (
+                                $rawItemNumber !== null &&
+                                $rawItemNumber !== '' &&
+                                $this->compareNumberStrings((string) $rawItemNumber, $groupMaxNumber) > 0
+                            ) {
+                                continue;
+                            }
+                        }
+
+                        $eligibleItems[] = [
+                            'item' => $item,
+                            'groupId' => $groupInfo['groupId'],
+                        ];
+                        $itemsToPrefetch[] = $item;
+                    }
+
+                    if ($itemsToPrefetch !== []) {
+                        $this->accessChecker->prefetchForNotifications($user, $itemsToPrefetch);
+
+                        foreach ($eligibleItems as $entry) {
+                            $item = $entry['item'];
+
+                            if (!$this->accessChecker->check($user, $item)) {
+                                continue;
+                            }
+
+                            $groupId = $entry['groupId'];
+
+                            if (isset($stats[$groupId])) {
+                                $stats[$groupId]['unreadCount']++;
+
+                                if ($item->get(Notification::FIELD_IS_FEATURED)) {
+                                    $stats[$groupId]['isFeatured'] = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (count($subList) < self::FILTER_BATCH_MAX_SIZE || $cursorNumber === null) {
+                        break;
+                    }
+
+                    if ($i === self::COUNT_ITERATION_LIMIT - 1) {
+                        $truncated = true;
+                    }
+                }
+
+                if ($truncated && $cursorNumber !== null && count($parentGroupChunk) > 1) {
+                    foreach ($parentGroupChunk as $groupInfo) {
+                        $stats[$groupInfo['groupId']] = $this->computeGroupUnreadStats(
+                            $user,
+                            $baseSearchParams,
+                            [
+                                Notification::ATTR_USER_ID => $user->getId(),
+                                Notification::FIELD_TYPE => $recordGroupNoteTypes,
+                                Notification::ATTR_RELATED_PARENT_TYPE => $parentType,
+                                Notification::ATTR_RELATED_PARENT_ID => $groupInfo['parentId'],
+                            ],
+                            $groupInfo['maxNumber'],
+                            checkFeatured: true,
+                        );
+                    }
+                }
+            }
+        }
+
+        return $stats;
+    }
+
+    private function compareNumberStrings(string $a, string $b): int
+    {
+        $a = ltrim($a, '0');
+        $b = ltrim($b, '0');
+
+        $lenDiff = strlen($a) <=> strlen($b);
+
+        if ($lenDiff !== 0) {
+            return $lenDiff;
+        }
+
+        return strcmp($a, $b);
     }
 
     /**
@@ -581,6 +869,8 @@ class RecordService
             }
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
+
+            $this->accessChecker->prefetchForNotifications($user, $subList);
 
             foreach ($subList as $item) {
                 if (!$this->accessChecker->check($user, $item)) {
@@ -650,6 +940,8 @@ class RecordService
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
 
+            $this->accessChecker->prefetchForNotifications($user, $subList);
+
             foreach ($subList as $item) {
                 if ($this->accessChecker->check($user, $item)) {
                     return true;
@@ -692,14 +984,21 @@ class RecordService
     public function prepareCollection(Collection $collection, User $user): EntityCollection
     {
         try {
+            /** @var Notification[] $items */
+            $items = iterator_to_array($collection);
+
+            $this->accessChecker->prefetchForNotifications($user, $items);
+
             /** @var Notification[] $list */
             $list = [];
 
-            foreach ($collection as $entity) {
-                if ($this->prepareListItem($entity, $user)) {
+            foreach ($items as $entity) {
+                if ($this->checkListItemAccess($entity, $user)) {
                     $list[] = $entity;
                 }
             }
+
+            $this->prepareListItems($list, $user);
 
             /** @var EntityCollection<Notification> */
             return new EntityCollection($list, Notification::ENTITY_TYPE);
@@ -718,8 +1017,17 @@ class RecordService
 
     /**
      * @internal
+     * @param iterable<Notification> $notifications
      */
-    public function prepareListItem(Notification $entity, User $user): bool
+    public function prefetchForNotifications(User $user, iterable $notifications): void
+    {
+        $this->accessChecker->prefetchForNotifications($user, $notifications);
+    }
+
+    /**
+     * @internal
+     */
+    public function checkListItemAccess(Notification $entity, User $user): bool
     {
         $groupType = $entity->getGroupType();
 
@@ -728,21 +1036,11 @@ class RecordService
                 $parentType = $entity->get(Notification::ATTR_RELATED_PARENT_TYPE);
                 $parentId = $entity->get(Notification::ATTR_RELATED_PARENT_ID);
 
-                if (
-                    !is_string($parentType) ||
-                    $parentType === '' ||
-                    !is_string($parentId) ||
-                    $parentId === '' ||
-                    !$this->accessChecker->checkEntityRead($user, $parentType, $parentId)
-                ) {
-                    return false;
-                }
-
-                if (!$this->accessChecker->checkEntityNameRead($user, $parentType)) {
-                    $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', null);
-                }
-
-                return true;
+                return is_string($parentType) &&
+                    $parentType !== '' &&
+                    is_string($parentId) &&
+                    $parentId !== '' &&
+                    $this->accessChecker->checkEntityRead($user, $parentType, $parentId);
             }
 
             if ($groupType === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
@@ -764,69 +1062,169 @@ class RecordService
             return false;
         }
 
-        $this->prepareSetFields($entity, $user);
-
         $noteId = $this->accessChecker->getNoteId($entity);
 
         if (
-            !$noteId ||
-            !in_array($entity->getType(), [
+            $noteId !== null &&
+            in_array($entity->getType(), [
                 Notification::TYPE_NOTE,
                 Notification::TYPE_MENTION_IN_POST,
                 Notification::TYPE_USER_REACTION,
             ], true)
         ) {
-            $this->accessChecker->sanitizeNotificationOutput($entity, $user);
+            $loadedNote = $this->accessChecker->getLoadedNote($noteId);
 
-            return true;
+            if (!$loadedNote) {
+                if ($entity->hasId()) {
+                    $this->entityManager->removeEntity($entity);
+                }
+
+                return false;
+            }
         }
 
-        $loadedNote = $this->accessChecker->getLoadedNote($noteId);
+        return true;
+    }
 
-        if (!$loadedNote) {
-            if ($entity->hasId()) {
-                $this->entityManager->removeEntity($entity);
+    /**
+     * Batch-prepares accessible notification items for API output, running NoteAccessControl::applyCollection()
+     * once across all Note entities in the batch.
+     *
+     * @internal
+     * @param iterable<Notification> $notifications
+     */
+    public function prepareListItems(iterable $notifications, User $user): void
+    {
+        /** @var Notification[] $items */
+        $items = [];
+
+        foreach ($notifications as $notification) {
+            $items[] = $notification;
+        }
+
+        if ($items === []) {
+            return;
+        }
+
+        $this->accessChecker->prefetchForNotifications($user, $items);
+        $this->accessChecker->prefetchForOutput($user, $items);
+
+        /** @var list<array{entity: Notification, note: Note}> $noteItems */
+        $noteItems = [];
+        /** @var Note[] $notesToProcess */
+        $notesToProcess = [];
+        /** @var Notification[] $nonGroupItems */
+        $nonGroupItems = [];
+
+        foreach ($items as $entity) {
+            $groupType = $entity->getGroupType();
+
+            if ($groupType !== null) {
+                if ($groupType === Notification::GROUP_TYPE_RECORD) {
+                    $parentType = $entity->get(Notification::ATTR_RELATED_PARENT_TYPE);
+
+                    if (
+                        !is_string($parentType) ||
+                        $parentType === '' ||
+                        !$this->accessChecker->checkEntityNameRead($user, $parentType)
+                    ) {
+                        $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', null);
+                    }
+                }
+
+                continue;
             }
 
+            $nonGroupItems[] = $entity;
+
+            $this->prepareSetFields($entity, $user);
+
+            $noteId = $this->accessChecker->getNoteId($entity);
+
+            if (
+                !$noteId ||
+                !in_array($entity->getType(), [
+                    Notification::TYPE_NOTE,
+                    Notification::TYPE_MENTION_IN_POST,
+                    Notification::TYPE_USER_REACTION,
+                ], true)
+            ) {
+                continue;
+            }
+
+            $loadedNote = $this->accessChecker->getLoadedNote($noteId);
+
+            if (!$loadedNote) {
+                continue;
+            }
+
+            $note = clone $loadedNote;
+            $this->loadNoteFields($note, $entity, $user);
+
+            $noteItems[] = [
+                'entity' => $entity,
+                'note' => $note,
+            ];
+            $notesToProcess[] = $note;
+        }
+
+        if ($notesToProcess !== []) {
+            $this->noteAccessControl->applyCollection($notesToProcess, $user);
+
+            $forbiddenNoteAttributes = $this->accessChecker->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE);
+
+            foreach ($noteItems as $noteItem) {
+                $entity = $noteItem['entity'];
+                $note = $noteItem['note'];
+
+                $noteValueMap = $note->getValueMap();
+
+                foreach ($forbiddenNoteAttributes as $forbiddenAttr) {
+                    unset($noteValueMap->$forbiddenAttr);
+                }
+
+                $entity->set('noteData', $noteValueMap);
+
+                if ($entity->getType() === Notification::TYPE_USER_REACTION) {
+                    $parentType = $entity->get(Notification::ATTR_RELATED_PARENT_TYPE);
+                    $parentId = $entity->get(Notification::ATTR_RELATED_PARENT_ID);
+
+                    if (
+                        is_string($parentType) &&
+                        $parentType !== '' &&
+                        is_string($parentId) &&
+                        $parentId !== '' &&
+                        $this->accessChecker->checkEntityNameRead($user, $parentType)
+                    ) {
+                        $loadedParent = $this->accessChecker->getLoadedEntity($parentType, $parentId);
+
+                        if ($loadedParent !== null && $loadedParent->has(Field::NAME)) {
+                            $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', $loadedParent->get(Field::NAME));
+                        } else {
+                            $entity->loadParentNameField(Notification::FIELD_RELATED_PARENT);
+                        }
+                    } else {
+                        $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', null);
+                    }
+                }
+            }
+        }
+
+        foreach ($nonGroupItems as $entity) {
+            $this->accessChecker->sanitizeNotificationOutput($entity, $user);
+        }
+    }
+
+    /**
+     * @internal
+     */
+    public function prepareListItem(Notification $entity, User $user): bool
+    {
+        if (!$this->checkListItemAccess($entity, $user)) {
             return false;
         }
 
-        $note = clone $loadedNote;
-        $this->loadNoteFields($note, $entity, $user);
-        $this->noteAccessControl->apply($note, $user);
-
-        $noteValueMap = $note->getValueMap();
-
-        foreach ($this->accessChecker->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE) as $forbiddenAttr) {
-            unset($noteValueMap->$forbiddenAttr);
-        }
-
-        $entity->set('noteData', $noteValueMap);
-
-        if ($entity->getType() === Notification::TYPE_USER_REACTION) {
-            $parentType = $entity->get(Notification::ATTR_RELATED_PARENT_TYPE);
-            $parentId = $entity->get(Notification::ATTR_RELATED_PARENT_ID);
-
-            if (
-                is_string($parentType) &&
-                $parentType !== '' &&
-                is_string($parentId) &&
-                $parentId !== '' &&
-                $this->accessChecker->checkEntityNameRead($user, $parentType)
-            ) {
-                $loadedParent = $this->accessChecker->getLoadedEntity($parentType, $parentId);
-
-                if ($loadedParent !== null && $loadedParent->has(Field::NAME)) {
-                    $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', $loadedParent->get(Field::NAME));
-                } else {
-                    $entity->loadParentNameField(Notification::FIELD_RELATED_PARENT);
-                }
-            } else {
-                $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', null);
-            }
-        }
-
-        $this->accessChecker->sanitizeNotificationOutput($entity, $user);
+        $this->prepareListItems([$entity], $user);
 
         return true;
     }
@@ -908,6 +1306,8 @@ class RecordService
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
 
+            $this->accessChecker->prefetchForNotifications($user, $subList);
+
             foreach ($subList as $entity) {
                 $actionId = $actionGroupingEnabled ? $this->normalizeActionId($entity->getActionId()) : null;
 
@@ -981,6 +1381,8 @@ class RecordService
             }
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
+
+            $this->accessChecker->prefetchForNotifications($user, $subList);
 
             foreach ($subList as $item) {
                 $type = $item->getType();
@@ -1076,6 +1478,8 @@ class RecordService
                 }
 
                 $cursorNumber = $this->extractLastCursorNumber($subList);
+
+                $this->accessChecker->prefetchForNotifications($user, $subList);
 
                 $ids = [];
 
@@ -1277,6 +1681,8 @@ class RecordService
 
             $cursorNumber = $this->extractLastCursorNumber($subList);
 
+            $this->accessChecker->prefetchForNotifications($user, $subList);
+
             foreach ($subList as $item) {
                 if (!$this->accessChecker->check($user, $item)) {
                     continue;
@@ -1327,10 +1733,7 @@ class RecordService
 
         if ($createdBy && $createdByName !== null) {
             $createdById = $createdBy->getId();
-            $canReadCreatedBy = $createdById === $user->getId() || (
-                $this->accessChecker->checkEntityRead($user, User::ENTITY_TYPE, $createdById) &&
-                $this->accessChecker->checkEntityNameRead($user, User::ENTITY_TYPE)
-            );
+            $canReadCreatedBy = $this->accessChecker->checkActorUserNameRead($user, $createdById);
 
             if ($canReadCreatedBy) {
                 $entity->set('createdByName', $createdByName);
