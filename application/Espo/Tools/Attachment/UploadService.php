@@ -124,7 +124,7 @@ class UploadService
             throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
         }
 
-        $arr = explode(';base64,', $fileData);
+        $arr = explode(';base64,', $fileData, 2);
 
         if (count($arr) < 2) {
             throw new BadRequest("Bad file data.");
@@ -150,7 +150,7 @@ class UploadService
         $maxFileSize = $this->detailsObtainer->getUploadMaxSize($attachment);
 
         if ($maxFileSize > 0 && $newSize > $maxFileSize) {
-            $this->cleanupAttachment($attachment, $filePath);
+            $this->cleanupAttachment($attachment);
 
             throw new Forbidden("Max attachment size exceeded.");
         }
@@ -158,7 +158,7 @@ class UploadService
         $expectedSize = $attachment->getSize();
 
         if ($expectedSize === null || $expectedSize < 0 || $newSize > $expectedSize) {
-            $this->cleanupAttachment($attachment, $filePath);
+            $this->cleanupAttachment($attachment);
 
             throw new BadRequest("File size mismatch.");
         }
@@ -178,7 +178,7 @@ class UploadService
             try {
                 $this->checker->checkTypeImage($attachment, $filePath);
             } catch (Forbidden $e) {
-                $this->cleanupAttachment($attachment, $filePath);
+                $this->cleanupAttachment($attachment);
 
                 throw new ForbiddenSilent($e->getMessage());
             }
@@ -206,22 +206,9 @@ class UploadService
             null;
     }
 
-    private function cleanupAttachment(Attachment $attachment, string $filePath): void
+    private function cleanupAttachment(Attachment $attachment): void
     {
         $this->entityManager->removeEntity($attachment);
-
-        $sourceId = $attachment->get('sourceId');
-
-        if (
-            (
-                $sourceId === null ||
-                $sourceId === '' ||
-                ($attachment->hasId() && $sourceId === $attachment->getId())
-            ) &&
-            $this->fileManager->isFile($filePath)
-        ) {
-            $this->fileManager->removeFile($filePath);
-        }
     }
 
     private function getAttachmentRepository(): AttachmentRepository

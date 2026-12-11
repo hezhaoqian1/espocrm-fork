@@ -276,10 +276,8 @@ class UploadServiceSecurityTest extends TestCase
             ->method('appendContents')
             ->with($filePath, $chunk)
             ->willReturn(true);
-        $fileManager->expects($this->once())
-            ->method('removeFile')
-            ->with($filePath)
-            ->willReturn(true);
+        $fileManager->expects($this->never())
+            ->method('removeFile');
 
         $detailsObtainer = $this->createMock(DetailsObtainer::class);
         $detailsObtainer->method('getUploadMaxSize')
@@ -370,8 +368,10 @@ class UploadServiceSecurityTest extends TestCase
         try {
             $service->uploadChunk('att-inline-real-1', $this->encodeDataUrl($chunk2, 'image/png'));
             $this->fail('Expected ForbiddenSilent to be thrown for HTML disguised as PNG.');
-        } catch (ForbiddenSilent) {
-            $this->assertFileDoesNotExist($tempFile);
+        } catch (ForbiddenSilent $e) {
+            $this->assertSame('Detected mime type does not correspond to extension.', $e->getMessage());
+            // Physical file unlinking is delegated to RemoveFile hook via removeEntity() to preserve sourceId ref-counting.
+            $this->assertFileExists($tempFile);
         }
     }
 
@@ -403,7 +403,7 @@ class UploadServiceSecurityTest extends TestCase
         $fileManager->method('isFile')->with($filePath)->willReturn(true);
         $fileManager->method('getSize')->with($filePath)->willReturn(6);
         $fileManager->expects($this->never())->method('appendContents');
-        $fileManager->expects($this->once())->method('removeFile')->with($filePath);
+        $fileManager->expects($this->never())->method('removeFile');
 
         $detailsObtainer = $this->createMock(DetailsObtainer::class);
         $detailsObtainer->method('getUploadMaxSize')->with($attachment)->willReturn(1024);
@@ -458,7 +458,7 @@ class UploadServiceSecurityTest extends TestCase
         $fileManager->method('isFile')->with($filePath)->willReturn(true);
         $fileManager->method('getSize')->with($filePath)->willReturn(6);
         $fileManager->expects($this->never())->method('appendContents');
-        $fileManager->expects($this->once())->method('removeFile')->with($filePath);
+        $fileManager->expects($this->never())->method('removeFile');
 
         $detailsObtainer = $this->createMock(DetailsObtainer::class);
         $detailsObtainer->method('getUploadMaxSize')->with($attachment)->willReturn(10);
@@ -777,8 +777,10 @@ class UploadServiceSecurityTest extends TestCase
         try {
             $service->uploadChunk('att-inline-svg-1', $this->encodeDataUrl($svgPayload, 'image/png'));
             $this->fail('Expected ForbiddenSilent to be thrown for SVG disguised as PNG.');
-        } catch (ForbiddenSilent) {
-            $this->assertFileDoesNotExist($tempFile);
+        } catch (ForbiddenSilent $e) {
+            $this->assertSame('Detected mime type does not correspond to extension.', $e->getMessage());
+            // Physical file unlinking is delegated to RemoveFile hook via removeEntity() to preserve sourceId ref-counting.
+            $this->assertFileExists($tempFile);
         }
     }
 
@@ -861,5 +863,41 @@ class UploadServiceSecurityTest extends TestCase
         $this->expectException(BadRequest::class);
 
         $service->uploadChunk('att-null-size-1', $this->encodeDataUrl('hello'));
+    }
+
+    public function testChunkWithExtraBase64DelimiterIsRejectedWithBadRequest(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-extra-b64-1',
+            createdById: 'user-1',
+            size: 100,
+        );
+
+        $user = $this->createUser(id: 'user-1');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
+
+        $fileManager = $this->createMock(FileManager::class);
+        $fileManager->expects($this->never())->method('appendContents');
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('removeEntity');
+
+        $service = new UploadService(
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createRecordServiceContainer($attachment, 'att-extra-b64-1'),
+            $acl,
+            $entityManager,
+            $fileManager,
+            $this->createMock(DetailsObtainer::class),
+            $this->createMock(Checker::class),
+            $user,
+        );
+
+        $this->expectException(BadRequest::class);
+
+        $service->uploadChunk('att-extra-b64-1', 'data:image/png;base64,SGVsbG8=;base64,GARBAGE');
     }
 }
