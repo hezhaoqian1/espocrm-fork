@@ -112,6 +112,10 @@ class Image implements EntryPoint
             throw new ForbiddenSilent("No access to attachment.");
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new ForbiddenSilent("Attachment is being uploaded.");
+        }
+
         $fileType = $attachment->getType();
 
         if (!in_array($fileType, $this->getAllowedFileTypeList())) {
@@ -170,7 +174,9 @@ class Image implements EntryPoint
         $response
             ->setHeader('Content-Disposition', "$disposition;filename=\"$fileName\"")
             ->setHeader('Content-Length', (string) $fileSize)
-            ->setHeader('Content-Security-Policy', $csp);
+            ->setHeader('Content-Security-Policy', $csp)
+            ->setHeader('X-Content-Type-Options', 'nosniff')
+            ->setHeader('Vary', 'Sec-Fetch-Dest');
 
         if (!$noCacheHeaders) {
             $response->setHeader('Cache-Control', 'private, max-age=864000, immutable');
@@ -479,23 +485,23 @@ class Image implements EntryPoint
 
     private function chooseDisposition(?string $fileType, Request $request): string
     {
-        $disposition = 'inline';
+        $normalizedFileType = strtolower(trim(explode(';', $fileType ?? '')[0]));
 
-        if (
-            in_array($fileType, $this->noInlineTypeList) &&
-            in_array($request->getHeader('Sec-Fetch-Dest'), [
-                'document',
-                'iframe',
-            ])
-        ) {
-            $disposition = 'attachment';
+        if (in_array($normalizedFileType, $this->noInlineTypeList, true)) {
+            $secFetchDest = $request->getHeader('Sec-Fetch-Dest');
+
+            return $secFetchDest === 'image' ? 'inline' : 'attachment';
         }
 
-        return $disposition;
+        return 'inline';
     }
 
     private static function sanitizeFileName(?string $fileName): string
     {
-        return str_replace("\"", "\\\"", $fileName ?? '');
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]/', '', $fileName ?? '') ?? '';
+        $sanitized = str_replace('\\', '\\\\', $sanitized);
+        $sanitized = str_replace('"', '\\"', $sanitized);
+
+        return $sanitized;
     }
 }

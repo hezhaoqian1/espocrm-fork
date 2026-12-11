@@ -1,0 +1,667 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\EntryPoints;
+
+use Espo\Core\Acl;
+use Espo\Core\Api\Request;
+use Espo\Core\Api\Response;
+use Espo\Core\Api\ResponseWrapper;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\File\Manager as FileManager;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\Attachment;
+use Espo\EntryPoints\Download;
+use Espo\EntryPoints\Image;
+use Espo\ORM\Repository\RDBRepository;
+use GuzzleHttp\Psr7\Response as Psr7Response;
+use GuzzleHttp\Psr7\Utils;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+
+class ImageAndDownloadSecurityTest extends TestCase
+{
+    /**
+     * @param array<string, ?string> $queryParams
+     * @param array<string, ?string> $headers
+     * @return Request&MockObject
+     */
+    private function createRequest(array $queryParams = [], array $headers = []): Request
+    {
+        $request = $this->createMock(Request::class);
+
+        $request->method('getQueryParam')
+            ->willReturnCallback(static fn (string $name): ?string => $queryParams[$name] ?? null);
+
+        $request->method('getHeader')
+            ->willReturnCallback(static fn (string $name): ?string => $headers[$name] ?? null);
+
+        return $request;
+    }
+
+    private function createResponse(): ResponseWrapper
+    {
+        return new ResponseWrapper(new Psr7Response());
+    }
+
+    /**
+     * @return Attachment&MockObject
+     */
+    private function createAttachment(
+        string $id = 'att-1',
+        ?string $name = 'file.png',
+        ?string $type = 'image/png',
+        bool $isBeingUploaded = false,
+    ): Attachment {
+        $attachment = $this->createMock(Attachment::class);
+        $attachment->method('getId')->willReturn($id);
+        $attachment->method('getSourceId')->willReturn($id);
+        $attachment->method('getName')->willReturn($name);
+        $attachment->method('getType')->willReturn($type);
+        $attachment->method('isBeingUploaded')->willReturn($isBeingUploaded);
+
+        return $attachment;
+    }
+
+    /**
+     * @param list<string> $allowedFileTypeList
+     * @param list<string> $resizableFileTypeList
+     * @return Metadata&MockObject
+     */
+    private function createImageMetadata(
+        array $allowedFileTypeList = [
+            'image/jpeg',
+            'image/png',
+            'image/gif',
+            'image/webp',
+            'image/svg+xml',
+            'image/avif',
+        ],
+        array $resizableFileTypeList = [
+            'image/jpeg',
+            'image/png',
+            'image/gif',
+            'image/webp',
+        ],
+    ): Metadata {
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(
+            static function (array|string $key) use ($allowedFileTypeList, $resizableFileTypeList): mixed {
+                return match ($key) {
+                    ['app', 'image', 'allowedFileTypeList'] => $allowedFileTypeList,
+                    ['app', 'image', 'resizableFileTypeList'] => $resizableFileTypeList,
+                    ['app', 'image', 'sizes'] => ['small' => [128, 128]],
+                    default => null,
+                };
+            }
+        );
+
+        return $metadata;
+    }
+
+    public function testImageShowThrowsForbiddenSilentWhenBeingUploadedWithoutTouchingFilesystemOrThumbs(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-uploading',
+            name: 'partial.png',
+            type: 'image/png',
+            isBeingUploaded: true,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-uploading')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+        $entityManager->expects($this->never())->method('getRepository');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->once())->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->never())->method('getStream');
+        $fileStorageManager->expects($this->never())->method('getSize');
+
+        $fileManager = $this->createMock(FileManager::class);
+        $fileManager->expects($this->never())->method('isFile');
+        $fileManager->expects($this->never())->method('getContents');
+        $fileManager->expects($this->never())->method('putContents');
+
+        $config = $this->createMock(Config::class);
+        $metadata = $this->createImageMetadata();
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $fileManager,
+            $acl,
+            $entityManager,
+            $config,
+            $metadata,
+        );
+
+        $request = $this->createRequest([
+            'id' => 'att-uploading',
+            'size' => 'small',
+        ]);
+        $response = $this->createResponse();
+
+        $this->expectException(ForbiddenSilent::class);
+        $this->expectExceptionMessage('Attachment is being uploaded.');
+
+        $entryPoint->run($request, $response);
+    }
+
+    public function testImageShowSubclassCompatibilityAndUploadBlockWithAccessCheckDisabled(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-avatar',
+            name: 'avatar.png',
+            type: 'image/png',
+            isBeingUploaded: true,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-avatar')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->never())->method('checkEntity');
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->never())->method('getStream');
+
+        $fileManager = $this->createMock(FileManager::class);
+        $fileManager->expects($this->never())->method('isFile');
+        $fileManager->expects($this->never())->method('putContents');
+
+        $config = $this->createMock(Config::class);
+        $metadata = $this->createImageMetadata();
+
+        $entryPoint = new class (
+            $fileStorageManager,
+            $fileManager,
+            $acl,
+            $entityManager,
+            $config,
+            $metadata,
+        ) extends Image {
+            public function showAsAvatar(Request $request, Response $response, string $id, ?string $size): void
+            {
+                $this->show(
+                    request: $request,
+                    response: $response,
+                    id: $id,
+                    size: $size,
+                    disableAccessCheck: true,
+                    noCacheHeaders: true,
+                );
+            }
+        };
+
+        $this->expectException(ForbiddenSilent::class);
+        $this->expectExceptionMessage('Attachment is being uploaded.');
+
+        $entryPoint->showAsAvatar(
+            $this->createRequest(),
+            $this->createResponse(),
+            'att-avatar',
+            'small',
+        );
+    }
+
+    public function testImageSetsNoSniffAndInlineDispositionForRasterImage(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-png',
+            name: 'photo.png',
+            type: 'image/png',
+            isBeingUploaded: false,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-png')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('png-bytes'));
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $this->createMock(FileManager::class),
+            $acl,
+            $entityManager,
+            $this->createMock(Config::class),
+            $this->createImageMetadata(),
+        );
+
+        $request = $this->createRequest(['id' => 'att-png']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertSame('image/png', $response->getHeader('Content-Type'));
+        $this->assertSame('inline;filename="photo.png"', $response->getHeader('Content-Disposition'));
+        $this->assertSame('private, max-age=864000, immutable', $response->getHeader('Cache-Control'));
+    }
+
+    /**
+     * @return array<string, array{?string, string}>
+     */
+    public static function svgSecFetchDestProvider(): array
+    {
+        return [
+            'embed forces attachment' => ['embed', 'attachment'],
+            'object forces attachment' => ['object', 'attachment'],
+            'document forces attachment' => ['document', 'attachment'],
+            'iframe forces attachment' => ['iframe', 'attachment'],
+            'frame forces attachment' => ['frame', 'attachment'],
+            'empty token forces attachment' => ['empty', 'attachment'],
+            'empty header forces attachment' => ['', 'attachment'],
+            'missing header forces attachment' => [null, 'attachment'],
+            'multi-value header forces attachment' => ['image, document', 'attachment'],
+            'image allows inline' => ['image', 'inline'],
+        ];
+    }
+
+    #[DataProvider('svgSecFetchDestProvider')]
+    public function testImageSvgDispositionUsesSecFetchDestWhitelist(
+        ?string $secFetchDest,
+        string $expectedDisposition,
+    ): void {
+        $attachment = $this->createAttachment(
+            id: 'att-svg',
+            name: 'vector.svg',
+            type: 'image/svg+xml',
+            isBeingUploaded: false,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-svg')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('<svg xmlns="http://www.w3.org/2000/svg"/>'));
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $this->createMock(FileManager::class),
+            $acl,
+            $entityManager,
+            $this->createMock(Config::class),
+            $this->createImageMetadata(),
+        );
+
+        $headers = $secFetchDest !== null ? ['Sec-Fetch-Dest' => $secFetchDest] : [];
+        $request = $this->createRequest(['id' => 'att-svg'], $headers);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertSame('Sec-Fetch-Dest', $response->getHeader('Vary'));
+        $this->assertSame(
+            $expectedDisposition . ';filename="vector.svg"',
+            $response->getHeader('Content-Disposition')
+        );
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function dangerousFileNameProvider(): array
+    {
+        return [
+            'backslash quote and CRLF' => [
+                "foo\\\"bar\r\n.png",
+                'foo\\\\\\"bar.png',
+            ],
+            'control chars NUL BEL US DEL and trailing backslash' => [
+                "evil\x00\x07\x1F\x7Ffile\\",
+                'evilfile\\\\',
+            ],
+            'parameter escape attempt' => [
+                "a\\\"; filename*=UTF-8''evil.html",
+                "a\\\\\\\"; filename*=UTF-8''evil.html",
+            ],
+        ];
+    }
+
+    #[DataProvider('dangerousFileNameProvider')]
+    public function testImageSanitizeFileNameStripsControlsAndEscapesBackslashBeforeQuote(
+        string $rawName,
+        string $expectedSanitizedName,
+    ): void {
+        $attachment = $this->createAttachment(
+            id: 'att-name',
+            name: $rawName,
+            type: 'image/png',
+            isBeingUploaded: false,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-name')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('img'));
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $this->createMock(FileManager::class),
+            $acl,
+            $entityManager,
+            $this->createMock(Config::class),
+            $this->createImageMetadata(),
+        );
+
+        $request = $this->createRequest(['id' => 'att-name']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $disposition = $response->getHeader('Content-Disposition');
+
+        $this->assertSame('inline;filename="' . $expectedSanitizedName . '"', $disposition);
+        $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', (string) $disposition);
+    }
+
+    /**
+     * @param list<string> $inlineMimeTypeList
+     */
+    private function createDownloadEntryPoint(
+        Attachment $attachment,
+        string $body = 'file-body',
+        array $inlineMimeTypeList = ['application/pdf', 'text/plain'],
+        bool $expectStorageAccess = true,
+    ): Download {
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getEntityById')
+            ->with(Attachment::ENTITY_TYPE, $attachment->getId())
+            ->willReturn($attachment);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+
+        if ($expectStorageAccess) {
+            $fileStorageManager->method('getStream')
+                ->with($attachment)
+                ->willReturn(Utils::streamFor($body));
+        } else {
+            $fileStorageManager->expects($this->never())->method('getStream');
+            $fileStorageManager->expects($this->never())->method('getSize');
+        }
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['app', 'file', 'inlineMimeTypeList'])
+            ->willReturn($inlineMimeTypeList);
+
+        return new Download(
+            $fileStorageManager,
+            $acl,
+            $entityManager,
+            $metadata,
+        );
+    }
+
+    public function testDownloadSetsNoSniffHardenedCacheControlAndAttachmentDisposition(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-zip',
+            name: 'secret-report.zip',
+            type: 'application/zip',
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint($attachment, 'zip-bytes');
+
+        $request = $this->createRequest(['id' => 'att-zip']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertSame(
+            'private, no-store, max-age=0, must-revalidate',
+            $response->getHeader('Cache-Control')
+        );
+        $this->assertSame('application/zip', $response->getHeader('Content-Type'));
+        $this->assertSame('attachment;filename="secret-report.zip"', $response->getHeader('Content-Disposition'));
+        $this->assertNull($response->getHeader('Content-Security-Policy'));
+    }
+
+    /**
+     * @return array<string, array{?string}>
+     */
+    public static function emptyMimeTypeProvider(): array
+    {
+        return [
+            'null mime type' => [null],
+            'empty string mime type' => [''],
+            'whitespace mime type' => ['   '],
+        ];
+    }
+
+    #[DataProvider('emptyMimeTypeProvider')]
+    public function testDownloadFallsBackToOctetStreamWhenMimeTypeEmpty(?string $mimeType): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-empty-mime',
+            name: 'payload.bin',
+            type: $mimeType,
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint($attachment, 'raw-bytes');
+
+        $request = $this->createRequest(['id' => 'att-empty-mime']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $this->assertSame('application/octet-stream', $response->getHeader('Content-Type'));
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertSame(
+            'private, no-store, max-age=0, must-revalidate',
+            $response->getHeader('Cache-Control')
+        );
+        $this->assertSame('attachment;filename="payload.bin"', $response->getHeader('Content-Disposition'));
+    }
+
+    #[DataProvider('dangerousFileNameProvider')]
+    public function testDownloadSanitizesDangerousFileName(
+        string $rawName,
+        string $expectedSanitizedName,
+    ): void {
+        $attachment = $this->createAttachment(
+            id: 'att-bad-name',
+            name: $rawName,
+            type: 'application/octet-stream',
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint($attachment, 'bytes');
+
+        $request = $this->createRequest(['id' => 'att-bad-name']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $disposition = $response->getHeader('Content-Disposition');
+
+        $this->assertSame('attachment;filename="' . $expectedSanitizedName . '"', $disposition);
+        $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', (string) $disposition);
+    }
+
+    public function testDownloadInlineResponseSetsHardenedCspNoSniffAndCacheControl(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-pdf',
+            name: 'statement.pdf',
+            type: 'application/pdf',
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint($attachment, '%PDF-1.7');
+
+        $request = $this->createRequest(['id' => 'att-pdf']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $csp = (string) $response->getHeader('Content-Security-Policy');
+
+        $this->assertSame('inline;filename="statement.pdf"', $response->getHeader('Content-Disposition'));
+        $this->assertSame('application/pdf', $response->getHeader('Content-Type'));
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertSame(
+            'private, no-store, max-age=0, must-revalidate',
+            $response->getHeader('Cache-Control')
+        );
+        $this->assertStringContainsString("default-src 'none'", $csp);
+        $this->assertStringContainsString("script-src 'none'", $csp);
+        $this->assertStringContainsString("object-src 'none'", $csp);
+        $this->assertStringContainsString("media-src 'self'", $csp);
+        $this->assertStringContainsString("img-src 'self'", $csp);
+        $this->assertStringContainsString("base-uri 'none'", $csp);
+        $this->assertStringContainsString("form-action 'none'", $csp);
+        $this->assertStringContainsString("frame-ancestors 'self'", $csp);
+        $this->assertStringNotContainsString("default-src 'self'", $csp);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function inlineMediaMimeProvider(): array
+    {
+        return [
+            'mp4 video' => ['video/mp4', 'demo.mp4'],
+            'mp3 audio' => ['audio/mpeg', 'voice.mp3'],
+        ];
+    }
+
+    #[DataProvider('inlineMediaMimeProvider')]
+    public function testDownloadInlineMediaAllowsSelfMediaSourceUnderHardenedCsp(
+        string $mimeType,
+        string $fileName,
+    ): void {
+        $attachment = $this->createAttachment(
+            id: 'att-media-' . md5($mimeType),
+            name: $fileName,
+            type: $mimeType,
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint(
+            attachment: $attachment,
+            body: 'media-bytes',
+            inlineMimeTypeList: ['application/pdf', 'text/plain', 'video/mp4', 'audio/mpeg'],
+        );
+
+        $request = $this->createRequest(['id' => $attachment->getId()]);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $csp = (string) $response->getHeader('Content-Security-Policy');
+
+        $this->assertSame('inline;filename="' . $fileName . '"', $response->getHeader('Content-Disposition'));
+        $this->assertSame($mimeType, $response->getHeader('Content-Type'));
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertStringContainsString("default-src 'none'", $csp);
+        $this->assertStringContainsString("media-src 'self'", $csp);
+        $this->assertStringContainsString("img-src 'self'", $csp);
+        $this->assertStringContainsString("script-src 'none'", $csp);
+        $this->assertStringContainsString("object-src 'none'", $csp);
+    }
+
+    public function testDownloadThrowsForbiddenWhenBeingUploadedWithoutTouchingStorage(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-dl-uploading',
+            name: 'chunked.pdf',
+            type: 'application/pdf',
+            isBeingUploaded: true,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint(
+            attachment: $attachment,
+            expectStorageAccess: false,
+        );
+
+        $request = $this->createRequest(['id' => 'att-dl-uploading']);
+        $response = $this->createResponse();
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Attachment is being uploaded.');
+
+        $entryPoint->run($request, $response);
+    }
+}
