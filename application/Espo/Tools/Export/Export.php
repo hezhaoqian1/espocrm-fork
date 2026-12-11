@@ -48,25 +48,37 @@ use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Collection;
+use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 
+use Closure;
+use IteratorAggregate;
 use RuntimeException;
 use LogicException;
+use stdClass;
 use Throwable;
+use Traversable;
 
 class Export
 {
     private const DEFAULT_FORMAT = 'csv';
+    private const int FOREIGN_ACL_BATCH_SIZE = 200;
+    private const int FOREIGN_ACL_DB_PAGE_SIZE = 1000;
+    private const int FOREIGN_ACL_CACHE_LIMIT = 10000;
 
     /** @var ?Params */
     private ?Params $params = null;
     /** @var ?Collection<Entity> */
     private ?Collection $collection = null;
+    private ?stdClass $aclMapData = null;
 
     public function __construct(
         private ProcessorFactory $processorFactory,
@@ -110,11 +122,12 @@ class Export
             throw new LogicException("No params set.");
         }
 
+        $this->aclMapData = null;
+
         $params = $this->params;
 
         $entityType = $params->getEntityType();
         $format = $params->getFormat() ?? self::DEFAULT_FORMAT;
-        $collection = $this->getCollection($params);
 
         $processor = $this->processorFactory->create($format);
 
@@ -128,6 +141,30 @@ class Export
                 ->handle($params, $processorParams);
         }
 
+        $deniedForeignAttributeList = $this->collectDeniedForeignAttributeList($params, $processorParams);
+        $restrictedForeignRelationMap = $this->buildRestrictedForeignRelationMap(
+            $params,
+            $processorParams,
+            $deniedForeignAttributeList
+        );
+        $this->aclMapData = null;
+
+        $requiredKeyAttributeList = [];
+        $needsPerRowForeignLookup = false;
+
+        foreach ($restrictedForeignRelationMap as $spec) {
+            if (!$spec['unconditionallyDeny'] && $spec['keyAttribute'] !== null) {
+                $needsPerRowForeignLookup = true;
+                $requiredKeyAttributeList[] = $spec['keyAttribute'];
+            }
+        }
+
+        $collection = $this->getCollection(
+            $params,
+            $requiredKeyAttributeList,
+            $needsPerRowForeignLookup
+        );
+
         $loaderParams = LoaderParams::create()
             ->withSelect($processorParams->getAttributeList());
 
@@ -136,14 +173,25 @@ class Export
         $loader = $this->additionalFieldsLoaderFactory->isCreatable($format) ?
             $this->additionalFieldsLoaderFactory->create($format) : null;
 
-        $exportCollection = new ExportCollection(
-            collection: $collection,
-            listLoadProcessor: $this->listLoadProcessor,
-            loaderParams: $loaderParams,
-            additionalFieldsLoader: $loader,
-            recordService: $recordService,
-            processorParams: $processorParams
-        ) ;
+        $exportCollection = $restrictedForeignRelationMap === [] && $deniedForeignAttributeList === [] ?
+            new ExportCollection(
+                collection: $collection,
+                listLoadProcessor: $this->listLoadProcessor,
+                loaderParams: $loaderParams,
+                additionalFieldsLoader: $loader,
+                recordService: $recordService,
+                processorParams: $processorParams
+            ) :
+            $this->createForeignAclExportCollection(
+                collection: $collection,
+                loaderParams: $loaderParams,
+                additionalFieldsLoader: $loader,
+                recordService: $recordService,
+                processorParams: $processorParams,
+                restrictedForeignRelationMap: $restrictedForeignRelationMap,
+                deniedForeignAttributeList: $deniedForeignAttributeList,
+                needsPerRowForeignLookup: $needsPerRowForeignLookup
+            );
 
         $stream = $processor->process($processorParams, $exportCollection);
 
@@ -266,6 +314,10 @@ class Export
             if (!$this->checkForeignReferenceAttributeIsAllowedForExport($entityType, $attribute, $applyAccessControl)) {
                 return false;
             }
+        } else if ($this->isDeclaredForeignAttribute($entityType, $attribute)) {
+            if (!$this->checkDeclaredForeignAttributeIsAllowedForExport($entity, $attribute, $applyAccessControl)) {
+                return false;
+            }
         }
 
         $type = $entity->getAttributeType($attribute);
@@ -302,35 +354,43 @@ class Export
         return true;
     }
 
-    private function checkForeignReferenceAttributeIsAllowedForExport(
-        string $entityType,
+    private function isDeclaredForeignAttribute(string $entityType, string $attribute): bool
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (!$entityDefs->hasAttribute($attribute)) {
+            return false;
+        }
+
+        $attributeDefs = $entityDefs->getAttribute($attribute);
+
+        if ($attributeDefs->getType() === Entity::FOREIGN) {
+            return true;
+        }
+
+        return
+            $attributeDefs->hasParam(OrmAttributeParam::RELATION) &&
+            $attributeDefs->hasParam(OrmAttributeParam::FOREIGN);
+    }
+
+    private function checkDeclaredForeignAttributeIsAllowedForExport(
+        Entity $entity,
         string $attribute,
         bool $applyAccessControl
     ): bool {
-        $isDot = str_contains($attribute, '.');
-        $separator = $isDot ? '.' : '_';
+        $entityType = $entity->getEntityType();
+        $relation = $this->getAttributeParam($entity, $attribute, OrmAttributeParam::RELATION);
+        $foreign = $this->getAttributeParam($entity, $attribute, OrmAttributeParam::FOREIGN);
 
-        [$relation, $foreign] = explode($separator, $attribute, 2);
-
-        if ($relation === '' || $foreign === '') {
-            return !$isDot;
+        if (!is_string($relation) || $relation === '') {
+            return false;
         }
 
         $defs = $this->entityManager->getDefs();
         $entityDefs = $defs->getEntity($entityType);
 
         if (!$entityDefs->hasRelation($relation)) {
-            return !$isDot;
-        }
-
-        if ($applyAccessControl) {
-            if (!$this->acl->checkLink($entityType, $relation)) {
-                return false;
-            }
-
-            if ($entityDefs->hasField($relation) && !$this->acl->checkField($entityType, $relation)) {
-                return false;
-            }
+            return false;
         }
 
         $relationDefs = $entityDefs->getRelation($relation);
@@ -345,11 +405,109 @@ class Export
             return false;
         }
 
-        if ($applyAccessControl && !$this->hasForeignScopeFullReadAccess($foreignEntityType)) {
+        $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+
+        $foreignAttributeList = [];
+
+        if (is_string($foreign)) {
+            if ($foreign === '') {
+                return false;
+            }
+
+            $foreignAttributeList = [$foreign];
+        } else if (is_array($foreign)) {
+            foreach ($foreign as $part) {
+                if (!is_string($part)) {
+                    return false;
+                }
+
+                if ($foreignEntityDefs->hasAttribute($part)) {
+                    $foreignAttributeList[] = $part;
+                } else if (preg_match('/[A-Za-z0-9]/', $part) === 1) {
+                    return false;
+                }
+            }
+        }
+
+        if ($foreignAttributeList === []) {
             return false;
         }
 
-        if ($foreign === Attribute::DELETED) {
+        return $this->checkForeignAttributesAreAllowedForExport(
+            $entityType,
+            $relation,
+            $foreignAttributeList,
+            $applyAccessControl
+        );
+    }
+
+    private function checkForeignReferenceAttributeIsAllowedForExport(
+        string $entityType,
+        string $attribute,
+        bool $applyAccessControl
+    ): bool {
+        $isDot = str_contains($attribute, '.');
+        $separator = $isDot ? '.' : '_';
+
+        [$relation, $foreign] = explode($separator, $attribute, 2);
+
+        if ($relation === '' || $foreign === '') {
+            return !$isDot;
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return !$isDot;
+        }
+
+        return $this->checkForeignAttributesAreAllowedForExport(
+            $entityType,
+            $relation,
+            [$foreign],
+            $applyAccessControl
+        );
+    }
+
+    /**
+     * @param string[] $foreignAttributeList
+     */
+    private function checkForeignAttributesAreAllowedForExport(
+        string $entityType,
+        string $relation,
+        array $foreignAttributeList,
+        bool $applyAccessControl
+    ): bool {
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return false;
+        }
+
+        if ($applyAccessControl) {
+            if (!$this->acl->checkLink($entityType, $relation)) {
+                return false;
+            }
+
+            if ($entityDefs->hasField($relation) && !$this->acl->checkField($entityType, $relation)) {
+                return false;
+            }
+        }
+
+        $relationDefs = $entityDefs->getRelation($relation);
+
+        if (!$this->isSupportedForeignRelation($relationDefs)) {
+            return false;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$defs->hasEntity($foreignEntityType)) {
+            return false;
+        }
+
+        if ($applyAccessControl && !$this->hasForeignScopeReadAccess($foreignEntityType)) {
             return false;
         }
 
@@ -360,24 +518,30 @@ class Export
                 GlobalRestriction::TYPE_INTERNAL,
             ]);
 
-        if (in_array($foreign, $foreignAttributeListToSkip)) {
-            return false;
-        }
-
         $foreignEntityDefs = $defs->getEntity($foreignEntityType);
 
-        if (!$foreignEntityDefs->hasAttribute($foreign)) {
-            return false;
-        }
+        foreach ($foreignAttributeList as $foreign) {
+            if ($foreign === Attribute::DELETED) {
+                return false;
+            }
 
-        $foreignAttributeDefs = $foreignEntityDefs->getAttribute($foreign);
+            if (in_array($foreign, $foreignAttributeListToSkip, true)) {
+                return false;
+            }
 
-        if ($foreignAttributeDefs->getType() === Entity::PASSWORD) {
-            return false;
-        }
+            if (!$foreignEntityDefs->hasAttribute($foreign)) {
+                return false;
+            }
 
-        if ($foreignAttributeDefs->getParam(AttributeParam::NOT_EXPORTABLE)) {
-            return false;
+            $foreignAttributeDefs = $foreignEntityDefs->getAttribute($foreign);
+
+            if ($foreignAttributeDefs->getType() === Entity::PASSWORD) {
+                return false;
+            }
+
+            if ($foreignAttributeDefs->getParam(AttributeParam::NOT_EXPORTABLE)) {
+                return false;
+            }
         }
 
         return true;
@@ -397,11 +561,31 @@ class Export
             return !$isDot;
         }
 
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return !$isDot;
+        }
+
+        return $this->checkForeignFieldTargetIsAllowedForExport(
+            $entityType,
+            $relation,
+            $foreignField,
+            $applyAccessControl
+        );
+    }
+
+    private function checkForeignFieldTargetIsAllowedForExport(
+        string $entityType,
+        string $relation,
+        string $foreignField,
+        bool $applyAccessControl
+    ): bool {
         $defs = $this->entityManager->getDefs();
         $entityDefs = $defs->getEntity($entityType);
 
         if (!$entityDefs->hasRelation($relation)) {
-            return !$isDot;
+            return false;
         }
 
         if ($applyAccessControl) {
@@ -416,7 +600,7 @@ class Export
 
         $relationDefs = $entityDefs->getRelation($relation);
 
-        if (!$relationDefs->hasForeignEntityType()) {
+        if (!$this->isSupportedForeignRelation($relationDefs)) {
             return false;
         }
 
@@ -426,7 +610,7 @@ class Export
             return false;
         }
 
-        if ($applyAccessControl && !$this->hasForeignScopeFullReadAccess($foreignEntityType)) {
+        if ($applyAccessControl && !$this->hasForeignScopeReadAccess($foreignEntityType)) {
             return false;
         }
 
@@ -444,7 +628,7 @@ class Export
                 GlobalRestriction::TYPE_INTERNAL,
             ]);
 
-            if (in_array($foreignField, $restrictedFieldList)) {
+            if (in_array($foreignField, $restrictedFieldList, true)) {
                 return false;
             }
         }
@@ -473,10 +657,14 @@ class Export
     }
 
     /**
+     * @param string[] $requiredKeyAttributeList
      * @return Collection<Entity>
      */
-    private function getCollection(Params $params): Collection
-    {
+    private function getCollection(
+        Params $params,
+        array $requiredKeyAttributeList = [],
+        bool $useBufferedPaging = false
+    ): Collection {
         if ($this->collection) {
             return $this->collection;
         }
@@ -484,6 +672,26 @@ class Export
         $entityType = $params->getEntityType();
 
         $searchParams = $params->getSearchParams();
+
+        if ($requiredKeyAttributeList !== []) {
+            $select = $searchParams->getSelect();
+
+            if ($select !== null && $select !== ['*']) {
+                $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+                $added = false;
+
+                foreach ($requiredKeyAttributeList as $keyAttr) {
+                    if ($entityDefs->hasAttribute($keyAttr) && !in_array($keyAttr, $select, true)) {
+                        $select[] = $keyAttr;
+                        $added = true;
+                    }
+                }
+
+                if ($added) {
+                    $searchParams = $searchParams->withSelect($select);
+                }
+            }
+        }
 
         $builder = $this->selectBuilderFactory
             ->create()
@@ -500,12 +708,162 @@ class Export
 
         $query = $builder->build();
 
+        if ($useBufferedPaging) {
+            return $this->createPagedCollection($entityType, $query);
+        }
+
         /** @var Collection<Entity> */
         return $this->entityManager
             ->getRDBRepository($entityType)
             ->clone($query)
             ->sth()
             ->find();
+    }
+
+    /**
+     * Fetch records in bounded buffered pages so each DB statement closes completely
+     * before per-row foreign ACL lookup queries execute on the same connection.
+     *
+     * @return Collection<Entity>
+     */
+    private function createPagedCollection(string $entityType, Select $query): Collection
+    {
+        $entityManager = $this->entityManager;
+        $pageSize = self::FOREIGN_ACL_DB_PAGE_SIZE;
+
+        /** @var Collection<Entity> */
+        return new class($entityManager, $entityType, $query, $pageSize) implements Collection, IteratorAggregate {
+            public function __construct(
+                private EntityManager $entityManager,
+                private string $entityType,
+                private Select $query,
+                private int $pageSize,
+            ) {}
+
+            /**
+             * @return Traversable<int, Entity>
+             */
+            public function getIterator(): Traversable
+            {
+                $baseOffset = max(0, $this->query->getOffset() ?? 0);
+                $maxLimit = $this->query->getLimit();
+
+                if ($maxLimit !== null && $maxLimit <= 0) {
+                    return;
+                }
+
+                $effectiveQuery = $this->query;
+                $hasIdAttribute = $this->entityManager
+                    ->getDefs()
+                    ->getEntity($this->entityType)
+                    ->hasAttribute(Attribute::ID);
+
+                if ($effectiveQuery->getOrder() === [] && $hasIdAttribute) {
+                    $effectiveQuery = OrmSelectBuilder::create()
+                        ->clone($effectiveQuery)
+                        ->order(Attribute::ID, Select::ORDER_ASC)
+                        ->build();
+                }
+
+                $keysetDirection = null;
+
+                if ($baseOffset === 0 && $hasIdAttribute) {
+                    $orderList = $effectiveQuery->getOrder();
+
+                    if (count($orderList) === 1) {
+                        $orderItem = $orderList[0];
+                        $orderExpr = $orderItem->getExpression()->getValue();
+                        $fromAlias = $effectiveQuery->getFromAlias();
+
+                        $isIdOrder =
+                            $orderExpr === Attribute::ID ||
+                            $orderExpr === $this->entityType . '.' . Attribute::ID ||
+                            ($fromAlias !== null && $orderExpr === $fromAlias . '.' . Attribute::ID);
+
+                        if ($isIdOrder) {
+                            $keysetDirection = $orderItem->getDirection();
+                        }
+                    }
+                }
+
+                $fetched = 0;
+                $lastId = null;
+
+                while (true) {
+                    $limit = $this->pageSize;
+
+                    if ($maxLimit !== null) {
+                        $remaining = $maxLimit - $fetched;
+
+                        if ($remaining <= 0) {
+                            break;
+                        }
+
+                        $limit = min($limit, $remaining);
+                    }
+
+                    $selectBuilder = $this->entityManager
+                        ->getRDBRepository($this->entityType)
+                        ->clone($effectiveQuery);
+
+                    if ($keysetDirection !== null) {
+                        if ($lastId !== null) {
+                            $operator = $keysetDirection === Select::ORDER_DESC ? '<' : '>';
+                            $selectBuilder = $selectBuilder->where([Attribute::ID . $operator => $lastId]);
+                        }
+
+                        $page = $selectBuilder
+                            ->limit(0, $limit)
+                            ->find();
+                    } else {
+                        $page = $selectBuilder
+                            ->limit($baseOffset + $fetched, $limit)
+                            ->find();
+                    }
+
+                    $count = 0;
+                    $pageLastId = null;
+
+                    foreach ($page as $entity) {
+                        $count++;
+
+                        if ($entity->hasId()) {
+                            $pageLastId = $entity->getId();
+                        }
+
+                        yield $entity;
+                    }
+
+                    $fetched += $count;
+
+                    if ($count < $limit) {
+                        break;
+                    }
+
+                    if ($keysetDirection !== null) {
+                        if ($pageLastId === null || $pageLastId === $lastId) {
+                            break;
+                        }
+
+                        $lastId = $pageLastId;
+                    }
+                }
+            }
+
+            /**
+             * @return stdClass[]
+             */
+            public function getValueMapList(): array
+            {
+                $list = [];
+
+                foreach ($this as $entity) {
+                    $list[] = $entity->getValueMap();
+                }
+
+                return $list;
+            }
+        };
     }
 
     /**
@@ -586,9 +944,22 @@ class Export
             throw new RuntimeException();
         }
 
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $applyAccessControl = $params->applyAccessControl();
+
         $attributeList = [];
 
         foreach ($fieldList as $field) {
+            if (!$entityDefs->hasField($field) && (str_contains($field, '_') || str_contains($field, '.'))) {
+                $expanded = $this->expandForeignFieldAttributes($entityType, $field, $applyAccessControl);
+
+                if ($expanded !== null) {
+                    $attributeList = array_merge($attributeList, $expanded);
+
+                    continue;
+                }
+            }
+
             $attributeList = array_merge(
                 $attributeList,
                 $this->fieldUtil->getAttributeList($entityType, $field)
@@ -596,6 +967,176 @@ class Export
         }
 
         return $attributeList;
+    }
+
+    /**
+     * Expand a foreign field reference (e.g. `account_billingAddress`, `account.billingAddress`)
+     * on a `belongsTo` or `hasOne` relation into its prefixed foreign attributes.
+     *
+     * @return ?string[] Returns null when $field does not reference a valid belongsTo/hasOne foreign field;
+     *                   returns [] when the referenced foreign field is not allowed for export.
+     */
+    private function expandForeignFieldAttributes(
+        string $entityType,
+        string $field,
+        bool $applyAccessControl
+    ): ?array {
+        $isDot = str_contains($field, '.');
+        $separator = $isDot ? '.' : '_';
+
+        [$relation, $foreignField] = explode($separator, $field, 2);
+
+        if ($relation === '' || $foreignField === '') {
+            return null;
+        }
+
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return null;
+        }
+
+        $relationDefs = $entityDefs->getRelation($relation);
+
+        if (!$this->isSupportedForeignRelation($relationDefs)) {
+            return null;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$defs->hasEntity($foreignEntityType)) {
+            return null;
+        }
+
+        if (!$this->checkForeignFieldTargetIsAllowedForExport($entityType, $relation, $foreignField, $applyAccessControl)) {
+            return [];
+        }
+
+        if ($foreignField === Attribute::ID) {
+            return [$relation . $separator . Attribute::ID];
+        }
+
+        $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+
+        if (!$foreignEntityDefs->hasField($foreignField)) {
+            return null;
+        }
+
+        $foreignAttributeList = $this->fieldUtil->getAttributeList($foreignEntityType, $foreignField);
+
+        if ($foreignAttributeList === [] && $foreignEntityDefs->hasAttribute($foreignField)) {
+            $foreignAttributeList = [$foreignField];
+        }
+
+        return array_map(
+            static fn (string $foreignAttribute): string => $relation . $separator . $foreignAttribute,
+            $foreignAttributeList
+        );
+    }
+
+    /**
+     * Resolve raw prefixed foreign attributes for a foreign field reference
+     * (e.g. `account_billingAddress`, `account.billingAddress`) on a `belongsTo` or `hasOne` relation
+     * without applying ACL filtering.
+     *
+     * @return ?string[] Returns null when $field does not reference a valid belongsTo/hasOne foreign field/attribute.
+     */
+    private function resolveForeignFieldAttributeList(string $entityType, string $field): ?array
+    {
+        $isDot = str_contains($field, '.');
+        $separator = $isDot ? '.' : '_';
+
+        [$relation, $foreignField] = explode($separator, $field, 2);
+
+        if ($relation === '' || $foreignField === '') {
+            return null;
+        }
+
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation($relation)) {
+            return null;
+        }
+
+        $relationDefs = $entityDefs->getRelation($relation);
+
+        if (!$this->isSupportedForeignRelation($relationDefs)) {
+            return null;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$defs->hasEntity($foreignEntityType)) {
+            return null;
+        }
+
+        if ($foreignField === Attribute::ID) {
+            return [$relation . $separator . Attribute::ID];
+        }
+
+        $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+
+        if ($foreignEntityDefs->hasField($foreignField)) {
+            $foreignAttributeList = $this->fieldUtil->getAttributeList($foreignEntityType, $foreignField);
+
+            if ($foreignAttributeList === [] && $foreignEntityDefs->hasAttribute($foreignField)) {
+                $foreignAttributeList = [$foreignField];
+            }
+
+            if ($foreignAttributeList !== []) {
+                return array_map(
+                    static fn (string $foreignAttribute): string => $relation . $separator . $foreignAttribute,
+                    $foreignAttributeList
+                );
+            }
+        }
+
+        if ($foreignEntityDefs->hasAttribute($foreignField)) {
+            return [$relation . $separator . $foreignField];
+        }
+
+        return null;
+    }
+
+    /**
+     * Collect declared foreign attributes associated with a local field.
+     *
+     * @return string[]
+     */
+    private function getLocalFieldDeclaredForeignAttributes(string $entityType, string $field): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (!$entityDefs->hasField($field)) {
+            return [];
+        }
+
+        $candidates = $this->fieldUtil->getAttributeList($entityType, $field);
+        $fieldType = $entityDefs->getField($field)->getType();
+
+        if ($fieldType === FieldType::LINK || $fieldType === FieldType::LINK_ONE) {
+            $nameAttribute = $field . 'Name';
+
+            if (!in_array($nameAttribute, $candidates, true)) {
+                $candidates[] = $nameAttribute;
+            }
+        }
+
+        if ($fieldType === FieldType::FOREIGN && !in_array($field, $candidates, true)) {
+            $candidates[] = $field;
+        }
+
+        $result = [];
+
+        foreach ($candidates as $attribute) {
+            if ($this->isDeclaredForeignAttribute($entityType, $attribute)) {
+                $result[] = $attribute;
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -621,6 +1162,7 @@ class Export
         }
 
         $applyAccessControl = $params->applyAccessControl();
+        $seed = $this->entityManager->getNewEntity($entityType);
 
         foreach ($fieldList as $i => $field) {
             if ($field === 'id') {
@@ -628,18 +1170,113 @@ class Export
             }
 
             if ($entityDefs->hasField($field)) {
-                if ($entityDefs->getField($field)->getParam('exportDisabled')) {
+                $fieldDefs = $entityDefs->getField($field);
+
+                if ($fieldDefs->getParam('exportDisabled')) {
                     unset($fieldList[$i]);
+
+                    continue;
+                }
+
+                $fieldType = $fieldDefs->getType();
+
+                if ($fieldType === FieldType::FOREIGN) {
+                    $link = $fieldDefs->getParam('link');
+                    $foreignField = $fieldDefs->getParam('field');
+
+                    if (
+                        !is_string($link) ||
+                        $link === '' ||
+                        !is_string($foreignField) ||
+                        $foreignField === '' ||
+                        !$this->checkForeignFieldTargetIsAllowedForExport(
+                            $entityType,
+                            $link,
+                            $foreignField,
+                            $applyAccessControl
+                        ) ||
+                        (
+                            $this->isDeclaredForeignAttribute($entityType, $field) &&
+                            !$this->checkDeclaredForeignAttributeIsAllowedForExport($seed, $field, $applyAccessControl)
+                        )
+                    ) {
+                        unset($fieldList[$i]);
+                    }
+
+                    continue;
+                }
+
+                if ($fieldType === FieldType::LINK || $fieldType === FieldType::LINK_ONE) {
+                    $nameAttribute = $field . 'Name';
+
+                    if (
+                        $this->isDeclaredForeignAttribute($entityType, $nameAttribute) &&
+                        !$this->checkDeclaredForeignAttributeIsAllowedForExport($seed, $nameAttribute, $applyAccessControl)
+                    ) {
+                        unset($fieldList[$i]);
+
+                        continue;
+                    }
+                }
+
+                $localDeclaredForeignAttrs = $this->getLocalFieldDeclaredForeignAttributes($entityType, $field);
+
+                if ($localDeclaredForeignAttrs !== []) {
+                    $hasAllowedForeignAttr = false;
+
+                    foreach ($localDeclaredForeignAttrs as $declaredForeignAttr) {
+                        if (
+                            $this->checkDeclaredForeignAttributeIsAllowedForExport(
+                                $seed,
+                                $declaredForeignAttr,
+                                $applyAccessControl
+                            )
+                        ) {
+                            $hasAllowedForeignAttr = true;
+
+                            break;
+                        }
+                    }
+
+                    if (!$hasAllowedForeignAttr) {
+                        unset($fieldList[$i]);
+                    }
                 }
 
                 continue;
             }
 
-            if (
-                (str_contains($field, '_') || str_contains($field, '.')) &&
-                !$this->checkForeignFieldIsAllowedForExport($entityType, $field, $applyAccessControl)
-            ) {
-                unset($fieldList[$i]);
+            if (str_contains($field, '_') || str_contains($field, '.')) {
+                if (!$this->checkForeignFieldIsAllowedForExport($entityType, $field, $applyAccessControl)) {
+                    unset($fieldList[$i]);
+
+                    continue;
+                }
+
+                $expanded = $this->expandForeignFieldAttributes($entityType, $field, $applyAccessControl);
+
+                if ($expanded !== null && $expanded !== []) {
+                    $hasAllowedAttribute = false;
+
+                    foreach ($expanded as $expandedAttribute) {
+                        if (
+                            $this->checkAttributeIsAllowedForExport(
+                                $seed,
+                                $expandedAttribute,
+                                $params->allFields(),
+                                $applyAccessControl
+                            )
+                        ) {
+                            $hasAllowedAttribute = true;
+
+                            break;
+                        }
+                    }
+
+                    if (!$hasAllowedAttribute) {
+                        unset($fieldList[$i]);
+                    }
+                }
             }
         }
 
@@ -678,6 +1315,51 @@ class Export
         return $entityDefs->getAttribute($attribute)->getParam($param);
     }
 
+    private function isSupportedForeignRelation(RelationDefs $relationDefs): bool
+    {
+        return
+            ($relationDefs->isBelongsTo() || $relationDefs->isHasOne()) &&
+            $relationDefs->hasForeignEntityType();
+    }
+
+    private function isBooleanScopeGranted(string $scope): bool
+    {
+        if ($this->aclMapData === null) {
+            $this->aclMapData = $this->acl->getMapData();
+        }
+
+        $table = $this->aclMapData->table ?? null;
+
+        if (!$table instanceof stdClass) {
+            return false;
+        }
+
+        return ($table->$scope ?? null) === true;
+    }
+
+    private function hasForeignScopeReadAccess(string $foreignEntityType): bool
+    {
+        if (!$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ)) {
+            return false;
+        }
+
+        try {
+            $level = $this->acl->getLevel($foreignEntityType, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
+
+        if ($level !== Table::LEVEL_NO && $level !== '') {
+            return true;
+        }
+
+        if ($level === Table::LEVEL_NO) {
+            return $this->isBooleanScopeGranted($foreignEntityType);
+        }
+
+        return false;
+    }
+
     private function hasForeignScopeFullReadAccess(string $foreignEntityType): bool
     {
         if (!$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ)) {
@@ -690,6 +1372,581 @@ class Export
             return false;
         }
 
-        return in_array($level, [Table::LEVEL_ALL, Table::LEVEL_YES], true);
+        if (in_array($level, [Table::LEVEL_ALL, Table::LEVEL_YES], true)) {
+            return true;
+        }
+
+        if ($level === Table::LEVEL_NO) {
+            return $this->isBooleanScopeGranted($foreignEntityType);
+        }
+
+        return false;
+    }
+
+    /**
+     * Collect foreign attributes (declared or referenced via `rel_attr` / `rel.attr`) that were
+     * requested or implied by export params/fields but disallowed for export, so they are
+     * unconditionally cleared on every yielded entity (including dynamic foreign attributes absent
+     * from BaseEntity::getAttributeList()).
+     *
+     * @return string[]
+     */
+    private function collectDeniedForeignAttributeList(Params $params, ProcessorParams $processorParams): array
+    {
+        $entityType = $params->getEntityType();
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $applyAccessControl = $params->applyAccessControl();
+        $allFields = $params->allFields();
+        $seed = $this->entityManager->getNewEntity($entityType);
+
+        $localAttributeListToSkip = $applyAccessControl ?
+            $this->acl->getScopeForbiddenAttributeList($entityType) :
+            $this->acl->getScopeRestrictedAttributeList($entityType, [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+            ]);
+        $localAttributeListToSkip[] = Attribute::DELETED;
+
+        $allowedMap = array_fill_keys($processorParams->getAttributeList(), true);
+
+        /** @var array<string, true> $deniedMap */
+        $deniedMap = [];
+
+        $recordIfDisallowed = function (string $attribute) use (
+            $entityType,
+            $seed,
+            $allFields,
+            $applyAccessControl,
+            $localAttributeListToSkip,
+            $allowedMap,
+            &$deniedMap,
+        ): void {
+            if (isset($allowedMap[$attribute])) {
+                return;
+            }
+
+            if ($this->resolveForeignAttributeRelation($entityType, $attribute) === null) {
+                return;
+            }
+
+            if (
+                in_array($attribute, $localAttributeListToSkip, true) ||
+                !$this->checkAttributeIsAllowedForExport($seed, $attribute, $allFields, $applyAccessControl)
+            ) {
+                $deniedMap[$attribute] = true;
+            }
+        };
+
+        $requestedAttributeList = $params->getAttributeList();
+
+        if ($requestedAttributeList !== null) {
+            foreach ($requestedAttributeList as $attribute) {
+                $recordIfDisallowed($attribute);
+            }
+        }
+
+        $requestedFieldList = $params->getFieldList();
+
+        if ($allFields) {
+            $requestedFieldList = $entityDefs->getFieldNameList();
+
+            foreach ($entityDefs->getAttributeNameList() as $attribute) {
+                if ($this->isDeclaredForeignAttribute($entityType, $attribute)) {
+                    $recordIfDisallowed($attribute);
+                }
+            }
+        }
+
+        if ($requestedFieldList !== null) {
+            foreach ($requestedFieldList as $field) {
+                if ($entityDefs->hasField($field)) {
+                    foreach ($this->getLocalFieldDeclaredForeignAttributes($entityType, $field) as $attr) {
+                        $recordIfDisallowed($attr);
+                    }
+
+                    continue;
+                }
+
+                if (str_contains($field, '_') || str_contains($field, '.')) {
+                    $fieldAllowed = $this->checkForeignFieldIsAllowedForExport($entityType, $field, $applyAccessControl);
+                    $resolved = $this->resolveForeignFieldAttributeList($entityType, $field);
+
+                    if ($resolved !== null) {
+                        foreach ($resolved as $attr) {
+                            if (!$fieldAllowed && !isset($allowedMap[$attr])) {
+                                $deniedMap[$attr] = true;
+                            } else {
+                                $recordIfDisallowed($attr);
+                            }
+                        }
+                    } else if (!$fieldAllowed && !isset($allowedMap[$field])) {
+                        $deniedMap[$field] = true;
+                    } else {
+                        $recordIfDisallowed($field);
+                    }
+                }
+            }
+        }
+
+        return array_keys($deniedMap);
+    }
+
+    /**
+     * Build a map of exported foreign relations whose foreign scope has restricted read ACL
+     * (not `LEVEL_ALL` / `LEVEL_YES`), requiring per-record `checkEntityRead` verification.
+     *
+     * @param string[] $deniedForeignAttributeList
+     * @return array<string, array{
+     *     foreignEntityType: string,
+     *     keyAttribute: ?string,
+     *     attributes: string[],
+     *     unconditionallyDeny: bool,
+     * }>
+     */
+    private function buildRestrictedForeignRelationMap(
+        Params $params,
+        ProcessorParams $processorParams,
+        array $deniedForeignAttributeList = [],
+    ): array {
+        if (!$params->applyAccessControl()) {
+            return [];
+        }
+
+        $entityType = $params->getEntityType();
+        $defs = $this->entityManager->getDefs();
+        $entityDefs = $defs->getEntity($entityType);
+        $deniedMap = array_fill_keys($deniedForeignAttributeList, true);
+
+        $candidateAttributeList = $processorParams->getAttributeList();
+
+        foreach ($processorParams->getFieldList() ?? [] as $field) {
+            if ($entityDefs->hasField($field)) {
+                foreach ($this->getLocalFieldDeclaredForeignAttributes($entityType, $field) as $attr) {
+                    $candidateAttributeList[] = $attr;
+                }
+
+                continue;
+            }
+
+            if (str_contains($field, '_') || str_contains($field, '.')) {
+                $expanded = $this->expandForeignFieldAttributes($entityType, $field, true);
+
+                if ($expanded !== null) {
+                    foreach ($expanded as $attr) {
+                        $candidateAttributeList[] = $attr;
+                    }
+                }
+            }
+        }
+
+        $map = [];
+
+        foreach ($candidateAttributeList as $attribute) {
+            if (isset($deniedMap[$attribute])) {
+                continue;
+            }
+
+            $relation = $this->resolveForeignAttributeRelation($entityType, $attribute);
+
+            if ($relation === null || !$entityDefs->hasRelation($relation)) {
+                continue;
+            }
+
+            $relationDefs = $entityDefs->getRelation($relation);
+
+            if (!$relationDefs->hasForeignEntityType()) {
+                continue;
+            }
+
+            $foreignEntityType = $relationDefs->getForeignEntityType();
+
+            if (!$defs->hasEntity($foreignEntityType)) {
+                continue;
+            }
+
+            if ($this->hasForeignScopeFullReadAccess($foreignEntityType)) {
+                continue;
+            }
+
+            if (!isset($map[$relation])) {
+                $keyAttribute = null;
+
+                if ($relationDefs->isBelongsTo()) {
+                    $candidateKey = $relationDefs->hasKey() ? $relationDefs->getKey() : $relation . 'Id';
+
+                    if ($entityDefs->hasAttribute($candidateKey)) {
+                        $keyAttribute = $candidateKey;
+                    }
+                } else if ($relationDefs->isHasOne()) {
+                    $candidateKey = $relation . 'Id';
+
+                    if ($entityDefs->hasAttribute($candidateKey)) {
+                        $keyAttribute = $candidateKey;
+                    }
+                }
+
+                $map[$relation] = [
+                    'foreignEntityType' => $foreignEntityType,
+                    'keyAttribute' => $keyAttribute,
+                    'attributes' => [],
+                    'unconditionallyDeny' =>
+                        $keyAttribute === null ||
+                        !$this->hasForeignScopeReadAccess($foreignEntityType),
+                ];
+            }
+
+            if (!in_array($attribute, $map[$relation]['attributes'], true)) {
+                $map[$relation]['attributes'][] = $attribute;
+            }
+        }
+
+        return $map;
+    }
+
+    private function resolveForeignAttributeRelation(string $entityType, string $attribute): ?string
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if ($this->isDeclaredForeignAttribute($entityType, $attribute)) {
+            $relation = $entityDefs->getAttribute($attribute)->getParam(OrmAttributeParam::RELATION);
+
+            return is_string($relation) && $relation !== '' ? $relation : null;
+        }
+
+        if (!$entityDefs->hasAttribute($attribute) && (str_contains($attribute, '_') || str_contains($attribute, '.'))) {
+            $separator = str_contains($attribute, '.') ? '.' : '_';
+            [$relation, $foreign] = explode($separator, $attribute, 2);
+
+            if ($relation !== '' && $foreign !== '') {
+                return $relation;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Wrap the export collection with bounded batched foreign-entity ACL prefetching and
+     * per-row foreign attribute scrubbing for restricted foreign scopes (`team`/`own`/etc.)
+     * and unconditionally denied foreign attributes.
+     *
+     * @param Collection<Entity> $collection
+     * @param RecordService<Entity> $recordService
+     * @param array<string, array{
+     *     foreignEntityType: string,
+     *     keyAttribute: ?string,
+     *     attributes: string[],
+     *     unconditionallyDeny: bool,
+     * }> $restrictedForeignRelationMap
+     * @param string[] $deniedForeignAttributeList
+     */
+    private function createForeignAclExportCollection(
+        Collection $collection,
+        LoaderParams $loaderParams,
+        ?AdditionalFieldsLoader $additionalFieldsLoader,
+        RecordService $recordService,
+        ProcessorParams $processorParams,
+        array $restrictedForeignRelationMap,
+        array $deniedForeignAttributeList = [],
+        bool $needsPerRowForeignLookup = true,
+    ): ExportCollection {
+        /** @var array<string, array<string, bool>> $foreignReadCache */
+        $foreignReadCache = [];
+        /** @var array<string, ?string> $currentRowForeignIds */
+        $currentRowForeignIds = [];
+        /** @var array<string, string[]> $currentBatchIdsByType */
+        $currentBatchIdsByType = [];
+
+        /**
+         * @param Entity[] $batch
+         * @return array<int, array<string, ?string>>
+         */
+        $prefetchBatch = function (array $batch) use (
+            &$foreignReadCache,
+            &$currentBatchIdsByType,
+            $restrictedForeignRelationMap,
+        ): array {
+            /** @var array<int, array<string, ?string>> $batchForeignIds */
+            $batchForeignIds = [];
+            /** @var array<string, array<string, true>> $batchIdsByType */
+            $batchIdsByType = [];
+            /** @var array<string, array<string, true>> $idsToFetchByType */
+            $idsToFetchByType = [];
+
+            foreach ($batch as $idx => $entity) {
+                $rowIds = [];
+
+                foreach ($restrictedForeignRelationMap as $relation => $spec) {
+                    if ($spec['unconditionallyDeny']) {
+                        continue;
+                    }
+
+                    $keyAttribute = $spec['keyAttribute'];
+                    $foreignId = $keyAttribute !== null ? $entity->get($keyAttribute) : null;
+
+                    if (is_string($foreignId) && $foreignId !== '') {
+                        $rowIds[$relation] = $foreignId;
+                        $foreignEntityType = $spec['foreignEntityType'];
+                        $batchIdsByType[$foreignEntityType][$foreignId] = true;
+
+                        if (!array_key_exists($foreignId, $foreignReadCache[$foreignEntityType] ?? [])) {
+                            $idsToFetchByType[$foreignEntityType][$foreignId] = true;
+                        }
+                    } else {
+                        $rowIds[$relation] = null;
+                    }
+                }
+
+                $batchForeignIds[$idx] = $rowIds;
+            }
+
+            $currentBatchIdsByType = [];
+
+            foreach ($batchIdsByType as $foreignEntityType => $idSet) {
+                $currentBatchIdsByType[$foreignEntityType] = array_keys($idSet);
+            }
+
+            foreach ($idsToFetchByType as $foreignEntityType => $idSet) {
+                $this->populateForeignReadCache(
+                    $foreignEntityType,
+                    array_keys($idSet),
+                    $foreignReadCache,
+                    $currentBatchIdsByType[$foreignEntityType] ?? [],
+                );
+            }
+
+            return $batchForeignIds;
+        };
+
+        /**
+         * @param array<string, ?string> $rowIds
+         */
+        $setCurrentRowForeignIds = static function (array $rowIds) use (&$currentRowForeignIds): void {
+            $currentRowForeignIds = $rowIds;
+        };
+
+        $scrubEntity = function (Entity $entity) use (
+            &$foreignReadCache,
+            &$currentRowForeignIds,
+            &$currentBatchIdsByType,
+            $restrictedForeignRelationMap,
+            $deniedForeignAttributeList,
+        ): void {
+            if ($deniedForeignAttributeList !== []) {
+                $this->clearAttributes($entity, $deniedForeignAttributeList);
+            }
+
+            foreach ($restrictedForeignRelationMap as $relation => $spec) {
+                if ($spec['unconditionallyDeny']) {
+                    $this->clearAttributes($entity, $spec['attributes']);
+
+                    continue;
+                }
+
+                $foreignId = $currentRowForeignIds[$relation] ?? null;
+
+                if ($foreignId === null && $spec['keyAttribute'] !== null) {
+                    $candidate = $entity->get($spec['keyAttribute']);
+
+                    if (is_string($candidate) && $candidate !== '') {
+                        $foreignId = $candidate;
+                    }
+                }
+
+                if ($foreignId === null) {
+                    $this->clearAttributes($entity, $spec['attributes']);
+
+                    continue;
+                }
+
+                $foreignEntityType = $spec['foreignEntityType'];
+
+                if (!array_key_exists($foreignId, $foreignReadCache[$foreignEntityType] ?? [])) {
+                    $this->populateForeignReadCache(
+                        $foreignEntityType,
+                        [$foreignId],
+                        $foreignReadCache,
+                        $currentBatchIdsByType[$foreignEntityType] ?? [],
+                    );
+                }
+
+                if (!($foreignReadCache[$foreignEntityType][$foreignId] ?? false)) {
+                    $this->clearAttributes($entity, $spec['attributes']);
+                }
+            }
+        };
+
+        $sourceCollection = $collection;
+
+        if ($needsPerRowForeignLookup) {
+            /** @var Collection<Entity> $sourceCollection */
+            $sourceCollection = new class(
+                $collection,
+                $prefetchBatch,
+                $setCurrentRowForeignIds,
+                self::FOREIGN_ACL_BATCH_SIZE,
+            ) implements Collection, IteratorAggregate {
+                /**
+                 * @param Collection<Entity> $source
+                 * @param Closure(Entity[]): array<int, array<string, ?string>> $prefetchBatch
+                 * @param Closure(array<string, ?string>): void $setCurrentRowForeignIds
+                 */
+                public function __construct(
+                    private Collection $source,
+                    private Closure $prefetchBatch,
+                    private Closure $setCurrentRowForeignIds,
+                    private int $batchSize,
+                ) {}
+
+                /**
+                 * @return Traversable<int, Entity>
+                 */
+                public function getIterator(): Traversable
+                {
+                    $batch = [];
+
+                    foreach ($this->source as $entity) {
+                        $batch[] = $entity;
+
+                        if (count($batch) >= $this->batchSize) {
+                            yield from $this->yieldBatch($batch);
+                            $batch = [];
+                        }
+                    }
+
+                    if ($batch !== []) {
+                        yield from $this->yieldBatch($batch);
+                    }
+                }
+
+                /**
+                 * @param Entity[] $batch
+                 * @return Traversable<int, Entity>
+                 */
+                private function yieldBatch(array $batch): Traversable
+                {
+                    $batchForeignIds = ($this->prefetchBatch)($batch);
+
+                    foreach ($batch as $idx => $entity) {
+                        ($this->setCurrentRowForeignIds)($batchForeignIds[$idx] ?? []);
+
+                        yield $entity;
+                    }
+                }
+
+                public function getValueMapList(): array
+                {
+                    return $this->source->getValueMapList();
+                }
+            };
+        }
+
+        return new class(
+            $sourceCollection,
+            $this->listLoadProcessor,
+            $loaderParams,
+            $additionalFieldsLoader,
+            $recordService,
+            $processorParams,
+            $scrubEntity,
+        ) extends ExportCollection {
+            /**
+             * @param Collection<Entity> $collection
+             * @param RecordService<Entity> $recordService
+             * @param Closure(Entity): void $scrubEntity
+             */
+            public function __construct(
+                Collection $collection,
+                ListLoadProcessor $listLoadProcessor,
+                LoaderParams $loaderParams,
+                ?AdditionalFieldsLoader $additionalFieldsLoader,
+                RecordService $recordService,
+                ProcessorParams $processorParams,
+                private Closure $scrubEntity,
+            ) {
+                parent::__construct(
+                    collection: $collection,
+                    listLoadProcessor: $listLoadProcessor,
+                    loaderParams: $loaderParams,
+                    additionalFieldsLoader: $additionalFieldsLoader,
+                    recordService: $recordService,
+                    processorParams: $processorParams,
+                );
+            }
+
+            public function getIterator(): Traversable
+            {
+                foreach (parent::getIterator() as $entity) {
+                    ($this->scrubEntity)($entity);
+
+                    yield $entity;
+                }
+            }
+        };
+    }
+
+    /**
+     * @param string[] $idList
+     * @param array<string, array<string, bool>> $foreignReadCache
+     * @param string[] $preserveIdList
+     */
+    private function populateForeignReadCache(
+        string $foreignEntityType,
+        array $idList,
+        array &$foreignReadCache,
+        array $preserveIdList = [],
+    ): void {
+        if ($idList === []) {
+            return;
+        }
+
+        if (
+            isset($foreignReadCache[$foreignEntityType]) &&
+            count($foreignReadCache[$foreignEntityType]) + count($idList) > self::FOREIGN_ACL_CACHE_LIMIT
+        ) {
+            $preserved = [];
+
+            foreach ($preserveIdList as $preserveId) {
+                if (array_key_exists($preserveId, $foreignReadCache[$foreignEntityType])) {
+                    $preserved[$preserveId] = $foreignReadCache[$foreignEntityType][$preserveId];
+                }
+            }
+
+            $foreignReadCache[$foreignEntityType] = $preserved;
+        }
+
+        $foreignReadCache[$foreignEntityType] ??= [];
+
+        foreach ($idList as $id) {
+            $foreignReadCache[$foreignEntityType][$id] = false;
+        }
+
+        $foreignCollection = $this->entityManager
+            ->getRDBRepository($foreignEntityType)
+            ->where([Attribute::ID => $idList])
+            ->find();
+
+        foreach ($foreignCollection as $foreignEntity) {
+            if (!$foreignEntity->hasId()) {
+                continue;
+            }
+
+            try {
+                $foreignReadCache[$foreignEntityType][$foreignEntity->getId()] =
+                    $this->acl->checkEntityRead($foreignEntity);
+            } catch (NotImplemented) {
+                $foreignReadCache[$foreignEntityType][$foreignEntity->getId()] = false;
+            }
+        }
+    }
+
+    /**
+     * @param string[] $attributeList
+     */
+    private function clearAttributes(Entity $entity, array $attributeList): void
+    {
+        foreach ($attributeList as $attribute) {
+            $entity->clear($attribute);
+        }
     }
 }

@@ -85,7 +85,7 @@ class Process implements Job
             $this->setRunning($entity);
 
             $result = $export
-                ->setParams($params->withAccessControl(true))
+                ->setParams($user->isSystem() ? $params : $params->withAccessControl(true))
                 ->run();
         } catch (Throwable $e) {
             $this->setFailed($entity);
@@ -173,7 +173,7 @@ class Process implements Job
         }
 
         if ($user->isSystem()) {
-            throw new RuntimeException("Export job is not allowed for system user.");
+            return;
         }
 
         if ($this->config->get('exportDisabled') && !$user->isEffectiveAdmin()) {

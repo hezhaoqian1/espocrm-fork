@@ -68,8 +68,12 @@ class Params
     {
         $entityType = $params['entityType'] ?? null;
 
-        if (!is_string($entityType) || $entityType === '') {
+        if (!is_string($entityType) || trim($entityType) === '') {
             throw new RuntimeException("No entityType.");
+        }
+
+        if (trim($entityType) !== $entityType) {
+            throw new RuntimeException("Bad 'entityType'.");
         }
 
         $obj = new self($entityType);
@@ -127,12 +131,16 @@ class Params
 
         $searchParams = $params['searchParams'] ?? null;
 
-        if ($where && !is_array($where)) {
+        if ($where !== null && !is_array($where)) {
             throw new RuntimeException("Bad 'where'.");
         }
 
-        if ($searchParams && !is_array($searchParams)) {
+        if ($searchParams !== null && !is_array($searchParams)) {
             throw new RuntimeException("Bad 'searchParams'.");
+        }
+
+        if ($ids !== null && !is_array($ids)) {
+            throw new RuntimeException("Bad 'ids'.");
         }
 
         if ($where && $searchParams) {
@@ -150,10 +158,6 @@ class Params
                 throw new RuntimeException("Can't combine 'ids' and search params.");
             }
         } else if ($ids) {
-            if (!is_array($ids)) {
-                throw new RuntimeException("Bad 'ids'.");
-            }
-
             foreach ($ids as $id) {
                 if (!is_string($id)) {
                     throw new RuntimeException("Bad 'ids'.");
@@ -399,8 +403,12 @@ class Params
             throw new RuntimeException("Invalid serialized export params.");
         }
 
-        if (!isset($params->entityType) || $params->entityType === '') {
-            throw new RuntimeException("Invalid serialized export params: missing entityType.");
+        if (
+            !isset($params->entityType) ||
+            trim($params->entityType) === '' ||
+            trim($params->entityType) !== $params->entityType
+        ) {
+            throw new RuntimeException("Invalid serialized export params: invalid entityType.");
         }
 
         return $params;

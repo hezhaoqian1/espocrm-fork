@@ -92,11 +92,23 @@ class PostProcess implements Action
             throw new BadRequest("No entityType.");
         }
 
+        if (trim($entityType) !== $entityType) {
+            throw new BadRequest("Bad 'entityType'.");
+        }
+
         $params['entityType'] = $entityType;
 
         $where = $data->where ?? null;
         $searchParams = $data->searchParams ?? $data->selectData ?? null;
         $ids = $data->ids ?? null;
+
+        if ($where !== null && !is_array($where)) {
+            throw new BadRequest("Bad 'where'.");
+        }
+
+        if ($searchParams !== null && !$searchParams instanceof stdClass) {
+            throw new BadRequest("Bad 'searchParams'.");
+        }
 
         if (!is_null($where) || !is_null($searchParams)) {
             if (!is_null($where)) {
