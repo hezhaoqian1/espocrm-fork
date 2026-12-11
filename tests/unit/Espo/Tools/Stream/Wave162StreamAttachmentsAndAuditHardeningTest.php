@@ -237,7 +237,7 @@ class Wave162StreamAttachmentsAndAuditHardeningTest extends TestCase
             }
         );
         $aclMgr->method('tryCheck')->willReturnCallback(
-            static fn (User $u, Entity $e, ?string $a = null): bool => $e->getId() === 'em-ok'
+            static fn (User $u, Entity $e, ?string $a = null): bool => in_array($e->getId(), ['em-ok', 'acc-1'], true)
         );
 
         $defaultChecker = $this->createMock(DefaultAccessChecker::class);

@@ -119,52 +119,11 @@ class AccessChecker implements AccessEntityCREDChecker
             if (!$this->checkEmailNoteRead($user, $entity)) {
                 return false;
             }
-        } else {
-            $relatedId = $entity->getRelatedId();
-            $relatedType = $entity->getRelatedType();
-            $hasRelatedId = is_string($relatedId) && $relatedId !== '';
-            $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+        }
 
-            if ($hasRelatedId || $hasRelatedType) {
-                if (!$hasRelatedId || !$hasRelatedType || !$this->isValidRdbParentType($relatedType)) {
-                    return false;
-                }
-
-                $related = $this->entityManager->getEntityById($relatedType, $relatedId);
-
-                if ($related) {
-                    if (!$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
-                        return false;
-                    }
-                } else {
-                    $repo = $this->entityManager->getRepository($relatedType);
-
-                    if (!$repo instanceof RDBRepository) {
-                        return false;
-                    }
-
-                    $deletedRelated = $repo
-                        ->clone(
-                            SelectBuilder::create()
-                                ->from($relatedType)
-                                ->where([Attribute::ID => $relatedId])
-                                ->withDeleted()
-                                ->build()
-                        )
-                        ->findOne();
-
-                    if ($deletedRelated) {
-                        if (!$this->aclManager->tryCheck($user, $deletedRelated, Table::ACTION_READ)) {
-                            return false;
-                        }
-                    } elseif (
-                        $relatedType === User::ENTITY_TYPE ||
-                        !$this->aclManager->tryCheck($user, $relatedType, Table::ACTION_READ) ||
-                        $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) !== Table::LEVEL_ALL
-                    ) {
-                        return false;
-                    }
-                }
+        if ($entity->getRelatedType() !== Email::ENTITY_TYPE) {
+            if (!$this->checkGenericNoteRelatedRead($user, $entity)) {
+                return false;
             }
         }
 
@@ -247,6 +206,55 @@ class AccessChecker implements AccessEntityCREDChecker
         return true;
     }
 
+    private function checkGenericNoteRelatedRead(User $user, Note $entity): bool
+    {
+        $relatedId = $entity->getRelatedId();
+        $relatedType = $entity->getRelatedType();
+        $hasRelatedId = is_string($relatedId) && $relatedId !== '';
+        $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+
+        if (!$hasRelatedId && !$hasRelatedType) {
+            return true;
+        }
+
+        if (!$hasRelatedId || !$hasRelatedType || !$this->isValidRdbParentType($relatedType)) {
+            return false;
+        }
+
+        $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+        if ($related) {
+            return $this->aclManager->tryCheck($user, $related, Table::ACTION_READ);
+        }
+
+        $repo = $this->entityManager->getRepository($relatedType);
+
+        if (!$repo instanceof RDBRepository) {
+            return false;
+        }
+
+        $deletedRelated = $repo
+            ->clone(
+                SelectBuilder::create()
+                    ->from($relatedType)
+                    ->where([Attribute::ID => $relatedId])
+                    ->withDeleted()
+                    ->build()
+            )
+            ->findOne();
+
+        if ($deletedRelated) {
+            return $this->aclManager->tryCheck($user, $deletedRelated, Table::ACTION_READ);
+        }
+
+        if ($relatedType === User::ENTITY_TYPE) {
+            return false;
+        }
+
+        return $this->aclManager->tryCheck($user, $relatedType, Table::ACTION_READ) &&
+            $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) === Table::LEVEL_ALL;
+    }
+
     /**
      * @param Note $entity
      */
@@ -257,6 +265,10 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if (!$this->aclManager->checkOwnershipOwn($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkEntityRead($user, $entity, $data)) {
             return false;
         }
 
@@ -294,6 +306,10 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if (!$this->aclManager->checkOwnershipOwn($user, $entity)) {
+            return false;
+        }
+
+        if (!$this->checkEntityRead($user, $entity, $data)) {
             return false;
         }
 

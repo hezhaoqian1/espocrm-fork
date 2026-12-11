@@ -59,9 +59,10 @@ class AccessChecker implements AccessEntityCREDChecker
         DefaultAccessChecker $defaultAccessChecker,
         private AclManager $aclManager,
         private EntityManager $entityManager,
-        private StreamService $streamService,
+        StreamService $streamService,
     ) {
         $this->defaultAccessChecker = $defaultAccessChecker;
+        unset($streamService);
     }
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
@@ -86,6 +87,8 @@ class AccessChecker implements AccessEntityCREDChecker
         $hasRelatedId = is_string($relatedId) && $relatedId !== '';
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
 
+        $related = null;
+
         if ($hasParentId) {
             if (!$hasParentType || !$this->isValidRdbEntityType($parentType)) {
                 return false;
@@ -95,6 +98,18 @@ class AccessChecker implements AccessEntityCREDChecker
 
             if (!$parent) {
                 return false;
+            }
+
+            if ($hasRelatedId && ($relatedType !== $parentType || $relatedId !== $parentId)) {
+                if (!$hasRelatedType || !$this->isValidRdbEntityType($relatedType)) {
+                    return false;
+                }
+
+                $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+                if (!$related) {
+                    return false;
+                }
             }
         } else if ($hasRelatedId) {
             if (!$hasRelatedType || !$this->isValidRdbEntityType($relatedType)) {
@@ -114,15 +129,30 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
-        if ($parent instanceof Note) {
-            return $this->checkEntityReadNoteParent($user, $parent);
+        if ($related !== null) {
+            if ($related instanceof Note) {
+                if (!$this->checkEntityReadNoteParent($user, $related, $entity)) {
+                    return false;
+                }
+            } elseif (!$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
+                return false;
+            } elseif ($related instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
+                return false;
+            }
         }
 
-        if ($this->aclManager->checkEntity($user, $parent)) {
-            if (
-                $entity->getTargetField() &&
-                !$this->aclManager->checkField($user, $parent->getEntityType(), $entity->getTargetField())
-            ) {
+        if ($parent instanceof Note) {
+            return $this->checkEntityReadNoteParent($user, $parent, $entity);
+        }
+
+        if ($this->aclManager->tryCheck($user, $parent, Table::ACTION_READ)) {
+            $targetField = $entity->getTargetField();
+
+            if (is_string($targetField) && $targetField !== '') {
+                if (!$this->aclManager->checkField($user, $parent->getEntityType(), $targetField, Table::ACTION_READ)) {
+                    return false;
+                }
+            } elseif ($parent instanceof Email && !$this->canReadEmailAttachmentByRole($user, $entity)) {
                 return false;
             }
 
@@ -132,13 +162,24 @@ class AccessChecker implements AccessEntityCREDChecker
         return false;
     }
 
-    private function checkEntityReadNoteParent(User $user, Note $note): bool
+    private function checkEntityReadNoteParent(User $user, Note $note, ?Attachment $attachment = null): bool
     {
         if ($note->isInternal()) {
             return false;
         }
 
         if (!$this->canReadNoteAttachmentsField($user)) {
+            return false;
+        }
+
+        $targetField = $attachment?->getTargetField();
+
+        if (
+            is_string($targetField) &&
+            $targetField !== '' &&
+            $targetField !== Note::FIELD_ATTACHMENTS &&
+            !$this->aclManager->checkField($user, Note::ENTITY_TYPE, $targetField, Table::ACTION_READ)
+        ) {
             return false;
         }
 
@@ -155,8 +196,12 @@ class AccessChecker implements AccessEntityCREDChecker
             if (!$this->checkEmailNoteAttachmentRead($user, $note)) {
                 return false;
             }
-        } else if (!$this->checkGenericNoteRelatedRead($user, $note)) {
-            return false;
+        }
+
+        if ($note->getRelatedType() !== Email::ENTITY_TYPE) {
+            if (!$this->checkGenericNoteRelatedRead($user, $note)) {
+                return false;
+            }
         }
 
         $parentId = $note->getParentId();
@@ -175,14 +220,8 @@ class AccessChecker implements AccessEntityCREDChecker
                 return false;
             }
 
-            if ($this->streamService->checkIsEnabled($parent->getEntityType())) {
-                try {
-                    return $this->aclManager->checkEntity($user, $parent, Table::ACTION_READ) &&
-                        $this->aclManager->checkEntityStream($user, $parent);
-                } catch (NotImplemented) {}
-            }
-
-            return $this->aclManager->checkEntity($user, $parent, Table::ACTION_READ);
+            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_READ) &&
+                $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
         }
 
         if ($noteType !== Note::TYPE_POST) {
@@ -199,12 +238,6 @@ class AccessChecker implements AccessEntityCREDChecker
             return is_string($portalId) &&
                 $portalId !== '' &&
                 in_array($portalId, $note->getLinkMultipleIdList(Note::LINK_PORTALS), true);
-        }
-
-        if ($note->getTargetType() === Note::TARGET_USERS) {
-            return $this->entityManager
-                ->getRelation($note, Note::LINK_USERS)
-                ->isRelated($user);
         }
 
         return false;
@@ -232,16 +265,17 @@ class AccessChecker implements AccessEntityCREDChecker
         return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ);
     }
 
-    private function checkEmailNoteAttachmentRead(User $user, Note $note): bool
+    private function canReadEmailAttachmentByRole(User $user, Attachment $entity): bool
     {
-        try {
-            if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
-                return false;
-            }
-        } catch (NotImplemented) {
-            return false;
+        if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
+            return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'body', Table::ACTION_READ);
         }
 
+        return $this->canReadEmailAttachmentsField($user);
+    }
+
+    private function canReadEmailAttachmentsField(User $user): bool
+    {
         $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
         $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
         $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Email::ENTITY_TYPE, Table::ACTION_READ);
@@ -259,7 +293,20 @@ class AccessChecker implements AccessEntityCREDChecker
             }
         }
 
-        if (!$this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ)) {
+        return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ);
+    }
+
+    private function checkEmailNoteAttachmentRead(User $user, Note $note): bool
+    {
+        try {
+            if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (NotImplemented) {
+            return false;
+        }
+
+        if (!$this->canReadEmailAttachmentsField($user)) {
             return false;
         }
 

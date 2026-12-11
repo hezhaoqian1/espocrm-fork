@@ -707,6 +707,29 @@ class RecordService
             ->limit(null, null)
             ->build();
 
+        $noEmailIdDataGuard = OrGroup::create(
+            Expression::isNull(Expression::column(Note::FIELD_DATA)),
+            AndGroup::create(
+                Condition::equal(
+                    Expression::binary(Expression::replace(Expression::column(Note::FIELD_DATA), 'emailId', '')),
+                    Expression::binary(Expression::column(Note::FIELD_DATA))
+                ),
+                Condition::equal(
+                    Expression::binary(Expression::replace(Expression::column(Note::FIELD_DATA), '\\u', '')),
+                    Expression::binary(Expression::column(Note::FIELD_DATA))
+                )
+            )
+        );
+
+        $attachmentNoteSubquery = SelectBuilder::create()
+            ->from(Attachment::ENTITY_TYPE)
+            ->select(['parentId'])
+            ->where([
+                'parentType' => Note::ENTITY_TYPE,
+                'parentId!=' => null,
+            ])
+            ->build();
+
         $emailOrBranches = [
             AndGroup::create(
                 OrGroup::create(
@@ -725,6 +748,10 @@ class RecordService
                         Expression::column('relatedType'),
                         Expression::value(Email::ENTITY_TYPE)
                     )
+                ),
+                OrGroup::create(
+                    $noEmailIdDataGuard,
+                    Condition::in(Expression::column(Attribute::ID), $attachmentNoteSubquery)
                 )
             ),
             AndGroup::create(
@@ -747,15 +774,6 @@ class RecordService
 
         $noteBuilder->where(OrGroup::create(...$emailOrBranches));
 
-        $attachmentNoteSubquery = SelectBuilder::create()
-            ->from(Attachment::ENTITY_TYPE)
-            ->select(['parentId'])
-            ->where([
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId!=' => null,
-            ])
-            ->build();
-
         $candidateBase = clone $noteBuilder;
         $candidateBase
             ->where(
@@ -770,6 +788,10 @@ class RecordService
                     Condition::equal(
                         Expression::column('relatedType'),
                         Expression::value(Email::ENTITY_TYPE)
+                    ),
+                    AndGroup::create(
+                        Expression::isNotNull(Expression::column(Note::FIELD_DATA)),
+                        Condition::not($noEmailIdDataGuard)
                     )
                 )
             )
@@ -881,7 +903,8 @@ class RecordService
                         Expression::column('relatedType'),
                         Expression::value(Email::ENTITY_TYPE)
                     )
-                )
+                ),
+                $noEmailIdDataGuard
             );
 
             if ($verifiedReadableEmailNoteIds === []) {
@@ -942,7 +965,13 @@ class RecordService
         $emailIds = $this->extractEmailNoteReferencedIds($note);
 
         if ($emailIds === []) {
-            return false;
+            $noteType = $note->getType();
+            $isExplicitEmailNote =
+                $noteType === Note::TYPE_EMAIL_RECEIVED ||
+                $noteType === Note::TYPE_EMAIL_SENT ||
+                $note->getRelatedType() === Email::ENTITY_TYPE;
+
+            return !$isExplicitEmailNote;
         }
 
         foreach ($emailIds as $emailId) {
@@ -1049,13 +1078,24 @@ class RecordService
         if (!$hasAllEmailReadFrom && $noteIds !== [] && $this->entityManager->hasRepository(Note::ENTITY_TYPE)) {
             $notes = $this->entityManager
                 ->getRDBRepositoryByClass(Note::class)
-                ->select(['id', Note::FIELD_TYPE])
+                ->select(['id', Note::FIELD_TYPE, 'relatedType', Note::FIELD_DATA])
                 ->where(['id' => array_keys($noteIds)])
                 ->find();
 
+            /** @var array<string, bool> $noteEmailBackedMap */
+            $noteEmailBackedMap = [];
+
             foreach ($notes as $note) {
                 $noteTypeMap[$note->getId()] = $note->getType();
+                $dataEmailId = $note->getData()->emailId ?? null;
+                $noteEmailBackedMap[$note->getId()] =
+                    $note->getType() === Note::TYPE_EMAIL_SENT ||
+                    $note->getType() === Note::TYPE_EMAIL_RECEIVED ||
+                    $note->getRelatedType() === Email::ENTITY_TYPE ||
+                    (is_string($dataEmailId) && $dataEmailId !== '');
             }
+        } else {
+            $noteEmailBackedMap = [];
         }
 
         $canReadUserScope = false;
@@ -1103,7 +1143,7 @@ class RecordService
         foreach ($items as $att) {
             $parentId = $att->get('parentId');
             $noteType = is_string($parentId) ? ($noteTypeMap[$parentId] ?? null) : null;
-            $isEmailNote = $noteType === Note::TYPE_EMAIL_SENT || $noteType === Note::TYPE_EMAIL_RECEIVED;
+            $isEmailNote = is_string($parentId) && ($noteEmailBackedMap[$parentId] ?? false);
 
             $mustScrubEmailAuthor = false;
 

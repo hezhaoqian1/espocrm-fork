@@ -85,6 +85,13 @@ class UserRecordService
     {
         $userId ??= $this->user->getId();
 
+        if (
+            $userId !== $this->user->getId() &&
+            $this->acl->getPermissionLevel(Acl\Permission::USER) === Table::LEVEL_NO
+        ) {
+            throw new Forbidden("No user permission access.");
+        }
+
         $user = $userId === $this->user->getId() ?
             $this->user :
             $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
@@ -145,6 +152,13 @@ class UserRecordService
      */
     public function findOwn(string $userId, SearchParams $searchParams): RecordCollection
     {
+        if (
+            $userId !== $this->user->getId() &&
+            $this->acl->getPermissionLevel(Acl\Permission::USER) === Table::LEVEL_NO
+        ) {
+            throw new Forbidden("No user permission access.");
+        }
+
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
         if (!$user) {

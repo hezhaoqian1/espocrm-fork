@@ -87,6 +87,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     private const int MAX_LOOKAHEAD_BATCHES = 20;
     private const int NOT_READ_COUNT_BATCH_SIZE = 200;
     private const int MAX_NOT_READ_COUNT_BATCHES = 50;
+    private const string MAX_SIGNED_BIGINT = '9223372036854775807';
 
     private ?User $currentUser = null;
     private ?AclManager $aclManager = null;
@@ -142,23 +143,49 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return $this->activeAcl;
         }
 
-        if ($this->currentUser === null || $targetUserId === $this->currentUser->getId()) {
+        if ($this->currentUser !== null && $targetUserId === $this->currentUser->getId()) {
             return $this->acl;
         }
 
-        if ($user->isPortal()) {
-            if (!$this->aclManager instanceof PortalAclManager) {
-                throw new Forbidden("Cannot evaluate Portal user notifications outside Portal ACL context.");
+        if ($this->aclManager !== null) {
+            if ($user->isPortal()) {
+                if (!$this->aclManager instanceof PortalAclManager) {
+                    throw new Forbidden("Cannot evaluate Portal user notifications outside Portal ACL context.");
+                }
+
+                return $this->aclManager->createUserAcl($user);
             }
 
             return $this->aclManager->createUserAcl($user);
         }
 
-        if ($this->aclManager !== null) {
-            return $this->aclManager->createUserAcl($user);
+        if ($this->currentUser === null) {
+            return $this->acl;
+        }
+
+        if ($user->isPortal()) {
+            throw new Forbidden("Cannot evaluate Portal user notifications outside Portal ACL context.");
         }
 
         throw new Forbidden("Cannot evaluate another user's notifications without AclManager.");
+    }
+
+    /**
+     * @internal
+     */
+    public static function isValidBeforeNumber(string $value): bool
+    {
+        if ($value === '' || !ctype_digit($value)) {
+            return false;
+        }
+
+        $normalized = ltrim($value, '0');
+        $normalized = $normalized === '' ? '0' : $normalized;
+
+        $maxLen = strlen(self::MAX_SIGNED_BIGINT);
+        $len = strlen($normalized);
+
+        return $len < $maxLen || ($len === $maxLen && strcmp($normalized, self::MAX_SIGNED_BIGINT) <= 0);
     }
 
     /**
@@ -211,7 +238,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
      */
     private function getInternal(User $user, SearchParams $searchParams, ?string $beforeNumber = null): RecordCollection
     {
-        if ($beforeNumber !== null && $beforeNumber !== '' && !ctype_digit($beforeNumber)) {
+        if ($beforeNumber !== null && $beforeNumber !== '' && !self::isValidBeforeNumber($beforeNumber)) {
             throw new BadRequest("Invalid beforeNumber cursor.");
         }
 
@@ -1785,6 +1812,282 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             ->build();
     }
 
+    private function buildNoEmailIdDataCondition(string $dataColumn): OrGroup
+    {
+        $dataExpr = Expr::column($dataColumn);
+
+        return OrGroup::create(
+            Expr::isNull($dataExpr),
+            AndGroup::create(
+                Cond::equal(Expr::binary(Expr::replace($dataExpr, 'emailId', '')), Expr::binary($dataExpr)),
+                Cond::equal(Expr::binary(Expr::replace($dataExpr, '\\u', '')), Expr::binary($dataExpr))
+            )
+        );
+    }
+
+    private function buildSafeEmailDataCondition(string $dataColumn, string $idColumn): OrGroup
+    {
+        $dataExpr = Expr::column($dataColumn);
+        $idExpr = Expr::column($idColumn);
+        $safeId = AndGroup::create(
+            Cond::equal(Expr::binary(Expr::replace($idExpr, '"', '')), Expr::binary($idExpr)),
+            Cond::equal(Expr::binary(Expr::replace($idExpr, '\\', '')), Expr::binary($idExpr))
+        );
+        $exactJson = Expr::concat('{"emailId":"', $idExpr, '"}');
+        $prefixComma = Expr::concat('{"emailId":"', $idExpr, '",');
+        $remainder = Expr::replace($dataExpr, $prefixComma, '');
+
+        return OrGroup::create(
+            Expr::isNull($dataExpr),
+            AndGroup::create(
+                Cond::equal(Expr::binary(Expr::replace($dataExpr, 'emailId', '')), Expr::binary($dataExpr)),
+                Cond::equal(Expr::binary(Expr::replace($dataExpr, '\\u', '')), Expr::binary($dataExpr))
+            ),
+            AndGroup::create(
+                $safeId,
+                Cond::equal(Expr::binary($dataExpr), Expr::binary($exactJson))
+            ),
+            AndGroup::create(
+                $safeId,
+                Cond::equal(Expr::binary($dataExpr), Expr::binary(Expr::concat($prefixComma, $remainder))),
+                Cond::equal(Expr::binary(Expr::replace($remainder, 'emailId', '')), Expr::binary($remainder)),
+                Cond::equal(Expr::binary(Expr::replace($remainder, '\\u', '')), Expr::binary($remainder))
+            )
+        );
+    }
+
+    private function shouldPartitionUnsafeEmailNoteData(User $user): bool
+    {
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            return false;
+        }
+
+        if (!$this->canReadScope(Note::ENTITY_TYPE)) {
+            return false;
+        }
+
+        return !$this->canReadScope(Email::ENTITY_TYPE) || (
+            $this->entityManager->hasRepository(Email::ENTITY_TYPE) &&
+            $this->entityManager->getRepository(Email::ENTITY_TYPE) instanceof RDBRepository
+        );
+    }
+
+    private function buildUnsafeEmailDataNoteSubQuery(): Select
+    {
+        return SelectBuilder::create()
+            ->from(Note::ENTITY_TYPE)
+            ->select([Attribute::ID])
+            ->where([Attribute::DELETED => false])
+            ->where(Expr::isNotNull(Expr::column(Note::FIELD_DATA)))
+            ->where(
+                OrGroup::create(
+                    AndGroup::create(
+                        OrGroup::create(
+                            Expr::isNull(Expr::column('relatedType')),
+                            Cond::notEqual(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                            Expr::isNull(Expr::column('relatedId'))
+                        ),
+                        Cond::not($this->buildNoEmailIdDataCondition(Note::FIELD_DATA))
+                    ),
+                    AndGroup::create(
+                        Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                        Expr::isNotNull(Expr::column('relatedId')),
+                        Cond::not($this->buildSafeEmailDataCondition(Note::FIELD_DATA, 'relatedId'))
+                    )
+                )
+            )
+            ->build();
+    }
+
+    /**
+     * Scopes whose Note parent stream ACL cannot be expressed via SQL AccessControlFilterFactory
+     * (e.g. 7-arg BC callers without setInjectableFactory(), custom filter resolvers, or Portal ACL mismatch),
+     * routed to Rest for exact PHP ACL evaluation instead of being silently dropped.
+     *
+     * @return string[]
+     */
+    private function getPhpOnlyStreamParentScopes(User $user): array
+    {
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            return [];
+        }
+
+        $acl = $this->getAcl();
+        $scopes = $this->metadata->get('scopes', []);
+
+        if (!is_array($scopes)) {
+            return [];
+        }
+
+        $phpOnlyStreamScopes = [];
+
+        foreach ($scopes as $scope => $item) {
+            if (
+                !is_string($scope) ||
+                !is_array($item) ||
+                empty($item['entity']) ||
+                !empty($item['skipRebuild']) ||
+                $scope === Note::ENTITY_TYPE
+            ) {
+                continue;
+            }
+
+            if (
+                empty($item['stream']) &&
+                empty($item['object']) &&
+                ($item['acl'] ?? null) !== true
+            ) {
+                continue;
+            }
+
+            if (
+                !$this->entityManager->hasRepository($scope) ||
+                !$this->entityManager->getRepository($scope) instanceof RDBRepository
+            ) {
+                continue;
+            }
+
+            if (!$this->canReadScope($scope) || !$this->canStreamScope($scope)) {
+                continue;
+            }
+
+            try {
+                $readLevel = $acl->getLevel($scope, Table::ACTION_READ);
+                $streamLevel = $acl->getLevel($scope, Table::ACTION_STREAM);
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            if ($readLevel === Table::LEVEL_NO || $streamLevel === Table::LEVEL_NO) {
+                continue;
+            }
+
+            if ($streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
+                if ($this->buildStreamableEntityIdSubQuery($scope, $user, $streamLevel) === null) {
+                    $phpOnlyStreamScopes[] = $scope;
+                }
+            }
+        }
+
+        return $phpOnlyStreamScopes;
+    }
+
+    /**
+     * Partition predicates identifying EmailReceived notifications owned by EmailGroup (vs Rest).
+     *
+     * @return WhereItem[]
+     * @internal
+     */
+    public function getEmailGroupPartitionWhere(User $user): array
+    {
+        return $this->withUserAcl($user, function (): array {
+            $predicates = [
+                Expr::isNotNull(Expr::column(Notification::ATTR_RELATED_ID)),
+                $this->buildSafeEmailDataCondition(Notification::FIELD_DATA, Notification::ATTR_RELATED_ID),
+            ];
+
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $predicates[] = OrGroup::create(
+                    Expr::isNull(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE)),
+                    Cond::notIn(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE), $phpOnlyRestrictedScopes)
+                );
+            }
+
+            return $predicates;
+        });
+    }
+
+    /**
+     * Partition predicates identifying Record-group notifications owned by NoteGroup (vs Rest).
+     *
+     * @return WhereItem[]
+     * @internal
+     */
+    public function getNoteGroupPartitionWhere(User $user): array
+    {
+        return $this->withUserAcl($user, function () use ($user): array {
+            $noteBackedGroupTypes = [
+                Notification::TYPE_NOTE,
+                Notification::TYPE_USER_REACTION,
+            ];
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyStreamParentScopes = $this->getPhpOnlyStreamParentScopes($user);
+
+            $predicates = [
+                Expr::isNotNull(Expr::column(Notification::ATTR_RELATED_ID)),
+                OrGroup::create(
+                    Cond::notIn(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                    Cond::equal(Expr::column(Notification::ATTR_RELATED_TYPE), Expr::value(Note::ENTITY_TYPE))
+                ),
+            ];
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $predicates[] = OrGroup::create(
+                    Expr::isNull(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE)),
+                    Cond::notIn(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE), $phpOnlyRestrictedScopes)
+                );
+                $predicates[] = OrGroup::create(
+                    Cond::in(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                    Expr::isNull(Expr::column(Notification::ATTR_RELATED_TYPE)),
+                    Cond::notIn(Expr::column(Notification::ATTR_RELATED_TYPE), $phpOnlyRestrictedScopes)
+                );
+            }
+
+            $restRoutedNoteOr = [];
+
+            if ($this->shouldPartitionUnsafeEmailNoteData($user)) {
+                $restRoutedNoteOr[] = AndGroup::create(
+                    Expr::isNotNull(Expr::column(Note::FIELD_DATA)),
+                    OrGroup::create(
+                        AndGroup::create(
+                            OrGroup::create(
+                                Expr::isNull(Expr::column('relatedType')),
+                                Cond::notEqual(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                                Expr::isNull(Expr::column('relatedId'))
+                            ),
+                            Cond::not($this->buildNoEmailIdDataCondition(Note::FIELD_DATA))
+                        ),
+                        AndGroup::create(
+                            Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                            Expr::isNotNull(Expr::column('relatedId')),
+                            Cond::not($this->buildSafeEmailDataCondition(Note::FIELD_DATA, 'relatedId'))
+                        )
+                    )
+                );
+            }
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $restRoutedNoteOr[] = Cond::in(Expr::column('relatedType'), $phpOnlyRestrictedScopes);
+            }
+
+            if ($phpOnlyStreamParentScopes !== []) {
+                $restRoutedNoteOr[] = Cond::in(Expr::column('parentType'), $phpOnlyStreamParentScopes);
+            }
+
+            if ($restRoutedNoteOr !== []) {
+                $restRoutedNoteSub = SelectBuilder::create()
+                    ->from(Note::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::DELETED => false])
+                    ->where(
+                        count($restRoutedNoteOr) === 1
+                            ? $restRoutedNoteOr[0]
+                            : OrGroup::create(...$restRoutedNoteOr)
+                    )
+                    ->build();
+
+                $predicates[] = OrGroup::create(
+                    Cond::notIn(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                    Cond::notIn(Expr::column(Notification::ATTR_RELATED_ID), $restRoutedNoteSub)
+                );
+            }
+
+            return $predicates;
+        });
+    }
+
     private function buildNoteParentAclGuard(User $user): WhereItem
     {
         $acl = $this->getAcl();
@@ -1815,10 +2118,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 );
             }
         } else {
-            $parentlessTargetOr[] = Cond::equal(
-                Expr::column('targetType'),
-                Expr::value(Note::TARGET_ALL)
-            );
+            if (!$user->isApi()) {
+                $parentlessTargetOr[] = AndGroup::create(
+                    Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_ALL)),
+                    Cond::equal(Expr::column('isGlobal'), Expr::value(true))
+                );
+            }
 
             $teamIdList = $user->getTeamIdList();
 
@@ -2078,6 +2383,13 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             if ($phpOnlyRestrictedScopes !== []) {
                 $builder->where(
                     OrGroup::create(
+                        Expr::isNull(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE)),
+                        Cond::notIn(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE), $phpOnlyRestrictedScopes)
+                    )
+                );
+
+                $builder->where(
+                    OrGroup::create(
                         Cond::in(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
                         Expr::isNull(Expr::column(Notification::ATTR_RELATED_TYPE)),
                         Cond::notIn(Expr::column(Notification::ATTR_RELATED_TYPE), $phpOnlyRestrictedScopes)
@@ -2086,6 +2398,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             if ($restrictedRelatedScopes !== []) {
+                $builder->where(
+                    $this->buildRestrictedRelatedTypeGuard(
+                        $restrictedRelatedScopes,
+                        $user,
+                        Notification::ATTR_RELATED_PARENT_TYPE,
+                        Notification::ATTR_RELATED_PARENT_ID
+                    )
+                );
+
                 $builder->where(
                     OrGroup::create(
                         Cond::in(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
@@ -2147,6 +2468,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     $noteSubBuilder->where($this->buildNoteParentAclGuard($user));
                 }
 
+                $partitionUnsafeNoteData = $this->shouldPartitionUnsafeEmailNoteData($user);
+
                 if (!$this->canReadScope(Email::ENTITY_TYPE)) {
                     $noteSubBuilder->where([
                         'OR' => [
@@ -2160,31 +2483,44 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                             'relatedType!=' => Email::ENTITY_TYPE,
                         ],
                     ]);
+
+                    if ($partitionUnsafeNoteData) {
+                        $noteSubBuilder->where($this->buildNoEmailIdDataCondition(Note::FIELD_DATA));
+                    }
                 } elseif (
                     $this->entityManager->hasRepository(Email::ENTITY_TYPE) &&
                     $this->entityManager->getRepository(Email::ENTITY_TYPE) instanceof RDBRepository
                 ) {
                     $readableEmailSub = $this->buildReadableEmailIdSubQuery($user);
 
+                    $nonEmailParts = [
+                        OrGroup::create(
+                            Expr::isNull(Expr::column(Note::FIELD_TYPE)),
+                            Cond::notIn(
+                                Expr::column(Note::FIELD_TYPE),
+                                [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT]
+                            )
+                        ),
+                        OrGroup::create(
+                            Expr::isNull(Expr::column('relatedType')),
+                            Cond::notEqual(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE))
+                        ),
+                    ];
+
+                    $emailParts = [
+                        Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
+                        Cond::in(Expr::column('relatedId'), $readableEmailSub),
+                    ];
+
+                    if ($partitionUnsafeNoteData) {
+                        $nonEmailParts[] = $this->buildNoEmailIdDataCondition(Note::FIELD_DATA);
+                        $emailParts[] = $this->buildSafeEmailDataCondition(Note::FIELD_DATA, 'relatedId');
+                    }
+
                     $noteSubBuilder->where(
                         OrGroup::create(
-                            AndGroup::create(
-                                OrGroup::create(
-                                    Expr::isNull(Expr::column(Note::FIELD_TYPE)),
-                                    Cond::notIn(
-                                        Expr::column(Note::FIELD_TYPE),
-                                        [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT]
-                                    )
-                                ),
-                                OrGroup::create(
-                                    Expr::isNull(Expr::column('relatedType')),
-                                    Cond::notEqual(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE))
-                                )
-                            ),
-                            AndGroup::create(
-                                Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
-                                Cond::in(Expr::column('relatedId'), $readableEmailSub)
-                            )
+                            AndGroup::create(...$nonEmailParts),
+                            AndGroup::create(...$emailParts)
                         )
                     );
                 }
@@ -2320,20 +2656,9 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             $this->applyRelatedAccess($builder);
 
-            // Partition rows with divergent data->emailId (or phpOnly relatedParentType) into Rest for exact PHP ACL.
+            // Partition rows with divergent/escaped/nested data->emailId (or phpOnly relatedParentType) into Rest for exact PHP ACL.
             $builder->where(
-                OrGroup::create(
-                    Expr::isNull(Expr::column(Notification::FIELD_DATA)),
-                    Cond::notLike(Expr::column(Notification::FIELD_DATA), Expr::value('%"emailId"%')),
-                    Cond::like(
-                        Expr::column(Notification::FIELD_DATA),
-                        Expr::concat(
-                            Expr::value('%"emailId":"'),
-                            Expr::column(Notification::ATTR_RELATED_ID),
-                            Expr::value('"%')
-                        )
-                    )
-                )
+                $this->buildSafeEmailDataCondition(Notification::FIELD_DATA, Notification::ATTR_RELATED_ID)
             );
 
             $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
@@ -2392,6 +2717,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Notification::TYPE_USER_REACTION,
             ];
             $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+            $phpOnlyStreamParentScopes = $this->getPhpOnlyStreamParentScopes($user);
 
             $noteGroupComplementOr = [
                 Notification::FIELD_TYPE => null,
@@ -2408,10 +2734,48 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 ],
             ];
 
+            if ($this->shouldPartitionUnsafeEmailNoteData($user)) {
+                $noteGroupComplementOr[] = [
+                    Notification::FIELD_TYPE => $noteBackedGroupTypes,
+                    Notification::ATTR_RELATED_TYPE => Note::ENTITY_TYPE,
+                    Notification::ATTR_RELATED_ID . '=s' => $this->buildUnsafeEmailDataNoteSubQuery(),
+                ];
+            }
+
             if ($phpOnlyRestrictedScopes !== []) {
+                $noteGroupComplementOr[] = [
+                    Notification::ATTR_RELATED_PARENT_TYPE => $phpOnlyRestrictedScopes,
+                ];
                 $noteGroupComplementOr[] = [
                     Notification::FIELD_TYPE . '!=' => $noteBackedGroupTypes,
                     Notification::ATTR_RELATED_TYPE => $phpOnlyRestrictedScopes,
+                ];
+                $noteGroupComplementOr[] = [
+                    Notification::FIELD_TYPE => $noteBackedGroupTypes,
+                    Notification::ATTR_RELATED_TYPE => Note::ENTITY_TYPE,
+                    Notification::ATTR_RELATED_ID . '=s' => SelectBuilder::create()
+                        ->from(Note::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where([
+                            Attribute::DELETED => false,
+                            'relatedType' => $phpOnlyRestrictedScopes,
+                        ])
+                        ->build(),
+                ];
+            }
+
+            if ($phpOnlyStreamParentScopes !== []) {
+                $noteGroupComplementOr[] = [
+                    Notification::FIELD_TYPE => $noteBackedGroupTypes,
+                    Notification::ATTR_RELATED_TYPE => Note::ENTITY_TYPE,
+                    Notification::ATTR_RELATED_ID . '=s' => SelectBuilder::create()
+                        ->from(Note::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where([
+                            Attribute::DELETED => false,
+                            'parentType' => $phpOnlyStreamParentScopes,
+                        ])
+                        ->build(),
                 ];
             }
 
@@ -2421,14 +2785,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Expr::isNull(Expr::column(Notification::ATTR_RELATED_ID)),
                 AndGroup::create(
                     Expr::isNotNull(Expr::column(Notification::FIELD_DATA)),
-                    Cond::like(Expr::column(Notification::FIELD_DATA), Expr::value('%"emailId"%')),
-                    Cond::notLike(
-                        Expr::column(Notification::FIELD_DATA),
-                        Expr::concat(
-                            Expr::value('%"emailId":"'),
-                            Expr::column(Notification::ATTR_RELATED_ID),
-                            Expr::value('"%')
-                        )
+                    Cond::not(
+                        $this->buildSafeEmailDataCondition(Notification::FIELD_DATA, Notification::ATTR_RELATED_ID)
                     )
                 ),
             ];
@@ -2565,7 +2923,36 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return $acl->tryCheck($record, Table::ACTION_READ);
         }
 
-        return $acl->getLevel($entityType, Table::ACTION_READ) === Table::LEVEL_ALL;
+        return $this->canReadMissingRecord($entityType);
+    }
+
+    /**
+     * @internal
+     */
+    public function canReadMissingRecord(string $entityType, ?User $user = null): bool
+    {
+        $check = function () use ($entityType): bool {
+            $acl = $this->getAcl();
+
+            if (!$this->canReadScope($entityType)) {
+                return false;
+            }
+
+            if ($acl->getLevel($entityType, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+                return false;
+            }
+
+            if (
+                !$acl->checkAdmin() &&
+                !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']))
+            ) {
+                return false;
+            }
+
+            return true;
+        };
+
+        return $user !== null ? $this->withUserAcl($user, $check) : $check();
     }
 
     private function canReadNote(Note $note): bool

@@ -679,7 +679,8 @@ class Wave166NotificationAudit3To6HardeningTest extends TestCase
         }
         $this->assertTrue($threw, 'R1 Blocker #1: Calling RecordService for a Portal user with non-Portal AclManager MUST fail closed with Forbidden.');
 
-        // Also when $currentUser is null (no setUser() called), resolveUserAcl must NOT override injected $this->acl!
+        // QA #167 M1: Even when $currentUser is null (no setUser() called), if an internal (non-Portal)
+        // AclManager IS injected, Portal user MUST fail closed with Forbidden (never falling back to default $this->acl).
         $svcNoCurrentUser = new RecordService(
             $this->createMock(EntityManager::class),
             $this->createMock(Acl::class),
@@ -690,7 +691,25 @@ class Wave166NotificationAudit3To6HardeningTest extends TestCase
             $this->createMock(PreferencesProvider::class),
         );
         $svcNoCurrentUser->setAclManager($internalAclManager);
-        $svcNoCurrentUser->prepareCollection(new EntityCollection([], Notification::ENTITY_TYPE), $portalUser);
+        $threwNoCurrentUser = false;
+        try {
+            $svcNoCurrentUser->prepareCollection(new EntityCollection([], Notification::ENTITY_TYPE), $portalUser);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwNoCurrentUser = true;
+        }
+        $this->assertTrue($threwNoCurrentUser, 'QA #167 M1: Portal user with internal AclManager must throw Forbidden even when currentUser is null.');
+
+        // Pure 7-arg BC (neither setUser() nor setAclManager() called) preserves injected $this->acl.
+        $svcLegacyBc = new RecordService(
+            $this->createMock(EntityManager::class),
+            $this->createMock(Acl::class),
+            $this->createMock(Metadata::class),
+            $this->createMock(NoteAccessControl::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(Config::class),
+            $this->createMock(PreferencesProvider::class),
+        );
+        $this->assertCount(0, $svcLegacyBc->prepareCollection(new EntityCollection([], Notification::ENTITY_TYPE), $portalUser));
     }
 
     public function testR1Blocker2EmailReceivedEnforcesEmailScopeRegardlessOfRelatedTypeAndChecksBothRelatedIdAndDataEmailId(): void

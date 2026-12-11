@@ -660,4 +660,241 @@ class RecordServiceTest extends BaseTestCase
         $this->assertNotNull($emailGroup, 'Valid EmailReceived group must appear.');
         $this->assertSame(1, (int) $emailGroup->get('groupedUnreadCount'), 'Defect #2: EmailReceived with unreadable Case relatedParent must NOT inflate groupedUnreadCount.');
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave170ExactBinaryReplaceEmailDataPartitionGroupAllParityAndBigIntCursor(): void
+    {
+        $em = $this->getEntityManager();
+        $otherUser = $this->createUser('wave170_other');
+        $viewer = $this->createUser('wave170_viewer', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                \Espo\Entities\Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $prefs = $em->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $viewer->getId());
+        if ($prefs) {
+            $prefs->set('notificationGrouping', true);
+            $em->saveEntity($prefs);
+        }
+
+        // 1. Create readable Email with underscore ID ('w170_em_1'), readable Email2 ('w170_em_2'), and forbidden Emails ('w170XemX1', 'w170secret2')!
+        $emOwnUnderscore = $em->getRDBRepositoryByClass(\Espo\Entities\Email::class)->getNew();
+        $emOwnUnderscore->set([
+            'id' => 'w170_em_1',
+            'name' => 'W170 Underscore Own',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $em->saveEntity($emOwnUnderscore, [SaveOption::SILENT => true]);
+
+        $emOwn2 = $em->getRDBRepositoryByClass(\Espo\Entities\Email::class)->getNew();
+        $emOwn2->set([
+            'id' => 'w170_em_2',
+            'name' => 'W170 Second Own',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $em->saveEntity($emOwn2, [SaveOption::SILENT => true]);
+
+        $emForbiddenWildcardMatch = $em->getRDBRepositoryByClass(\Espo\Entities\Email::class)->getNew();
+        $emForbiddenWildcardMatch->set([
+            'id' => 'w170XemX1',
+            'name' => 'W170 Wildcard Secret',
+            'assignedUserId' => $otherUser->getId(),
+        ]);
+        $em->saveEntity($emForbiddenWildcardMatch, [SaveOption::SILENT => true]);
+
+        $emForbiddenNested = $em->getRDBRepositoryByClass(\Espo\Entities\Email::class)->getNew();
+        $emForbiddenNested->set([
+            'id' => 'w170secret2',
+            'name' => 'W170 Nested Secret',
+            'assignedUserId' => $otherUser->getId(),
+        ]);
+        $em->saveEntity($emForbiddenNested, [SaveOption::SILENT => true]);
+
+        // Normal EmailReceived (stays in EmailGroup!)
+        $normalEmailNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $emOwnUnderscore->getId(),
+            'data' => (object) ['emailId' => $emOwnUnderscore->getId(), 'emailName' => 'Normal Subject'],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect 5 (LIKE wildcard '_' attack): relatedId = 'w170_em_1', data->emailId = 'w170XemX1' (forbidden!) -> MUST route to Rest & be DROPPED!
+        $wildcardBypassNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $emOwnUnderscore->getId(),
+            'data' => (object) ['emailId' => $emForbiddenWildcardMatch->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect 5 (nested JSON key attack): relatedId = 'w170_em_1', data has {"meta":{"emailId":"w170_em_1"},"emailId":"w170secret2"} -> MUST route to Rest & be DROPPED!
+        $nestedBypassNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $emOwnUnderscore->getId(),
+            'data' => (object) [
+                'meta' => (object) ['emailId' => $emOwnUnderscore->getId()],
+                'emailId' => $emForbiddenNested->getId(),
+            ],
+        ], [SaveOption::SILENT => true]);
+
+        // QA #167 M3: Divergent BOTH-readable EmailReceived (relatedId = emOwnUnderscore, data->emailId = emOwn2) -> routes to Rest, MUST stay visible & UNTOUCHED by GroupAllService::markRead('EmailReceived_')!
+        $divergentReadableNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $emOwnUnderscore->getId(),
+            'data' => (object) ['emailId' => $emOwn2->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // QA #167 HIGH-3 (iii): Email note on own Account whose relatedId=emOwnUnderscore but Note.data->emailId=emForbiddenNested -> MUST NOT appear in NoteGroup or Rest!
+        $ownAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W170 Own Acc',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+        $otherAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W170 Other Acc',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $divergentEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $ownAcc->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $emOwnUnderscore->getId(),
+            'data' => (object) ['emailId' => $emForbiddenNested->getId()],
+        ], [SaveOption::SILENT => true]);
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $divergentEmailNote->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $ownAcc->getId(),
+            'data' => (object) ['noteId' => $divergentEmailNote->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect 6a: Own-account Post note + Other-account Post note (for 7-arg BC ctor without setInjectableFactory)
+        $ownPostNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $ownAcc->getId(),
+            'post' => 'W170 Own Post',
+        ], [SaveOption::SILENT => true]);
+        $ownPostNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $ownPostNote->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $ownAcc->getId(),
+            'data' => (object) ['noteId' => $ownPostNote->getId()],
+        ], [SaveOption::SILENT => true]);
+        $otherPostNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $otherAcc->getId(),
+            'post' => 'W170 Other Post',
+        ], [SaveOption::SILENT => true]);
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $otherPostNote->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $otherAcc->getId(),
+            'data' => (object) ['noteId' => $otherPostNote->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $this->authenticate('wave170_viewer');
+        $service = $this->getInjectableFactory()->create(RecordService::class);
+        $groupAllService = $this->getInjectableFactory()->create(\Espo\Tools\Notification\GroupAllService::class);
+        $currentViewer = $this->getContainer()->getByClass(User::class);
+
+        // QA #167 LOW-1: 64-bit signed BIGINT overflow rejected, max accepted!
+        $threwOverflow = false;
+        try {
+            $service->get($currentViewer, SearchParams::fromRaw(['maxSize' => 10]), beforeNumber: '9223372036854775808');
+        } catch (\Espo\Core\Exceptions\BadRequest) {
+            $threwOverflow = true;
+        }
+        $this->assertTrue($threwOverflow, 'QA #167 LOW-1: beforeNumber > 9223372036854775807 must throw BadRequest.');
+
+        // Verify exact unread count before markRead: 1 EmailGroup + 1 divergentReadableNotif (Rest) + 1 ownAcc NoteGroup = 3!
+        $this->assertSame(
+            3,
+            $service->getNotReadCount($currentViewer),
+            'Wave 170: Wildcard/nested EmailReceived bypasses and divergent-emailId Note must NOT inflate unread count.'
+        );
+
+        // QA #167 M3: GroupAllService::markRead('EmailReceived_') must mark normalEmailNotif read while keeping Rest-routed divergentReadableNotif UNREAD!
+        $groupAllService->markRead(Notification::GROUP_TYPE_EMAIL_RECEIVED . '_');
+
+        $reloadedNormal = $em->getEntityById(Notification::ENTITY_TYPE, $normalEmailNotif->getId());
+        $reloadedDivergent = $em->getEntityById(Notification::ENTITY_TYPE, $divergentReadableNotif->getId());
+        $this->assertNotNull($reloadedNormal);
+        $this->assertNotNull($reloadedDivergent);
+        $this->assertTrue((bool) $reloadedNormal->get('read'), 'Normal EmailGroup notification must be marked read.');
+        $this->assertFalse(
+            (bool) $reloadedDivergent->get('read'),
+            'QA #167 M3: Rest-routed divergent EmailReceived notification must NOT be marked read by GroupAllService::markRead(EmailReceived_).'
+        );
+
+        // Check grouped get() results (using max BIGINT cursor 9223372036854775807):
+        $res = $service->get($currentViewer, SearchParams::fromRaw(['maxSize' => 20]), beforeNumber: '9223372036854775807');
+        $items = [...$res->getCollection()];
+        $ids = array_map(static fn (Notification $n): string => $n->getId(), $items);
+
+        $this->assertContains($divergentReadableNotif->getId(), $ids, 'Divergent both-readable EmailReceived must appear in Rest.');
+        $this->assertNotContains($wildcardBypassNotif->getId(), $ids, 'Defect 5: Wildcard bypass EmailReceived must be dropped.');
+        $this->assertNotContains($nestedBypassNotif->getId(), $ids, 'Defect 5: Nested JSON key bypass EmailReceived must be dropped.');
+        $this->assertContains('Record_Account_' . $ownAcc->getId(), $ids, 'Own Account Record group must appear.');
+        $this->assertNotContains('Record_Account_' . $otherAcc->getId(), $ids, 'Other Account (STREAM=own) must not appear.');
+
+        $emailGroup = null;
+        $ownAccGroup = null;
+        foreach ($items as $it) {
+            if ($it->getGroupType() === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+                $emailGroup = $it;
+            }
+            if ($it->getId() === 'Record_Account_' . $ownAcc->getId()) {
+                $ownAccGroup = $it;
+            }
+        }
+        $this->assertNotNull($emailGroup);
+        $this->assertSame(0, (int) $emailGroup->get('groupedUnreadCount'), 'Wildcard/nested bypass rows must NOT inflate EmailGroup count.');
+        $this->assertNotNull($ownAccGroup);
+        $this->assertSame(1, (int) $ownAccGroup->get('groupedUnreadCount'), 'QA #167 HIGH-3 (iii): Divergent-emailId Note must NOT inflate RecordGroup unread count.');
+
+        // Defect 6a: Pure 7-arg BC RecordService without setInjectableFactory() MUST still return $ownPostNotif via Rest (zero silent drop)!
+        $container = $this->getContainer();
+        $bcService = new RecordService(
+            $em,
+            $container->getByClass(\Espo\Core\Acl::class),
+            $container->getByClass(\Espo\Core\Utils\Metadata::class),
+            $this->getInjectableFactory()->create(\Espo\Tools\Stream\NoteAccessControl::class),
+            $this->getInjectableFactory()->create(\Espo\Core\Select\SelectBuilderFactory::class),
+            $container->getByClass(\Espo\Core\Utils\Config::class),
+            $this->getInjectableFactory()->create(\Espo\Tools\User\PreferencesProvider::class),
+        );
+        $bcItems = [...$bcService->get($currentViewer, SearchParams::fromRaw(['maxSize' => 20]))->getCollection()];
+        $bcIds = array_map(static fn (Notification $n): string => $n->getId(), $bcItems);
+        $this->assertContains(
+            $ownPostNotif->getId(),
+            $bcIds,
+            'Defect 6a: 7-arg BC RecordService without setInjectableFactory() must recover own-Account Note notification via Rest instead of silently dropping it.'
+        );
+    }
 }

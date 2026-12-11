@@ -226,7 +226,15 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             return;
         }
 
-        if ($type === Note::TYPE_EMAIL_RECEIVED || $type === Note::TYPE_EMAIL_SENT) {
+        $dataEmailId = $note->getData()->emailId ?? null;
+        $hasDataEmailId = is_string($dataEmailId) && $dataEmailId !== '';
+
+        if (
+            $type === Note::TYPE_EMAIL_RECEIVED ||
+            $type === Note::TYPE_EMAIL_SENT ||
+            $note->getRelatedType() === Email::ENTITY_TYPE ||
+            $hasDataEmailId
+        ) {
             $this->applyEmailNote($note, $user);
         }
     }

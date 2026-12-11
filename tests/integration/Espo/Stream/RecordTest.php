@@ -1431,4 +1431,176 @@ class RecordTest extends BaseTestCase
             'QA #165 HIGH-2: Portal UserRecordService must NOT leak unreadable Email note via stale NoteUser.'
         );
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave170HybridEmailRelatedAclDataEmailIdAttachmentsPortalTargetUsersAndNoteEditDelete(): void
+    {
+        $em = $this->getEntityManager();
+        $otherUser = $this->createUser('wave170_stream_other');
+        $portal = $em->createEntity(\Espo\Entities\Portal::ENTITY_TYPE, ['name' => 'W170 Portal']);
+
+        $regUser = $this->createUser('wave170_stream_reg', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $portalUser = $this->createUser(
+            [
+                'userName' => 'wave170_stream_portal',
+                'portalsIds' => [$portal->getId()],
+            ],
+            [
+                'data' => [
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_STREAM => Table::LEVEL_ALL,
+                    ],
+                ],
+            ],
+            isPortal: true
+        );
+
+        $ownAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W170 Stream Own Acc',
+            'assignedUserId' => $regUser->getId(),
+        ], [SaveOption::SILENT => true]);
+        $otherAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W170 Stream Other Acc',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $ownEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W170 Stream Own Email',
+            'assignedUserId' => $regUser->getId(),
+        ], [SaveOption::SILENT => true]);
+        $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W170 Stream Secret Email',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+        $secretCase = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'W170 Stream Secret Case',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Defect 1: Hybrid Note with readable data->emailId AND forbidden non-Email relatedType=Case!
+        $hybridNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $ownAcc->getId(),
+            'relatedType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedId' => $secretCase->getId(),
+            'data' => (object) ['emailId' => $ownEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+        $hybridAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'hybrid-secret.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $hybridNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Defect 2: Post note with data->emailId pointing to FORBIDDEN Email + Attachment on ownAcc!
+        $postDataEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $ownAcc->getId(),
+            'data' => (object) ['emailId' => $secretEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+        $postDataEmailAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'data-email-secret.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $postDataEmailNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Positive control: Plain Post note mentioning 'emailId' in text + Attachment on ownAcc -> MUST remain visible!
+        $plainPostNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $ownAcc->getId(),
+            'data' => (object) ['comment' => 'check emailId field'],
+        ], [SaveOption::SILENT => true]);
+        $plainPostAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'plain-visible.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $plainPostNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // QA #169 M5: Note created by regUser on otherAcc (READ=all, STREAM=own -> regUser cannot stream otherAcc!)
+        $revokedParentNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $otherAcc->getId(),
+            'post' => 'Own note on non-streamable account',
+        ], [SaveOption::CREATED_BY_ID => $regUser->getId(), SaveOption::SILENT => true]);
+
+        // Defect 3 / QA #169 HIGH-2: Parentless TARGET_USERS Post note linked to portalUser in Note.users + Attachment!
+        $targetUsersNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_USERS,
+            'post' => 'Internal targeted user post',
+            'isInternal' => false,
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId(), SaveOption::SILENT => true]);
+        $em->getRDBRepositoryByClass(Note::class)->getRelation($targetUsersNote, 'users')->relate($portalUser);
+        $targetUsersAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'target-users-portal-leak.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $targetUsersNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $otherUser->getId(), SaveOption::SILENT => true]);
+
+        // 1. CRM regular user checks (run BEFORE Portal auth!):
+        $this->authenticate('wave170_stream_reg');
+        $crmAcl = $this->getContainer()->getByClass(\Espo\Core\Acl::class);
+        $streamSvc = $this->getInjectableFactory()->create(RecordService::class);
+
+        $reloadedHybridNote = $em->getEntityById(Note::ENTITY_TYPE, $hybridNote->getId());
+        $reloadedHybridAtt = $em->getEntityById(Attachment::ENTITY_TYPE, $hybridAtt->getId());
+        $this->assertNotNull($reloadedHybridNote);
+        $this->assertNotNull($reloadedHybridAtt);
+        $this->assertFalse($crmAcl->checkEntityRead($reloadedHybridNote), 'Defect 1: CRM Note AccessChecker must deny hybrid email+forbidden-Case note.');
+        $this->assertFalse($crmAcl->checkEntityRead($reloadedHybridAtt), 'Defect 1: CRM Attachment AccessChecker must deny attachment on hybrid note.');
+
+        $attList = [...$streamSvc->findAttachments($ownAcc, SearchParams::create())->getCollection()];
+        $attIds = array_map(static fn (Attachment $a): string => $a->getId(), $attList);
+        $this->assertNotContains($postDataEmailAtt->getId(), $attIds, 'Defect 2: findAttachments() must exclude Post note attachment carrying forbidden data->emailId.');
+        $this->assertContains($plainPostAtt->getId(), $attIds, 'Defect 2 positive control: Plain Post note mentioning emailId in non-emailId data must NOT be dropped.');
+
+        $reloadedRevokedNote = $em->getEntityById(Note::ENTITY_TYPE, $revokedParentNote->getId());
+        $this->assertNotNull($reloadedRevokedNote);
+        $this->assertFalse($crmAcl->checkEntityEdit($reloadedRevokedNote), 'QA #169 M5: Cannot edit own Note when parent STREAM is denied.');
+        $this->assertFalse($crmAcl->checkEntityDelete($reloadedRevokedNote), 'QA #169 M5: Cannot delete own Note when parent STREAM is denied.');
+
+        // 2. Portal user checks (Defect 3 / QA #169 HIGH-2):
+        $this->auth(userName: 'wave170_stream_portal', portalId: $portal->getId());
+        $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
+        $portalAcl = $portalApp->getContainer()->getByClass(\Espo\Core\Acl::class);
+
+        $reloadedTargetUsersNote = $em->getEntityById(Note::ENTITY_TYPE, $targetUsersNote->getId());
+        $reloadedTargetUsersAtt = $em->getEntityById(Attachment::ENTITY_TYPE, $targetUsersAtt->getId());
+        $this->assertNotNull($reloadedTargetUsersNote);
+        $this->assertNotNull($reloadedTargetUsersAtt);
+        $this->assertFalse($portalAcl->checkEntityRead($reloadedTargetUsersNote), 'Portal Note AccessChecker denies parentless TARGET_USERS post.');
+        $this->assertFalse(
+            $portalAcl->checkEntityRead($reloadedTargetUsersAtt),
+            'Defect 3 / QA #169 HIGH-2: Portal Attachment AccessChecker must also deny parentless TARGET_USERS post attachment.'
+        );
+    }
 }

@@ -455,9 +455,9 @@ class QueryHelper implements
                 ->build();
         }
 
-        $portalIdList = $user->getPortals()->getIdList();
+        $portalId = $user->getPortalId();
 
-        if ($portalIdList === []) {
+        if (!is_string($portalId) || $portalId === '') {
             return null;
         }
 
@@ -475,7 +475,10 @@ class QueryHelper implements
                     SelectBuilder::create()
                         ->select('noteId')
                         ->from('NotePortal')
-                        ->where(['portalId' => $portalIdList])
+                        ->where([
+                            'portalId' => $portalId,
+                            Attribute::DELETED => false,
+                        ])
                         ->build()
                 )
             )
@@ -540,13 +543,21 @@ class QueryHelper implements
     public function buildRestrictedEmailNoteGuard(): OrGroup
     {
         return OrGroup::create(
-            Expr::isNull(Expr::column(Note::FIELD_TYPE)),
-            Cond::notIn(
-                Expr::column(Note::FIELD_TYPE),
-                [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ]
+            AndGroup::create(
+                OrGroup::create(
+                    Expr::isNull(Expr::column(Note::FIELD_TYPE)),
+                    Cond::notIn(
+                        Expr::column(Note::FIELD_TYPE),
+                        [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ]
+                    )
+                ),
+                OrGroup::create(
+                    Expr::isNull(Expr::column('relatedType')),
+                    Cond::notEqual(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE))
+                )
             ),
             AndGroup::create(
                 Cond::equal(Expr::column('relatedType'), Expr::value(Email::ENTITY_TYPE)),
@@ -760,13 +771,24 @@ class QueryHelper implements
     public function buildExcludeEmailNoteTypesWhere(): OrGroup
     {
         return OrGroup::create(
-            Expr::isNull(Expr::column(Note::FIELD_TYPE)),
-            Cond::notIn(
-                Expr::column(Note::FIELD_TYPE),
-                [
-                    Note::TYPE_EMAIL_SENT,
-                    Note::TYPE_EMAIL_RECEIVED,
-                ]
+            AndGroup::create(
+                OrGroup::create(
+                    Expr::isNull(Expr::column(Note::FIELD_TYPE)),
+                    Cond::notIn(
+                        Expr::column(Note::FIELD_TYPE),
+                        [
+                            Note::TYPE_EMAIL_SENT,
+                            Note::TYPE_EMAIL_RECEIVED,
+                        ]
+                    )
+                ),
+                OrGroup::create(
+                    Expr::isNull(Expr::column('relatedType')),
+                    Cond::notEqual(
+                        Expr::column('relatedType'),
+                        Expr::value(Email::ENTITY_TYPE)
+                    )
+                )
             )
         );
     }

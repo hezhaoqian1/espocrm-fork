@@ -131,13 +131,18 @@ class GroupAllService
             $searchParams,
             $maxSize,
             function (SearchParams $batchParams, ?string $beforeNumber) use ($entityType, $id): Select {
-                return $this->prepareBuilder($batchParams, $beforeNumber)
+                $builder = $this->prepareBuilder($batchParams, $beforeNumber)
                     ->where([
                         Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
                         Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
                         Notification::ATTR_RELATED_PARENT_ID => $id,
-                    ])
-                    ->build();
+                    ]);
+
+                foreach ($this->recordService->getNoteGroupPartitionWhere($this->user) as $whereItem) {
+                    $builder->where($whereItem);
+                }
+
+                return $builder->build();
             }
         );
     }
@@ -162,11 +167,16 @@ class GroupAllService
             $searchParams,
             $maxSize,
             function (SearchParams $batchParams, ?string $beforeNumber): Select {
-                return $this->prepareBuilder($batchParams, $beforeNumber)
+                $builder = $this->prepareBuilder($batchParams, $beforeNumber)
                     ->where([
                         Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
-                    ])
-                    ->build();
+                    ]);
+
+                foreach ($this->recordService->getEmailGroupPartitionWhere($this->user) as $whereItem) {
+                    $builder->where($whereItem);
+                }
+
+                return $builder->build();
             }
         );
     }
@@ -263,6 +273,10 @@ class GroupAllService
             ]);
 
         if ($beforeNumber !== null && $beforeNumber !== '') {
+            if (!RecordService::isValidBeforeNumber($beforeNumber)) {
+                throw new BadRequest("Invalid beforeNumber cursor.");
+            }
+
             $builder->where([Notification::ATTR_NUMBER . '<' => $beforeNumber]);
         }
 
@@ -306,7 +320,7 @@ class GroupAllService
 
         [, $entityType, $id] = explode('_', $groupId, 3);
 
-        $query = DeleteBuilder::create()
+        $builder = DeleteBuilder::create()
             ->from(Notification::ENTITY_TYPE)
             ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
@@ -315,23 +329,33 @@ class GroupAllService
                 Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
                 Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
                 Notification::ATTR_RELATED_PARENT_ID => $id,
-            ])
-            ->build();
+            ]);
+
+        foreach ($this->recordService->getNoteGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
+        }
+
+        $query = $builder->build();
 
         $this->entityManager->getQueryExecutor()->execute($query);
     }
 
     private function removeEmailReceived(): void
     {
-        $query = DeleteBuilder::create()
+        $builder = DeleteBuilder::create()
             ->from(Notification::ENTITY_TYPE)
             ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
             ])
             ->where([
                 Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
-            ])
-            ->build();
+            ]);
+
+        foreach ($this->recordService->getEmailGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
+        }
+
+        $query = $builder->build();
 
         $this->entityManager->getQueryExecutor()->execute($query);
     }
@@ -347,7 +371,7 @@ class GroupAllService
 
         [, $entityType, $id] = explode('_', $groupId, 3);
 
-        $query = UpdateBuilder::create()
+        $builder = UpdateBuilder::create()
             ->in(Notification::ENTITY_TYPE)
             ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
@@ -360,15 +384,20 @@ class GroupAllService
             ])
             ->set([
                 Notification::ATTR_READ => true,
-            ])
-            ->build();
+            ]);
+
+        foreach ($this->recordService->getNoteGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
+        }
+
+        $query = $builder->build();
 
         $this->entityManager->getQueryExecutor()->execute($query);
     }
 
     private function markReadEmailReceived(): void
     {
-        $query = UpdateBuilder::create()
+        $builder = UpdateBuilder::create()
             ->in(Notification::ENTITY_TYPE)
             ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
@@ -379,8 +408,13 @@ class GroupAllService
             ])
             ->set([
                 Notification::ATTR_READ => true,
-            ])
-            ->build();
+            ]);
+
+        foreach ($this->recordService->getEmailGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
+        }
+
+        $query = $builder->build();
 
         $this->entityManager->getQueryExecutor()->execute($query);
     }
@@ -589,7 +623,7 @@ class GroupAllService
                 return $val >= 0 ? (string) $val : null;
             }
 
-            if (is_string($val) && $val !== '' && ctype_digit($val)) {
+            if (is_string($val) && RecordService::isValidBeforeNumber($val)) {
                 return $val;
             }
         }
@@ -743,6 +777,6 @@ class GroupAllService
             return $this->acl->tryCheck($record, Table::ACTION_READ);
         }
 
-        return $this->acl->getLevel($entityType, Table::ACTION_READ) === Table::LEVEL_ALL;
+        return $this->recordService->canReadMissingRecord($entityType, $this->user);
     }
 }
