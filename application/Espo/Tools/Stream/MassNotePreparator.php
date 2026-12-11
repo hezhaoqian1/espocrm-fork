@@ -29,24 +29,39 @@
 
 namespace Espo\Tools\Stream;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Config;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\SelectBuilder;
+use RuntimeException;
 
 /**
  * @internal
  */
 class MassNotePreparator
 {
+    private const string FIELD_MY_REACTIONS = 'myReactions';
+    private const string FIELD_REACTION_COUNTS = 'reactionCounts';
+
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
         private Config $config,
+        private Acl $acl,
+        private SelectBuilderFactory $selectBuilderFactory,
     ) {}
 
     /**
@@ -54,30 +69,92 @@ class MassNotePreparator
      */
     public function prepare(iterable $notes): void
     {
-        if ($this->noAvailableReactions()) {
+        $availableReactions = $this->getAvailableReactions();
+
+        if ($availableReactions === []) {
             return;
         }
 
-        $ids = $this->getPostIds($notes);
+        /** @var Note[] $noteList */
+        $noteList = [];
 
-        $this->prepareMyReactions($ids, $notes);
-        $this->prepareReactionCounts($ids, $notes);
+        foreach ($notes as $note) {
+            $noteList[] = $note;
+        }
+
+        if ($noteList === []) {
+            return;
+        }
+
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE);
+
+        $canReadPost =
+            $this->acl->checkField(Note::ENTITY_TYPE, Note::FIELD_POST) &&
+            !in_array(Note::FIELD_POST, $forbiddenAttributeList, true);
+
+        $canReadMyReactions =
+            $canReadPost &&
+            $this->acl->checkField(Note::ENTITY_TYPE, self::FIELD_MY_REACTIONS) &&
+            !in_array(self::FIELD_MY_REACTIONS, $forbiddenAttributeList, true);
+
+        $canReadReactionCounts =
+            $canReadPost &&
+            $this->acl->checkField(Note::ENTITY_TYPE, self::FIELD_REACTION_COUNTS) &&
+            !in_array(self::FIELD_REACTION_COUNTS, $forbiddenAttributeList, true);
+
+        if (!$canReadMyReactions) {
+            $this->clearAttribute($noteList, self::FIELD_MY_REACTIONS);
+        }
+
+        if (!$canReadReactionCounts) {
+            $this->clearAttribute($noteList, self::FIELD_REACTION_COUNTS);
+        }
+
+        if (!$canReadMyReactions && !$canReadReactionCounts) {
+            return;
+        }
+
+        $ids = $this->getPostIds($noteList);
+
+        if ($ids === []) {
+            return;
+        }
+
+        if ($canReadMyReactions) {
+            $this->prepareMyReactions($ids, $noteList, $availableReactions);
+        }
+
+        if ($canReadReactionCounts) {
+            $this->prepareReactionCounts($ids, $noteList, $availableReactions);
+        }
     }
 
     /**
-     * @param iterable<Note> $notes
+     * @param Note[] $notes
      * @return string[]
      */
-    private function getPostIds(iterable $notes): array
+    private function getPostIds(array $notes): array
     {
         $ids = [];
+        $seen = [];
 
         foreach ($notes as $note) {
-            if ($note->getType() !== Note::TYPE_POST) {
+            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
                 continue;
             }
 
-            $ids[] = $note->getId();
+            try {
+                $id = $note->getId();
+            } catch (RuntimeException) {
+                continue;
+            }
+
+            if ($id === '' || isset($seen[$id])) {
+                continue;
+            }
+
+            $seen[$id] = true;
+            $ids[] = $id;
         }
 
         return $ids;
@@ -85,16 +162,30 @@ class MassNotePreparator
 
     /**
      * @param string[] $ids
-     * @param iterable<Note> $notes
+     * @param Note[] $notes
+     * @param string[] $availableReactions
      */
-    private function prepareMyReactions(array $ids, iterable $notes): void
+    private function prepareMyReactions(array $ids, array $notes, array $availableReactions): void
     {
+        try {
+            $userId = $this->user->hasId() ? $this->user->getId() : '';
+        } catch (RuntimeException) {
+            $userId = '';
+        }
+
+        if ($userId === '') {
+            $this->setEmptyMyReactions($notes);
+
+            return;
+        }
+
         $myUserReactionCollection = $this->entityManager
             ->getRDBRepositoryByClass(UserReaction::class)
             ->where([
-                'userId' => $this->user->getId(),
+                'userId' => $userId,
                 'parentType' => Note::ENTITY_TYPE,
                 'parentId' => $ids,
+                'type' => $availableReactions,
             ])
             ->find();
 
@@ -102,26 +193,64 @@ class MassNotePreparator
         $myUserReactions = iterator_to_array($myUserReactionCollection);
 
         foreach ($notes as $note) {
+            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+                continue;
+            }
+
+            try {
+                $noteId = $note->getId();
+            } catch (RuntimeException) {
+                continue;
+            }
+
             $noteMyReactions = [];
 
             foreach ($myUserReactions as $reaction) {
-                if ($reaction->getParent()->getId() !== $note->getId()) {
+                if ($reaction->getParent()->getId() !== $noteId) {
                     continue;
                 }
 
-                $noteMyReactions[] = $reaction->getType();
+                $reactionType = $reaction->getType();
+
+                if (!in_array($reactionType, $availableReactions, true)) {
+                    continue;
+                }
+
+                $noteMyReactions[] = $reactionType;
             }
 
-            $note->set('myReactions', $noteMyReactions);
+            $note->set(self::FIELD_MY_REACTIONS, $noteMyReactions);
         }
     }
 
     /**
      * @param string[] $ids
-     * @param iterable<Note> $notes
+     * @param Note[] $notes
+     * @param string[] $availableReactions
      */
-    private function prepareReactionCounts(array $ids, iterable $notes): void
+    private function prepareReactionCounts(array $ids, array $notes, array $availableReactions): void
     {
+        try {
+            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+                $this->setEmptyReactionCounts($notes);
+
+                return;
+            }
+
+            $visibleUsersSubQuery = $this->selectBuilderFactory
+                ->create()
+                ->from(User::ENTITY_TYPE)
+                ->forUser($this->user)
+                ->withAccessControlFilter()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->build();
+        } catch (Forbidden|BadRequest|NotAvailable|NotImplemented|RuntimeException) {
+            $this->setEmptyReactionCounts($notes);
+
+            return;
+        }
+
         $query = SelectBuilder::create()
             ->from(UserReaction::ENTITY_TYPE)
             ->select([
@@ -132,34 +261,109 @@ class MassNotePreparator
             ->where([
                 'parentType' => Note::ENTITY_TYPE,
                 'parentId' => $ids,
+                'type' => $availableReactions,
             ])
+            ->where(
+                Condition::in(
+                    Expression::column('userId'),
+                    $visibleUsersSubQuery
+                )
+            )
             ->group('parentId')
             ->group('type')
             ->build();
 
-        /** @var array<int, array{count: int, type: string, parentId: string}> $rows */
+        /** @var array<int, array{count: int|numeric-string, type: string, parentId: string}> $rows */
         $rows = $this->entityManager
             ->getQueryExecutor()
             ->execute($query)
             ->fetchAll();
 
         foreach ($notes as $note) {
+            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+                continue;
+            }
+
+            try {
+                $noteId = $note->getId();
+            } catch (RuntimeException) {
+                continue;
+            }
+
             $counts = [];
 
             foreach ($rows as $row) {
-                if ($row['parentId'] !== $note->getId()) {
+                if (
+                    $row['parentId'] !== $noteId ||
+                    !in_array($row['type'], $availableReactions, true)
+                ) {
                     continue;
                 }
 
-                $counts[$row['type']] = $row['count'];
+                $counts[$row['type']] = (int) $row['count'];
             }
 
-            $note->set('reactionCounts', $counts);
+            $note->set(self::FIELD_REACTION_COUNTS, $counts);
         }
     }
 
-    private function noAvailableReactions(): bool
+    /**
+     * @return string[]
+     */
+    private function getAvailableReactions(): array
     {
-        return $this->config->get('availableReactions', []) === [];
+        $raw = $this->config->get('availableReactions', []);
+
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $list = [];
+
+        foreach ($raw as $item) {
+            if (is_string($item) && $item !== '') {
+                $list[] = $item;
+            }
+        }
+
+        return array_values(array_unique($list));
+    }
+
+    /**
+     * @param Note[] $notes
+     */
+    private function clearAttribute(array $notes, string $attribute): void
+    {
+        foreach ($notes as $note) {
+            $note->clear($attribute);
+        }
+    }
+
+    /**
+     * @param Note[] $notes
+     */
+    private function setEmptyMyReactions(array $notes): void
+    {
+        foreach ($notes as $note) {
+            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+                continue;
+            }
+
+            $note->set(self::FIELD_MY_REACTIONS, []);
+        }
+    }
+
+    /**
+     * @param Note[] $notes
+     */
+    private function setEmptyReactionCounts(array $notes): void
+    {
+        foreach ($notes as $note) {
+            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+                continue;
+            }
+
+            $note->set(self::FIELD_REACTION_COUNTS, []);
+        }
     }
 }
