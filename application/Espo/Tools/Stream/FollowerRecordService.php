@@ -38,6 +38,7 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Entities\User;
 use Espo\Core\Acl;
 
@@ -61,6 +62,10 @@ class FollowerRecordService
      */
     public function find(string $entityType, string $id, SearchParams $params): Collection
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         $this->checkReadAccess($entityType);
 
         $entity = $this->getEntity($entityType, $id);
@@ -76,6 +81,10 @@ class FollowerRecordService
      */
     public function link(string $entityType, string $id, string $userId): void
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         $this->checkEditAccess($entityType);
 
         $entity = $this->getEntityForEdit($entityType, $id);
@@ -92,6 +101,10 @@ class FollowerRecordService
      */
     public function unlink(string $entityType, string $id, string $userId): void
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         $this->checkEditAccess($entityType);
 
         $entity = $this->getEntityForEdit($entityType, $id);
@@ -111,8 +124,12 @@ class FollowerRecordService
      */
     private function checkReadAccess(string $entityType): void
     {
-        if (!$this->acl->check($entityType, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No 'read'' access to $entityType scope.");
+        if (!$this->acl->tryCheck($entityType, Acl\Table::ACTION_READ)) {
+            throw new Forbidden("No 'read' access to $entityType scope.");
+        }
+
+        if (!$this->acl->tryCheck($entityType, Acl\Table::ACTION_STREAM)) {
+            throw new Forbidden("No 'stream' access to $entityType scope.");
         }
 
         if (!$this->hasStream($entityType)) {
@@ -126,8 +143,12 @@ class FollowerRecordService
      */
     private function checkEditAccess(string $entityType): void
     {
-        if (!$this->acl->check($entityType, Acl\Table::ACTION_EDIT)) {
+        if (!$this->acl->tryCheck($entityType, Acl\Table::ACTION_EDIT)) {
             throw new Forbidden("No 'edit' access to $entityType scope.");
+        }
+
+        if (!$this->acl->tryCheck($entityType, Acl\Table::ACTION_STREAM)) {
+            throw new Forbidden("No 'stream' access to $entityType scope.");
         }
 
         if (!$this->hasStream($entityType)) {
@@ -158,18 +179,42 @@ class FollowerRecordService
 
     /**
      * @throws NotFound
-     * @throws Forbidden
      */
-    private function getEntity(string $entityType, string $id): Entity
+    private function loadEntity(string $entityType, string $id): Entity
     {
-        $entity = $this->entityManager->getEntityById($entityType, $id);
+        if (!$this->entityManager->hasRepository($entityType)) {
+            throw new NotFound("Record not found.");
+        }
+
+        $repository = $this->entityManager->getRepository($entityType);
+
+        if (!$repository instanceof RDBRepository) {
+            throw new NotFound("Record not found.");
+        }
+
+        $entity = $repository->getById($id);
 
         if (!$entity) {
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->check($entity, Acl\Table::ACTION_READ)) {
+        return $entity;
+    }
+
+    /**
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    private function getEntity(string $entityType, string $id): Entity
+    {
+        $entity = $this->loadEntity($entityType, $id);
+
+        if (!$this->acl->tryCheck($entity, Acl\Table::ACTION_READ)) {
             throw new Forbidden("No 'read' access.");
+        }
+
+        if (!$this->acl->tryCheck($entity, Acl\Table::ACTION_STREAM)) {
+            throw new Forbidden("No 'stream' access.");
         }
 
         return $entity;
@@ -181,17 +226,13 @@ class FollowerRecordService
      */
     private function getEntityForEdit(string $entityType, string $id): Entity
     {
-        $entity = $this->entityManager->getEntityById($entityType, $id);
+        $entity = $this->loadEntity($entityType, $id);
 
-        if (!$entity) {
-            throw new NotFound("Record not found.");
-        }
-
-        if (!$this->acl->check($entity, Acl\Table::ACTION_EDIT)) {
+        if (!$this->acl->tryCheck($entity, Acl\Table::ACTION_EDIT)) {
             throw new Forbidden("No 'edit' access.");
         }
 
-        if (!$this->acl->check($entity, Acl\Table::ACTION_STREAM)) {
+        if (!$this->acl->tryCheck($entity, Acl\Table::ACTION_STREAM)) {
             throw new Forbidden("No 'stream' access.");
         }
 
@@ -200,30 +241,47 @@ class FollowerRecordService
 
     /**
      * @throws Forbidden
-     * @throws NotFound
      */
     private function getUser(string $userId): User
     {
+        $isSelf = $this->user->getId() === $userId;
+
+        if (
+            !$isSelf &&
+            $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT) === Acl\Table::LEVEL_NO
+        ) {
+            throw new Forbidden("No 'followerManagement' permission.");
+        }
+
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
         if (!$user) {
-            throw new NotFound("User $userId not found.");
+            throw new Forbidden("No access to user.");
         }
 
-        if (!$user->isPortal() && !$this->acl->check($user, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No 'read' access to user $userId.");
+        if (!$this->acl->tryCheck($user, Acl\Table::ACTION_READ)) {
+            throw new Forbidden("No access to user.");
         }
 
-        if ($user->isPortal() && $this->acl->getPermissionLevel(Acl\Permission::PORTAL) !== Acl\Table::LEVEL_YES) {
-            throw new Forbidden("No 'portal' permission.");
+        if ($user->isPortal()) {
+            if (
+                $this->acl->getPermissionLevel(Acl\Permission::PORTAL) !== Acl\Table::LEVEL_YES ||
+                (
+                    !$isSelf &&
+                    $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT) !== Acl\Table::LEVEL_ALL
+                )
+            ) {
+                throw new Forbidden("No access to user.");
+            }
+
+            return $user;
         }
 
         if (
-            !$user->isPortal() &&
-            $this->user->getId() !== $user->getId() &&
+            !$isSelf &&
             !$this->acl->checkUserPermission($user, Acl\Permission::FOLLOWER_MANAGEMENT)
         ) {
-            throw new Forbidden("No 'followerManagement' permission.");
+            throw new Forbidden("No access to user.");
         }
 
         return $user;
