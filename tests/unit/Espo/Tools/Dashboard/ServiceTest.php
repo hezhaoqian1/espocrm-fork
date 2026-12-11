@@ -189,6 +189,102 @@ class ServiceTest extends TestCase
         $this->assertSame('New Tab', $u2Layout[2]->name);
     }
 
+    public function testDeployTemplateToUsersAppendModeHandlesArrayDashletsOptionsAndNullTemplateFields(): void
+    {
+        $template = $this->createTemplateEntity('tpl-arr', [
+            (object) ['id' => 'tpl-tab', 'name' => 'Template Tab', 'layout' => []],
+        ], (object) [
+            'd-template' => (object) ['title' => 'From Template'],
+        ]);
+
+        $nestedExistingObj = (object) ['title' => 'Nested Object'];
+        // Preferences entity where get('dashletsOptions') returns a raw PHP associative array
+        // (matching untyped/metadata array values like app.defaultDashboardOptions.Standard).
+        $u1Prefs = new Preferences(Preferences::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'dashboardLayout' => [],
+                'dashletsOptions' => [],
+            ],
+        ]);
+        $u1Prefs->set(Attribute::ID, 'u1');
+        $u1Prefs->set('dashboardLayout', [
+            (object) ['id' => 'existing-tab', 'name' => 'Existing Tab', 'layout' => []],
+        ]);
+        $u1Prefs->set('dashletsOptions', [
+            'd-existing-arr' => ['title' => 'Existing Array'],
+            'd-existing-obj' => $nestedExistingObj,
+        ]);
+        $u1Prefs->setAsFetched();
+
+        $userBatchQueries = [];
+        $prefBatchCalls = [];
+        $getEntityByIdCalls = [];
+        $savedIds = [];
+
+        $service = $this->createServiceHarness(
+            templates: ['tpl-arr' => $template],
+            users: ['u1' => $this->createUserEntity('u1', User::TYPE_REGULAR)],
+            preferencesById: ['u1' => $u1Prefs],
+            userBatchQueries: $userBatchQueries,
+            prefBatchCalls: $prefBatchCalls,
+            getEntityByIdCalls: $getEntityByIdCalls,
+            savedIds: $savedIds,
+        );
+
+        $service->deployTemplateToUsers('tpl-arr', ['u1'], true);
+
+        $options = $u1Prefs->get('dashletsOptions');
+        $this->assertInstanceOf(stdClass::class, $options);
+        $this->assertSame(['title' => 'Existing Array'], $options->{'d-existing-arr'});
+        $this->assertInstanceOf(stdClass::class, $options->{'d-existing-obj'});
+        $this->assertSame('Nested Object', $options->{'d-existing-obj'}->title);
+        $this->assertNotSame($nestedExistingObj, $options->{'d-existing-obj'});
+        $this->assertSame('From Template', $options->{'d-template'}->title);
+        $this->assertCount(2, $u1Prefs->get('dashboardLayout'));
+
+        // Template with null layout and null dashletsOptions must not crash or drop existing user options.
+        $nullTemplate = $this->createTemplateEntity('tpl-null', null, null);
+        $u2Prefs = new Preferences(Preferences::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'dashboardLayout' => [],
+                'dashletsOptions' => [],
+            ],
+        ]);
+        $u2Prefs->set(Attribute::ID, 'u2');
+        $u2Prefs->set('dashboardLayout', [
+            (object) ['id' => 'u2-tab', 'name' => 'U2 Tab', 'layout' => []],
+        ]);
+        $u2Prefs->set('dashletsOptions', [
+            'd-keep' => ['title' => 'Keep Me'],
+        ]);
+        $u2Prefs->setAsFetched();
+
+        $userBatchQueriesNull = [];
+        $prefBatchCallsNull = [];
+        $getEntityByIdCallsNull = [];
+        $savedIdsNull = [];
+
+        $serviceNull = $this->createServiceHarness(
+            templates: ['tpl-null' => $nullTemplate],
+            users: ['u2' => $this->createUserEntity('u2', User::TYPE_REGULAR)],
+            preferencesById: ['u2' => $u2Prefs],
+            userBatchQueries: $userBatchQueriesNull,
+            prefBatchCalls: $prefBatchCallsNull,
+            getEntityByIdCalls: $getEntityByIdCallsNull,
+            savedIds: $savedIdsNull,
+        );
+
+        $serviceNull->deployTemplateToUsers('tpl-null', ['u2'], true);
+
+        $u2Options = $u2Prefs->get('dashletsOptions');
+        $this->assertInstanceOf(stdClass::class, $u2Options);
+        $this->assertSame(['title' => 'Keep Me'], $u2Options->{'d-keep'});
+        $this->assertCount(1, $u2Prefs->get('dashboardLayout'));
+        $this->assertSame('U2 Tab', $u2Prefs->get('dashboardLayout')[0]->name);
+    }
+
     public function testDeployTemplateToUsersPreservesExactExceptionPrecedenceAndEmptyShortCircuit(): void
     {
         $template = $this->createTemplateEntity('tpl-1', [], (object) []);
@@ -793,9 +889,9 @@ class ServiceTest extends TestCase
     }
 
     /**
-     * @param array<int, stdClass> $layout
+     * @param ?array<int, stdClass> $layout
      */
-    private function createTemplateEntity(string $id, array $layout, stdClass $dashletsOptions): DashboardTemplate
+    private function createTemplateEntity(string $id, ?array $layout, ?stdClass $dashletsOptions): DashboardTemplate
     {
         $template = new DashboardTemplate(DashboardTemplate::ENTITY_TYPE, [
             'attributes' => [

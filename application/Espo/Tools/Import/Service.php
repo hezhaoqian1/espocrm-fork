@@ -264,7 +264,7 @@ class Service
      */
     private function removeImportedEntities(Collection $importEntityList, bool $removeFromDb): void
     {
-        /** @var array<string, array<int|string, string>> $chunkByEntityType */
+        /** @var array<string, array<string, string>> $chunkByEntityType */
         $chunkByEntityType = [];
         $chunkSize = 0;
         /** @var array<string, bool> $defaultDeleteFromDbMap */
@@ -287,11 +287,13 @@ class Service
                 continue;
             }
 
-            if (isset($chunkByEntityType[$entityType][$entityId])) {
+            $idKey = "\0" . $entityId;
+
+            if (isset($chunkByEntityType[$entityType][$idKey])) {
                 continue;
             }
 
-            $chunkByEntityType[$entityType][$entityId] = $entityId;
+            $chunkByEntityType[$entityType][$idKey] = $entityId;
             $chunkSize++;
 
             if ($chunkSize >= self::BATCH_SIZE) {
@@ -316,7 +318,7 @@ class Service
     }
 
     /**
-     * @param array<string, array<int|string, string>> $chunkByEntityType
+     * @param array<string, array<string, string>> $chunkByEntityType
      * @param array<string, bool> $defaultDeleteFromDbMap
      */
     private function removeImportedEntityChunk(
@@ -331,14 +333,18 @@ class Service
                 continue;
             }
 
-            $repository = $this->entityManager->getRDBRepository($entityType);
+            $repository = $this->entityManager->getRepository($entityType);
+
+            if (!$repository instanceof RDBRepository) {
+                continue;
+            }
 
             $entityList = $repository
                 ->select([Attribute::ID])
                 ->where([Attribute::ID => $uniqueIds])
                 ->find();
 
-            /** @var array<int|string, Entity> $foundById */
+            /** @var array<string, Entity> $foundById */
             $foundById = [];
 
             foreach ($entityList as $entity) {
@@ -346,47 +352,50 @@ class Service
                     continue;
                 }
 
-                $foundById[$entity->getId()] = $entity;
+                $foundById["\0" . $entity->getId()] = $entity;
             }
 
             /** @var list<Entity> $foundEntities */
             $foundEntities = [];
-            /** @var list<string> $foundIds */
-            $foundIds = [];
 
             foreach ($uniqueIds as $entityId) {
-                if (!isset($foundById[$entityId])) {
+                $idKey = "\0" . $entityId;
+
+                if (!isset($foundById[$idKey])) {
                     continue;
                 }
 
-                $foundEntities[] = $foundById[$entityId];
-                $foundIds[] = $entityId;
+                $foundEntities[] = $foundById[$idKey];
             }
 
-            if ($foundIds === []) {
+            if ($foundEntities === []) {
                 continue;
             }
 
-            if ($removeFromDb) {
-                $this->deleteRelationsByIds($entityType, $foundIds);
-            }
+            /** @var list<string> $removedIds */
+            $removedIds = [];
 
-            foreach ($foundEntities as $entity) {
-                $this->entityManager->removeEntity($entity, [
-                    SaveOption::NO_STREAM => true,
-                    SaveOption::NO_NOTIFICATIONS => true,
-                    SaveOption::SILENT => true,
-                    SaveOption::IMPORT => true,
-                ]);
-            }
+            try {
+                foreach ($foundEntities as $entity) {
+                    $this->entityManager->removeEntity($entity, [
+                        SaveOption::NO_STREAM => true,
+                        SaveOption::NO_NOTIFICATIONS => true,
+                        SaveOption::SILENT => true,
+                        SaveOption::IMPORT => true,
+                    ]);
 
-            if ($removeFromDb) {
-                $this->deleteEntitiesFromDb(
-                    $repository,
-                    $entityType,
-                    $foundIds,
-                    $defaultDeleteFromDbMap,
-                );
+                    $removedIds[] = $entity->getId();
+                }
+            } finally {
+                if ($removeFromDb && $removedIds !== []) {
+                    $this->deleteRelationsByIds($entityType, $removedIds);
+                    $this->deleteEntitiesFromDb(
+                        $repository,
+                        $entityType,
+                        $removedIds,
+                        $defaultDeleteFromDbMap,
+                    );
+                }
             }
         }
     }

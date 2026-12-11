@@ -247,7 +247,9 @@ class Service
 
             if ($dashletsOptions instanceof stdClass) {
                 $dashletsOptions = ObjectUtil::clone($dashletsOptions);
-            } elseif (!$dashletsOptions) {
+            } elseif (is_array($dashletsOptions)) {
+                $dashletsOptions = ObjectUtil::clone((object) $dashletsOptions);
+            } else {
                 $dashletsOptions = (object) [];
             }
 
@@ -274,7 +276,7 @@ class Service
                 }
             }
 
-            foreach ($template->get('dashletsOptions') ?? (object) [] as $id => $item) {
+            foreach ($template->get('dashletsOptions') ?? [] as $id => $item) {
                 $dashletsOptions->$id = $item;
             }
 

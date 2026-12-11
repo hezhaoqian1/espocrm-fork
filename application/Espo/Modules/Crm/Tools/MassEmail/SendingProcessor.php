@@ -61,6 +61,7 @@ use Espo\Modules\Crm\Entities\MassEmail;
 use Espo\Modules\Crm\Tools\Campaign\LogService as CampaignService;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\EmailTemplate\Data as TemplateData;
 use Espo\Tools\EmailTemplate\Params as TemplateParams;
 use Espo\Tools\EmailTemplate\Processor as TemplateProcessor;
@@ -210,10 +211,16 @@ class SendingProcessor
         ?SmtpParams $smtpParams,
         SenderParams $senderParams,
     ): void {
-        [$targetMap, $preloadedTargetTypes] = $this->preloadTargets($chunk);
+        $pendingChunk = $this->filterPendingChunk($chunk);
+
+        if ($pendingChunk === []) {
+            return;
+        }
+
+        [$targetMap, $preloadedTargetTypes] = $this->preloadTargets($pendingChunk);
         $emailAddressStatusMap = $this->preloadEmailAddressStatusMap($targetMap);
 
-        foreach ($chunk as $queueItem) {
+        foreach ($pendingChunk as $queueItem) {
             $this->sendQueueItem(
                 queueItem: $queueItem,
                 massEmail: $massEmail,
@@ -230,6 +237,80 @@ class SendingProcessor
                 senderParams: $senderParams,
             );
         }
+    }
+
+    /**
+     * @param list<EmailQueueItem> $chunk
+     * @return list<EmailQueueItem>
+     */
+    private function filterPendingChunk(array $chunk): array
+    {
+        /** @var array<string, string> $chunkIdMap */
+        $chunkIdMap = [];
+
+        foreach ($chunk as $queueItem) {
+            if (!$queueItem->hasId()) {
+                continue;
+            }
+
+            $id = $queueItem->getId();
+            $chunkIdMap["\0" . $id] = $id;
+        }
+
+        if ($chunkIdMap === []) {
+            return [];
+        }
+
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(EmailQueueItem::ENTITY_TYPE)
+            ->select([Attribute::ID])
+            ->where([
+                Attribute::ID => array_values($chunkIdMap),
+                'status' => EmailQueueItem::STATUS_PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        /** @var array<string, true> $pendingIdSet */
+        $pendingIdSet = [];
+
+        while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+            $rowId = $row[Attribute::ID] ?? null;
+
+            if (!is_scalar($rowId)) {
+                continue;
+            }
+
+            $id = (string) $rowId;
+
+            if ($id === '') {
+                continue;
+            }
+
+            $pendingIdSet["\0" . $id] = true;
+        }
+
+        if ($pendingIdSet === []) {
+            return [];
+        }
+
+        $pendingChunk = [];
+
+        foreach ($chunk as $queueItem) {
+            if (!$queueItem->hasId()) {
+                continue;
+            }
+
+            if (isset($pendingIdSet["\0" . $queueItem->getId()])) {
+                $pendingChunk[] = $queueItem;
+            }
+        }
+
+        return $pendingChunk;
     }
 
     /**
@@ -262,10 +343,15 @@ class SendingProcessor
                 continue;
             }
 
+            $repository = $this->entityManager->getRepository($targetType);
+
+            if (!$repository instanceof RDBRepository) {
+                continue;
+            }
+
             $preloadedTargetTypes[$targetType] = true;
 
-            $collection = $this->entityManager
-                ->getRDBRepository($targetType)
+            $collection = $repository
                 ->where([Attribute::ID => array_values($idMap)])
                 ->find();
 
@@ -509,9 +595,16 @@ class SendingProcessor
 
         $this->setItemSending($queueItem);
 
-        $targetType = $queueItem->getTargetType();
-        $targetId = $queueItem->getTargetId();
-        $targetPreloaded = $targetType !== '' && $targetId !== '' && isset($preloadedTargetTypes[$targetType]);
+        $targetType = $queueItem->get('targetType');
+        $targetId = $queueItem->get('targetId');
+
+        if (!is_string($targetType) || $targetType === '' || !is_string($targetId) || $targetId === '') {
+            $this->setItemFailed($queueItem);
+
+            return;
+        }
+
+        $targetPreloaded = isset($preloadedTargetTypes[$targetType]);
 
         $target = $targetPreloaded
             ? ($targetMap[$targetType]["\0" . $targetId] ?? null)

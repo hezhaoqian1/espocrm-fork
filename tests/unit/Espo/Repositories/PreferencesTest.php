@@ -289,7 +289,10 @@ class PreferencesTest extends TestCase
         /** @var Select $autofollowSelect */
         $autofollowSelect = $executedQueries[3];
         $this->assertSame(Autofollow::ENTITY_TYPE, $autofollowSelect->getFrom());
-        $this->assertSame(['userId' => ['u1', 'u2']], $autofollowSelect->getRaw()['whereClause']);
+        $this->assertSame(
+            ['userId' => ['u1', 'u2'], Attribute::DELETED => false],
+            $autofollowSelect->getRaw()['whereClause'],
+        );
 
         // Third call with all cached IDs: 0 Preferences SELECTs, 1 Autofollow SELECT.
         $env['repository']->getByIdList(['u1', 'u2']);
@@ -463,8 +466,95 @@ class PreferencesTest extends TestCase
 
         $this->assertStringContainsString('AS `userId`', $autofollowMysql);
         $this->assertStringContainsString('AS `entityType`', $autofollowMysql);
+        $this->assertStringContainsString('autofollow.deleted = 0', $autofollowMysql);
+        $this->assertSame(1, substr_count($autofollowMysql, 'autofollow.deleted = 0'));
         $this->assertStringContainsString('AS "userId"', $autofollowPg);
         $this->assertStringContainsString('AS "entityType"', $autofollowPg);
+        $this->assertStringContainsString('"autofollow"."deleted" = false', $autofollowPg);
+        $this->assertSame(1, substr_count($autofollowPg, '"autofollow"."deleted" = false'));
+
+        /** @var Select $autofollowSelect */
+        $autofollowSelect = $executedQueries[1];
+        $this->assertSame(
+            ['userId' => ['u1', 'u2'], Attribute::DELETED => false],
+            $autofollowSelect->getRaw()['whereClause'],
+        );
+    }
+
+    public function testGetByIdListHandlesMariadbCaseInsensitiveCollationMismatch(): void
+    {
+        $executedQueries = [];
+
+        $env = $this->createHarness(
+            preferencesRows: [
+                'user1' => Json::encode((object) [
+                    'timeZone' => 'Asia/Tokyo',
+                    'dashletsOptions' => (object) ['d1' => (object) ['title' => 'User1 Custom']],
+                ]),
+            ],
+            autofollowRows: [
+                ['userId' => 'user1', 'entityType' => 'Account'],
+                ['userId' => 'user1', 'entityType' => 'Case'],
+            ],
+            executedQueries: $executedQueries,
+            configValues: [
+                'exportDelimiter' => ';',
+            ],
+            caseInsensitiveDb: true,
+        );
+
+        // MariaDB CI collation returns id='user1' when queried with ['User1'].
+        $map = $env['repository']->getByIdList(['User1']);
+
+        $this->assertArrayHasKey('User1', $map);
+        $this->assertSame('User1', $map['User1']->getId());
+        $this->assertSame('Asia/Tokyo', $map['User1']->get('timeZone'));
+        $this->assertSame('User1 Custom', $map['User1']->get('dashletsOptions')->d1->title);
+        $this->assertSame(['Account', 'Case'], $map['User1']->get('autoFollowEntityTypeList'));
+
+        // Multiple case-variants requested when DB row is 'user1' -> both receive cloned stored data.
+        $executedQueriesMulti = [];
+        $envMulti = $this->createHarness(
+            preferencesRows: [
+                'user1' => Json::encode((object) [
+                    'timeZone' => 'Europe/London',
+                    'dashletsOptions' => (object) ['d1' => (object) ['title' => 'Shared Source']],
+                ]),
+            ],
+            autofollowRows: [
+                ['userId' => 'user1', 'entityType' => 'Lead'],
+            ],
+            executedQueries: $executedQueriesMulti,
+            caseInsensitiveDb: true,
+        );
+
+        $multiMap = $envMulti['repository']->getByIdList(['User1', 'USER1']);
+        $this->assertSame('Europe/London', $multiMap['User1']->get('timeZone'));
+        $this->assertSame('Europe/London', $multiMap['USER1']->get('timeZone'));
+        $this->assertSame(['Lead'], $multiMap['User1']->get('autoFollowEntityTypeList'));
+        $this->assertSame(['Lead'], $multiMap['USER1']->get('autoFollowEntityTypeList'));
+        $this->assertNotSame($multiMap['User1']->get('dashletsOptions'), $multiMap['USER1']->get('dashletsOptions'));
+
+        // Case-sensitive DB (PostgreSQL): exact matches stay isolated with zero cross-contamination.
+        $executedQueriesCs = [];
+        $envCs = $this->createHarness(
+            preferencesRows: [
+                'User1' => Json::encode((object) ['timeZone' => 'America/New_York']),
+                'user1' => Json::encode((object) ['timeZone' => 'UTC']),
+            ],
+            autofollowRows: [
+                ['userId' => 'User1', 'entityType' => 'Account'],
+                ['userId' => 'user1', 'entityType' => 'Lead'],
+            ],
+            executedQueries: $executedQueriesCs,
+            caseInsensitiveDb: false,
+        );
+
+        $csMap = $envCs['repository']->getByIdList(['User1', 'user1']);
+        $this->assertSame('America/New_York', $csMap['User1']->get('timeZone'));
+        $this->assertSame('UTC', $csMap['user1']->get('timeZone'));
+        $this->assertSame(['Account'], $csMap['User1']->get('autoFollowEntityTypeList'));
+        $this->assertSame(['Lead'], $csMap['user1']->get('autoFollowEntityTypeList'));
     }
 
     /**
@@ -486,12 +576,13 @@ class PreferencesTest extends TestCase
         array $usersById = [],
         array &$createdAutofollows = [],
         array $configValues = [],
+        bool $caseInsensitiveDb = false,
     ): array {
         $queryBuilder = new QueryBuilder();
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')->willReturnCallback(
-            function (Query $query) use (&$executedQueries, $preferencesRows, $autofollowRows): PDOStatement {
+            function (Query $query) use (&$executedQueries, $preferencesRows, $autofollowRows, $caseInsensitiveDb): PDOStatement {
                 $executedQueries[] = $query;
 
                 $rows = [];
@@ -504,24 +595,58 @@ class PreferencesTest extends TestCase
                         $idFilter = $where[Attribute::ID] ?? [];
                         $ids = is_array($idFilter) ? $idFilter : [$idFilter];
 
-                        foreach ($ids as $id) {
-                            $key = (string) $id;
+                        if ($caseInsensitiveDb) {
+                            $requestedLower = [];
 
-                            if (array_key_exists($key, $preferencesRows)) {
-                                $rows[] = [
-                                    Attribute::ID => $key,
-                                    'data' => $preferencesRows[$key],
-                                ];
+                            foreach ($ids as $id) {
+                                $requestedLower[mb_strtolower((string) $id, 'UTF-8')] = true;
+                            }
+
+                            foreach ($preferencesRows as $storedKey => $storedData) {
+                                $storedId = (string) $storedKey;
+
+                                if (isset($requestedLower[mb_strtolower($storedId, 'UTF-8')])) {
+                                    $rows[] = [
+                                        Attribute::ID => $storedId,
+                                        'data' => $storedData,
+                                    ];
+                                }
+                            }
+                        } else {
+                            foreach ($ids as $id) {
+                                $key = (string) $id;
+
+                                if (array_key_exists($key, $preferencesRows)) {
+                                    $rows[] = [
+                                        Attribute::ID => $key,
+                                        'data' => $preferencesRows[$key],
+                                    ];
+                                }
                             }
                         }
                     } elseif ($from === Autofollow::ENTITY_TYPE) {
                         $userIdFilter = $where['userId'] ?? [];
                         $userIds = is_array($userIdFilter) ? $userIdFilter : [$userIdFilter];
-                        $allowed = array_fill_keys(array_map('strval', $userIds), true);
 
-                        foreach ($autofollowRows as $row) {
-                            if (isset($allowed[$row['userId']])) {
-                                $rows[] = $row;
+                        if ($caseInsensitiveDb) {
+                            $allowedLower = [];
+
+                            foreach ($userIds as $userId) {
+                                $allowedLower[mb_strtolower((string) $userId, 'UTF-8')] = true;
+                            }
+
+                            foreach ($autofollowRows as $row) {
+                                if (isset($allowedLower[mb_strtolower($row['userId'], 'UTF-8')])) {
+                                    $rows[] = $row;
+                                }
+                            }
+                        } else {
+                            $allowed = array_fill_keys(array_map('strval', $userIds), true);
+
+                            foreach ($autofollowRows as $row) {
+                                if (isset($allowed[$row['userId']])) {
+                                    $rows[] = $row;
+                                }
                             }
                         }
                     }

@@ -244,6 +244,8 @@ class Preferences implements Repository,
     private function loadDataByIdList(array $idList): void
     {
         foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
+            [$requestedIdSet, $lowerToRequestedIds] = $this->buildRequestedIdLookup($chunk);
+
             $select = $this->entityManager->getQueryBuilder()
                 ->select()
                 ->from(PreferencesEntity::ENTITY_TYPE)
@@ -275,7 +277,18 @@ class Preferences implements Repository,
                 $data = Json::decode($rawData);
 
                 if ($data instanceof stdClass) {
-                    $this->data[$rowId] = get_object_vars($data);
+                    $targetIds = $this->resolveRequestedIds(
+                        $rowId,
+                        $requestedIdSet,
+                        $lowerToRequestedIds,
+                    );
+                    $parsedData = get_object_vars($data);
+
+                    foreach ($targetIds as $index => $targetId) {
+                        $this->data[$targetId] = $index === 0
+                            ? $parsedData
+                            : $this->cloneDataArray($parsedData);
+                    }
                 }
             }
         }
@@ -293,6 +306,40 @@ class Preferences implements Repository,
 
             $this->data[$id] = $this->cloneDataArray($defaults);
         }
+    }
+
+    /**
+     * @param string[] $idList
+     * @return array{array<string, true>, array<string, list<string>>}
+     */
+    private function buildRequestedIdLookup(array $idList): array
+    {
+        $requestedIdSet = [];
+        $lowerToRequestedIds = [];
+
+        foreach ($idList as $id) {
+            $requestedIdSet["\0" . $id] = true;
+            $lowerToRequestedIds["\0" . mb_strtolower($id, 'UTF-8')][] = $id;
+        }
+
+        return [$requestedIdSet, $lowerToRequestedIds];
+    }
+
+    /**
+     * @param array<string, true> $requestedIdSet
+     * @param array<string, list<string>> $lowerToRequestedIds
+     * @return list<string>
+     */
+    private function resolveRequestedIds(
+        string $rowId,
+        array $requestedIdSet,
+        array $lowerToRequestedIds,
+    ): array {
+        if (isset($requestedIdSet["\0" . $rowId])) {
+            return [$rowId];
+        }
+
+        return $lowerToRequestedIds["\0" . mb_strtolower($rowId, 'UTF-8')] ?? [];
     }
 
     /**
@@ -380,12 +427,15 @@ class Preferences implements Repository,
         $map = [];
 
         foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
+            [$requestedIdSet, $lowerToRequestedIds] = $this->buildRequestedIdLookup($chunk);
+
             $select = $this->entityManager->getQueryBuilder()
                 ->select()
                 ->from(Autofollow::ENTITY_TYPE)
                 ->select(['userId', 'entityType'])
                 ->where([
                     'userId' => $chunk,
+                    Attribute::DELETED => false,
                 ])
                 ->build();
 
@@ -403,7 +453,9 @@ class Preferences implements Repository,
                     continue;
                 }
 
-                $map[$userId][] = $entityType;
+                foreach ($this->resolveRequestedIds($userId, $requestedIdSet, $lowerToRequestedIds) as $targetId) {
+                    $map[$targetId][] = $entityType;
+                }
             }
         }
 

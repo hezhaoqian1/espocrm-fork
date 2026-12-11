@@ -58,6 +58,7 @@ use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\Repository;
 use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
@@ -67,6 +68,8 @@ use Espo\Tools\Import\Service;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Throwable;
 
 class ServiceTest extends TestCase
 {
@@ -496,6 +499,15 @@ class ServiceTest extends TestCase
             $repositories[$type] = new RDBRepository($type, $entityManager, $entityFactory);
         }
 
+        /** @var list<string> $nonRdbEntityTypes */
+        $nonRdbEntityTypes = is_array($options['nonRdbEntityTypes'] ?? null)
+            ? $options['nonRdbEntityTypes']
+            : [];
+
+        foreach ($nonRdbEntityTypes as $nonRdbType) {
+            $repositories[$nonRdbType] = $this->createMock(Repository::class);
+        }
+
         $import = $entityFactory->create(ImportEntity::ENTITY_TYPE);
         assert($import instanceof ImportEntity);
         $importId = (string) ($options['importId'] ?? 'imp-1');
@@ -526,15 +538,35 @@ class ServiceTest extends TestCase
             ->willReturnCallback(static fn (string $entityType): bool => isset($repositories[$entityType]));
 
         $entityManager->method('getRepository')
-            ->willReturnCallback(static fn (string $entityType): RDBRepository => $repositories[$entityType]);
+            ->willReturnCallback(static fn (string $entityType): Repository => $repositories[$entityType]);
 
         $entityManager->method('getRDBRepository')
-            ->willReturnCallback(static fn (string $entityType): RDBRepository => $repositories[$entityType]);
+            ->willReturnCallback(static function (string $entityType) use ($repositories): RDBRepository {
+                $repo = $repositories[$entityType] ?? null;
+
+                if (!$repo instanceof RDBRepository) {
+                    throw new RuntimeException("Repository '{$entityType}' is not RDBRepository.");
+                }
+
+                return $repo;
+            });
+
+        /** @var array<string, Throwable> $throwOnRemoveEntity */
+        $throwOnRemoveEntity = is_array($options['throwOnRemoveEntity'] ?? null)
+            ? $options['throwOnRemoveEntity']
+            : [];
 
         $entityManager->method('removeEntity')
-            ->willReturnCallback(static function (Entity $entity, array $removeOptions = []) use (&$state): void {
+            ->willReturnCallback(static function (Entity $entity, array $removeOptions = []) use (&$state, $throwOnRemoveEntity): void {
                 $entityType = $entity->getEntityType();
                 $id = $entity->getId();
+                $key = "{$entityType}:{$id}";
+
+                if (isset($throwOnRemoveEntity[$key])) {
+                    $state['events'][] = "removeEntityThrow:{$entityType}:{$id}";
+
+                    throw $throwOnRemoveEntity[$key];
+                }
 
                 $state['removedEntities'][] = [
                     'entityType' => $entityType,
@@ -748,18 +780,18 @@ class ServiceTest extends TestCase
         );
 
         // Verify exact execution order:
-        // SELECT ImportEntity -> SELECT Contact -> DELETE relations -> removeEntity x5 (first-seen order!) -> DELETE Contact -> removeEntity Import -> actionHistory
+        // SELECT ImportEntity -> SELECT Contact -> removeEntity x5 (first-seen order!) -> DELETE relations -> DELETE Contact -> removeEntity Import -> actionHistory
         $this->assertSame(
             [
                 'select:ImportEntity',
                 'select:Contact',
-                'delete:EntityTeam',
-                'delete:ContactOpportunity',
                 'removeEntity:Contact:c1',
                 'removeEntity:Contact:c2',
                 'removeEntity:Contact:c3',
                 'removeEntity:Contact:c4',
                 'removeEntity:Contact:c5',
+                'delete:EntityTeam',
+                'delete:ContactOpportunity',
                 'delete:Contact',
                 'removeEntity:Import:imp-1',
                 'actionHistory:delete:imp-1',
@@ -1302,5 +1334,131 @@ class ServiceTest extends TestCase
         } catch (Forbidden) {
             $this->addToAssertionCount(1);
         }
+    }
+
+    public function testPartialRemoveFailureCleansOnlySucceededEntitiesAndPreservesRemainingRelations(): void
+    {
+        $h = $this->createHarness(
+            [
+                ImportEntityEntity::ENTITY_TYPE => [
+                    ['id' => 'ie-1', 'importId' => 'imp-partial', 'entityType' => 'Contact', 'entityId' => 'c1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-2', 'importId' => 'imp-partial', 'entityType' => 'Contact', 'entityId' => 'c2', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-3', 'importId' => 'imp-partial', 'entityType' => 'Contact', 'entityId' => 'c3', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                ],
+                'Contact' => [
+                    ['id' => 'c1', 'name' => 'C1', 'deleted' => false],
+                    ['id' => 'c2', 'name' => 'C2', 'deleted' => false],
+                    ['id' => 'c3', 'name' => 'C3', 'deleted' => false],
+                ],
+                'EntityTeam' => [
+                    ['id' => 'et1', 'entityId' => 'c1', 'teamId' => 't1', 'entityType' => 'Contact', 'deleted' => false],
+                    ['id' => 'et2', 'entityId' => 'c2', 'teamId' => 't1', 'entityType' => 'Contact', 'deleted' => false],
+                    ['id' => 'et3', 'entityId' => 'c3', 'teamId' => 't1', 'entityType' => 'Contact', 'deleted' => false],
+                ],
+                'ContactOpportunity' => [
+                    ['id' => 'co1', 'contactId' => 'c1', 'opportunityId' => 'o1', 'deleted' => false],
+                    ['id' => 'co2', 'contactId' => 'c2', 'opportunityId' => 'o2', 'deleted' => false],
+                    ['id' => 'co3', 'contactId' => 'c3', 'opportunityId' => 'o3', 'deleted' => false],
+                ],
+            ],
+            [
+                'importId' => 'imp-partial',
+                'throwOnRemoveEntity' => [
+                    'Contact:c2' => new RuntimeException('Simulated hook failure on c2'),
+                ],
+            ],
+        );
+
+        try {
+            $h['service']->revert('imp-partial');
+            $this->fail('Expected RuntimeException from removeEntity on Contact:c2.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Simulated hook failure on c2', $e->getMessage());
+        }
+
+        // Exact event order: c1 succeeded, c2 threw, finally cleaned ONLY c1's relations & DB row.
+        $this->assertSame(
+            [
+                'select:ImportEntity',
+                'select:Contact',
+                'removeEntity:Contact:c1',
+                'removeEntityThrow:Contact:c2',
+                'delete:EntityTeam',
+                'delete:ContactOpportunity',
+                'delete:Contact',
+            ],
+            $h['events'],
+        );
+
+        // c1 was fully removed; c2 and c3 retained 100% of their rows AND MANY_MANY relations!
+        $this->assertSame(['c2', 'c3'], array_column($h['tables']['Contact'], 'id'));
+        $this->assertSame(['et2', 'et3'], array_column($h['tables']['EntityTeam'], 'id'));
+        $this->assertSame(['co2', 'co3'], array_column($h['tables']['ContactOpportunity'], 'id'));
+
+        // Also verify failure on the very first entity triggers 0 DELETE queries.
+        $hFirstFail = $this->createHarness(
+            [
+                ImportEntityEntity::ENTITY_TYPE => [
+                    ['id' => 'ie-1', 'importId' => 'imp-first-fail', 'entityType' => 'Contact', 'entityId' => 'c1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-2', 'importId' => 'imp-first-fail', 'entityType' => 'Contact', 'entityId' => 'c2', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                ],
+                'Contact' => [
+                    ['id' => 'c1', 'name' => 'C1', 'deleted' => false],
+                    ['id' => 'c2', 'name' => 'C2', 'deleted' => false],
+                ],
+                'EntityTeam' => [
+                    ['id' => 'et1', 'entityId' => 'c1', 'teamId' => 't1', 'entityType' => 'Contact', 'deleted' => false],
+                    ['id' => 'et2', 'entityId' => 'c2', 'teamId' => 't1', 'entityType' => 'Contact', 'deleted' => false],
+                ],
+            ],
+            [
+                'importId' => 'imp-first-fail',
+                'throwOnRemoveEntity' => [
+                    'Contact:c1' => new RuntimeException('Simulated hook failure on c1'),
+                ],
+            ],
+        );
+
+        try {
+            $hFirstFail['service']->revert('imp-first-fail');
+            $this->fail('Expected RuntimeException from removeEntity on Contact:c1.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Simulated hook failure on c1', $e->getMessage());
+        }
+
+        $deletesOnFirstFail = array_values(array_filter(
+            $hFirstFail['queries'],
+            static fn (array $q): bool => $q['type'] === 'delete',
+        ));
+        $this->assertCount(0, $deletesOnFirstFail);
+        $this->assertSame(['et1', 'et2'], array_column($hFirstFail['tables']['EntityTeam'], 'id'));
+    }
+
+    public function testSkipsNonRdbRepositoryWithoutThrowing(): void
+    {
+        $h = $this->createHarness(
+            [
+                ImportEntityEntity::ENTITY_TYPE => [
+                    ['id' => 'ie-1', 'importId' => 'imp-nonrdb', 'entityType' => 'NonRdbEntity', 'entityId' => 'nr-1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-2', 'importId' => 'imp-nonrdb', 'entityType' => 'Contact', 'entityId' => 'c1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                ],
+                'Contact' => [
+                    ['id' => 'c1', 'name' => 'C1', 'deleted' => false],
+                ],
+            ],
+            [
+                'importId' => 'imp-nonrdb',
+                'nonRdbEntityTypes' => ['NonRdbEntity'],
+            ],
+        );
+
+        $h['service']->revert('imp-nonrdb');
+
+        $removedPairs = array_map(
+            static fn (array $r): string => "{$r['entityType']}:{$r['id']}",
+            $h['removedEntities'],
+        );
+        $this->assertSame(['Contact:c1', 'Import:imp-nonrdb'], $removedPairs);
+        $this->assertSame([], $h['tables']['Contact']);
     }
 }

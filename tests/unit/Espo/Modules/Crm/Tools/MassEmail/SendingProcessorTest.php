@@ -68,6 +68,7 @@ use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\Repository\Repository;
 use Espo\ORM\SthCollection;
 use Espo\ORM\Type\AttributeType;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
@@ -798,6 +799,185 @@ class SendingProcessorTest extends TestCase
         $this->assertSame(EmailQueueItem::STATUS_FAILED, $qUnknownPending->getStatus());
     }
 
+    public function testEmptyOrNullTargetTypeOrTargetIdMarksItemFailedWithoutAbortingBatch(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-empty-target',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $qEmptyType = $this->createQueueItem('qi-empty-type', 'me-empty-target', '', 'c-1');
+        $qEmptyId = $this->createQueueItem('qi-empty-id', 'me-empty-target', 'Contact', '');
+        $qNullType = $this->createQueueItem('qi-null-type', 'me-empty-target', null, 'c-1');
+        $qNullId = $this->createQueueItem('qi-null-id', 'me-empty-target', 'Contact', null);
+        $qValid = $this->createQueueItem('qi-valid', 'me-empty-target', 'Contact', 'c-1');
+
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$qEmptyType, $qEmptyId, $qNullType, $qNullId, $qValid],
+            targetsByType: [
+                'Contact' => [
+                    "\0c-1" => $this->createTarget('Contact', 'c-1', 'valid@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'valid@example.com' => [['lower' => 'valid@example.com', 'invalid' => 0, 'optOut' => 0]],
+            ],
+            state: $state,
+        );
+
+        $processor->process($massEmail);
+
+        // Zero invalid getEntityById('', ...) or getEntityById(..., '') calls.
+        $this->assertSame(0, $state['targetGetByIdCalls']);
+
+        // Malformed items marked Failed; valid item after them still sent cleanly!
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qEmptyType->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qEmptyId->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qNullType->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qNullId->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qValid->getStatus());
+        $this->assertCount(1, $state['sentEmails']);
+        $this->assertSame('valid@example.com', $state['sentEmails'][0]->get('to'));
+    }
+
+    public function testNonRdbTargetRepositoryFallsBackToGetEntityByIdWithoutCrashingPreload(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-nonrdb',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $qNonRdb = $this->createQueueItem('qi-nr', 'me-nonrdb', 'CustomNonRdb', 'nr-1');
+        $qContact = $this->createQueueItem('qi-c', 'me-nonrdb', 'Contact', 'c-1');
+
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$qNonRdb, $qContact],
+            targetsByType: [
+                'Contact' => [
+                    "\0c-1" => $this->createTarget('Contact', 'c-1', 'contact@example.com'),
+                ],
+            ],
+            nonRdbTargetsByType: [
+                'CustomNonRdb' => [
+                    "\0nr-1" => $this->createTarget('CustomNonRdb', 'nr-1', 'nonrdb@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'contact@example.com' => [['lower' => 'contact@example.com', 'invalid' => 0, 'optOut' => 0]],
+                'nonrdb@example.com' => [['lower' => 'nonrdb@example.com', 'invalid' => 0, 'optOut' => 0]],
+            ],
+            state: $state,
+        );
+
+        $processor->process($massEmail);
+
+        // Contact was batch-preloaded; CustomNonRdb skipped RDB preload and fell back to getEntityById + getByAddress.
+        $this->assertSame(['Contact'], array_keys($state['targetBatchQueries']));
+        $this->assertSame(1, $state['targetGetByIdCalls']);
+        $this->assertSame(1, $state['getByAddressCalls']);
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qNonRdb->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qContact->getStatus());
+        $this->assertCount(2, $state['sentEmails']);
+    }
+
+    public function testAlreadyClaimedChunkSkipsTargetAndEmailAddressPreloadsAndComposesPendingCheckSql(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-claimed',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $q1 = $this->createQueueItem('qi-1', 'me-claimed', 'Contact', 'c-1');
+        $q2 = $this->createQueueItem('qi-2', 'me-claimed', 'Contact', 'c-2');
+
+        // All items in the chunk were already claimed by another worker BEFORE processChunk() runs.
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$q1, $q2],
+            chunkPendingIds: [],
+            freshQueueItemsById: [
+                'qi-1' => $this->createQueueItem('qi-1', 'me-claimed', 'Contact', 'c-1', EmailQueueItem::STATUS_SENDING),
+                'qi-2' => $this->createQueueItem('qi-2', 'me-claimed', 'Contact', 'c-2', EmailQueueItem::STATUS_SENT),
+            ],
+            targetsByType: [
+                'Contact' => [
+                    "\0c-1" => $this->createTarget('Contact', 'c-1', 'one@example.com'),
+                    "\0c-2" => $this->createTarget('Contact', 'c-2', 'two@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'one@example.com' => [['lower' => 'one@example.com', 'invalid' => 0, 'optOut' => 0]],
+                'two@example.com' => [['lower' => 'two@example.com', 'invalid' => 0, 'optOut' => 0]],
+            ],
+            state: $state,
+        );
+
+        $processor->process($massEmail);
+
+        // 1 batch pending check query, 0 target SELECTs, 0 EmailAddress SELECTs, 0 per-item isNotPending calls!
+        $this->assertCount(1, $state['pendingCheckQueries']);
+        $this->assertSame([], $state['targetBatchQueries']);
+        $this->assertCount(0, $state['selectQueries']);
+        $this->assertSame([], $state['isNotPendingCheckedIds']);
+        $this->assertCount(0, $state['sentEmails']);
+
+        // Verify MariaDB 11.4 and PostgreSQL 17 SQL parity for the batch pending check query.
+        $pendingQuery = $state['pendingCheckQueries'][0];
+        $mysqlSql = $this->createMysqlComposer()->compose($pendingQuery);
+        $this->assertStringContainsString('FROM `email_queue_item`', $mysqlSql);
+        $this->assertStringContainsString("email_queue_item.id IN ('qi-1','qi-2')", $mysqlSql);
+        $this->assertStringContainsString("email_queue_item.status = 'Pending'", $mysqlSql);
+        $this->assertStringContainsString('email_queue_item.deleted = 0', $mysqlSql);
+
+        $pgSql = $this->createPostgresqlComposer()->compose($pendingQuery);
+        $this->assertStringContainsString('FROM "email_queue_item"', $pgSql);
+        $this->assertStringContainsString("\"email_queue_item\".\"id\" IN ('qi-1','qi-2')", $pgSql);
+        $this->assertStringContainsString("\"email_queue_item\".\"status\" = 'Pending'", $pgSql);
+        $this->assertStringContainsString('"email_queue_item"."deleted" = false', $pgSql);
+
+        // Partial chunk claimed: ONLY still-pending qi-1 target & email address are preloaded.
+        $qPartial1 = $this->createQueueItem('qi-p1', 'me-claimed', 'Contact', 'c-1');
+        $qPartial2 = $this->createQueueItem('qi-p2', 'me-claimed', 'Contact', 'c-2');
+
+        $statePartial = [];
+        $processorPartial = $this->createProcessor(
+            queueItems: [$qPartial1, $qPartial2],
+            chunkPendingIds: ['qi-p1'],
+            targetsByType: [
+                'Contact' => [
+                    "\0c-1" => $this->createTarget('Contact', 'c-1', 'one@example.com'),
+                    "\0c-2" => $this->createTarget('Contact', 'c-2', 'two@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'one@example.com' => [['lower' => 'one@example.com', 'invalid' => 0, 'optOut' => 0]],
+                'two@example.com' => [['lower' => 'two@example.com', 'invalid' => 0, 'optOut' => 0]],
+            ],
+            state: $statePartial,
+        );
+
+        $processorPartial->process($massEmail);
+
+        $this->assertCount(1, $statePartial['pendingCheckQueries']);
+        $this->assertSame([['c-1']], $statePartial['targetBatchQueries']['Contact'] ?? []);
+        $this->assertCount(1, $statePartial['selectQueries']);
+        $this->assertSame(['one@example.com'], $statePartial['selectQueries'][0]->getRaw()['whereClause']['lower'] ?? null);
+        $this->assertSame(['qi-p1'], $statePartial['isNotPendingCheckedIds']);
+        $this->assertCount(1, $statePartial['sentEmails']);
+        $this->assertSame('one@example.com', $statePartial['sentEmails'][0]->get('to'));
+    }
+
     private function createCampaign(
         string $id,
         string $type,
@@ -874,8 +1054,8 @@ class SendingProcessorTest extends TestCase
     private function createQueueItem(
         string $id,
         string $massEmailId,
-        string $targetType,
-        string $targetId,
+        ?string $targetType,
+        ?string $targetId,
         string $status = EmailQueueItem::STATUS_PENDING,
         bool $isTest = false,
     ): EmailQueueItem {
@@ -927,7 +1107,9 @@ class SendingProcessorTest extends TestCase
      * @param list<EmailQueueItem> $queueItems
      * @param array<string, ?EmailQueueItem>|null $freshQueueItemsById
      * @param array<string, array<string, Entity>> $targetsByType
+     * @param array<string, array<string, Entity>> $nonRdbTargetsByType
      * @param array<string, list<array<string, mixed>>> $emailAddressRowsByLower
+     * @param ?list<string> $chunkPendingIds
      * @param list<CampaignTrackingUrl> $trackingUrls
      * @param array<string, mixed> $state
      */
@@ -941,12 +1123,15 @@ class SendingProcessorTest extends TestCase
         bool $openTracking = false,
         bool $useStreamingQueueCursor = false,
         array &$state = [],
+        array $nonRdbTargetsByType = [],
+        ?array $chunkPendingIds = null,
     ): SendingProcessor {
         $state = [
             'trackingUrlFindCalls' => 0,
             'targetGetByIdCalls' => 0,
             'targetBatchQueries' => [],
             'getByAddressCalls' => 0,
+            'pendingCheckQueries' => [],
             'selectQueries' => [],
             'updateQueries' => [],
             'sentEmails' => [],
@@ -956,6 +1141,22 @@ class SendingProcessorTest extends TestCase
             'isNotPendingCheckedIds' => [],
             'campaignLogSentCalls' => [],
         ];
+
+        $queueItemsById = [];
+
+        foreach ($queueItems as $item) {
+            $queueItemsById["\0" . $item->getId()] = $item;
+        }
+
+        $chunkPendingIdSet = null;
+
+        if ($chunkPendingIds !== null) {
+            $chunkPendingIdSet = [];
+
+            foreach ($chunkPendingIds as $pendingId) {
+                $chunkPendingIdSet["\0" . $pendingId] = true;
+            }
+        }
 
         $freshMap = [];
 
@@ -1031,7 +1232,7 @@ class SendingProcessorTest extends TestCase
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')->willReturnCallback(
-            function (Query $query) use ($emailAddressRowsByLower, &$state): PDOStatement {
+            function (Query $query) use ($emailAddressRowsByLower, $queueItemsById, $chunkPendingIdSet, &$state): PDOStatement {
                 if ($query instanceof Update) {
                     $state['updateQueries'][] = $query;
 
@@ -1039,6 +1240,50 @@ class SendingProcessorTest extends TestCase
                 }
 
                 if ($query instanceof Select) {
+                    if ($query->getFrom() === EmailQueueItem::ENTITY_TYPE) {
+                        $state['pendingCheckQueries'][] = $query;
+                        $raw = $query->getRaw();
+                        $ids = $raw['whereClause'][Attribute::ID] ?? [];
+                        $statusFilter = $raw['whereClause']['status'] ?? null;
+                        $rows = [];
+
+                        if (is_array($ids) && $statusFilter === EmailQueueItem::STATUS_PENDING) {
+                            foreach ($ids as $id) {
+                                if (!is_string($id)) {
+                                    continue;
+                                }
+
+                                if ($chunkPendingIdSet !== null) {
+                                    if (isset($chunkPendingIdSet["\0" . $id])) {
+                                        $rows[] = [Attribute::ID => $id];
+                                    }
+
+                                    continue;
+                                }
+
+                                $item = $queueItemsById["\0" . $id] ?? null;
+
+                                if ($item !== null && $item->getStatus() === EmailQueueItem::STATUS_PENDING) {
+                                    $rows[] = [Attribute::ID => $id];
+                                }
+                            }
+                        }
+
+                        $idx = 0;
+                        $sth = $this->createMock(PDOStatement::class);
+                        $sth->method('fetch')->willReturnCallback(
+                            static function () use ($rows, &$idx): array|false {
+                                if (!array_key_exists($idx, $rows)) {
+                                    return false;
+                                }
+
+                                return $rows[$idx++];
+                            }
+                        );
+
+                        return $sth;
+                    }
+
                     $state['selectQueries'][] = $query;
                     $raw = $query->getRaw();
                     $lowers = $raw['whereClause']['lower'] ?? [];
@@ -1137,20 +1382,60 @@ class SendingProcessorTest extends TestCase
             static fn (): Email => new Email(Email::ENTITY_TYPE, $emailDefs)
         );
 
+        $createTargetRdbRepo = function (string $entityType) use ($targetsByType, &$state): RDBRepository {
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('where')->willReturnCallback(
+                function (array $where) use ($entityType, $targetsByType, &$state): RDBSelectBuilder {
+                    $ids = $where[Attribute::ID] ?? [];
+                    $this->assertIsArray($ids);
+                    $state['targetBatchQueries'][$entityType][] = $ids;
+
+                    $found = [];
+
+                    foreach ($ids as $id) {
+                        if (is_string($id) && isset($targetsByType[$entityType]["\0" . $id])) {
+                            $found[] = $targetsByType[$entityType]["\0" . $id];
+                        }
+                    }
+
+                    $sb = $this->createMock(RDBSelectBuilder::class);
+                    $sb->method('find')->willReturn(new EntityCollection($found, $entityType));
+
+                    return $sb;
+                }
+            );
+
+            return $repo;
+        };
+
+        $nonRdbRepos = [];
+
+        foreach (array_keys($nonRdbTargetsByType) as $nonRdbType) {
+            $nonRdbRepos[$nonRdbType] = $this->createMock(Repository::class);
+        }
+
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getRepository')->willReturnCallback(
-            static function (string $entityType) use ($emailAddressRepo): EmailAddressRepository {
+            static function (string $entityType) use ($emailAddressRepo, $targetsByType, $nonRdbRepos, $createTargetRdbRepo): Repository {
                 if ($entityType === EmailAddress::ENTITY_TYPE) {
                     return $emailAddressRepo;
+                }
+
+                if (isset($nonRdbRepos[$entityType])) {
+                    return $nonRdbRepos[$entityType];
+                }
+
+                if (isset($targetsByType[$entityType])) {
+                    return $createTargetRdbRepo($entityType);
                 }
 
                 throw new \RuntimeException("Unexpected getRepository($entityType)");
             }
         );
         $entityManager->method('hasRepository')->willReturnCallback(
-            static fn (string $entityType): bool => isset($targetsByType[$entityType])
+            static fn (string $entityType): bool => isset($targetsByType[$entityType]) || isset($nonRdbRepos[$entityType])
         );
         $entityManager->method('getRDBRepositoryByClass')->willReturnCallback(
             static function (string $className) use ($queueItemRepo, $emailRepo): RDBRepository {
@@ -1162,43 +1447,35 @@ class SendingProcessorTest extends TestCase
             }
         );
         $entityManager->method('getRDBRepository')->willReturnCallback(
-            function (string $entityType) use ($targetsByType, &$state): RDBRepository {
-                $repo = $this->createMock(RDBRepository::class);
-                $repo->method('where')->willReturnCallback(
-                    function (array $where) use ($entityType, $targetsByType, &$state): RDBSelectBuilder {
-                        $ids = $where[Attribute::ID] ?? [];
-                        $this->assertIsArray($ids);
-                        $state['targetBatchQueries'][$entityType][] = $ids;
+            static function (string $entityType) use ($targetsByType, $nonRdbRepos, $createTargetRdbRepo): RDBRepository {
+                if (isset($nonRdbRepos[$entityType])) {
+                    throw new \RuntimeException("Repository '{$entityType}' is not RDBRepository.");
+                }
 
-                        $found = [];
+                if (isset($targetsByType[$entityType])) {
+                    return $createTargetRdbRepo($entityType);
+                }
 
-                        foreach ($ids as $id) {
-                            if (is_string($id) && isset($targetsByType[$entityType]["\0" . $id])) {
-                                $found[] = $targetsByType[$entityType]["\0" . $id];
-                            }
-                        }
-
-                        $sb = $this->createMock(RDBSelectBuilder::class);
-                        $sb->method('find')->willReturn(new EntityCollection($found, $entityType));
-
-                        return $sb;
-                    }
-                );
-
-                return $repo;
+                throw new \RuntimeException("Unexpected getRDBRepository($entityType)");
             }
         );
         $entityManager->method('getEntityById')->willReturnCallback(
-            static function (string $entityType, string $id) use ($freshMap, $targetsByType, &$state): ?Entity {
+            static function (string $entityType, string $id) use ($freshMap, $targetsByType, $nonRdbTargetsByType, &$state): ?Entity {
                 if ($entityType === EmailQueueItem::ENTITY_TYPE) {
                     $state['isNotPendingCheckedIds'][] = $id;
 
                     return $freshMap[$id] ?? null;
                 }
 
+                if ($entityType === '' || $id === '') {
+                    throw new \RuntimeException("Invalid entityType/id passed to getEntityById('{$entityType}', '{$id}').");
+                }
+
                 $state['targetGetByIdCalls']++;
 
-                return $targetsByType[$entityType]["\0" . $id] ?? null;
+                return $targetsByType[$entityType]["\0" . $id]
+                    ?? $nonRdbTargetsByType[$entityType]["\0" . $id]
+                    ?? null;
             }
         );
         $entityManager->method('getRelation')->willReturnCallback(
