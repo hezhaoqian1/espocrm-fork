@@ -29,9 +29,11 @@
 
 namespace Espo\Tools\Attachment;
 
-use Espo\Core\Exceptions\Error;
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Entities\Attachment;
 use Espo\ORM\EntityManager;
@@ -39,19 +41,14 @@ use Espo\Repositories\Attachment as AttachmentRepository;
 
 class Service
 {
-    private ServiceContainer $recordServiceContainer;
-    private EntityManager $entityManager;
-    private AccessChecker $accessChecker;
-
     public function __construct(
-        ServiceContainer $recordServiceContainer,
-        EntityManager $entityManager,
-        AccessChecker $accessChecker
-    ) {
-        $this->recordServiceContainer = $recordServiceContainer;
-        $this->entityManager = $entityManager;
-        $this->accessChecker = $accessChecker;
-    }
+        private ServiceContainer $recordServiceContainer,
+        private EntityManager $entityManager,
+        private AccessChecker $accessChecker,
+        private Acl $acl,
+        private DetailsObtainer $detailsObtainer,
+        private Checker $checker,
+    ) {}
 
     /**
      * Get file data (for downloading).
@@ -70,6 +67,14 @@ class Service
             throw new NotFound();
         }
 
+        if (!$this->acl->checkEntityRead($attachment)) {
+            throw new Forbidden("No 'read' access.");
+        }
+
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is being uploaded.");
+        }
+
         return new FileData(
             $attachment->getName(),
             $attachment->getType(),
@@ -86,6 +91,10 @@ class Service
      */
     public function copy(string $id, FieldData $data): Attachment
     {
+        if (!$this->acl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)) {
+            throw new Forbidden();
+        }
+
         $this->accessChecker->check($data);
 
         /** @var ?Attachment $attachment */
@@ -97,14 +106,55 @@ class Service
             throw new NotFound();
         }
 
-        $copied = $this->getAttachmentRepository()->getCopiedAttachment($attachment);
+        if (!$this->acl->checkEntityRead($attachment)) {
+            throw new Forbidden("No 'read' access.");
+        }
 
-        $copied->set('parentType', $data->getParentType());
-        $copied->set('relatedType', $data->getRelatedType());
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is being uploaded.");
+        }
+
+        $parentType = $data->getParentType();
+        $relatedType = $parentType !== null ? null : $data->getRelatedType();
+
+        $repository = $this->getAttachmentRepository();
+
+        $candidate = $repository->getNew()
+            ->setName($attachment->getName())
+            ->setType($attachment->getType())
+            ->setTargetField($data->getField())
+            ->setRole(Attachment::ROLE_ATTACHMENT);
+
+        $candidate->set('parentType', $parentType);
+        $candidate->set('relatedType', $relatedType);
+
+        $actualSize = $repository->getSize($attachment);
+        $declaredSize = $attachment->getSize() ?? 0;
+        $effectiveSize = max($actualSize, $declaredSize);
+
+        $maxSize = $this->detailsObtainer->getUploadMaxSize($candidate);
+
+        if ($maxSize > 0 && $effectiveSize > $maxSize) {
+            throw new Forbidden("Max attachment size exceeded.");
+        }
+
+        if ($this->detailsObtainer->getFieldType($candidate) === FieldType::IMAGE) {
+            $filePath = $repository->getFilePath($attachment);
+
+            $this->checker->checkTypeImage($candidate, $filePath);
+        } else {
+            $this->checker->checkType($candidate);
+        }
+
+        $copied = $repository->getCopiedAttachment($attachment, Attachment::ROLE_ATTACHMENT);
+
+        $copied->set('parentType', $parentType);
+        $copied->set('relatedType', $relatedType);
         $copied->setTargetField($data->getField());
         $copied->setRole(Attachment::ROLE_ATTACHMENT);
+        $copied->setSize($actualSize);
 
-        $this->getAttachmentRepository()->save($copied);
+        $repository->save($copied);
 
         return $copied;
     }
