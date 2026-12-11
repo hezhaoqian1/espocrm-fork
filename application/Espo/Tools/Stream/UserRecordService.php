@@ -55,10 +55,12 @@ use Espo\Tools\Stream\RecordService\QueryHelper;
 class UserRecordService
 {
     private const string FILTER_POSTS = 'posts';
-    private const int FILTERED_MIN_BATCH_SIZE = 50;
+    private const int FILTERED_FIRST_BATCH_MIN_SIZE = 20;
+    private const int FILTERED_OFFSET_MIN_BATCH_SIZE = 50;
     private const int FILTERED_MAX_BATCH_SIZE = 100;
     private const int FILTERED_DEFAULT_BATCH_SIZE = 100;
-    private const int FILTERED_MAX_SCAN = 2000;
+    private const int FILTERED_MAX_BATCHES = 50;
+    private const int FILTERED_MAX_UNCACHED_ACL_CHECKS = 500;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -265,9 +267,19 @@ class UserRecordService
         ?int $maxSize,
         callable $batchFetcher,
     ): RecordCollection {
-        $batchSize = $maxSize !== null ?
-            min(max($maxSize + 1, self::FILTERED_MIN_BATCH_SIZE), self::FILTERED_MAX_BATCH_SIZE) :
-            self::FILTERED_DEFAULT_BATCH_SIZE;
+        if ($maxSize === null) {
+            $firstBatchSize = self::FILTERED_DEFAULT_BATCH_SIZE;
+        } else if ($offset === 0) {
+            $firstBatchSize = min(
+                max($maxSize + 1, self::FILTERED_FIRST_BATCH_MIN_SIZE),
+                self::FILTERED_MAX_BATCH_SIZE,
+            );
+        } else {
+            $firstBatchSize = min(
+                max($offset + $maxSize + 1, self::FILTERED_OFFSET_MIN_BATCH_SIZE),
+                self::FILTERED_MAX_BATCH_SIZE,
+            );
+        }
 
         $needed = $maxSize !== null ? $maxSize + 1 : null;
 
@@ -276,12 +288,11 @@ class UserRecordService
         /** @var array<string, bool> $aclCache */
         $aclCache = [];
         $skippedCount = 0;
-        $scannedCount = 0;
+        $uncachedAclChecks = 0;
         $beforeNumber = null;
 
-        while ($scannedCount < self::FILTERED_MAX_SCAN) {
-            $remainingBudget = self::FILTERED_MAX_SCAN - $scannedCount;
-            $currentBatchSize = min($batchSize, $remainingBudget);
+        for ($batchIndex = 0; $batchIndex < self::FILTERED_MAX_BATCHES; $batchIndex++) {
+            $currentBatchSize = $batchIndex === 0 ? $firstBatchSize : self::FILTERED_MAX_BATCH_SIZE;
 
             $batch = $batchFetcher($beforeNumber, $currentBatchSize);
 
@@ -289,11 +300,16 @@ class UserRecordService
                 break;
             }
 
-            $scannedCount += count($batch);
             $lastNumber = end($batch)->getNumber();
 
             foreach ($batch as $note) {
-                if (!$this->checkNoteReadForRequester($note, $aclCache)) {
+                $allowed = $this->checkNoteReadForRequester($note, $aclCache, $uncachedAclChecks);
+
+                if ($allowed === null) {
+                    break 2;
+                }
+
+                if (!$allowed) {
                     continue;
                 }
 
@@ -335,8 +351,9 @@ class UserRecordService
 
     /**
      * @param array<string, bool> $aclCache
+     * @return ?bool Null when the per-request uncached ACL check budget is exhausted.
      */
-    private function checkNoteReadForRequester(Note $note, array &$aclCache): bool
+    private function checkNoteReadForRequester(Note $note, array &$aclCache, int &$uncachedAclChecks): ?bool
     {
         $parentType = $note->getParentType();
         $parentId = $note->getParentId();
@@ -356,6 +373,11 @@ class UserRecordService
             }
         }
 
+        if ($uncachedAclChecks >= self::FILTERED_MAX_UNCACHED_ACL_CHECKS) {
+            return null;
+        }
+
+        $uncachedAclChecks++;
         $allowed = $this->acl->tryCheck($note, Table::ACTION_READ);
 
         if ($cacheKey !== null) {

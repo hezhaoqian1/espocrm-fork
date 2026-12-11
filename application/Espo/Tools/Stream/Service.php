@@ -264,13 +264,17 @@ class Service
         }
 
         if (!$skipAclCheck) {
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE => true,
-                ])
-                ->findOne();
+            if ($userId === $this->user->getId()) {
+                $user = $this->user->isActive() ? $this->user : null;
+            } else {
+                $user = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where([
+                        Attribute::ID => $userId,
+                        User::ATTR_IS_ACTIVE => true,
+                    ])
+                    ->findOne();
+            }
 
             if (!$user) {
                 return false;

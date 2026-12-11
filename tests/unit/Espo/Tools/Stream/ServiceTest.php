@@ -433,6 +433,57 @@ class ServiceTest extends TestCase
         $this->assertTrue($service->followEntity($entity, 'u-1'));
     }
 
+    public function testFollowEntityForSelfReusesCurrentUserPreservingOAuthScopes(): void
+    {
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getEntityType')->willReturn('Account');
+        $entity->method('getId')->willReturn('acc-1');
+        $entity->method('hasId')->willReturn(true);
+
+        $currentUser = $this->createMock(User::class);
+        $currentUser->method('getId')->willReturn('current-u');
+        $currentUser->method('isActive')->willReturn(true);
+
+        // Must NOT re-fetch User from DB (which would drop in-memory OAuth2 scopes on $this->user).
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->never())->method('where');
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $userAclManager = $this->createMock(AclManager::class);
+        $userAclManager->expects($this->once())
+            ->method('check')
+            ->with($this->identicalTo($currentUser), $entity, \Espo\Core\Acl\Table::ACTION_STREAM)
+            ->willReturn(false);
+
+        $aclProvider = $this->createMock(UserAclManagerProvider::class);
+        $aclProvider->method('get')->with($this->identicalTo($currentUser))->willReturn($userAclManager);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn(true);
+
+        $systemUser = $this->createMock(SystemUser::class);
+        $systemUser->method('getId')->willReturn('system');
+
+        $service = new Service(
+            $entityManager,
+            $this->createMock(Config::class),
+            $currentUser,
+            $metadata,
+            $this->createMock(AclManager::class),
+            $this->createMock(FieldUtil::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $aclProvider,
+            $this->createMock(RecordServiceContainer::class),
+            $systemUser,
+            $this->createMock(AssignmentHelper::class),
+            $this->createMock(ObjectMetadataProvider::class),
+        );
+
+        $this->assertFalse($service->followEntity($entity, 'current-u'));
+    }
+
     private function createService(
         EntityManager $entityManager,
         AclManager $aclManager,

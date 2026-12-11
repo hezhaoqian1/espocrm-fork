@@ -1434,7 +1434,13 @@ class BaseMapper implements RDBMapper
                 continue;
             }
 
-            if (!$entity->isAttributeChanged($attribute)) {
+            $isWrittenUnfetched =
+                $entity instanceof BaseEntity &&
+                $entity->isPartiallyLoaded() &&
+                $entity->isAttributeWritten($attribute) &&
+                !$entity->isAttributeFetchedLoaded($attribute);
+
+            if (!$isWrittenUnfetched && !$entity->isAttributeChanged($attribute)) {
                 continue;
             }
 

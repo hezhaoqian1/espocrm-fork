@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\SearchParamsFetcher;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Tools\Stream\UserRecordService;
 
 /**
@@ -70,6 +71,25 @@ class GetOwn implements Action
      */
     private function fetchSearchParams(Request $request): SearchParams
     {
-        return $this->searchParamsFetcher->fetch($request);
+        $searchParams = $this->searchParamsFetcher->fetch($request);
+
+        $beforeNumber = $request->getQueryParam('beforeNumber');
+
+        if ($beforeNumber !== null && $beforeNumber !== '') {
+            if (!ctype_digit($beforeNumber)) {
+                throw new BadRequest("Bad `beforeNumber`.");
+            }
+
+            $searchParams = $searchParams
+                ->withWhereAdded(
+                    WhereItem::createBuilder()
+                        ->setAttribute('number')
+                        ->setType(WhereItem\Type::LESS_THAN)
+                        ->setValue((int) $beforeNumber)
+                        ->build()
+                );
+        }
+
+        return $searchParams;
     }
 }

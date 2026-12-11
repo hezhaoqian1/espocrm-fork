@@ -621,6 +621,80 @@ class UserRecordServiceTest extends TestCase
         $this->assertStringNotContainsString('"relatedType!=":[]', $rawJson);
     }
 
+    public function testFindOwnDoesNotTruncateAtOffset2000AndBoundsUncachedAclDoS(): void
+    {
+        $requester = $this->createUserStub('req-1', false, false);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('req-1')->willReturn($requester);
+
+        $cursor = 3000;
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('clone')->willReturnCallback(
+            function (Select $query) use (&$cursor): RDBSelectBuilder {
+                $limit = $query->getRaw()['limit'] ?? 100;
+                $items = [];
+                for ($i = 0; $i < $limit && $cursor > 950; $i++) {
+                    $items[] = $this->createNoteStub('n-' . $cursor, $cursor, 'Account', 'acc-1', null, null);
+                    $cursor--;
+                }
+
+                $rdbSelect = $this->createMock(RDBSelectBuilder::class);
+                $rdbSelect->method('find')->willReturn(new EntityCollection($items, Note::ENTITY_TYPE));
+
+                return $rdbSelect;
+            }
+        );
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('create')->willReturnCallback(
+            fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+        );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+        $entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userRepo],
+            [Note::class, $noteRepo],
+        ]);
+
+        $aclChecks = 0;
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkUserPermission')->willReturn(true);
+        $acl->method('tryCheck')->willReturnCallback(
+            function () use (&$aclChecks): bool {
+                $aclChecks++;
+
+                return true;
+            }
+        );
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')->willReturn(SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number', 'data']);
+
+        $service = new UserRecordService(
+            $entityManager,
+            $requester,
+            $acl,
+            $this->createMock(UserAclManagerProvider::class),
+            $this->createMock(NoteAccessControl::class),
+            $helper,
+            $queryHelper,
+            $this->createMock(NoteHelper::class),
+            $this->createMock(MassNotePreparator::class),
+        );
+
+        $result = $service->findOwn('req-1', SearchParams::create()->withOffset(2000)->withMaxSize(10));
+
+        $this->assertCount(10, $result->getCollection());
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+        $this->assertSame(1, $aclChecks);
+    }
+
     private function createUserStub(string $id, bool $isAdmin, bool $isPortal): User
     {
         $user = $this->createMock(User::class);

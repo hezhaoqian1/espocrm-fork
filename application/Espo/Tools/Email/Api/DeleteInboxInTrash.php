@@ -65,6 +65,12 @@ class DeleteInboxInTrash implements Action
         }
 
         /** @var string[] $ids */
+        if (count($ids) === 1) {
+            $this->inboxService->retrieveFromTrash($ids[0]);
+
+            return ResponseComposer::json(true);
+        }
+
         $this->inboxService->retrieveFromTrashIdList($ids);
 
         return ResponseComposer::json(true);

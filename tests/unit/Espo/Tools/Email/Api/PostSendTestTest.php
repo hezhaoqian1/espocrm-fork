@@ -37,6 +37,7 @@ use Espo\Core\Mail\Account\Util\AddressUtil;
 use Espo\Core\Mail\SmtpParams;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Entities\Email;
+use Espo\Entities\User;
 use Espo\Tools\Email\Api\PostSendTest;
 use Espo\Tools\Email\SendService;
 use Espo\Tools\Email\TestSendData;
@@ -58,7 +59,10 @@ class PostSendTestTest extends TestCase
         $sendService = $this->createMock(SendService::class);
         $sendService->expects($this->never())->method('sendTestEmail');
 
-        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil);
+        $admin = $this->createMock(User::class);
+        $admin->method('isEffectiveAdmin')->willReturn(true);
+
+        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil, $admin);
 
         $base = [
             'server' => 'smtp.example.org',
@@ -123,7 +127,10 @@ class PostSendTestTest extends TestCase
             'emailAddress' => 'test@example.org',
         ]);
 
-        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil);
+        $admin = $this->createMock(User::class);
+        $admin->method('isEffectiveAdmin')->willReturn(true);
+
+        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil, $admin);
         $action->process($request);
 
         $this->assertFalse($capturedAuth);
@@ -153,10 +160,52 @@ class PostSendTestTest extends TestCase
             'type' => 'emailAccount',
         ]);
 
-        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil);
+        $regularUser = $this->createMock(User::class);
+        $regularUser->method('isEffectiveAdmin')->willReturn(false);
+
+        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil, $regularUser);
 
         $this->expectException(Forbidden::class);
 
         $action->process($request);
+    }
+
+    public function testProcessBlocksNonAdminNonEmailAccountTypesBeforeAddressUtilAndHostCheck(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturnCallback(
+            fn (string $scope): bool => $scope === Email::ENTITY_TYPE
+        );
+
+        $regularUser = $this->createMock(User::class);
+        $regularUser->method('isEffectiveAdmin')->willReturn(false);
+
+        foreach ([null, 'inboundEmail', 'unknownType'] as $type) {
+            $hostCheck = $this->createMock(HostCheck::class);
+            $hostCheck->expects($this->never())->method('isHostAndNotInternal');
+
+            $addressUtil = $this->createMock(AddressUtil::class);
+            $addressUtil->expects($this->never())->method('isAllowedAddress');
+
+            $sendService = $this->createMock(SendService::class);
+            $sendService->expects($this->never())->method('sendTestEmail');
+
+            $request = $this->createMock(Request::class);
+            $request->method('getParsedBody')->willReturn((object) [
+                'server' => '10.0.0.5',
+                'port' => 25,
+                'emailAddress' => 'test@example.org',
+                'type' => $type,
+            ]);
+
+            $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil, $regularUser);
+
+            try {
+                $action->process($request);
+                $this->fail('Expected Forbidden for non-admin type: ' . var_export($type, true));
+            } catch (Forbidden) {
+                $this->addToAssertionCount(1);
+            }
+        }
     }
 }

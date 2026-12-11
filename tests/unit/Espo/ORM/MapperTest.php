@@ -1491,10 +1491,18 @@ class MapperTest extends TestCase
         $this->assertTrue($entity->isAttributeLoaded(\Espo\ORM\Name\Attribute::ID));
         $this->assertTrue($entity->isAttributeLoaded('name'));
         $this->assertFalse($entity->isAttributeLoaded('privateField'));
+        // Checking isAttributeChanged() on an unloaded attribute must NOT trigger Loader::load().
+        $this->assertFalse($entity->isAttributeChanged('privateField'));
 
         $entity->set('name', 'New');
+        // Writing an unfetched attribute (e.g. modifiedAt stamped during Database::beforeSave)
+        // must NOT trigger Loader::load() inside BaseMapper::update().
+        $entity->set('privateField', 'StampedValue');
 
-        $this->mockQuery("UPDATE `post` SET post.name = 'New' WHERE post.id = 'p-1' AND post.deleted = 0");
+        $this->mockQuery(
+            "UPDATE `post` SET post.name = 'New', post.private_field = 'StampedValue' " .
+            "WHERE post.id = 'p-1' AND post.deleted = 0"
+        );
 
         $this->db->update($entity);
     }

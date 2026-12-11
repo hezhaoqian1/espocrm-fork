@@ -371,4 +371,48 @@ class ExportTest extends TestCase
         $this->assertInstanceOf(SearchParams::class, $capturedSearchParams);
         $this->assertSame($expectedSelect, $capturedSearchParams->getSelect());
     }
+
+    public function testGetFieldListHonorsApplyAccessControlFalse(): void
+    {
+        $fieldDefs = $this->createMock(\Espo\ORM\Defs\FieldDefs::class);
+        $fieldDefs->method('getParam')->willReturn(null);
+
+        $entityDefs = $this->createMock(\Espo\ORM\Defs\EntityDefs::class);
+        $entityDefs->method('hasField')->willReturn(true);
+        $entityDefs->method('getField')->willReturn($fieldDefs);
+
+        $defs = $this->createMock(\Espo\ORM\Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->never())->method('checkField');
+
+        $export = new Export(
+            $this->createMock(ProcessorFactory::class),
+            $this->createMock(ProcessorParamsHandlerFactory::class),
+            $this->createMock(AdditionalFieldsLoaderFactory::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(ServiceContainer::class),
+            $acl,
+            $em,
+            $this->createMock(Metadata::class),
+            $this->createMock(FileStorageManager::class),
+            $this->createMock(ListLoadProcessor::class),
+            $this->createMock(FieldUtil::class),
+            $this->createMock(User::class),
+            $this->createMock(ApplierClassNameListProvider::class),
+        );
+
+        $params = Params::create('Account')
+            ->withFieldList(['name', 'secretField'])
+            ->withAccessControl(false);
+
+        $method = new \ReflectionMethod(Export::class, 'getFieldList');
+        $fields = $method->invoke($export, $params);
+
+        $this->assertSame(['name', 'secretField'], $fields);
+    }
 }

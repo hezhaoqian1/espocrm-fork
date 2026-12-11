@@ -160,12 +160,27 @@ class ProcessorTest extends TestCase
         $defs = $this->createMock(Defs::class);
         $defs->method('getEntity')->with('Case')->willReturn($entityDefs);
 
+        $capturedSelect = [];
         $selectBuilder = $this->createMock(RDBSelectBuilder::class);
         $selectBuilder->method('where')->willReturnSelf();
-        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('select')->willReturnCallback(
+            function (array $cols) use ($selectBuilder, &$capturedSelect): RDBSelectBuilder {
+                $capturedSelect = $cols;
+
+                return $selectBuilder;
+            }
+        );
         $selectBuilder->method('order')->willReturnSelf();
         $selectBuilder->method('limit')->willReturnSelf();
-        $selectBuilder->method('find')->willReturn(new EntityCollection([$note], Note::ENTITY_TYPE));
+        $selectBuilder->method('find')->willReturnCallback(
+            function () use ($note, &$capturedSelect): EntityCollection {
+                $this->assertContains('type', $capturedSelect);
+                $this->assertContains('createdById', $capturedSelect);
+                $this->assertContains('isPinned', $capturedSelect);
+
+                return new EntityCollection([$note], Note::ENTITY_TYPE);
+            }
+        );
 
         $noteRepo = $this->createMock(RDBRepository::class);
         $noteRepo->expects($this->never())->method('sth');

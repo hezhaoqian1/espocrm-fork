@@ -43,6 +43,8 @@ use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\SmtpParams;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Entities\Email;
+use Espo\Entities\EmailAccount;
+use Espo\Entities\User;
 use Espo\Tools\Email\SendService;
 use Espo\Tools\Email\TestSendData;
 
@@ -56,6 +58,7 @@ class PostSendTest implements Action
         private Acl $acl,
         private HostCheck $hostCheck,
         private AddressUtil $addressUtil,
+        private User $user,
     ) {}
 
     /**
@@ -145,10 +148,14 @@ class PostSendTest implements Action
                 ->withAuthMechanism($authMechanism);
         }
 
-        if (
-            $type === 'emailAccount' &&
-            !$this->acl->checkScope('EmailAccountScope')
-        ) {
+        if ($type === 'emailAccount') {
+            if (
+                !$this->acl->checkScope('EmailAccountScope') ||
+                !$this->acl->checkScope(EmailAccount::ENTITY_TYPE)
+            ) {
+                throw new Forbidden();
+            }
+        } else if (!$this->user->isEffectiveAdmin()) {
             throw new Forbidden();
         }
 

@@ -231,13 +231,16 @@ class Processor
             ->where(['createdAt>=' => $aclThreshold->toString()])
             ->select([
                 'id',
+                'type',
                 'parentType',
                 'parentId',
                 'superParentType',
                 'superParentId',
                 'isInternal',
+                'isPinned',
                 'relatedType',
                 'relatedId',
+                'createdById',
                 Field::CREATED_AT,
             ])
             ->order('number', Order::DESC)

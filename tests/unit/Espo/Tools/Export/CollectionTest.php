@@ -31,6 +31,8 @@ namespace tests\unit\Espo\Tools\Export;
 
 use Espo\Classes\Record\Note\OutputFilter as NoteOutputFilter;
 use Espo\Classes\Record\User\OutputFilter as UserOutputFilter;
+use Espo\Core\Acl;
+use Espo\Core\Authentication\Logins\Hmac;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\ORM\Entity as CoreEntity;
@@ -183,55 +185,96 @@ class CollectionTest extends TestCase
         $this->assertSame('Hello', $note->get('post'));
     }
 
-    public function testUserOutputFilterAndRecordDefsAvoidReloadOnPartiallyLoadedApiUser(): void
+    public function testUserOutputFilterBlocksScopedAdminAndPartialListSecretKeyLeak(): void
     {
         $raw = file_get_contents('application/Espo/Resources/metadata/recordDefs/User.json');
         $this->assertIsString($raw);
         $decoded = json_decode($raw, true);
         $this->assertIsArray($decoded);
-        $this->assertContains('authMethod', $decoded['mandatoryAttributeList'] ?? []);
+        $this->assertNotContains('authMethod', $decoded['mandatoryAttributeList'] ?? []);
 
         $em = $this->createMock(EntityManager::class);
+
+        $makeApiUser = function (bool $partiallyLoaded, EntityDataLoader $loader) use ($em): User {
+            $apiUser = (new ReflectionClass(User::class))->newInstanceWithoutConstructor();
+            (new ReflectionMethod(BaseEntity::class, '__construct'))->invoke(
+                $apiUser,
+                User::ENTITY_TYPE,
+                [
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'isActive' => ['type' => Entity::BOOL],
+                        'userName' => ['type' => Entity::VARCHAR],
+                        'type' => ['type' => Entity::VARCHAR],
+                        'authMethod' => ['type' => Entity::VARCHAR],
+                        'apiKey' => ['type' => Entity::VARCHAR],
+                        'secretKey' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                    ],
+                ],
+                $em,
+                null,
+                null,
+                $loader,
+            );
+
+            $data = [
+                'id' => 'api-u1',
+                'isActive' => true,
+                'userName' => 'api-bot',
+                'type' => User::TYPE_API,
+                'apiKey' => 'ak-123',
+            ];
+
+            if (!$partiallyLoaded) {
+                $data['authMethod'] = Hmac::NAME;
+            }
+
+            $apiUser->setMultiple($data);
+            $apiUser->setAsFetched();
+
+            if ($partiallyLoaded) {
+                $apiUser->setAsPartiallyLoaded();
+            }
+
+            return $apiUser;
+        };
+
+        // Case 1: Full admin on partially-loaded list/autocomplete query MUST NOT reload AND MUST NOT leak secretKey.
         $spyLoader = $this->createMock(EntityDataLoader::class);
         $spyLoader->expects($this->never())->method('load');
 
-        $apiUser = (new ReflectionClass(User::class))->newInstanceWithoutConstructor();
-        (new ReflectionMethod(BaseEntity::class, '__construct'))->invoke(
-            $apiUser,
-            User::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'isActive' => ['type' => Entity::BOOL],
-                    'userName' => ['type' => Entity::VARCHAR],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'authMethod' => ['type' => Entity::VARCHAR],
-                    'apiKey' => ['type' => Entity::VARCHAR],
-                    'secretKey' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-            ],
-            $em,
-            null,
-            null,
-            $spyLoader,
-        );
+        $partialApiUser = $makeApiUser(true, $spyLoader);
+        $fullAdminAcl = $this->createMock(Acl::class);
+        $fullAdminAcl->method('checkAdmin')->willReturn(true);
 
-        // Simulate partial load missing authMethod with effective admin viewer.
-        $apiUser->setMultiple([
-            'id' => 'api-u1',
-            'isActive' => true,
-            'userName' => 'api-bot',
-            'type' => User::TYPE_API,
-        ]);
-        $apiUser->setAsFetched();
-        $apiUser->setAsPartiallyLoaded();
+        $apiKeyNoCall = $this->createMock(ApiKey::class);
+        $apiKeyNoCall->expects($this->never())->method('getSecretKeyForUserId');
 
-        $admin = $this->createMock(User::class);
-        $admin->method('isEffectiveAdmin')->willReturn(true);
+        (new UserOutputFilter($apiKeyNoCall, $fullAdminAcl))->filter($partialApiUser);
 
-        $filter = new UserOutputFilter($admin, $this->createMock(ApiKey::class));
-        $filter->filter($apiUser);
+        $this->assertFalse($partialApiUser->has('secretKey'));
+        $this->assertObjectNotHasProperty('secretKey', $partialApiUser->getValueMap());
 
-        $this->assertSame('api-bot', $apiUser->get('userName'));
+        // Case 2: OAuth2-scoped admin (isEffectiveAdmin=true, Acl::checkAdmin()=false) MUST NOT receive apiKey/secretKey.
+        $fullApiUserForScopedAdmin = $makeApiUser(false, $this->createMock(EntityDataLoader::class));
+        $scopedAdminAcl = $this->createMock(Acl::class);
+        $scopedAdminAcl->method('checkAdmin')->willReturn(false);
+
+        (new UserOutputFilter($apiKeyNoCall, $scopedAdminAcl))->filter($fullApiUserForScopedAdmin);
+
+        $this->assertFalse($fullApiUserForScopedAdmin->has('apiKey'));
+        $this->assertFalse($fullApiUserForScopedAdmin->has('secretKey'));
+
+        // Case 3: Full admin on fully-loaded HMAC API user detail read STILL receives secretKey.
+        $fullApiUserForAdmin = $makeApiUser(false, $this->createMock(EntityDataLoader::class));
+        $apiKeyAllow = $this->createMock(ApiKey::class);
+        $apiKeyAllow->expects($this->once())
+            ->method('getSecretKeyForUserId')
+            ->with('api-u1')
+            ->willReturn('top-secret-hmac');
+
+        (new UserOutputFilter($apiKeyAllow, $fullAdminAcl))->filter($fullApiUserForAdmin);
+
+        $this->assertSame('top-secret-hmac', $fullApiUserForAdmin->get('secretKey'));
     }
 }

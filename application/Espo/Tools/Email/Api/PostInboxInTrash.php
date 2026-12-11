@@ -65,6 +65,12 @@ class PostInboxInTrash implements Action
         }
 
         /** @var string[] $ids */
+        if (count($ids) === 1) {
+            $this->inboxService->moveToTrash($ids[0]);
+
+            return ResponseComposer::json(true);
+        }
+
         $this->inboxService->moveToTrashIdList($ids);
 
         return ResponseComposer::json(true);

@@ -60,6 +60,31 @@ class InboxActionsTest extends TestCase
         $action->process($request);
     }
 
+    public function testPostAndDeleteInboxInTrashSingleEmailCallsSingleMethodSoForbiddenPropagates(): void
+    {
+        $inboxService = $this->createMock(InboxService::class);
+        $inboxService->expects($this->once())
+            ->method('moveToTrash')
+            ->with('email-1');
+        $inboxService->expects($this->never())
+            ->method('moveToTrashIdList');
+        $inboxService->expects($this->once())
+            ->method('retrieveFromTrash')
+            ->with('email-2');
+        $inboxService->expects($this->never())
+            ->method('retrieveFromTrashIdList');
+
+        $postReq = $this->createMock(Request::class);
+        $postReq->method('getParsedBody')->willReturn((object) ['id' => 'email-1']);
+
+        (new PostInboxInTrash($inboxService))->process($postReq);
+
+        $delReq = $this->createMock(Request::class);
+        $delReq->method('getParsedBody')->willReturn((object) ['id' => 'email-2']);
+
+        (new DeleteInboxInTrash($inboxService))->process($delReq);
+    }
+
     public function testAllInboxApiActionsRejectNonListOrNonStringIdsWithBadRequest(): void
     {
         $inboxService = $this->createMock(InboxService::class);

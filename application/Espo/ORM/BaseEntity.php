@@ -806,6 +806,14 @@ class BaseEntity implements Entity
      */
     public function isAttributeChanged(string $name): bool
     {
+        if (
+            $this->isPartiallyLoaded &&
+            !$this->isAttributeLoaded($name) &&
+            !method_exists($this, '_has' . ucfirst($name))
+        ) {
+            return false;
+        }
+
         if (!$this->has($name)) {
             return false;
         }
@@ -951,6 +959,20 @@ class BaseEntity implements Entity
         }
 
         return !$this->isPartiallyLoaded || $this->hasInContainer($attribute);
+    }
+
+    /**
+     * Whether a fetched attribute value is loaded without triggering a partial-entity reload.
+     *
+     * @internal
+     */
+    public function isAttributeFetchedLoaded(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return !$this->isPartiallyLoaded || !is_null($this->id);
+        }
+
+        return !$this->isPartiallyLoaded || $this->hasInFetchedContainer($attribute);
     }
 
     /**
