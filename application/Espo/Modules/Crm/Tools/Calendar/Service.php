@@ -1267,8 +1267,8 @@ class Service
             try {
                 foreach ($rangeList as $range) {
                     if (
-                        $start->toTimestamp() < $range->start->getTimestamp() &&
-                        $end->toTimestamp() > $range->end->getTimestamp()
+                        $start->toTimestamp() < $range->start->toTimestamp() &&
+                        $end->toTimestamp() > $range->end->toTimestamp()
                     ) {
                         $range->dateStart = $start->toString();
                         $range->start = $start;
@@ -1279,13 +1279,13 @@ class Service
                     }
 
                     if (
-                        $start->toTimestamp() < $range->start->getTimestamp() &&
-                        $end->toTimestamp() > $range->start->getTimestamp()
+                        $start->toTimestamp() < $range->start->toTimestamp() &&
+                        $end->toTimestamp() > $range->start->toTimestamp()
                     ) {
                         $range->dateStart = $start->toString();
                         $range->start = $start;
 
-                        if ($end->toTimestamp() > $range->end->getTimestamp()) {
+                        if ($end->toTimestamp() > $range->end->toTimestamp()) {
                             $range->dateEnd = $end->toString();
                             $range->end = $end;
                         }
@@ -1294,13 +1294,13 @@ class Service
                     }
 
                     if (
-                        $start->toTimestamp() < $range->end->getTimestamp() &&
-                        $end->toTimestamp() > $range->end->getTimestamp()
+                        $start->toTimestamp() < $range->end->toTimestamp() &&
+                        $end->toTimestamp() > $range->end->toTimestamp()
                     ) {
                         $range->dateEnd = $end->toString();
                         $range->end = $end;
 
-                        if ($start->toTimestamp() < $range->start->getTimestamp()) {
+                        if ($start->toTimestamp() < $range->start->toTimestamp()) {
                             $range->dateStart = $start->toString();
                             $range->start = $start;
                         }

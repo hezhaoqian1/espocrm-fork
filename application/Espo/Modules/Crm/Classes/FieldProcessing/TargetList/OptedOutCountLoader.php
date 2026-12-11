@@ -311,14 +311,14 @@ class OptedOutCountLoader implements Loader, BatchLoader
 
         $additionalColumns = $foreignRelationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
 
-        if (is_array($additionalColumns)) {
-            return array_key_exists('optedOut', $additionalColumns);
+        if (is_array($additionalColumns) && array_key_exists('optedOut', $additionalColumns)) {
+            return true;
         }
 
         $columnAttributeMap = $foreignRelationDefs->getParam('columnAttributeMap');
 
-        if (is_array($columnAttributeMap)) {
-            return array_key_exists('optedOut', $columnAttributeMap);
+        if (is_array($columnAttributeMap) && array_key_exists('optedOut', $columnAttributeMap)) {
+            return true;
         }
 
         return false;

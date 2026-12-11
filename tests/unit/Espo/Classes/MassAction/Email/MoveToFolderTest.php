@@ -39,15 +39,25 @@ use Espo\Entities\Email;
 use Espo\Entities\EmailFolder;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Collection;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityFactory;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Metadata as OrmMetadata;
+use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
+use Espo\ORM\QueryComposer\MysqlQueryComposer;
+use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\Email\InboxService;
 use IteratorAggregate;
+use PDO;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -528,5 +538,237 @@ class MoveToFolderTest extends TestCase
             Params::createWithIds(Email::ENTITY_TYPE, ['e-1']),
             Data::fromRaw((object) ['folderId' => Folder::INBOX]),
         );
+    }
+
+    /**
+     * @return array{MysqlQueryComposer, PostgresqlQueryComposer}
+     */
+    private function createEmailQueryComposers(): array
+    {
+        $rawDefs = [
+            Email::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'dateSent' => ['type' => Entity::DATETIME],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                ],
+            ],
+        ];
+
+        $dataProvider = $this->createMock(MetadataDataProvider::class);
+        $dataProvider->method('get')->willReturn($rawDefs);
+
+        $ormMetadata = new OrmMetadata($dataProvider);
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')->willReturnCallback(
+            static fn (string $type): Entity => new BaseEntity($type, $rawDefs[$type] ?? [])
+        );
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('quote')->willReturnCallback(
+            static fn (string $value): string => "'" . str_replace("'", "''", $value) . "'"
+        );
+
+        return [
+            new MysqlQueryComposer($pdo, $entityFactory, $ormMetadata),
+            new PostgresqlQueryComposer($pdo, $entityFactory, $ormMetadata),
+        ];
+    }
+
+    /**
+     * Executes MoveToFolder::process() against a real cloned OrmSelectBuilder spy so the exact
+     * resulting ORM Select query can be asserted and compiled by MySQL & PostgreSQL composers.
+     *
+     * @return array{
+     *   executedQuery: Select,
+     *   orderCalls: list<mixed>,
+     *   selectCalls: list<mixed>,
+     *   usedSth: bool,
+     * }
+     */
+    private function executeProcessCapturingQuery(Select $inputQuery): array
+    {
+        $realBuilder = OrmSelectBuilder::create()->clone($inputQuery);
+        $orderCalls = [];
+        $selectCalls = [];
+        $usedSth = false;
+        $executedQuery = null;
+
+        $yielded = 0;
+        $collection = $this->createStreamingEmailCollection([], $yielded);
+
+        $emailSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $emailSelectBuilder->method('order')->willReturnCallback(
+            static function (mixed $order) use (&$realBuilder, &$orderCalls, $emailSelectBuilder): RDBSelectBuilder {
+                $orderCalls[] = $order;
+                /** @var array<int, mixed>|string $order */
+                $realBuilder->order($order);
+
+                return $emailSelectBuilder;
+            }
+        );
+        $emailSelectBuilder->method('select')->willReturnCallback(
+            static function (mixed $select) use (&$realBuilder, &$selectCalls, $emailSelectBuilder): RDBSelectBuilder {
+                $selectCalls[] = $select;
+                /** @var array<int, string>|string $select */
+                $realBuilder->select($select);
+
+                return $emailSelectBuilder;
+            }
+        );
+        $emailSelectBuilder->method('sth')->willReturnCallback(
+            static function () use (&$usedSth, $emailSelectBuilder): RDBSelectBuilder {
+                $usedSth = true;
+
+                return $emailSelectBuilder;
+            }
+        );
+        $emailSelectBuilder->method('find')->willReturnCallback(
+            static function () use (&$realBuilder, &$executedQuery, $collection): Collection {
+                $executedQuery = $realBuilder->build();
+
+                return $collection;
+            }
+        );
+
+        $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->expects($this->once())
+            ->method('clone')
+            ->with($inputQuery)
+            ->willReturn($emailSelectBuilder);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->once())
+            ->method('getRDBRepositoryByClass')
+            ->with(Email::class)
+            ->willReturn($emailRepo);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->expects($this->once())->method('build')->willReturn($inputQuery);
+
+        $service = $this->createMock(InboxService::class);
+        $service->expects($this->never())->method('moveToFolderIdListWithCount');
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('user-1');
+
+        $action = new MoveToFolder($queryBuilder, $entityManager, $service, $user);
+        $action->process(
+            Params::createWithIds(Email::ENTITY_TYPE, []),
+            Data::fromRaw((object) ['folderId' => Folder::INBOX]),
+        );
+
+        $this->assertInstanceOf(Select::class, $executedQuery);
+
+        return [
+            'executedQuery' => $executedQuery,
+            'orderCalls' => $orderCalls,
+            'selectCalls' => $selectCalls,
+            'usedSth' => $usedSth,
+        ];
+    }
+
+    public function testUnboundedDistinctOrderedQueryClearsOrderAndNarrowsSelectOnMysqlAndPostgresql(): void
+    {
+        $query = OrmSelectBuilder::create()
+            ->from(Email::ENTITY_TYPE)
+            ->distinct()
+            ->order('dateSent', Order::DESC)
+            ->build();
+
+        $captured = $this->executeProcessCapturingQuery($query);
+
+        $this->assertTrue($captured['usedSth']);
+        $this->assertSame([[]], $captured['orderCalls']);
+        $this->assertSame([[Attribute::ID]], $captured['selectCalls']);
+
+        [$mysql, $pgsql] = $this->createEmailQueryComposers();
+        $mysqlSql = $mysql->compose($captured['executedQuery']);
+        $pgsqlSql = $pgsql->compose($captured['executedQuery']);
+
+        $this->assertStringContainsString('SELECT DISTINCT email.id AS `id` FROM `email`', $mysqlSql);
+        $this->assertStringNotContainsString('ORDER BY', $mysqlSql);
+        $this->assertStringNotContainsString('date_sent', $mysqlSql);
+
+        $this->assertStringContainsString('SELECT DISTINCT "email"."id" AS "id" FROM "email"', $pgsqlSql);
+        $this->assertStringNotContainsString('ORDER BY', $pgsqlSql);
+        $this->assertStringNotContainsString('date_sent', $pgsqlSql);
+    }
+
+    public function testBoundedDistinctOrderedQueryPreservesOrderAndSkipsSelectNarrowingOnMysqlAndPostgresql(): void
+    {
+        $boundedCases = [
+            'offset_and_limit' => OrmSelectBuilder::create()
+                ->from(Email::ENTITY_TYPE)
+                ->distinct()
+                ->order('dateSent', Order::DESC)
+                ->limit(0, 10)
+                ->build(),
+            'limit_zero' => OrmSelectBuilder::create()
+                ->from(Email::ENTITY_TYPE)
+                ->distinct()
+                ->order('dateSent', Order::DESC)
+                ->limit(null, 0)
+                ->build(),
+            'offset_only' => OrmSelectBuilder::create()
+                ->from(Email::ENTITY_TYPE)
+                ->distinct()
+                ->order('dateSent', Order::DESC)
+                ->limit(5, null)
+                ->build(),
+        ];
+
+        [$mysql, $pgsql] = $this->createEmailQueryComposers();
+
+        foreach ($boundedCases as $label => $query) {
+            $captured = $this->executeProcessCapturingQuery($query);
+
+            $this->assertTrue($captured['usedSth'], "Case {$label}: must use sth().");
+            $this->assertSame([], $captured['orderCalls'], "Case {$label}: bounded query must not clear ORDER BY.");
+            $this->assertSame([], $captured['selectCalls'], "Case {$label}: bounded DISTINCT+ORDER BY must not narrow select([id]).");
+
+            $mysqlSql = $mysql->compose($captured['executedQuery']);
+            $pgsqlSql = $pgsql->compose($captured['executedQuery']);
+
+            $this->assertStringContainsString('SELECT DISTINCT', $mysqlSql, "Case {$label} MySQL");
+            $this->assertStringContainsString('email.id AS `id`', $mysqlSql, "Case {$label} MySQL");
+            $this->assertStringContainsString('email.date_sent AS `dateSent`', $mysqlSql, "Case {$label} MySQL");
+            $this->assertStringContainsString('ORDER BY email.date_sent DESC', $mysqlSql, "Case {$label} MySQL");
+
+            $this->assertStringContainsString('SELECT DISTINCT', $pgsqlSql, "Case {$label} PG");
+            $this->assertStringContainsString('"email"."id" AS "id"', $pgsqlSql, "Case {$label} PG");
+            $this->assertStringContainsString('"email"."date_sent" AS "dateSent"', $pgsqlSql, "Case {$label} PG");
+            $this->assertStringContainsString('ORDER BY "email"."date_sent" DESC', $pgsqlSql, "Case {$label} PG");
+        }
+    }
+
+    public function testBoundedNonDistinctOrderedQueryKeepsOrderAndStillNarrowsSelectOnMysqlAndPostgresql(): void
+    {
+        $query = OrmSelectBuilder::create()
+            ->from(Email::ENTITY_TYPE)
+            ->order('dateSent', Order::DESC)
+            ->limit(0, 10)
+            ->build();
+
+        $captured = $this->executeProcessCapturingQuery($query);
+
+        $this->assertTrue($captured['usedSth']);
+        $this->assertSame([], $captured['orderCalls']);
+        $this->assertSame([[Attribute::ID]], $captured['selectCalls']);
+
+        [$mysql, $pgsql] = $this->createEmailQueryComposers();
+        $mysqlSql = $mysql->compose($captured['executedQuery']);
+        $pgsqlSql = $pgsql->compose($captured['executedQuery']);
+
+        $this->assertStringNotContainsString('SELECT DISTINCT', $mysqlSql);
+        $this->assertStringContainsString('SELECT email.id AS `id` FROM `email`', $mysqlSql);
+        $this->assertStringContainsString('ORDER BY email.date_sent DESC', $mysqlSql);
+        $this->assertStringContainsString('LIMIT 0, 10', $mysqlSql);
+
+        $this->assertStringNotContainsString('SELECT DISTINCT', $pgsqlSql);
+        $this->assertStringContainsString('SELECT "email"."id" AS "id" FROM "email"', $pgsqlSql);
+        $this->assertStringContainsString('ORDER BY "email"."date_sent" DESC', $pgsqlSql);
+        $this->assertStringContainsString('LIMIT 10 OFFSET 0', $pgsqlSql);
     }
 }

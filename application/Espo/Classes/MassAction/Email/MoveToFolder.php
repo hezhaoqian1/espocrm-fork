@@ -104,11 +104,24 @@ class MoveToFolder implements MassAction
             throw new RuntimeException($e->getMessage());
         }
 
-        $collection = $this->entityManager
+        $selectBuilder = $this->entityManager
             ->getRDBRepositoryByClass(Email::class)
-            ->clone($query)
+            ->clone($query);
+
+        $hasOrder = $query->getOrder() !== [];
+        $isUnbounded = $query->getLimit() === null && $query->getOffset() === null;
+
+        if ($hasOrder && $isUnbounded) {
+            $selectBuilder->order([]);
+            $hasOrder = false;
+        }
+
+        if (!$query->isDistinct() || !$hasOrder) {
+            $selectBuilder->select([Attribute::ID]);
+        }
+
+        $collection = $selectBuilder
             ->sth()
-            ->select([Attribute::ID])
             ->find();
 
         $count = 0;

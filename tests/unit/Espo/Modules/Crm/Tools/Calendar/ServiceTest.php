@@ -1558,4 +1558,54 @@ class ServiceTest extends TestCase
         $this->assertSame('u1', $items[0]->getAttribute('userId'));
         $this->assertSame('u1', $items[1]->getAttribute('userId'));
     }
+
+    public function testFetchBusyRangesMergesEnclosingEarlierAndLaterOverlappingEvents(): void
+    {
+        $u1 = $this->createUserMock('u1', 'Alice');
+        $userRepo = $this->createUserRepositoryMock(['u1' => $u1]);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $this->acl->method('check')->willReturn(true);
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->serviceFactory->method('checkExists')->willReturn(false);
+
+        $cal = $this->createMock(UserCalendar::class);
+        $cal->method('isAvailable')->willReturn(false);
+        $this->workingCalendarFactory->method('createForUser')->willReturn($cal);
+
+        $this->queryExecutor->method('execute')->willReturnCallback(
+            function (Query $query): PDOStatement {
+                $this->assertInstanceOf(Union::class, $query);
+
+                return $this->createStatementMock([
+                    // Ignored event must not widen merged range
+                    $this->makeEventRow(Meeting::ENTITY_TYPE, 'm-ignored', 'Ignored', '2026-06-01 07:00:00', '2026-06-01 15:00:00', 'Planned', 'u1'),
+                    // Base range: 10:00 - 12:00
+                    $this->makeEventRow(Meeting::ENTITY_TYPE, 'm-base', 'Base', '2026-06-01 10:00:00', '2026-06-01 12:00:00', 'Planned', 'u1'),
+                    // Earlier overlap (branch 2): 09:00 - 10:30 -> merges to 09:00 - 12:00
+                    $this->makeEventRow(Meeting::ENTITY_TYPE, 'm-earlier', 'Earlier', '2026-06-01 09:00:00', '2026-06-01 10:30:00', 'Planned', 'u1'),
+                    // Later overlap (branch 3): 11:30 - 13:00 -> merges to 09:00 - 13:00
+                    $this->makeEventRow(Call::ENTITY_TYPE, 'c-later', 'Later', '2026-06-01 11:30:00', '2026-06-01 13:00:00', 'Planned', 'u1'),
+                    // Enclosing overlap (branch 1): 08:00 - 14:00 -> merges to 08:00 - 14:00
+                    $this->makeEventRow(Meeting::ENTITY_TYPE, 'm-enclosing', 'Enclosing', '2026-06-01 08:00:00', '2026-06-01 14:00:00', 'Planned', 'u1'),
+                ]);
+            }
+        );
+
+        $service = $this->createService();
+        $result = $service->fetchBusyRangesForUsers(
+            ['u1'],
+            DateTimeField::fromString('2026-06-01 00:00:00'),
+            DateTimeField::fromString('2026-06-02 00:00:00'),
+            Meeting::ENTITY_TYPE,
+            'm-ignored'
+        );
+
+        $this->assertArrayHasKey('u1', $result);
+        $this->assertCount(1, $result['u1']);
+        $this->assertInstanceOf(BusyRange::class, $result['u1'][0]);
+        $this->assertSame('2026-06-01 08:00:00', $result['u1'][0]->getStart()->toString());
+        $this->assertSame('2026-06-01 14:00:00', $result['u1'][0]->getEnd()->toString());
+    }
 }

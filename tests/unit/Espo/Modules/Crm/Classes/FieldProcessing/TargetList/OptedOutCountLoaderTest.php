@@ -741,4 +741,34 @@ class OptedOutCountLoaderTest extends TestCase
 
         $this->assertSame(10, $tl1->get('optedOutCount'));
     }
+
+    public function testProcessBatchChecksColumnAttributeMapWhenAdditionalColumnsIsEmptyArray(): void
+    {
+        $this->targetLinkList = ['accounts'];
+        $this->rawDefsMap['Account']['relations']['targetLists'] = [
+            'type' => RelationType::MANY_MANY,
+            'entity' => 'TargetList',
+            'foreign' => 'accounts',
+            'relationName' => 'accountTargetList',
+            'midKeys' => ['accountId', 'targetListId'],
+            'additionalColumns' => [],
+            'columnAttributeMap' => [
+                'optedOut' => 'isOptedOut',
+            ],
+        ];
+        $this->rebuildLoader();
+
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                ['__ownerId' => 'tl1', '__count' => 6],
+            ]));
+
+        $tl1 = $this->createTargetList('tl1');
+        $this->loader->processBatch([$tl1], Params::create()->withSelect(['optedOutCount']));
+
+        $this->assertSame(6, $tl1->get('optedOutCount'));
+    }
 }
