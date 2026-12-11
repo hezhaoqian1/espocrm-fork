@@ -38,11 +38,14 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Entities\User;
 use Espo\Core\Acl;
 
 class FollowerRecordService
 {
+    public const int USER_FETCH_CHUNK_SIZE = 200;
+
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
@@ -92,11 +95,27 @@ class FollowerRecordService
 
         $entity = $this->getEntityForEdit($entityType, $id);
 
-        foreach (array_unique($userIdList, SORT_STRING) as $userId) {
-            $user = $this->getUser($userId);
+        $uniqueUserIdList = array_values(array_unique($userIdList, SORT_STRING));
 
-            $this->follow($entity, $user);
+        if ($uniqueUserIdList === []) {
+            return;
         }
+
+        $users = $this->loadAndAuthorizeUsers($uniqueUserIdList);
+
+        foreach ($users as $user) {
+            if (!$user->isActive() || $user->isSystem()) {
+                throw $this->createCannotAddFollowerException($user);
+            }
+        }
+
+        $this->entityManager
+            ->getTransactionManager()
+            ->run(function () use ($entity, $users): void {
+                foreach ($users as $user) {
+                    $this->follow($entity, $user);
+                }
+            });
     }
 
     /**
@@ -123,9 +142,15 @@ class FollowerRecordService
 
         $entity = $this->getEntityForEdit($entityType, $id);
 
-        foreach (array_unique($userIdList, SORT_STRING) as $userId) {
-            $user = $this->getUser($userId);
+        $uniqueUserIdList = array_values(array_unique($userIdList, SORT_STRING));
 
+        if ($uniqueUserIdList === []) {
+            return;
+        }
+
+        $users = $this->loadAndAuthorizeUsers($uniqueUserIdList);
+
+        foreach ($users as $user) {
             $this->service->unfollowEntity($entity, $user->getId());
         }
     }
@@ -204,7 +229,12 @@ class FollowerRecordService
             return;
         }
 
-        throw Forbidden::createWithBody(
+        throw $this->createCannotAddFollowerException($user);
+    }
+
+    private function createCannotAddFollowerException(User $user): Forbidden
+    {
+        return Forbidden::createWithBody(
             "Could not add user to followers.",
             ErrorBody::create()->withMessageTranslation(
                 'couldNotAddFollowerUserHasNoAccessToStream',
@@ -273,17 +303,52 @@ class FollowerRecordService
     }
 
     /**
+     * @param string[] $userIdList
+     * @return User[]
      * @throws Forbidden
      * @throws NotFound
      */
-    private function getUser(string $userId): User
+    private function loadAndAuthorizeUsers(array $userIdList): array
     {
-        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+        /** @var array<string, User> $usersById */
+        $usersById = [];
+        $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
 
-        if (!$user) {
-            throw new NotFound("User $userId not found.");
+        foreach (array_chunk($userIdList, self::USER_FETCH_CHUNK_SIZE) as $chunk) {
+            $userCollection = $userRepository
+                ->where([
+                    Attribute::ID => $chunk,
+                ])
+                ->find();
+
+            foreach ($userCollection as $user) {
+                $usersById[$user->getId()] = $user;
+            }
         }
 
+        /** @var User[] $authorizedUsers */
+        $authorizedUsers = [];
+
+        foreach ($userIdList as $userId) {
+            $user = $usersById[$userId] ?? null;
+
+            if (!$user) {
+                throw new NotFound("User $userId not found.");
+            }
+
+            $this->authorizeUser($user, $userId);
+
+            $authorizedUsers[] = $user;
+        }
+
+        return $authorizedUsers;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function authorizeUser(User $user, string $userId): void
+    {
         try {
             if (!$user->isPortal() && !$this->acl->check($user, Acl\Table::ACTION_READ)) {
                 throw new Forbidden("No 'read' access to user $userId.");
@@ -303,7 +368,5 @@ class FollowerRecordService
         } catch (Acl\Exceptions\NotImplemented) {
             throw new Forbidden("No access to user $userId.");
         }
-
-        return $user;
     }
 }

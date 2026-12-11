@@ -47,7 +47,11 @@ use Espo\Core\AclManager;
 use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
@@ -127,6 +131,8 @@ class UserRecordService
         if (!$isSelf && !$this->user->isEffectiveAdmin()) {
             $callerIgnoreWhereClause = null;
             $targetIgnoreWhereClause = null;
+            /** @var array<string, array{team: string[], own: string[]}> $accessTypeListsCache */
+            $accessTypeListsCache = [];
 
             return $this->processQueryListWithAccessCheck(
                 function (int $batchSize, ?int $beforeNumber, array $ignoreParentWhere) use (
@@ -134,6 +140,7 @@ class UserRecordService
                     $searchParams,
                     &$callerIgnoreWhereClause,
                     &$targetIgnoreWhereClause,
+                    &$accessTypeListsCache,
                 ): array {
                     $callerIgnoreWhereClause ??= $this->getSubscriptionIgnoreWhereClause($this->user);
                     $targetIgnoreWhereClause ??= $this->getSubscriptionIgnoreWhereClause($user);
@@ -146,6 +153,7 @@ class UserRecordService
                         $ignoreParentWhere,
                         $callerIgnoreWhereClause,
                         $targetIgnoreWhereClause,
+                        $accessTypeListsCache,
                     );
                 },
                 $offset,
@@ -261,6 +269,7 @@ class UserRecordService
      * @param array<int, array<string, mixed>> $ignoreParentWhere
      * @param array<string|int, mixed> $callerIgnoreWhereClause
      * @param array<string|int, mixed> $targetIgnoreWhereClause
+     * @param array<string, array{team: string[], own: string[]}> $accessTypeListsCache
      * @return Select[]
      */
     private function buildUserQueryList(
@@ -271,6 +280,7 @@ class UserRecordService
         array $ignoreParentWhere = [],
         array $callerIgnoreWhereClause = [],
         array $targetIgnoreWhereClause = [],
+        array &$accessTypeListsCache = [],
     ): array {
         $baseBuilder = $this->createBaseBuilder($searchParams, $limit, $beforeNumber);
 
@@ -284,6 +294,7 @@ class UserRecordService
             $callerIgnoreWhereClause,
             $targetIgnoreWhereClause,
             $ignoreParentWhere,
+            $accessTypeListsCache,
         );
         $this->buildSubscriptionSuperQuery(
             $user,
@@ -293,6 +304,7 @@ class UserRecordService
             $callerIgnoreWhereClause,
             $targetIgnoreWhereClause,
             $ignoreParentWhere,
+            $accessTypeListsCache,
         );
         $this->buildPostedToUserQuery($user, $baseBuilder, $queryList);
         $this->buildPostedToPortalQuery($user, $baseBuilder, $queryList);
@@ -478,6 +490,7 @@ class UserRecordService
      * @param array<string|int, mixed> $callerIgnoreWhereClause
      * @param array<string|int, mixed> $targetIgnoreWhereClause
      * @param array<int, array<string, mixed>> $ignoreParentWhere
+     * @param array<string, array{team: string[], own: string[]}> $accessTypeListsCache
      */
     private function buildSubscriptionQueries(
         User $user,
@@ -487,6 +500,7 @@ class UserRecordService
         array $callerIgnoreWhereClause = [],
         array $targetIgnoreWhereClause = [],
         array $ignoreParentWhere = [],
+        array &$accessTypeListsCache = [],
     ): void {
         $builder = clone $baseBuilder;
 
@@ -549,6 +563,7 @@ class UserRecordService
             builder: $builder,
             queryList: $queryList,
             super: false,
+            accessTypeListsCache: $accessTypeListsCache,
         );
     }
 
@@ -558,6 +573,7 @@ class UserRecordService
      * @param array<string|int, mixed> $callerIgnoreWhereClause
      * @param array<string|int, mixed> $targetIgnoreWhereClause
      * @param array<int, array<string, mixed>> $ignoreParentWhere
+     * @param array<string, array{team: string[], own: string[]}> $accessTypeListsCache
      */
     private function buildSubscriptionSuperQuery(
         User $user,
@@ -567,6 +583,7 @@ class UserRecordService
         array $callerIgnoreWhereClause = [],
         array $targetIgnoreWhereClause = [],
         array $ignoreParentWhere = [],
+        array &$accessTypeListsCache = [],
     ): void {
         if ($user->isPortal()) {
             return;
@@ -629,17 +646,20 @@ class UserRecordService
             builder: $builder,
             queryList: $queryList,
             super: true,
+            accessTypeListsCache: $accessTypeListsCache,
         );
     }
 
     /**
      * @param Select[] $queryList
+     * @param array<string, array{team: string[], own: string[]}> $accessTypeListsCache
      */
     private function appendAccessQueries(
         User $user,
         SelectBuilder $builder,
         array &$queryList,
         bool $super = false,
+        array &$accessTypeListsCache = [],
     ): void {
         $isSelf = $user->getId() === $this->user->getId();
 
@@ -665,24 +685,182 @@ class UserRecordService
             return;
         }
 
-        /** @var Select[] $targetQueryList */
-        $targetQueryList = [];
+        $targetLists = $this->getAccessEntityTypeLists($user, $accessTypeListsCache);
+        $callerLists = $this->getAccessEntityTypeLists($this->user, $accessTypeListsCache);
 
-        $this->queryHelper->buildAccessQueries(
-            user: $user,
-            baseBuilder: $builder,
-            queryList: $targetQueryList,
-            super: $super,
-        );
+        $targetTeam = $targetLists['team'];
+        $targetOwn = $targetLists['own'];
+        $callerTeam = $callerLists['team'];
+        $callerOwn = $callerLists['own'];
 
-        foreach ($targetQueryList as $targetQuery) {
-            $this->queryHelper->buildAccessQueries(
-                user: $this->user,
-                baseBuilder: SelectBuilder::create()->clone($targetQuery),
-                queryList: $queryList,
-                super: $super,
-            );
+        $targetRestricted = array_values(array_merge($targetTeam, $targetOwn));
+        $callerRestricted = array_values(array_merge($callerTeam, $callerOwn));
+        $allRestricted = array_values(array_unique(array_merge($targetRestricted, $callerRestricted)));
+
+        // (all, all) bucket: entity types unrestricted for both target and caller
+        // (plus relatedId IS NULL when !$super, or relatedId IS NULL AND parentType NOT IN allRestricted when $super).
+        $allBuilder = clone $builder;
+
+        $orWhere = [
+            [
+                'relatedId!=' => null,
+                'relatedType!=' => $allRestricted,
+            ],
+        ];
+
+        $orWhere[] = $super ?
+            [
+                'relatedId=' => null,
+                'parentType!=' => $allRestricted,
+            ] :
+            ['relatedId=' => null];
+
+        $allBuilder->where(['OR' => $orWhere]);
+
+        $queryList[] = $allBuilder->build();
+
+        // Remaining 8 (targetBucket, callerBucket) partitions: emit ONLY non-empty intersections
+        // to avoid quadratic 3x3 UNION ALL expansion and contradictory SQL predicates.
+        /** @var list<array{types: string[], targetMode: 'all'|'team'|'own', callerMode: 'all'|'team'|'own'}> $buckets */
+        $buckets = [
+            [
+                'types' => array_values(array_diff($targetTeam, $callerRestricted)),
+                'targetMode' => 'team',
+                'callerMode' => 'all',
+            ],
+            [
+                'types' => array_values(array_diff($targetOwn, $callerRestricted)),
+                'targetMode' => 'own',
+                'callerMode' => 'all',
+            ],
+            [
+                'types' => array_values(array_diff($callerTeam, $targetRestricted)),
+                'targetMode' => 'all',
+                'callerMode' => 'team',
+            ],
+            [
+                'types' => array_values(array_diff($callerOwn, $targetRestricted)),
+                'targetMode' => 'all',
+                'callerMode' => 'own',
+            ],
+            [
+                'types' => array_values(array_intersect($targetTeam, $callerTeam)),
+                'targetMode' => 'team',
+                'callerMode' => 'team',
+            ],
+            [
+                'types' => array_values(array_intersect($targetTeam, $callerOwn)),
+                'targetMode' => 'team',
+                'callerMode' => 'own',
+            ],
+            [
+                'types' => array_values(array_intersect($targetOwn, $callerTeam)),
+                'targetMode' => 'own',
+                'callerMode' => 'team',
+            ],
+            [
+                'types' => array_values(array_intersect($targetOwn, $callerOwn)),
+                'targetMode' => 'own',
+                'callerMode' => 'own',
+            ],
+        ];
+
+        foreach ($buckets as $bucket) {
+            if ($bucket['types'] === []) {
+                continue;
+            }
+
+            $bucketBuilder = clone $builder;
+
+            $bucketOrWhere = [
+                ['relatedType=' => $bucket['types']],
+            ];
+
+            if ($super) {
+                $bucketOrWhere[] = [
+                    'relatedId=' => null,
+                    'parentType=' => $bucket['types'],
+                ];
+            }
+
+            $bucketBuilder->where(['OR' => $bucketOrWhere]);
+
+            if ($bucket['targetMode'] === 'team') {
+                $this->applyTeamAccessCondition($bucketBuilder, $user);
+            } else if ($bucket['targetMode'] === 'own') {
+                $this->applyOwnAccessCondition($bucketBuilder, $user);
+            }
+
+            if ($bucket['callerMode'] === 'team') {
+                $this->applyTeamAccessCondition($bucketBuilder, $this->user);
+            } else if ($bucket['callerMode'] === 'own') {
+                $this->applyOwnAccessCondition($bucketBuilder, $this->user);
+            }
+
+            $queryList[] = $bucketBuilder->build();
         }
+    }
+
+    /**
+     * @param array<string, array{team: string[], own: string[]}> $cache
+     * @return array{team: string[], own: string[]}
+     */
+    private function getAccessEntityTypeLists(User $user, array &$cache): array
+    {
+        $key = $user->getId() !== '' ? $user->getId() : (string) spl_object_id($user);
+
+        if (!isset($cache[$key])) {
+            $own = array_values(array_unique($this->helper->getOnlyOwnEntityTypeList($user)));
+            $team = array_values(array_diff(
+                array_values(array_unique($this->helper->getOnlyTeamEntityTypeList($user))),
+                $own,
+            ));
+
+            $cache[$key] = [
+                'team' => $team,
+                'own' => $own,
+            ];
+        }
+
+        return $cache[$key];
+    }
+
+    private function applyTeamAccessCondition(SelectBuilder $builder, User $user): void
+    {
+        $builder->where(
+            OrGroup::create(
+                Cond::in(
+                    Expr::column(Attribute::ID),
+                    SelectBuilder::create()
+                        ->from('NoteTeam')
+                        ->select('noteId')
+                        ->where(['teamId' => $user->getTeamIdList()])
+                        ->build()
+                ),
+                Cond::in(
+                    Expr::column(Attribute::ID),
+                    SelectBuilder::create()
+                        ->from('NoteUser')
+                        ->select('noteId')
+                        ->where(['userId' => $user->getId()])
+                        ->build()
+                ),
+            )
+        );
+    }
+
+    private function applyOwnAccessCondition(SelectBuilder $builder, User $user): void
+    {
+        $builder->where(
+            Cond::in(
+                Expr::column(Attribute::ID),
+                SelectBuilder::create()
+                    ->from('NoteUser')
+                    ->select('noteId')
+                    ->where(['userId' => $user->getId()])
+                    ->build()
+            )
+        );
     }
 
     /**
@@ -793,7 +971,11 @@ class UserRecordService
 
         foreach ($collection as $e) {
             $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $this->user);
+        }
+
+        $this->noteAccessControl->applyList($collection, $this->user);
+
+        foreach ($collection as $e) {
             $this->noteHelper->prepare($e);
         }
 
@@ -1034,7 +1216,11 @@ class UserRecordService
 
         foreach ($pageList as $e) {
             $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $this->user);
+        }
+
+        $this->noteAccessControl->applyList($pageList, $this->user);
+
+        foreach ($pageList as $e) {
             $this->noteHelper->prepare($e);
         }
 

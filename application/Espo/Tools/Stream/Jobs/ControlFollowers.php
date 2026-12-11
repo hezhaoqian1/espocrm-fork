@@ -33,12 +33,16 @@ use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\Portal;
 use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as Service;
+use PDO;
 
 /**
  * Unfollows users that don't have access.
@@ -50,6 +54,7 @@ class ControlFollowers implements Job
     public function __construct(
         private Service $service,
         private UserAclManagerProvider $userAclManagerProvider,
+        private PortalAclManagerContainer $portalAclManagerContainer,
         private EntityManager $entityManager,
     ) {}
 
@@ -59,6 +64,22 @@ class ControlFollowers implements Job
         $entityId = $data->get('entityId');
 
         if (!is_string($entityId) || $entityId === '' || !is_string($entityType) || $entityType === '') {
+            return;
+        }
+
+        if (!$this->service->checkIsEnabled($entityType)) {
+            $delete = $this->entityManager
+                ->getQueryBuilder()
+                ->delete()
+                ->from(StreamSubscription::ENTITY_TYPE)
+                ->where([
+                    'entityType' => $entityType,
+                    'entityId' => $entityId,
+                ])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($delete);
+
             return;
         }
 
@@ -72,47 +93,52 @@ class ControlFollowers implements Job
             return;
         }
 
-        $lastSubscriptionId = null;
-
-        while (true) {
-            $previousLastId = $lastSubscriptionId;
-
-            $where = [
+        // Fetch lightweight (id, userId) rows in ONE single query to avoid repeated full-table
+        // scans and filesorts when stream_subscription has no index on (entityId, entityType, id).
+        $subscriptionList = $this->entityManager
+            ->getRDBRepositoryByClass(StreamSubscription::class)
+            ->select([Attribute::ID, 'userId'])
+            ->where([
                 'entityType' => $entityType,
                 'entityId' => $entityId,
+            ])
+            ->find();
+
+        /** @var list<array{id: ?string, userId: ?string}> $rows */
+        $rows = [];
+
+        foreach ($subscriptionList as $subscription) {
+            $subscriptionId = $subscription->hasId() ? $subscription->getId() : null;
+            $rawUserId = $subscription->get('userId');
+            $userId = is_string($rawUserId) && $rawUserId !== '' ? $rawUserId : null;
+
+            $rows[] = [
+                'id' => $subscriptionId,
+                'userId' => $userId,
             ];
+        }
 
-            if ($lastSubscriptionId !== null) {
-                $where[Attribute::ID . '>'] = $lastSubscriptionId;
-            }
+        unset($subscriptionList);
 
-            $subscriptionList = $this->entityManager
-                ->getRDBRepositoryByClass(StreamSubscription::class)
-                ->select([Attribute::ID, 'userId'])
-                ->where($where)
-                ->order(Attribute::ID)
-                ->limit(0, self::CHUNK_SIZE)
-                ->find();
+        if ($rows === []) {
+            return;
+        }
 
-            $chunkCount = 0;
+        /** @var array<string, ?Portal> $activePortalCache */
+        $activePortalCache = [];
+
+        foreach (array_chunk($rows, self::CHUNK_SIZE) as $chunk) {
             $userIdList = [];
             /** @var array<string, string[]> $subscriptionIdsByUserId */
             $subscriptionIdsByUserId = [];
             /** @var string[] $subscriptionIdsToDelete */
             $subscriptionIdsToDelete = [];
 
-            foreach ($subscriptionList as $subscription) {
-                $chunkCount++;
+            foreach ($chunk as $row) {
+                $subscriptionId = $row['id'];
+                $userId = $row['userId'];
 
-                $subscriptionId = $subscription->hasId() ? $subscription->getId() : null;
-
-                if ($subscriptionId !== null) {
-                    $lastSubscriptionId = $subscriptionId;
-                }
-
-                $userId = $subscription->get('userId');
-
-                if (!is_string($userId) || $userId === '') {
+                if ($userId === null) {
                     if ($subscriptionId !== null) {
                         $subscriptionIdsToDelete[] = $subscriptionId;
                     }
@@ -127,10 +153,6 @@ class ControlFollowers implements Job
                 }
             }
 
-            if ($chunkCount === 0) {
-                break;
-            }
-
             $userIdList = array_values(array_unique($userIdList));
             /** @var string[] $fallbackUnfollowUserIds */
             $fallbackUnfollowUserIds = [];
@@ -138,30 +160,55 @@ class ControlFollowers implements Job
             if ($userIdList !== []) {
                 $usersById = $this->loadUsersById($userIdList);
 
+                /** @var string[] $portalUserIdList */
+                $portalUserIdList = [];
+
+                foreach ($userIdList as $userId) {
+                    $user = $usersById[$userId] ?? null;
+
+                    if ($user && $user->isActive() && !$user->isSystem() && $user->isPortal()) {
+                        $portalUserIdList[] = $userId;
+                    }
+                }
+
+                $activePortalsByUserId = $portalUserIdList !== []
+                    ? $this->loadActivePortalsForUsers($portalUserIdList, $activePortalCache)
+                    : [];
+
                 foreach ($userIdList as $userId) {
                     $user = $usersById[$userId] ?? null;
 
                     if (!$user || !$user->isActive() || $user->isSystem()) {
-                        $this->collectRevocation($userId, $subscriptionIdsByUserId, $subscriptionIdsToDelete, $fallbackUnfollowUserIds);
+                        $this->collectRevocation(
+                            $userId,
+                            $subscriptionIdsByUserId,
+                            $subscriptionIdsToDelete,
+                            $fallbackUnfollowUserIds
+                        );
 
                         continue;
                     }
 
-                    try {
-                        $aclManager = $this->userAclManagerProvider->get($user);
-
-                        $hasAccess =
-                            $aclManager->checkEntityStream($user, $entity) &&
-                            $aclManager->checkEntityRead($user, $entity);
-                    } catch (AclNotImplemented | NotAvailable) {
-                        $hasAccess = false;
+                    if ($user->isPortal()) {
+                        $hasAccess = $this->checkPortalUserAccess(
+                            $user,
+                            $entity,
+                            $activePortalsByUserId[$userId] ?? [],
+                        );
+                    } else {
+                        $hasAccess = $this->checkInternalUserAccess($user, $entity);
                     }
 
                     if ($hasAccess) {
                         continue;
                     }
 
-                    $this->collectRevocation($userId, $subscriptionIdsByUserId, $subscriptionIdsToDelete, $fallbackUnfollowUserIds);
+                    $this->collectRevocation(
+                        $userId,
+                        $subscriptionIdsByUserId,
+                        $subscriptionIdsToDelete,
+                        $fallbackUnfollowUserIds
+                    );
                 }
             }
 
@@ -179,15 +226,142 @@ class ControlFollowers implements Job
             foreach ($fallbackUnfollowUserIds as $userId) {
                 $this->service->unfollowEntity($entity, $userId);
             }
+        }
+    }
 
-            if (
-                $chunkCount < self::CHUNK_SIZE ||
-                $lastSubscriptionId === null ||
-                $lastSubscriptionId === $previousLastId
-            ) {
-                break;
+    private function checkInternalUserAccess(User $user, Entity $entity): bool
+    {
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+
+            return
+                $aclManager->checkEntityStream($user, $entity) &&
+                $aclManager->checkEntityRead($user, $entity);
+        } catch (AclNotImplemented | NotAvailable) {
+            return false;
+        }
+    }
+
+    /**
+     * @param Portal[] $activePortals
+     */
+    private function checkPortalUserAccess(User $user, Entity $entity, array $activePortals): bool
+    {
+        foreach ($activePortals as $portal) {
+            if (!$portal->isActive()) {
+                continue;
+            }
+
+            try {
+                $aclManager = $this->portalAclManagerContainer->get($portal);
+
+                if (
+                    $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity)
+                ) {
+                    return true;
+                }
+            } catch (AclNotImplemented | NotAvailable) {
+                continue;
             }
         }
+
+        return false;
+    }
+
+    /**
+     * @param string[] $portalUserIdList
+     * @param array<string, ?Portal> $activePortalCache
+     * @return array<string, Portal[]>
+     */
+    private function loadActivePortalsForUsers(array $portalUserIdList, array &$activePortalCache): array
+    {
+        $linkQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(Portal::ENTITY_TYPE)
+            ->select('portalUser.userId', 'userId')
+            ->select(Attribute::ID, 'portalId')
+            ->join(
+                'PortalUser',
+                'portalUser',
+                [
+                    'portalUser.portalId:' => Attribute::ID,
+                    'portalUser.deleted' => false,
+                ]
+            )
+            ->where([
+                'portalUser.userId' => $portalUserIdList,
+                'isActive' => true,
+            ])
+            ->build();
+
+        /** @var array<int, array<string, mixed>> $linkRows */
+        $linkRows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($linkQuery)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        /** @var array<string, array<string, string>> $portalIdsByUserId */
+        $portalIdsByUserId = [];
+        /** @var array<string, string> $missingPortalIdMap */
+        $missingPortalIdMap = [];
+
+        foreach ($linkRows as $row) {
+            $userId = $row['userId'] ?? null;
+            $portalId = $row['portalId'] ?? null;
+
+            if (!is_string($userId) || $userId === '' || !is_string($portalId) || $portalId === '') {
+                continue;
+            }
+
+            $portalIdsByUserId[$userId][$portalId] = $portalId;
+
+            if (!array_key_exists($portalId, $activePortalCache)) {
+                $missingPortalIdMap[$portalId] = $portalId;
+            }
+        }
+
+        if ($missingPortalIdMap !== []) {
+            $missingPortalIds = array_values($missingPortalIdMap);
+
+            foreach ($missingPortalIds as $portalId) {
+                $activePortalCache[$portalId] = null;
+            }
+
+            $portalCollection = $this->entityManager
+                ->getRDBRepositoryByClass(Portal::class)
+                ->where([
+                    Attribute::ID => $missingPortalIds,
+                    'isActive' => true,
+                ])
+                ->find();
+
+            foreach ($portalCollection as $portal) {
+                if ($portal->hasId() && $portal->isActive()) {
+                    $activePortalCache[$portal->getId()] = $portal;
+                }
+            }
+        }
+
+        /** @var array<string, Portal[]> $activePortalsByUserId */
+        $activePortalsByUserId = [];
+
+        foreach ($portalIdsByUserId as $userId => $portalIdMap) {
+            $portals = [];
+
+            foreach ($portalIdMap as $portalId) {
+                $portal = $activePortalCache[$portalId] ?? null;
+
+                if ($portal !== null) {
+                    $portals[] = $portal;
+                }
+            }
+
+            $activePortalsByUserId[$userId] = $portals;
+        }
+
+        return $activePortalsByUserId;
     }
 
     /**

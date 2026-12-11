@@ -37,11 +37,17 @@ use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
+use RuntimeException;
 use stdClass;
 
 class NoteAccessControl
 {
+    private const int PREFETCH_CHUNK_SIZE = 200;
+
     public function __construct(
         private UserAclManagerProvider $userAclManagerProvider,
         private Metadata $metadata,
@@ -49,18 +55,29 @@ class NoteAccessControl
     ) {}
 
     /**
-     * Apply access control to a batch of notes, sharing a short-lived per-batch
+     * Apply access control to a batch of notes, batch-prefetching distinct email person
+     * entities (including soft-deleted records) and sharing a short-lived per-batch
      * person-read verdict cache to avoid N+1 lookups without retaining stale state.
      *
      * @param iterable<Note> $noteList
      */
     public function applyList(iterable $noteList, User $user): void
     {
+        /** @var Note[] $notes */
+        $notes = is_array($noteList) ? $noteList : iterator_to_array($noteList, false);
+
+        if ($notes === []) {
+            return;
+        }
+
         /** @var array<string, bool> $personReadCache */
         $personReadCache = [];
+        $prefetchedPersons = $user->isEffectiveAdmin()
+            ? []
+            : $this->prefetchPersonEntities($notes, $user);
 
-        foreach ($noteList as $note) {
-            $this->applyInternal($note, $user, $personReadCache);
+        foreach ($notes as $note) {
+            $this->applyInternal($note, $user, $personReadCache, $prefetchedPersons);
         }
     }
 
@@ -69,14 +86,19 @@ class NoteAccessControl
         /** @var array<string, bool> $personReadCache */
         $personReadCache = [];
 
-        $this->applyInternal($note, $user, $personReadCache);
+        $this->applyInternal($note, $user, $personReadCache, []);
     }
 
     /**
      * @param array<string, bool> $personReadCache
+     * @param array<string, array<string, ?Entity>> $prefetchedPersons
      */
-    private function applyInternal(Note $note, User $user, array &$personReadCache): void
-    {
+    private function applyInternal(
+        Note $note,
+        User $user,
+        array &$personReadCache,
+        array $prefetchedPersons,
+    ): void {
         $type = $note->getType();
         $parentType = $note->getParentType();
 
@@ -108,7 +130,7 @@ class NoteAccessControl
             $type === Note::TYPE_EMAIL_RECEIVED ||
             $type === Note::TYPE_EMAIL_SENT
         ) {
-            $this->applyEmail($note, $user, $personReadCache);
+            $this->applyEmail($note, $user, $personReadCache, $prefetchedPersons);
         }
     }
 
@@ -295,9 +317,14 @@ class NoteAccessControl
 
     /**
      * @param array<string, bool> $personReadCache
+     * @param array<string, array<string, ?Entity>> $prefetchedPersons
      */
-    private function applyEmail(Note $note, User $user, array &$personReadCache): void
-    {
+    private function applyEmail(
+        Note $note,
+        User $user,
+        array &$personReadCache,
+        array $prefetchedPersons,
+    ): void {
         $data = clone $note->getData();
 
         if (
@@ -349,6 +376,7 @@ class NoteAccessControl
                     $personEntityType,
                     $personEntityId,
                     $personReadCache,
+                    $prefetchedPersons,
                 );
             } else {
                 $hasReadAccess = $aclManager->checkReadAll($user, $personEntityType);
@@ -367,7 +395,125 @@ class NoteAccessControl
     }
 
     /**
+     * @param Note[] $notes
+     * @return array<string, array<string, ?Entity>>
+     */
+    private function prefetchPersonEntities(array $notes, User $user): array
+    {
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+        /** @var array<string, bool> $scopeReadCache */
+        $scopeReadCache = [];
+        /** @var array<string, bool> $hasRepoCache */
+        $hasRepoCache = [];
+        $aclManager = null;
+        $aclManagerLoaded = false;
+
+        foreach ($notes as $note) {
+            $type = $note->getType();
+
+            if ($type !== Note::TYPE_EMAIL_RECEIVED && $type !== Note::TYPE_EMAIL_SENT) {
+                continue;
+            }
+
+            $data = $note->getData();
+            $personEntityType = $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
+            $personEntityId = $data->{Note::DATA_ATTR_PERSON_ID} ?? null;
+
+            if (
+                !is_string($personEntityType) ||
+                $personEntityType === '' ||
+                !is_string($personEntityId) ||
+                $personEntityId === ''
+            ) {
+                continue;
+            }
+
+            if (!$aclManagerLoaded) {
+                $aclManager = $this->getAclManager($user);
+                $aclManagerLoaded = true;
+            }
+
+            if ($aclManager === null) {
+                return [];
+            }
+
+            if (!array_key_exists($personEntityType, $scopeReadCache)) {
+                $scopeReadCache[$personEntityType] = $aclManager->tryCheck(
+                    $user,
+                    $personEntityType,
+                    Table::ACTION_READ
+                );
+            }
+
+            if (!$scopeReadCache[$personEntityType]) {
+                continue;
+            }
+
+            if (!array_key_exists($personEntityType, $hasRepoCache)) {
+                $hasRepoCache[$personEntityType] = $this->entityManager->hasRepository($personEntityType);
+            }
+
+            if (!$hasRepoCache[$personEntityType]) {
+                continue;
+            }
+
+            $idsByType[$personEntityType][$personEntityId] = $personEntityId;
+        }
+
+        /** @var array<string, array<string, ?Entity>> $prefetched */
+        $prefetched = [];
+
+        foreach ($idsByType as $personEntityType => $idMap) {
+            $ids = array_values($idMap);
+
+            /** @var array<string, ?Entity> $map */
+            $map = [];
+
+            foreach ($ids as $id) {
+                $map[$id] = null;
+            }
+
+            $failed = false;
+
+            foreach (array_chunk($ids, self::PREFETCH_CHUNK_SIZE) as $chunkIds) {
+                $query = SelectBuilder::create()
+                    ->from($personEntityType)
+                    ->where([Attribute::ID => $chunkIds])
+                    ->withDeleted()
+                    ->build();
+
+                try {
+                    $collection = $this->entityManager
+                        ->getRDBRepository($personEntityType)
+                        ->clone($query)
+                        ->find();
+                } catch (RuntimeException) {
+                    $failed = true;
+
+                    break;
+                }
+
+                foreach ($collection as $entity) {
+                    $entityId = $entity->getId();
+
+                    if ($entityId !== '') {
+                        $map[$entityId] = $entity;
+                    }
+                }
+            }
+
+            if (!$failed) {
+                $prefetched[$personEntityType] = $map;
+            }
+        }
+
+        return $prefetched;
+    }
+
+    /**
      * @param array<string, bool> $personReadCache
+     * @param array<string, array<string, ?Entity>> $prefetchedPersons
      */
     private function checkPersonEntityReadAccess(
         User $user,
@@ -375,6 +521,7 @@ class NoteAccessControl
         string $personEntityType,
         string $personEntityId,
         array &$personReadCache,
+        array $prefetchedPersons,
     ): bool {
         $cacheKey = $personEntityType . "\0" . $personEntityId;
 
@@ -382,7 +529,14 @@ class NoteAccessControl
             return $personReadCache[$cacheKey];
         }
 
-        $personEntity = $this->entityManager->getEntityById($personEntityType, $personEntityId);
+        if (
+            isset($prefetchedPersons[$personEntityType]) &&
+            array_key_exists($personEntityId, $prefetchedPersons[$personEntityType])
+        ) {
+            $personEntity = $prefetchedPersons[$personEntityType][$personEntityId];
+        } else {
+            $personEntity = $this->loadPersonEntityWithDeleted($personEntityType, $personEntityId);
+        }
 
         $hasReadAccess = $personEntity
             ? $aclManager->tryCheck($user, $personEntity, Table::ACTION_READ)
@@ -391,6 +545,24 @@ class NoteAccessControl
         $personReadCache[$cacheKey] = $hasReadAccess;
 
         return $hasReadAccess;
+    }
+
+    private function loadPersonEntityWithDeleted(string $personEntityType, string $personEntityId): ?Entity
+    {
+        $query = SelectBuilder::create()
+            ->from($personEntityType)
+            ->where([Attribute::ID => $personEntityId])
+            ->withDeleted()
+            ->build();
+
+        try {
+            return $this->entityManager
+                ->getRDBRepository($personEntityType)
+                ->clone($query)
+                ->findOne();
+        } catch (RuntimeException) {
+            return $this->entityManager->getEntityById($personEntityType, $personEntityId);
+        }
     }
 
     private function getAclManager(User $user): ?AclManager

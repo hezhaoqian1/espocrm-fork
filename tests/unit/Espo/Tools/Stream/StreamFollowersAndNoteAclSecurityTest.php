@@ -29,6 +29,7 @@
 
 namespace tests\unit\Espo\Tools\Stream;
 
+use Closure;
 use Espo\Core\Acl;
 use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentHelper;
 use Espo\Core\Acl\Exceptions\NotAvailable;
@@ -37,9 +38,11 @@ use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Name\Field;
 use Espo\Core\Portal\AclManager as PortalAclManager;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
 use Espo\Core\Select\SearchParams;
@@ -50,6 +53,7 @@ use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
 use Espo\Entities\Note;
+use Espo\Entities\Portal;
 use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
@@ -62,10 +66,13 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Mapper\Mapper;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Delete;
+use Espo\ORM\Query\Query;
+use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
 use Espo\Tools\Notification\Service as NotificationService;
 use Espo\Tools\Object\MetadataProvider as ObjectMetadataProvider;
 use Espo\Tools\Stream\FollowerRecordService;
@@ -73,6 +80,8 @@ use Espo\Tools\Stream\Jobs\AutoFollow;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
 use Espo\Tools\Stream\NoteAccessControl;
 use Espo\Tools\Stream\Service;
+use PDO;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
@@ -705,11 +714,14 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $contactSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $contactSelectBuilder->method('findOne')->willReturn($contact);
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('clone')->willReturn($contactSelectBuilder);
+
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')
-            ->with(Contact::ENTITY_TYPE, 'contact-1')
-            ->willReturn($contact);
+        $entityManager->method('getRDBRepository')->with(Contact::ENTITY_TYPE)->willReturn($contactRepo);
 
         $control = new NoteAccessControl(
             $provider,
@@ -749,11 +761,14 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $senderSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $senderSelectBuilder->method('findOne')->willReturn($sender);
+        $senderRepo = $this->createMock(RDBRepository::class);
+        $senderRepo->method('clone')->willReturn($senderSelectBuilder);
+
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')
-            ->with(User::ENTITY_TYPE, 'user-2')
-            ->willReturn($sender);
+        $entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($senderRepo);
 
         $control = new NoteAccessControl(
             $provider,
@@ -1226,12 +1241,19 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $batchSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $batchSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$contact], Contact::ENTITY_TYPE));
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->expects($this->once())
+            ->method('clone')
+            ->willReturn($batchSelectBuilder);
+
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
-        $entityManager->expects($this->once())
-            ->method('getEntityById')
-            ->with(Contact::ENTITY_TYPE, 'contact-1')
-            ->willReturn($contact);
+        $entityManager->method('getRDBRepository')->with(Contact::ENTITY_TYPE)->willReturn($contactRepo);
+        $entityManager->expects($this->never())->method('getEntityById');
 
         $control = new NoteAccessControl(
             $provider,
@@ -1239,7 +1261,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             $entityManager,
         );
 
-        // 1. applyList() shares a per-batch cache (2 notes referencing contact-1 => 1 getEntityById call).
+        // 1. applyList() batch-prefetches once and shares a per-batch cache (2 notes referencing contact-1 => 1 batch query).
         $control->applyList([$note1, $note2], $user);
 
         $this->assertSame('Jane Doe', $note1->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
@@ -1261,12 +1283,18 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $dynamicProvider = $this->createMock(UserAclManagerProvider::class);
         $dynamicProvider->method('get')->with($user)->willReturn($dynamicAcl);
 
+        $dynamicSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $dynamicSelectBuilder->expects($this->exactly(2))
+            ->method('findOne')
+            ->willReturn($contact);
+        $dynamicRepo = $this->createMock(RDBRepository::class);
+        $dynamicRepo->expects($this->exactly(2))
+            ->method('clone')
+            ->willReturn($dynamicSelectBuilder);
+
         $dynamicEm = $this->createMock(EntityManager::class);
         $dynamicEm->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
-        $dynamicEm->expects($this->exactly(2))
-            ->method('getEntityById')
-            ->with(Contact::ENTITY_TYPE, 'contact-1')
-            ->willReturn($contact);
+        $dynamicEm->method('getRDBRepository')->with(Contact::ENTITY_TYPE)->willReturn($dynamicRepo);
 
         $dynamicControl = new NoteAccessControl($dynamicProvider, $this->createMock(Metadata::class), $dynamicEm);
 
@@ -1359,6 +1387,189 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertSame(Contact::ENTITY_TYPE, $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null);
         $this->assertSame('contact-vip', $data->{Note::DATA_ATTR_PERSON_ID} ?? null);
         $this->assertSame('VIP Contact', $data->{Note::DATA_ATTR_PERSON_NAME} ?? null);
+    }
+
+    public function testNoteAccessControlApplyListBatchPrefetchesWithDeletedAndPreservesSoftDeletedOwnSender(): void
+    {
+        $user = $this->createUserMock('user-own');
+        $softDeletedOwnContact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-soft-own');
+        $softDeletedOtherContact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-soft-other');
+        $softDeletedOwnLead = $this->createEntityMock(Lead::ENTITY_TYPE, 'lead-soft-own');
+
+        $note1 = $this->createNoteWithData(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            data: (object) [
+                'emailId' => 'e-1',
+                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
+                Note::DATA_ATTR_PERSON_ID => 'contact-soft-own',
+                Note::DATA_ATTR_PERSON_NAME => 'Own Deleted Contact',
+            ],
+        );
+        $note2 = $this->createNoteWithData(
+            type: Note::TYPE_EMAIL_SENT,
+            parentType: Account::ENTITY_TYPE,
+            data: (object) [
+                'emailId' => 'e-2',
+                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
+                Note::DATA_ATTR_PERSON_ID => 'contact-soft-other',
+                Note::DATA_ATTR_PERSON_NAME => 'Other Deleted Contact',
+            ],
+        );
+        $note3 = $this->createNoteWithData(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            data: (object) [
+                'emailId' => 'e-3',
+                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
+                Note::DATA_ATTR_PERSON_ID => 'contact-hard-deleted',
+                Note::DATA_ATTR_PERSON_NAME => 'Hard Deleted Contact',
+            ],
+        );
+        $note4 = $this->createNoteWithData(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            data: (object) [
+                'emailId' => 'e-4',
+                Note::DATA_ATTR_PERSON_TYPE => Lead::ENTITY_TYPE,
+                Note::DATA_ATTR_PERSON_ID => 'lead-soft-own',
+                Note::DATA_ATTR_PERSON_NAME => 'Own Deleted Lead',
+            ],
+        );
+        $note5 = $this->createNoteWithData(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            data: (object) [
+                'emailId' => 'e-5',
+                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
+                Note::DATA_ATTR_PERSON_ID => 'contact-soft-own',
+                Note::DATA_ATTR_PERSON_NAME => 'Own Deleted Contact',
+            ],
+        );
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('tryCheck')
+            ->willReturnCallback(function (User $u, string|Entity $subject, ?string $action) use (
+                $softDeletedOwnContact,
+                $softDeletedOwnLead,
+            ): bool {
+                if (is_string($subject) && $action === Table::ACTION_READ) {
+                    return true;
+                }
+
+                return $subject === $softDeletedOwnContact || $subject === $softDeletedOwnLead;
+            });
+        $aclManager->method('checkReadAll')->willReturn(false);
+        $aclManager->method('checkField')->willReturn(true);
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->method('get')->with($user)->willReturn($aclManager);
+
+        /** @var array<string, list<Select>> $capturedQueries */
+        $capturedQueries = [];
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('getEntityById');
+        $this->configureWithDeletedRepositories(
+            $entityManager,
+            [
+                Contact::ENTITY_TYPE => [
+                    'contact-soft-own' => $softDeletedOwnContact,
+                    'contact-soft-other' => $softDeletedOtherContact,
+                ],
+                Lead::ENTITY_TYPE => [
+                    'lead-soft-own' => $softDeletedOwnLead,
+                ],
+            ],
+            $capturedQueries,
+        );
+
+        $control = new NoteAccessControl(
+            $provider,
+            $this->createMock(Metadata::class),
+            $entityManager,
+        );
+
+        $control->applyList([$note1, $note2, $note3, $note4, $note5], $user);
+
+        // 1. Exactly ONE batched withDeleted() query for Contact (3 distinct IDs) and ONE for Lead (1 ID).
+        $this->assertCount(1, $capturedQueries[Contact::ENTITY_TYPE] ?? []);
+        $contactRaw = $capturedQueries[Contact::ENTITY_TYPE][0]->getRaw();
+        $this->assertTrue((bool) ($contactRaw['withDeleted'] ?? false), 'Batch prefetch MUST include soft-deleted rows via withDeleted().');
+        $this->assertEqualsCanonicalizing(
+            ['contact-soft-own', 'contact-soft-other', 'contact-hard-deleted'],
+            $contactRaw['whereClause'][Attribute::ID] ?? [],
+        );
+
+        $this->assertCount(1, $capturedQueries[Lead::ENTITY_TYPE] ?? []);
+        $leadRaw = $capturedQueries[Lead::ENTITY_TYPE][0]->getRaw();
+        $this->assertTrue((bool) ($leadRaw['withDeleted'] ?? false));
+        $this->assertSame(['lead-soft-own'], $leadRaw['whereClause'][Attribute::ID] ?? []);
+
+        // 2. Own soft-deleted Contact & Lead are PRESERVED (not scrubbed by checkReadAll fallback!).
+        $this->assertSame('Own Deleted Contact', $note1->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
+        $this->assertSame('Own Deleted Contact', $note5->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
+        $this->assertSame('Own Deleted Lead', $note4->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
+
+        // 3. Other user's soft-deleted Contact AND hard-deleted Contact are REDACTED.
+        $this->assertFalse(property_exists($note2->getData(), Note::DATA_ATTR_PERSON_NAME));
+        $this->assertFalse(property_exists($note2->getData(), Note::DATA_ATTR_PERSON_ID));
+        $this->assertFalse(property_exists($note2->getData(), Note::DATA_ATTR_PERSON_TYPE));
+
+        $this->assertFalse(property_exists($note3->getData(), Note::DATA_ATTR_PERSON_NAME));
+        $this->assertFalse(property_exists($note3->getData(), Note::DATA_ATTR_PERSON_ID));
+        $this->assertFalse(property_exists($note3->getData(), Note::DATA_ATTR_PERSON_TYPE));
+    }
+
+    public function testNoteAccessControlSingleApplyUsesWithDeletedForSoftDeletedOwnSender(): void
+    {
+        $user = $this->createUserMock('user-own');
+        $softDeletedOwnContact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-soft-1');
+
+        $note = $this->createNoteWithData(
+            type: Note::TYPE_EMAIL_RECEIVED,
+            parentType: Account::ENTITY_TYPE,
+            data: (object) [
+                'emailId' => 'e-single',
+                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
+                Note::DATA_ATTR_PERSON_ID => 'contact-soft-1',
+                Note::DATA_ATTR_PERSON_NAME => 'Soft Deleted Sender',
+            ],
+        );
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('tryCheck')
+            ->willReturnCallback(
+                fn (User $u, string|Entity $subject, ?string $action): bool =>
+                    $action === Table::ACTION_READ && ($subject === Contact::ENTITY_TYPE || $subject === $softDeletedOwnContact)
+            );
+        $aclManager->method('checkReadAll')->willReturn(false);
+        $aclManager->method('checkField')->willReturn(true);
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->method('get')->with($user)->willReturn($aclManager);
+
+        /** @var array<string, list<Select>> $capturedQueries */
+        $capturedQueries = [];
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('getEntityById');
+        $this->configureWithDeletedRepositories(
+            $entityManager,
+            [Contact::ENTITY_TYPE => ['contact-soft-1' => $softDeletedOwnContact]],
+            $capturedQueries,
+        );
+
+        $control = new NoteAccessControl(
+            $provider,
+            $this->createMock(Metadata::class),
+            $entityManager,
+        );
+
+        $control->apply($note, $user);
+
+        $this->assertCount(1, $capturedQueries[Contact::ENTITY_TYPE] ?? []);
+        $raw = $capturedQueries[Contact::ENTITY_TYPE][0]->getRaw();
+        $this->assertTrue((bool) ($raw['withDeleted'] ?? false));
+        $this->assertSame('Soft Deleted Sender', $note->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
     }
 
     // ---------------------------------------------------------------------
@@ -2051,8 +2262,14 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
         $targetUser = $this->createUserMock('user-2', isPortal: false, isActive: true);
 
+        $userSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userSelectBuilder->method('find')
+            ->willReturn(new EntityCollection([$targetUser], User::ENTITY_TYPE));
+
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getById')->with('user-2')->willReturn($targetUser);
+        $userRepo->method('where')
+            ->with([Attribute::ID => ['user-2']])
+            ->willReturn($userSelectBuilder);
 
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getEntityById')
@@ -2245,12 +2462,22 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $user2 = $this->createUserMock('user-2', isPortal: false, isActive: true);
         $user3 = $this->createUserMock('user-3', isPortal: false, isActive: true);
 
+        $userSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userSelectBuilder->expects($this->exactly(2))
+            ->method('find')
+            ->willReturn(new EntityCollection([$user2, $user3], User::ENTITY_TYPE));
+
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getById')
-            ->willReturnMap([
-                ['user-2', $user2],
-                ['user-3', $user3],
-            ]);
+        $userRepo->expects($this->never())->method('getById');
+        $userRepo->expects($this->exactly(2))
+            ->method('where')
+            ->with([Attribute::ID => ['user-2', 'user-3']])
+            ->willReturn($userSelectBuilder);
+
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
         $entityManager = $this->createMock(EntityManager::class);
         // Must load Account/acc-1 ONCE for linkMultiple and ONCE for unlinkMultiple (total 2, not 6!).
@@ -2261,6 +2488,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $entityManager->method('getRDBRepositoryByClass')
             ->with(User::class)
             ->willReturn($userRepo);
+        $entityManager->method('getTransactionManager')
+            ->willReturn($transactionManager);
 
         $entityAclChecks = 0;
         $acl = $this->createMock(Acl::class);
@@ -2316,6 +2545,301 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertSame(6, $entityAclChecks);
     }
 
+    public function testFollowerRecordServiceBatchLoadsUsersOnceAndMakesZeroMutationsWhenLastUserFailsAclOrNotFound(): void
+    {
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $user1 = $this->createUserMock('user-ok-1', isPortal: false, isActive: true);
+        $user2 = $this->createUserMock('user-ok-2', isPortal: false, isActive: true);
+        $userDenied = $this->createUserMock('user-denied', isPortal: false, isActive: true);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
+            ->willReturn(true);
+
+        // Case 1: Last user fails ACL (followerManagement) -> 1 batched User query, 0 followEntity/unfollowEntity calls!
+        $userSelect1 = $this->createMock(RDBSelectBuilder::class);
+        $userSelect1->expects($this->exactly(2))
+            ->method('find')
+            ->willReturn(new EntityCollection([$user1, $user2, $userDenied], User::ENTITY_TYPE));
+
+        $userRepo1 = $this->createMock(RDBRepository::class);
+        $userRepo1->expects($this->never())->method('getById');
+        $userRepo1->expects($this->exactly(2))
+            ->method('where')
+            ->with([Attribute::ID => ['user-ok-1', 'user-ok-2', 'user-denied']])
+            ->willReturn($userSelect1);
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $em1->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo1);
+
+        $acl1 = $this->createMock(Acl::class);
+        $acl1->method('check')->willReturn(true);
+        $acl1->method('checkUserPermission')
+            ->willReturnCallback(fn (User $u): bool => $u !== $userDenied);
+
+        $streamService1 = $this->createMock(Service::class);
+        $streamService1->expects($this->never())->method('followEntity');
+        $streamService1->expects($this->never())->method('unfollowEntity');
+
+        $service1 = new FollowerRecordService(
+            $em1,
+            $this->createUserMock('caller-1'),
+            $acl1,
+            $metadata,
+            $streamService1,
+        );
+
+        try {
+            $service1->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-ok-1', 'user-denied']);
+            $this->fail('Expected Forbidden when last user fails followerManagement ACL.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        try {
+            $service1->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-denied']);
+            $this->fail('Expected Forbidden when last user fails followerManagement ACL in unlinkMultiple.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        // Case 2: Last user is missing (404) -> 1 batched User query, NotFound("User user-missing not found."), 0 mutations!
+        $userSelect2 = $this->createMock(RDBSelectBuilder::class);
+        $userSelect2->expects($this->exactly(2))
+            ->method('find')
+            ->willReturn(new EntityCollection([$user1, $user2], User::ENTITY_TYPE));
+
+        $userRepo2 = $this->createMock(RDBRepository::class);
+        $userRepo2->expects($this->never())->method('getById');
+        $userRepo2->expects($this->exactly(2))
+            ->method('where')
+            ->with([Attribute::ID => ['user-ok-1', 'user-ok-2', 'user-missing']])
+            ->willReturn($userSelect2);
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $em2->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo2);
+
+        $acl2 = $this->createMock(Acl::class);
+        $acl2->method('check')->willReturn(true);
+        $acl2->method('checkUserPermission')->willReturn(true);
+
+        $streamService2 = $this->createMock(Service::class);
+        $streamService2->expects($this->never())->method('followEntity');
+        $streamService2->expects($this->never())->method('unfollowEntity');
+
+        $service2 = new FollowerRecordService(
+            $em2,
+            $this->createUserMock('caller-1'),
+            $acl2,
+            $metadata,
+            $streamService2,
+        );
+
+        try {
+            $service2->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-missing']);
+            $this->fail('Expected NotFound when last user is missing.');
+        } catch (NotFound $e) {
+            $this->assertSame('User user-missing not found.', $e->getMessage());
+        }
+
+        try {
+            $service2->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-missing']);
+            $this->fail('Expected NotFound when last user is missing in unlinkMultiple.');
+        } catch (NotFound $e) {
+            $this->assertSame('User user-missing not found.', $e->getMessage());
+        }
+
+        // Case 3: Empty userIdList returns early without querying User repo or mutating.
+        $userRepo3 = $this->createMock(RDBRepository::class);
+        $userRepo3->expects($this->never())->method('where');
+        $userRepo3->expects($this->never())->method('getById');
+
+        $em3 = $this->createMock(EntityManager::class);
+        $em3->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $em3->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo3);
+
+        $service3 = new FollowerRecordService(
+            $em3,
+            $this->createUserMock('caller-1'),
+            $acl2,
+            $metadata,
+            $streamService2,
+        );
+
+        $service3->linkMultiple(Account::ENTITY_TYPE, 'acc-1', []);
+        $service3->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', []);
+
+        $this->addToAssertionCount(2);
+    }
+
+    public function testFollowerRecordServiceLinkMultipleRunsInTransactionRollingBackOnMidBatchFailureAndFastFailsInactiveOrSystemUsers(): void
+    {
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $userOk = $this->createUserMock('user-ok', isPortal: false, isActive: true);
+        $userNoStream = $this->createUserMock('user-no-stream', isPortal: false, isActive: true);
+        $userInactive = $this->createUserMock('user-inactive', isPortal: false, isActive: false);
+        $userSystem = $this->createUserMock('user-system', isPortal: false, isActive: true, isSystem: true);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
+            ->willReturn(true);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkUserPermission')->willReturn(true);
+
+        // Case 1: Mid-batch followEntity() === false must execute inside TransactionManager::run() and propagate Forbidden so transaction rolls back.
+        $txRollbacks = 0;
+        $committedFollowers = [];
+        $pendingFollowers = [];
+
+        $txManager1 = $this->createMock(TransactionManager::class);
+        $txManager1->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(function (Closure $fn) use (&$txRollbacks, &$committedFollowers, &$pendingFollowers): mixed {
+                $pendingFollowers = [];
+
+                try {
+                    $res = $fn();
+                    $committedFollowers = $pendingFollowers;
+
+                    return $res;
+                } catch (\Throwable $e) {
+                    $txRollbacks++;
+                    $pendingFollowers = [];
+
+                    throw $e;
+                }
+            });
+
+        $userSelect1 = $this->createMock(RDBSelectBuilder::class);
+        $userSelect1->method('find')->willReturn(new EntityCollection([$userOk, $userNoStream], User::ENTITY_TYPE));
+        $userRepo1 = $this->createMock(RDBRepository::class);
+        $userRepo1->method('where')->with([Attribute::ID => ['user-ok', 'user-no-stream']])->willReturn($userSelect1);
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $em1->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo1);
+        $em1->method('getTransactionManager')->willReturn($txManager1);
+
+        $streamService1 = $this->createMock(Service::class);
+        $streamService1->expects($this->exactly(2))
+            ->method('followEntity')
+            ->willReturnCallback(function (Entity $e, string $uid) use (&$pendingFollowers): bool {
+                if ($uid === 'user-no-stream') {
+                    return false;
+                }
+
+                $pendingFollowers[] = $uid;
+
+                return true;
+            });
+
+        $service1 = new FollowerRecordService($em1, $this->createUserMock('admin-1'), $acl, $metadata, $streamService1);
+
+        try {
+            $service1->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-no-stream']);
+            $this->fail('Expected Forbidden when second user fails followEntity.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        $this->assertSame(1, $txRollbacks, 'Transaction must roll back on mid-batch Forbidden.');
+        $this->assertSame([], $committedFollowers, 'No followers must be committed after mid-batch rollback.');
+
+        // Case 2: Inactive and system users fast-fail BEFORE TransactionManager::run() / followEntity(),
+        // while unlinkMultiple() still permits unlinking inactive followers.
+        $userSelect2 = $this->createMock(RDBSelectBuilder::class);
+        $userSelect2->method('find')
+            ->willReturnOnConsecutiveCalls(
+                new EntityCollection([$userOk, $userInactive], User::ENTITY_TYPE),
+                new EntityCollection([$userOk, $userSystem], User::ENTITY_TYPE),
+                new EntityCollection([$userInactive], User::ENTITY_TYPE),
+            );
+        $userRepo2 = $this->createMock(RDBRepository::class);
+        $userRepo2->method('where')->willReturn($userSelect2);
+
+        $txManager2 = $this->createMock(TransactionManager::class);
+        $txManager2->expects($this->never())->method('run');
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $em2->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo2);
+        $em2->method('getTransactionManager')->willReturn($txManager2);
+
+        $streamService2 = $this->createMock(Service::class);
+        $streamService2->expects($this->never())->method('followEntity');
+        $streamService2->expects($this->once())->method('unfollowEntity')->with($account, 'user-inactive');
+
+        $service2 = new FollowerRecordService($em2, $this->createUserMock('admin-1'), $acl, $metadata, $streamService2);
+
+        try {
+            $service2->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-inactive']);
+            $this->fail('Expected Forbidden for inactive user in linkMultiple.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        try {
+            $service2->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-system']);
+            $this->fail('Expected Forbidden for system user in linkMultiple.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        $service2->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-inactive']);
+    }
+
+    public function testFollowerRecordServiceChunksUserLookupBy200Ids(): void
+    {
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $allIds = [];
+        $allUsers = [];
+        for ($i = 1; $i <= 205; $i++) {
+            $uid = sprintf('u-%03d', $i);
+            $allIds[] = $uid;
+            $allUsers[$uid] = $this->createUserMock($uid, isPortal: false, isActive: true);
+        }
+
+        $chunkSizes = [];
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->exactly(2))
+            ->method('where')
+            ->willReturnCallback(function (array $where) use (&$chunkSizes, $allUsers): RDBSelectBuilder {
+                /** @var string[] $ids */
+                $ids = $where[Attribute::ID];
+                $chunkSizes[] = count($ids);
+                $chunkUsers = array_map(static fn (string $id): User => $allUsers[$id], $ids);
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('find')->willReturn(new EntityCollection($chunkUsers, User::ENTITY_TYPE));
+
+                return $builder;
+            });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkUserPermission')->willReturn(true);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        $streamService = $this->createMock(Service::class);
+        $streamService->expects($this->exactly(205))->method('unfollowEntity');
+
+        $service = new FollowerRecordService($em, $this->createUserMock('caller-1'), $acl, $metadata, $streamService);
+        $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', $allIds);
+
+        $this->assertSame([200, 5], $chunkSizes);
+    }
+
     // ---------------------------------------------------------------------
     // ControlFollowers job tests
     // ---------------------------------------------------------------------
@@ -2362,14 +2886,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 'entityId' => 'case-1',
             ])
             ->willReturnSelf();
-        $subSelectBuilder->expects($this->once())
-            ->method('order')
-            ->with(Attribute::ID)
-            ->willReturnSelf();
-        $subSelectBuilder->expects($this->once())
-            ->method('limit')
-            ->with(0, ControlFollowers::CHUNK_SIZE)
-            ->willReturnSelf();
+        $subSelectBuilder->expects($this->never())->method('order');
+        $subSelectBuilder->expects($this->never())->method('limit');
         $subSelectBuilder->expects($this->never())->method('sth');
         $subSelectBuilder->expects($this->once())
             ->method('find')
@@ -2402,18 +2920,36 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 return $builder;
             });
 
+        $portalActive = $this->createPortalMock('portal-1', isActive: true);
+        $portalSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $portalSelectBuilder->method('find')
+            ->willReturn(new EntityCollection([$portalActive], Portal::ENTITY_TYPE));
+        $portalRepo = $this->createMock(RDBRepository::class);
+        $portalRepo->method('where')
+            ->with([Attribute::ID => ['portal-1'], 'isActive' => true])
+            ->willReturn($portalSelectBuilder);
+
         $deletedSubscriptionIds = [];
         $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->once())
-            ->method('execute')
-            ->willReturnCallback(function (Delete $delete) use (&$deletedSubscriptionIds): \PDOStatement {
-                $ids = $delete->getRaw()['whereClause'][Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                foreach ($ids as $id) {
-                    $deletedSubscriptionIds[] = $id;
+        $queryExecutor->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$deletedSubscriptionIds): \PDOStatement {
+                if ($query instanceof Delete) {
+                    $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
+                    $this->assertIsArray($ids);
+                    foreach ($ids as $id) {
+                        $deletedSubscriptionIds[] = $id;
+                    }
+
+                    return $this->createMock(\PDOStatement::class);
                 }
 
-                return $this->createMock(\PDOStatement::class);
+                $stmt = $this->createMock(\PDOStatement::class);
+                $stmt->method('fetchAll')->willReturn([
+                    ['userId' => 'portal-ok', 'portalId' => 'portal-1'],
+                    ['userId' => 'portal-denied', 'portalId' => 'portal-1'],
+                ]);
+
+                return $stmt;
             });
 
         $entityManager = $this->createMock(EntityManager::class);
@@ -2425,6 +2961,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturnMap([
                 [StreamSubscription::class, $subRepo],
                 [User::class, $userRepo],
+                [Portal::class, $portalRepo],
             ]);
         $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -2441,23 +2978,24 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $portalAclManager->method('checkEntityRead')
             ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $portalAllowed);
 
+        $portalAclContainer = $this->createMock(PortalAclManagerContainer::class);
+        $portalAclContainer->method('get')->with($portalActive)->willReturn($portalAclManager);
+
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')
-            ->willReturnCallback(function (User $u) use ($portalOrphan, $portalAclManager, $internalAclManager): AclManager {
-                if ($u === $portalOrphan) {
-                    throw new NotAvailable('Portal missing.');
-                }
-
-                return $u->isPortal() ? $portalAclManager : $internalAclManager;
+            ->willReturnCallback(function (User $u) use ($internalAclManager): AclManager {
+                return $internalAclManager;
             });
 
         $streamService = $this->createMock(Service::class);
+        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $streamService->expects($this->never())->method('getEntityFollowerIdList');
         $streamService->expects($this->never())->method('unfollowEntity');
 
         $job = new ControlFollowers(
             $streamService,
             $provider,
+            $portalAclContainer,
             $entityManager,
         );
 
@@ -2495,8 +3033,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $subSelectBuilder->method('where')->willReturnSelf();
-        $subSelectBuilder->method('order')->with(Attribute::ID)->willReturnSelf();
-        $subSelectBuilder->method('limit')->with(0, ControlFollowers::CHUNK_SIZE)->willReturnSelf();
         $subSelectBuilder->method('find')
             ->willReturn(new EntityCollection($subscriptions, StreamSubscription::ENTITY_TYPE));
 
@@ -2546,11 +3082,13 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturn($aclManager);
 
         $streamService = $this->createMock(Service::class);
+        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $streamService->expects($this->never())->method('unfollowEntity');
 
         $job = new ControlFollowers(
             $streamService,
             $provider,
+            $this->createMock(PortalAclManagerContainer::class),
             $entityManager,
         );
 
@@ -2569,39 +3107,31 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $okUser = $this->createUserMock('ok-user', isPortal: false, isActive: true);
         $revokedUser = $this->createUserMock('revoked-user', isPortal: false, isActive: true);
 
-        $chunk1 = [];
+        $allSubscriptions = [];
         for ($i = 1; $i <= ControlFollowers::CHUNK_SIZE; $i++) {
-            $chunk1[] = $this->createStreamSubscriptionMock(sprintf('sub-%04d', $i), 'ok-user');
+            $allSubscriptions[] = $this->createStreamSubscriptionMock(sprintf('sub-%04d', $i), 'ok-user');
         }
-        $chunk2 = [
-            $this->createStreamSubscriptionMock(sprintf('sub-%04d', ControlFollowers::CHUNK_SIZE + 1), 'revoked-user'),
-        ];
+        $allSubscriptions[] = $this->createStreamSubscriptionMock(sprintf('sub-%04d', ControlFollowers::CHUNK_SIZE + 1), 'revoked-user');
 
-        $capturedWheres = [];
-        $chunks = [$chunk1, $chunk2];
+        $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subSelectBuilder->expects($this->once())
+            ->method('where')
+            ->with([
+                'entityType' => CaseObj::ENTITY_TYPE,
+                'entityId' => 'case-1',
+            ])
+            ->willReturnSelf();
+        $subSelectBuilder->expects($this->never())->method('order');
+        $subSelectBuilder->expects($this->never())->method('limit');
+        $subSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($allSubscriptions, StreamSubscription::ENTITY_TYPE));
 
         $subRepo = $this->createMock(RDBRepository::class);
-        $subRepo->expects($this->exactly(2))
+        $subRepo->expects($this->once())
             ->method('select')
             ->with([Attribute::ID, 'userId'])
-            ->willReturnCallback(function () use (&$capturedWheres, &$chunks): RDBSelectBuilder {
-                $chunk = array_shift($chunks) ?? [];
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->expects($this->once())
-                    ->method('where')
-                    ->willReturnCallback(function (array $where) use (&$capturedWheres, $builder): RDBSelectBuilder {
-                        $capturedWheres[] = $where;
-
-                        return $builder;
-                    });
-                $builder->expects($this->once())->method('order')->with(Attribute::ID)->willReturnSelf();
-                $builder->expects($this->once())->method('limit')->with(0, ControlFollowers::CHUNK_SIZE)->willReturnSelf();
-                $builder->expects($this->once())
-                    ->method('find')
-                    ->willReturn(new EntityCollection($chunk, StreamSubscription::ENTITY_TYPE));
-
-                return $builder;
-            });
+            ->willReturn($subSelectBuilder);
 
         $usersById = [
             'ok-user' => $okUser,
@@ -2659,11 +3189,13 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider->method('get')->willReturn($aclManager);
 
         $streamService = $this->createMock(Service::class);
+        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $streamService->expects($this->never())->method('unfollowEntity');
 
         $job = new ControlFollowers(
             $streamService,
             $provider,
+            $this->createMock(PortalAclManagerContainer::class),
             $entityManager,
         );
 
@@ -2673,20 +3205,211 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         ]));
 
         $this->assertSame([sprintf('sub-%04d', ControlFollowers::CHUNK_SIZE + 1)], $deletedChunk2Ids);
+    }
 
+    public function testControlFollowersRetainsMultiPortalUserWhenSecondActivePortalAllowsAndSkipsInactivePortal(): void
+    {
+        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
+
+        $portalMultiOk = $this->createUserMock('portal-multi-ok', isPortal: true, isActive: true);
+        $portalOnlyInactiveAllows = $this->createUserMock('portal-inactive-only', isPortal: true, isActive: true);
+        $portalZeroActive = $this->createUserMock('portal-zero-active', isPortal: true, isActive: true);
+
+        $portalA = $this->createPortalMock('portal-a', isActive: true);
+        $portalB = $this->createPortalMock('portal-b', isActive: true);
+
+        $subscriptions = [
+            $this->createStreamSubscriptionMock('sub-1', 'portal-multi-ok'),
+            $this->createStreamSubscriptionMock('sub-2', 'portal-inactive-only'),
+            $this->createStreamSubscriptionMock('sub-3', 'portal-zero-active'),
+        ];
+
+        $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subSelectBuilder->expects($this->once())
+            ->method('where')
+            ->with([
+                'entityType' => CaseObj::ENTITY_TYPE,
+                'entityId' => 'case-1',
+            ])
+            ->willReturnSelf();
+        $subSelectBuilder->expects($this->never())->method('order');
+        $subSelectBuilder->expects($this->never())->method('limit');
+        $subSelectBuilder->expects($this->never())->method('sth');
+        $subSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($subscriptions, StreamSubscription::ENTITY_TYPE));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->expects($this->once())
+            ->method('select')
+            ->with([Attribute::ID, 'userId'])
+            ->willReturn($subSelectBuilder);
+
+        $userBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection(
+                [$portalMultiOk, $portalOnlyInactiveAllows, $portalZeroActive],
+                User::ENTITY_TYPE
+            ));
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->once())
+            ->method('where')
+            ->with([Attribute::ID => ['portal-multi-ok', 'portal-inactive-only', 'portal-zero-active']])
+            ->willReturn($userBuilder);
+
+        $portalBuilder = $this->createMock(RDBSelectBuilder::class);
+        $portalBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
+
+        $portalRepo = $this->createMock(RDBRepository::class);
+        $portalRepo->expects($this->once())
+            ->method('where')
+            ->with([
+                Attribute::ID => ['portal-a', 'portal-b'],
+                'isActive' => true,
+            ])
+            ->willReturn($portalBuilder);
+
+        // Portal link batch query returns ONLY active portal links (Portal C is inactive -> excluded by SQL isActive=true!).
+        // portal-multi-ok -> portal-a (denies), portal-b (allows).
+        // portal-inactive-only -> portal-a (denies; its allowing portal-c is inactive so omitted).
+        // portal-zero-active -> no active portals.
+        $linkSth = $this->createMock(PDOStatement::class);
+        $linkSth->expects($this->once())
+            ->method('fetchAll')
+            ->with(PDO::FETCH_ASSOC)
+            ->willReturn([
+                ['userId' => 'portal-multi-ok', 'portalId' => 'portal-a'],
+                ['userId' => 'portal-multi-ok', 'portalId' => 'portal-b'],
+                ['userId' => 'portal-inactive-only', 'portalId' => 'portal-a'],
+            ]);
+
+        $deletedIds = [];
+        $selectQueriesExecuted = 0;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')
+            ->willReturnCallback(function (object $query) use ($linkSth, &$deletedIds, &$selectQueriesExecuted): PDOStatement {
+                if ($query instanceof Select) {
+                    $selectQueriesExecuted++;
+                    $raw = $query->getRaw();
+                    $this->assertSame(Portal::ENTITY_TYPE, $raw['from'] ?? null);
+                    $this->assertTrue((bool) ($raw['whereClause']['isActive'] ?? false));
+
+                    return $linkSth;
+                }
+
+                $this->assertInstanceOf(Delete::class, $query);
+                $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
+                $this->assertIsArray($ids);
+                $deletedIds = array_merge($deletedIds, $ids);
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
+        $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [StreamSubscription::class, $subRepo],
+                [User::class, $userRepo],
+                [Portal::class, $portalRepo],
+            ]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        // UserAclManagerProvider must NEVER be called for portal users!
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->expects($this->never())->method('get');
+
+        $aclPortalA = $this->createMock(PortalAclManager::class);
+        // Simulate NotImplemented on Portal A for portal-multi-ok to verify per-portal catch continues to Portal B!
+        $aclPortalA->method('checkEntityStream')
+            ->willReturnCallback(function (User $u) use ($portalMultiOk): bool {
+                if ($u === $portalMultiOk) {
+                    throw new NotImplemented('Portal A unsupported.');
+                }
+
+                return false;
+            });
+        $aclPortalA->method('checkEntityRead')->willReturn(false);
+
+        $aclPortalB = $this->createMock(PortalAclManager::class);
+        $aclPortalB->method('checkEntityStream')->with($portalMultiOk, $case)->willReturn(true);
+        $aclPortalB->method('checkEntityRead')->with($portalMultiOk, $case)->willReturn(true);
+
+        $portalAclManagerContainer = $this->createMock(PortalAclManagerContainer::class);
+        $portalAclManagerContainer->method('get')
+            ->willReturnMap([
+                [$portalA, $aclPortalA],
+                [$portalB, $aclPortalB],
+            ]);
+
+        $streamService = $this->createMock(Service::class);
+        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
+        $streamService->expects($this->never())->method('unfollowEntity');
+
+        $job = new ControlFollowers(
+            $streamService,
+            $provider,
+            $portalAclManagerContainer,
+            $entityManager,
+        );
+
+        $job->run(JobData::create([
+            'entityType' => CaseObj::ENTITY_TYPE,
+            'entityId' => 'case-1',
+        ]));
+
+        $this->assertSame(1, $selectQueriesExecuted, 'Portal links must be batch-prefetched in 1 query per chunk.');
+        sort($deletedIds);
+        // portal-multi-ok (sub-1) MUST be retained; sub-2 & sub-3 MUST be revoked!
+        $this->assertSame(['sub-2', 'sub-3'], $deletedIds);
+    }
+
+    public function testControlFollowersDeletesAllSubscriptionsImmediatelyWhenStreamDisabled(): void
+    {
+        $capturedDelete = null;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Delete $delete) use (&$capturedDelete): PDOStatement {
+                $capturedDelete = $delete;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $streamService = $this->createMock(Service::class);
+        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(false);
+
+        $job = new ControlFollowers(
+            $streamService,
+            $this->createMock(UserAclManagerProvider::class),
+            $this->createMock(PortalAclManagerContainer::class),
+            $entityManager,
+        );
+
+        $job->run(JobData::create([
+            'entityType' => CaseObj::ENTITY_TYPE,
+            'entityId' => 'case-disabled',
+        ]));
+
+        $this->assertInstanceOf(Delete::class, $capturedDelete);
         $this->assertSame(
             [
-                [
-                    'entityType' => CaseObj::ENTITY_TYPE,
-                    'entityId' => 'case-1',
-                ],
-                [
-                    'entityType' => CaseObj::ENTITY_TYPE,
-                    'entityId' => 'case-1',
-                    Attribute::ID . '>' => sprintf('sub-%04d', ControlFollowers::CHUNK_SIZE),
-                ],
+                'entityType' => CaseObj::ENTITY_TYPE,
+                'entityId' => 'case-disabled',
             ],
-            $capturedWheres
+            $capturedDelete->getRaw()['whereClause'] ?? null,
         );
     }
 
@@ -3049,6 +3772,64 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
+
+    private function createPortalMock(string $id, bool $isActive = true): Portal
+    {
+        $portal = $this->createMock(Portal::class);
+        $portal->method('getId')->willReturn($id);
+        $portal->method('hasId')->willReturn(true);
+        $portal->method('isActive')->willReturn($isActive);
+
+        return $portal;
+    }
+
+    /**
+     * Configures `hasRepository()` and `getRDBRepository($type)->clone($query)->find()/findOne()`
+     * for `NoteAccessControl` tests using `SelectBuilder::withDeleted()`.
+     *
+     * @param EntityManager&\PHPUnit\Framework\MockObject\MockObject $entityManager
+     * @param array<string, array<string, Entity>> $entitiesByType
+     * @param array<string, list<Select>> $capturedQueries
+     */
+    private function configureWithDeletedRepositories(
+        EntityManager $entityManager,
+        array $entitiesByType,
+        array &$capturedQueries = [],
+    ): void {
+        $entityManager->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => array_key_exists($type, $entitiesByType));
+
+        $entityManager->method('getRDBRepository')
+            ->willReturnCallback(function (string $type) use ($entitiesByType, &$capturedQueries): RDBRepository {
+                $entities = $entitiesByType[$type] ?? [];
+                $repo = $this->createMock(RDBRepository::class);
+                $repo->method('clone')
+                    ->willReturnCallback(function (Select $query) use ($type, $entities, &$capturedQueries): RDBSelectBuilder {
+                        $capturedQueries[$type][] = $query;
+
+                        $where = $query->getRaw()['whereClause'] ?? [];
+                        $rawId = $where[Attribute::ID] ?? [];
+                        $ids = is_array($rawId) ? $rawId : [$rawId];
+
+                        $found = [];
+                        foreach ($ids as $id) {
+                            if (is_string($id) && isset($entities[$id])) {
+                                $found[] = $entities[$id];
+                            }
+                        }
+
+                        $builder = $this->createMock(RDBSelectBuilder::class);
+                        $builder->method('find')
+                            ->willReturn(new EntityCollection($found, $type));
+                        $builder->method('findOne')
+                            ->willReturn($found[0] ?? null);
+
+                        return $builder;
+                    });
+
+                return $repo;
+            });
+    }
 
     private function createUserMock(
         string $id,

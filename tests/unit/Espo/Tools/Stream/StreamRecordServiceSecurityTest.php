@@ -240,10 +240,13 @@ class StreamRecordServiceSecurityTest extends TestCase
         $noteAccessControlUsers = [];
         $noteAccessControlNotes = [];
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->method('apply')
-            ->willReturnCallback(function (Note $note, User $u) use (&$noteAccessControlUsers, &$noteAccessControlNotes): void {
-                $noteAccessControlUsers[] = $u;
-                $noteAccessControlNotes[] = $note;
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->willReturnCallback(function (iterable $notes, User $u) use (&$noteAccessControlUsers, &$noteAccessControlNotes): void {
+                foreach ($notes as $note) {
+                    $noteAccessControlUsers[] = $u;
+                    $noteAccessControlNotes[] = $note;
+                }
             });
 
         $service = $this->createUserRecordService(
@@ -421,9 +424,12 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $noteAccessControlUsers = [];
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->method('apply')
-            ->willReturnCallback(function (Note $note, User $u) use (&$noteAccessControlUsers): void {
-                $noteAccessControlUsers[] = $u;
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->willReturnCallback(function (iterable $notes, User $u) use (&$noteAccessControlUsers): void {
+                foreach ($notes as $ignored) {
+                    $noteAccessControlUsers[] = $u;
+                }
             });
 
         $service = $this->createUserRecordService(
@@ -870,7 +876,12 @@ class StreamRecordServiceSecurityTest extends TestCase
         $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
 
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->expects($this->once())->method('apply')->with($note, $admin);
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->with(
+                $this->callback(fn (iterable $notes): bool => iterator_to_array($notes, false) === [$note]),
+                $admin
+            );
 
         $service = $this->createUserRecordService(
             entityManager: $entityManager,
@@ -942,7 +953,12 @@ class StreamRecordServiceSecurityTest extends TestCase
         $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
 
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->expects($this->once())->method('apply')->with($note, $portalUser);
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->with(
+                $this->callback(fn (iterable $notes): bool => iterator_to_array($notes, false) === [$note]),
+                $portalUser
+            );
 
         $service = $this->createUserRecordService(
             entityManager: $entityManager,
@@ -1251,7 +1267,12 @@ class StreamRecordServiceSecurityTest extends TestCase
         $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
 
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->expects($this->exactly(3))->method('apply');
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->with(
+                $this->callback(fn (iterable $notes): bool => count(iterator_to_array($notes, false)) === 3),
+                $caller
+            );
 
         $service = $this->createUserRecordService(
             entityManager: $entityManager,
@@ -2684,8 +2705,14 @@ class StreamRecordServiceSecurityTest extends TestCase
         $noteRepo = $this->createMock(RDBRepository::class);
         $noteRepo->method('findBySql')->willReturn($sthCollection);
 
+        $capturedUnion = null;
         $queryComposer = $this->createMock(QueryComposerWrapper::class);
-        $queryComposer->method('compose')->willReturn('SELECT 1');
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnion): string {
+                $capturedUnion = $u;
+
+                return 'SELECT 1';
+            });
 
         $collectionFactory = $this->createMock(CollectionFactory::class);
         $collectionFactory->method('createFromSthCollection')
@@ -2726,20 +2753,14 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $helper = $this->createMock(Helper::class);
         $helper->method('getIgnoreScopeList')->willReturn([]);
+        $helper->method('getOnlyTeamEntityTypeList')->willReturn([]);
+        $helper->method('getOnlyOwnEntityTypeList')->willReturn([]);
 
-        /** @var array<int, array{user: User, super: bool}> $accessQueryCalls */
-        $accessQueryCalls = [];
         $queryHelper = $this->createMock(QueryHelper::class);
         $queryHelper->method('buildBaseQueryBuilder')
             ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
         $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
-        $queryHelper->method('buildAccessQueries')
-            ->willReturnCallback(
-                function (User $u, SelectBuilder $baseBuilder, array &$queryList, bool $super = false) use (&$accessQueryCalls): void {
-                    $accessQueryCalls[] = ['user' => $u, 'super' => $super];
-                    $queryList[] = $baseBuilder->build();
-                }
-            );
+        $queryHelper->expects($this->never())->method('buildAccessQueries');
         $queryHelper->method('buildPostedToUserQuery')
             ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
         $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
@@ -2750,9 +2771,12 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $noteAccessControlUsers = [];
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->method('apply')
-            ->willReturnCallback(function (Note $note, User $u) use (&$noteAccessControlUsers): void {
-                $noteAccessControlUsers[] = $u;
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->willReturnCallback(function (iterable $notes, User $u) use (&$noteAccessControlUsers): void {
+                foreach ($notes as $ignored) {
+                    $noteAccessControlUsers[] = $u;
+                }
             });
 
         $service = $this->createUserRecordService(
@@ -2766,16 +2790,11 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $result = $service->find('target-1', SearchParams::create()->withMaxSize(20));
 
-        // 1. Both regular and super subscription queries MUST intersect $targetUser AND $caller access queries.
-        $this->assertCount(4, $accessQueryCalls);
-        $this->assertSame($targetUser, $accessQueryCalls[0]['user']);
-        $this->assertFalse($accessQueryCalls[0]['super']);
-        $this->assertSame($caller, $accessQueryCalls[1]['user']);
-        $this->assertFalse($accessQueryCalls[1]['super']);
-        $this->assertSame($targetUser, $accessQueryCalls[2]['user']);
-        $this->assertTrue($accessQueryCalls[2]['super']);
-        $this->assertSame($caller, $accessQueryCalls[3]['user']);
-        $this->assertTrue($accessQueryCalls[3]['super']);
+        // 1. Both regular and super subscription queries emit partitioned non-empty SQL queries (1 each when all-all).
+        $this->assertInstanceOf(Union::class, $capturedUnion);
+        /** @var Select[] $subQueries */
+        $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
+        $this->assertCount(4, $subQueries);
 
         // 2. PHP access check STILL enforces caller's ACL on parent & related entities, and NoteAccessControl uses caller.
         $this->assertSame([$allowedNote], iterator_to_array($result->getCollection()));
@@ -3067,9 +3086,12 @@ class StreamRecordServiceSecurityTest extends TestCase
 
         $appliedIds = [];
         $noteAccessControl = $this->createMock(NoteAccessControl::class);
-        $noteAccessControl->method('apply')
-            ->willReturnCallback(function (Note $note) use (&$appliedIds): void {
-                $appliedIds[] = $note->getId();
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->willReturnCallback(function (iterable $notes) use (&$appliedIds): void {
+                foreach ($notes as $note) {
+                    $appliedIds[] = $note->getId();
+                }
             });
 
         $service = $this->createUserRecordService(
@@ -4002,8 +4024,8 @@ class StreamRecordServiceSecurityTest extends TestCase
         /** @var Select[] $subQueries */
         $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
 
-        // Target has 3 branches (all, team, own) and Caller has 3 branches (all, team, own).
-        // Subscription (3*3=9) + SuperSubscription (3*3=9) + PostedToUser + PostedToTeams + PostedByUser + PostedToGlobal = 22.
+        // Exact non-empty bucket intersection reduces the 3x3 Cartesian product to 5 matching branches:
+        // Subscription (5) + SuperSubscription (5) + PostedToUser + PostedToTeams + PostedByUser + PostedToGlobal = 14.
         $subscriptionQueries = [];
         $superQueries = [];
 
@@ -4039,8 +4061,10 @@ class StreamRecordServiceSecurityTest extends TestCase
             }
         }
 
-        $this->assertCount(9, $subscriptionQueries, 'Subscription branch must intersect target (3) x caller (3) access queries.');
-        $this->assertCount(9, $superQueries, 'Super-subscription branch must intersect target (3) x caller (3) access queries.');
+        // Non-empty (targetBucket, callerBucket) intersections:
+        // (all, all) + (team=Lead, all) + (own=Email, all) + (all, team=Opportunity) + (all, own=Account) = 5 branches (not 9!).
+        $this->assertCount(5, $subscriptionQueries, 'Subscription branch must emit only the 5 non-empty target x caller buckets.');
+        $this->assertCount(5, $superQueries, 'Super-subscription branch must emit only the 5 non-empty target x caller buckets.');
 
         // Caller's SQL pushdown (Account=own via NoteUser caller-1, Opportunity=team via NoteTeam team-caller) MUST appear!
         $allSubJson = implode("\n", $subscriptionQueries);
@@ -4812,6 +4836,211 @@ class StreamRecordServiceSecurityTest extends TestCase
         $firstWhereJson = json_encode($subQueries[0]->getRaw()['whereClause'] ?? []);
         $this->assertIsString($firstWhereJson);
         $this->assertStringContainsString('"isInternal":false', $firstWhereJson);
+    }
+
+    public function testUserRecordServiceCrossUserSharedRoleEmitsOnlyThreeNonContradictoryBranches(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-caller']);
+        $targetUser = $this->createUserMock('target-1', isPortal: false, isEffectiveAdmin: false, teamIdList: ['team-target']);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('target-1')->willReturn($targetUser);
+
+        $sthEmpty = $this->createSthCollectionMock([]);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthEmpty);
+
+        $capturedUnion = null;
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')
+            ->willReturnCallback(function (Union $u) use (&$capturedUnion): string {
+                $capturedUnion = $u;
+
+                return 'SELECT 1';
+            });
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthEmpty)
+            ->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $collectionFactory->method('create')
+            ->willReturnCallback(
+                fn (?string $entityType, array $list): EntityCollection => new EntityCollection($list, $entityType)
+            );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkUserPermission')->with($targetUser, Permission::USER)->willReturn(true);
+        $acl->method('checkEntityRead')->with($targetUser)->willReturn(true);
+
+        // Shared role: BOTH target and caller have identical team=[Lead, Opportunity] and own=[Email]!
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+        $helper->method('getOnlyTeamEntityTypeList')->willReturn([Lead::ENTITY_TYPE, Opportunity::ENTITY_TYPE]);
+        $helper->method('getOnlyOwnEntityTypeList')->willReturn([Email::ENTITY_TYPE]);
+
+        $realQueryHelper = new QueryHelper(
+            entityManager: $entityManager,
+            selectBuilderFactory: $this->createMock(SelectBuilderFactory::class),
+            aclManager: $this->createMock(AclManager::class),
+            helper: $helper,
+            scanner: $this->createMock(Scanner::class),
+        );
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            helper: $helper,
+            queryHelper: $realQueryHelper,
+        );
+
+        $service->find('target-1', SearchParams::create()->withMaxSize(10));
+
+        $this->assertInstanceOf(Union::class, $capturedUnion);
+        /** @var Select[] $subQueries */
+        $subQueries = $capturedUnion->getRaw()['queries'] ?? [];
+
+        $normalizeRaw = null;
+        $normalizeRaw = function (mixed $value) use (&$normalizeRaw): mixed {
+            if ($value instanceof Select) {
+                return $normalizeRaw($value->getRaw());
+            }
+
+            if (is_array($value)) {
+                $out = [];
+                foreach ($value as $k => $v) {
+                    $out[$k] = $normalizeRaw($v);
+                }
+
+                return $out;
+            }
+
+            return $value;
+        };
+
+        $subscriptionQueries = [];
+        $superQueries = [];
+        foreach ($subQueries as $query) {
+            $raw = $query->getRaw();
+            $joinsJson = json_encode($normalizeRaw($raw['joins'] ?? []));
+            $whereJson = json_encode($normalizeRaw($raw['whereClause'] ?? []));
+            $this->assertIsString($joinsJson);
+            $this->assertIsString($whereJson);
+
+            if (str_contains($joinsJson, 'subscriptionExclude')) {
+                $superQueries[] = $whereJson;
+            } elseif (str_contains($joinsJson, 'subscription')) {
+                $subscriptionQueries[] = $whereJson;
+            }
+        }
+
+        // Shared role MUST emit ONLY 3 branches (all/all, team/team, own/own), NOT 9!
+        $this->assertCount(3, $subscriptionQueries, 'Shared role must emit exactly 3 subscription branches.');
+        $this->assertCount(3, $superQueries, 'Shared role must emit exactly 3 super-subscription branches.');
+
+        // Verify exact predicates on all 3 subscription branches:
+        // 1. (all, all): NOT IN [Lead, Opportunity, Email] + relatedId IS NULL
+        $this->assertStringContainsString('"relatedType!="', $subscriptionQueries[0]);
+        $this->assertStringContainsString('"relatedId=":null', $subscriptionQueries[0]);
+        // 2. (team, team): Lead & Opportunity intersected for BOTH target and caller!
+        $this->assertStringContainsString('"Lead"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"Opportunity"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"team-target"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"team-caller"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"target-1"', $subscriptionQueries[1]);
+        $this->assertStringContainsString('"caller-1"', $subscriptionQueries[1]);
+        // 3. (own, own): Email intersected for BOTH target and caller!
+        $this->assertStringContainsString('"Email"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"target-1"', $subscriptionQueries[2]);
+        $this->assertStringContainsString('"caller-1"', $subscriptionQueries[2]);
+        $this->assertStringNotContainsString('NoteTeam', $subscriptionQueries[2]);
+
+        // Verify super-subscription branches preserve parentType= / parentType!= semantics!
+        $this->assertStringContainsString('"parentType!="', $superQueries[0]);
+        $this->assertStringContainsString('"parentType="', $superQueries[1]);
+        $this->assertStringContainsString('"parentType="', $superQueries[2]);
+    }
+
+    public function testUserRecordServiceSelfStreamProcessQueryListCallsApplyListOnceForWholeCollection(): void
+    {
+        $caller = $this->createUserMock('caller-1', isPortal: false, isEffectiveAdmin: false);
+        $note1 = $this->createNoteMock('note-1', 100);
+        $note2 = $this->createNoteMock('note-2', 99);
+        $note3 = $this->createNoteMock('note-3', 98);
+
+        $collection = new EntityCollection([$note1, $note2, $note3], Note::ENTITY_TYPE);
+        $sthCollection = $this->createSthCollectionMock([$note1, $note2, $note3]);
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('findBySql')->willReturn($sthCollection);
+
+        $queryComposer = $this->createMock(QueryComposerWrapper::class);
+        $queryComposer->method('compose')->willReturn('SELECT 1');
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('createFromSthCollection')
+            ->with($sthCollection)
+            ->willReturn($collection);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnMap([[Note::class, $noteRepo]]);
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryComposer')->willReturn($queryComposer);
+        $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkUserPermission')->with($caller, Permission::USER)->willReturn(true);
+
+        $helper = $this->createMock(Helper::class);
+        $helper->method('getIgnoreScopeList')->willReturn([]);
+
+        $queryHelper = $this->createMock(QueryHelper::class);
+        $queryHelper->method('buildBaseQueryBuilder')
+            ->willReturnCallback(fn (): SelectBuilder => SelectBuilder::create()->from(Note::ENTITY_TYPE));
+        $queryHelper->method('getUserQuerySelect')->willReturn(['id', 'number']);
+        $queryHelper->method('buildAccessQueries')
+            ->willReturnCallback(function (User $u, SelectBuilder $b, array &$queryList): void {
+                $queryList[] = $b->build();
+            });
+        $queryHelper->method('buildPostedToUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
+        $queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $queryHelper->method('buildPostedByUserQuery')
+            ->willReturnCallback(fn (User $u, SelectBuilder $b): Select => (clone $b)->build());
+        $queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
+
+        $noteAccessControl = $this->createMock(NoteAccessControl::class);
+        $noteAccessControl->expects($this->never())->method('apply');
+        $noteAccessControl->expects($this->once())
+            ->method('applyList')
+            ->with($collection, $caller);
+
+        $service = $this->createUserRecordService(
+            entityManager: $entityManager,
+            caller: $caller,
+            acl: $acl,
+            noteAccessControl: $noteAccessControl,
+            helper: $helper,
+            queryHelper: $queryHelper,
+        );
+
+        $result = $service->find('caller-1', SearchParams::create()->withMaxSize(20));
+
+        $this->assertSame([$note1, $note2, $note3], iterator_to_array($result->getCollection()));
     }
 
     /**
