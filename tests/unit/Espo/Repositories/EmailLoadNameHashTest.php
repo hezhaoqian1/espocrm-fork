@@ -1064,6 +1064,294 @@ class EmailLoadNameHashTest extends TestCase
         $this->assertSame(['support@example.com'], $inboundQueries[1]['addresses']);
     }
 
+    public function testGetEntityMapByAddressListBoundedStreamingRetainsTopKAndBreaksTiesDeterministically(): void
+    {
+        // Address 1: 500 low-priority Account rows followed by 1 high-priority User row -> User MUST win.
+        $lateUserRows = [];
+
+        for ($i = 1; $i <= 500; $i++) {
+            $lateUserRows[] = [
+                'lower' => 'fanout-late-user@example.com',
+                'entityType' => Account::ENTITY_TYPE,
+                'entityId' => "acc-{$i}",
+                'primary' => false,
+            ];
+        }
+
+        $lateUserRows[] = [
+            'lower' => 'fanout-late-user@example.com',
+            'entityType' => UserEntity::ENTITY_TYPE,
+            'entityId' => 'u-late',
+            'primary' => false,
+        ];
+
+        // Address 2: 120 deleted Accounts, then 60 Leads (l-1..l-49 deleted, l-50..l-60 exist), then 120 Accounts.
+        // Streaming top-50 MUST keep l-1..l-50 in exact encounter order and drop l-51..l-60 -> l-50 wins!
+        $multiTierRows = [];
+
+        for ($i = 1; $i <= 120; $i++) {
+            $multiTierRows[] = [
+                'lower' => 'fanout-multitier-cap@example.com',
+                'entityType' => Account::ENTITY_TYPE,
+                'entityId' => "del-acc-a-{$i}",
+                'primary' => true,
+            ];
+        }
+
+        for ($i = 1; $i <= 60; $i++) {
+            $multiTierRows[] = [
+                'lower' => 'fanout-multitier-cap@example.com',
+                'entityType' => Lead::ENTITY_TYPE,
+                'entityId' => "l-{$i}",
+                'primary' => false,
+            ];
+        }
+
+        for ($i = 1; $i <= 120; $i++) {
+            $multiTierRows[] = [
+                'lower' => 'fanout-multitier-cap@example.com',
+                'entityType' => Account::ENTITY_TYPE,
+                'entityId' => "del-acc-b-{$i}",
+                'primary' => true,
+            ];
+        }
+
+        // Address 3: 120 Accounts, then 60 Leads where first 50 are deleted and 51st..60th exist -> capped out.
+        $beyondCapRows = [];
+
+        for ($i = 1; $i <= 120; $i++) {
+            $beyondCapRows[] = [
+                'lower' => 'fanout-beyond-cap@example.com',
+                'entityType' => Account::ENTITY_TYPE,
+                'entityId' => "del-acc-c-{$i}",
+                'primary' => true,
+            ];
+        }
+
+        for ($i = 1; $i <= 60; $i++) {
+            $beyondCapRows[] = [
+                'lower' => 'fanout-beyond-cap@example.com',
+                'entityType' => Lead::ENTITY_TYPE,
+                'entityId' => "lb-{$i}",
+                'primary' => false,
+            ];
+        }
+
+        // Address 4: 150 non-primary Contacts followed by 1 primary Contact -> primary Contact MUST win.
+        $primaryLateRows = [];
+
+        for ($i = 1; $i <= 150; $i++) {
+            $primaryLateRows[] = [
+                'lower' => 'fanout-primary-late@example.com',
+                'entityType' => Contact::ENTITY_TYPE,
+                'entityId' => "c-np-{$i}",
+                'primary' => false,
+            ];
+        }
+
+        $primaryLateRows[] = [
+            'lower' => 'fanout-primary-late@example.com',
+            'entityType' => Contact::ENTITY_TYPE,
+            'entityId' => 'c-prim',
+            'primary' => true,
+        ];
+
+        $leadEntities = [];
+
+        for ($i = 50; $i <= 60; $i++) {
+            $leadEntities["l-{$i}"] = $this->createRecordEntity(Lead::ENTITY_TYPE, "l-{$i}", "Lead {$i}");
+        }
+
+        for ($i = 51; $i <= 60; $i++) {
+            $leadEntities["lb-{$i}"] = $this->createRecordEntity(Lead::ENTITY_TYPE, "lb-{$i}", "Beyond Lead {$i}");
+        }
+
+        $eaQueries = [];
+        $rdbQueries = [];
+        $inboundQueries = [];
+
+        $env = $this->createHarness(
+            eaRowsByLower: [
+                'fanout-late-user@example.com' => $lateUserRows,
+                'fanout-multitier-cap@example.com' => $multiTierRows,
+                'fanout-beyond-cap@example.com' => $beyondCapRows,
+                'fanout-primary-late@example.com' => $primaryLateRows,
+            ],
+            entitiesByType: [
+                UserEntity::ENTITY_TYPE => [
+                    'u-late' => $this->createUserEntity('u-late', 'Late High-Priority User', true),
+                ],
+                Contact::ENTITY_TYPE => [
+                    'c-prim' => $this->createRecordEntity(Contact::ENTITY_TYPE, 'c-prim', 'Late Primary Contact'),
+                ],
+                Lead::ENTITY_TYPE => $leadEntities,
+                Account::ENTITY_TYPE => [],
+            ],
+            inboundEntities: [],
+            eaQueries: $eaQueries,
+            rdbQueries: $rdbQueries,
+            inboundQueries: $inboundQueries,
+        );
+
+        $map = $env['emailAddressRepository']->getEntityMapByAddressList([
+            'fanout-late-user@example.com',
+            'fanout-multitier-cap@example.com',
+            'fanout-beyond-cap@example.com',
+            'fanout-primary-late@example.com',
+        ]);
+
+        $this->assertSame('u-late', $map['fanout-late-user@example.com']->getId());
+        $this->assertSame('l-50', $map['fanout-multitier-cap@example.com']->getId());
+        $this->assertArrayNotHasKey('fanout-beyond-cap@example.com', $map);
+        $this->assertSame('c-prim', $map['fanout-primary-late@example.com']->getId());
+
+        // Verify Account was never hydrated (all 4 addresses had strictly better top-50 candidates)
+        // and Lead IDs beyond LOOKUP_MAX_SIZE (l-51..l-60, lb-51..lb-60) were never hydrated.
+        $queriedLeadIds = [];
+
+        foreach ($rdbQueries as $query) {
+            $this->assertNotSame(Account::ENTITY_TYPE, $query['entityType']);
+
+            if ($query['entityType'] === Lead::ENTITY_TYPE) {
+                array_push($queriedLeadIds, ...$query['ids']);
+            }
+        }
+
+        $this->assertContains('l-50', $queriedLeadIds);
+        $this->assertNotContains('l-51', $queriedLeadIds);
+        $this->assertNotContains('lb-51', $queriedLeadIds);
+    }
+
+    public function testGetEntityMapByAddressListBoundsMemoryDuringHighFanoutStreaming(): void
+    {
+        $lowPriorityCount = 20000;
+        $warmupRowIndex = 200;
+
+        $streamingStatement = new class (
+            $lowPriorityCount,
+            $warmupRowIndex,
+        ) extends PDOStatement {
+            private int $cursor = 0;
+            private int $memAfterWarmup = 0;
+            private int $memAtStreamEnd = 0;
+
+            public function __construct(
+                private int $lowPriorityCount,
+                private int $warmupRowIndex,
+            ) {}
+
+            public function fetch(
+                int $mode = PDO::FETCH_DEFAULT,
+                int $cursorOrientation = PDO::FETCH_ORI_NEXT,
+                int $cursorOffset = 0
+            ): mixed {
+                if ($this->cursor === $this->warmupRowIndex) {
+                    $this->memAfterWarmup = memory_get_usage(false);
+                }
+
+                if ($this->cursor < $this->lowPriorityCount) {
+                    $i = $this->cursor++;
+
+                    if ($this->cursor === $this->lowPriorityCount) {
+                        $this->memAtStreamEnd = memory_get_usage(false);
+                    }
+
+                    return [
+                        'lower' => 'shared-info@example.com',
+                        'entityType' => Account::ENTITY_TYPE,
+                        'entityId' => 'acc-' . $i,
+                        'primary' => 0,
+                    ];
+                }
+
+                if ($this->cursor === $this->lowPriorityCount) {
+                    $this->cursor++;
+
+                    return [
+                        'lower' => 'shared-info@example.com',
+                        'entityType' => UserEntity::ENTITY_TYPE,
+                        'entityId' => 'u-late-winner',
+                        'primary' => 0,
+                    ];
+                }
+
+                return false;
+            }
+
+            public function getMemoryDeltaBytes(): int
+            {
+                return $this->memAtStreamEnd - $this->memAfterWarmup;
+            }
+        };
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())->method('execute')->willReturn($streamingStatement);
+
+        $rdbQueries = [];
+        $userRepo = $this->createMockRdbRepository(
+            UserEntity::ENTITY_TYPE,
+            ['u-late-winner' => $this->createUserEntity('u-late-winner', 'Late Winner', true)],
+            $rdbQueries,
+        );
+        $accountRepo = $this->createMockRdbRepository(Account::ENTITY_TYPE, [], $rdbQueries);
+
+        $repositories = [
+            UserEntity::ENTITY_TYPE => $userRepo,
+            Account::ENTITY_TYPE => $accountRepo,
+        ];
+
+        $entityManager = $this->createMock(CoreEntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($this->createMock(TransactionManager::class));
+        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+        $entityManager->method('hasRepository')->willReturnCallback(
+            static fn (string $type): bool => array_key_exists($type, $repositories)
+        );
+        $entityManager->method('getRepository')->willReturnCallback(
+            static fn (string $type): Repository => $repositories[$type]
+        );
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn([
+            UserEntity::ENTITY_TYPE,
+            Contact::ENTITY_TYPE,
+            Lead::ENTITY_TYPE,
+            Account::ENTITY_TYPE,
+        ]);
+
+        $emailAddressRepository = new EmailAddressRepository(
+            EmailAddress::ENTITY_TYPE,
+            $entityManager,
+            $this->createMock(CoreEntityFactory::class),
+            $this->createMock(Metadata::class),
+            $this->createMock(HookManager::class),
+            $this->createMock(ApplicationState::class),
+            $this->createMock(RecordIdGenerator::class),
+            $this->createMock(SystemUser::class),
+            null,
+        );
+        $emailAddressRepository->setConfig($config);
+
+        $map = $emailAddressRepository->getEntityMapByAddressList(['shared-info@example.com']);
+
+        $this->assertArrayHasKey('shared-info@example.com', $map);
+        $this->assertSame('u-late-winner', $map['shared-info@example.com']->getId());
+        $this->assertCount(1, $rdbQueries);
+        $this->assertSame(UserEntity::ENTITY_TYPE, $rdbQueries[0]['entityType']);
+
+        // Memory retained between row 200 and row 20,000 MUST stay O(LOOKUP_MAX_SIZE) (< 512 KB),
+        // NOT O(N) (~8-12 MB for 19,800 buffered candidate arrays).
+        $memDeltaBytes = $streamingStatement->getMemoryDeltaBytes();
+        $this->assertLessThan(
+            512 * 1024,
+            $memDeltaBytes,
+            sprintf(
+                'Expected bounded O(K) streaming memory delta (< 512 KB), got %d bytes.',
+                $memDeltaBytes,
+            ),
+        );
+    }
+
     /**
      * @param array<string, list<array<string, mixed>>> $eaRowsByLower
      * @param array<string, array<int|string, Entity>> $entitiesByType

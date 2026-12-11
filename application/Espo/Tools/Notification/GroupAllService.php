@@ -38,6 +38,7 @@ use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\DeleteBuilder;
@@ -64,9 +65,11 @@ class GroupAllService
      */
     public function get(string $type, string $groupId, SearchParams $searchParams): RecordCollection
     {
-        $searchParams = $this->amendMaxSize($type, $groupId, $searchParams);
-
         $recordCollection = $this->getInternal($type, $groupId, $searchParams);
+
+        if (!$this->hasBeforeNumber($searchParams)) {
+            $recordCollection = $this->trimToUnreadPrefix($recordCollection);
+        }
 
         $recordCollection = $this->prepareRecordCollection($recordCollection);
 
@@ -384,40 +387,46 @@ class GroupAllService
     }
 
     /**
-     * @throws BadRequest
-     * @throws Forbidden
+     * @param RecordCollection<Notification> $recordCollection
+     * @return RecordCollection<Notification>
      */
-    private function amendMaxSize(string $type, string $groupId, SearchParams $searchParams): SearchParams
+    private function trimToUnreadPrefix(RecordCollection $recordCollection): RecordCollection
     {
-        if ($this->hasBeforeNumber($searchParams)) {
-            return $searchParams;
-        }
+        $hasRead = false;
+        /** @var list<Notification> $unreadPrefix */
+        $unreadPrefix = [];
 
-        $collection = $this->getInternal($type, $groupId, $searchParams);
+        foreach ($recordCollection->getCollection() as $entity) {
+            if ($entity->isRead()) {
+                if ($unreadPrefix === []) {
+                    return $recordCollection;
+                }
 
-        $firstReadIndex = -1;
-        $hasNotRead = false;
-        $hasNotReadAfterRead = false;
+                $hasRead = true;
 
-        foreach ($collection->getCollection() as $i => $entity) {
-            if ($entity->isRead() && $firstReadIndex === -1) {
-                $firstReadIndex = $i;
+                continue;
             }
 
-            if (!$entity->isRead()) {
-                $hasNotRead = true;
+            if ($hasRead) {
+                return $recordCollection;
             }
 
-            if ($firstReadIndex !== -1 && !$entity->isRead()) {
-                $hasNotReadAfterRead = true;
-            }
+            $unreadPrefix[] = $entity;
         }
 
-        if ($firstReadIndex !== -1 && $hasNotRead && !$hasNotReadAfterRead) {
-            $searchParams = $searchParams->withMaxSize($firstReadIndex);
+        if (!$hasRead) {
+            return $recordCollection;
         }
 
-        return $searchParams;
+        $collection = $recordCollection->getCollection();
+        $entityType = $collection instanceof EntityCollection
+            ? $collection->getEntityType()
+            : Notification::ENTITY_TYPE;
+
+        /** @var EntityCollection<Notification> $slicedCollection */
+        $slicedCollection = new EntityCollection($unreadPrefix, $entityType);
+
+        return RecordCollection::create($slicedCollection, RecordCollection::TOTAL_HAS_MORE);
     }
 
     /**

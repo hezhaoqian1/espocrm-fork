@@ -57,6 +57,7 @@ class EmailAddress extends Database implements
 
     private const LOOKUP_SMALL_MAX_SIZE = 20;
     private const LOOKUP_MAX_SIZE = 50;
+    private const int LOOKUP_BUFFER_LIMIT = self::LOOKUP_MAX_SIZE * 2;
     private const int BATCH_SIZE = 500;
     private const int ENTITY_BATCH_SIZE = 200;
 
@@ -527,8 +528,11 @@ class EmailAddress extends Database implements
         $defaultPriority = count($order);
         $uniqueLowerList = array_values($uniqueLowerMap);
 
-        /** @var array<string, list<array{entityType: string, entityId: string, primary: bool}>> $candidatesByKey */
+        /** @var array<string, list<array{entityType: string, entityId: string, rank: int, seq: int}>> $candidatesByKey */
         $candidatesByKey = [];
+        /** @var array<string, int> $worstRankByKey */
+        $worstRankByKey = [];
+        $seq = 0;
 
         foreach (array_chunk($uniqueLowerList, self::BATCH_SIZE) as $chunk) {
             $where = [
@@ -584,11 +588,27 @@ class EmailAddress extends Database implements
                     continue;
                 }
 
-                $candidatesByKey["\0" . $lower][] = [
+                $key = "\0" . $lower;
+                $primary = self::normalizeBool($row['primary'] ?? null) ?? false;
+                $rank = ($orderPriority[$itemEntityType] ?? $defaultPriority) * 2 + ($primary ? 0 : 1);
+
+                if (isset($worstRankByKey[$key]) && $rank >= $worstRankByKey[$key]) {
+                    continue;
+                }
+
+                $candidatesByKey[$key][] = [
                     'entityType' => $itemEntityType,
                     'entityId' => $itemEntityId,
-                    'primary' => self::normalizeBool($row['primary'] ?? null) ?? false,
+                    'rank' => $rank,
+                    'seq' => $seq++,
                 ];
+
+                if (count($candidatesByKey[$key]) >= self::LOOKUP_BUFFER_LIMIT) {
+                    usort($candidatesByKey[$key], self::compareCandidates(...));
+                    $trimmed = array_slice($candidatesByKey[$key], 0, self::LOOKUP_MAX_SIZE);
+                    $candidatesByKey[$key] = $trimmed;
+                    $worstRankByKey[$key] = $trimmed[self::LOOKUP_MAX_SIZE - 1]['rank'];
+                }
             }
         }
 
@@ -598,31 +618,21 @@ class EmailAddress extends Database implements
 
         /** @var array<string, bool> $hasRepositoryCache */
         $hasRepositoryCache = [];
-        /** @var array<string, list<array{entityType: string, entityId: string, primary: bool}>> $validCandidatesByKey */
+        /** @var array<string, list<array{entityType: string, entityId: string, rank: int, seq: int}>> $validCandidatesByKey */
         $validCandidatesByKey = [];
         /** @var array<string, array<string, string>> $pass1IdsByType */
         $pass1IdsByType = [];
 
         foreach ($candidatesByKey as $key => $candidateList) {
-            usort(
-                $candidateList,
-                static function (array $a, array $b) use ($orderPriority, $defaultPriority): int {
-                    $aPriority = $orderPriority[$a['entityType']] ?? $defaultPriority;
-                    $bPriority = $orderPriority[$b['entityType']] ?? $defaultPriority;
+            if (count($candidateList) > 1) {
+                usort($candidateList, self::compareCandidates(...));
 
-                    if ($aPriority !== $bPriority) {
-                        return $aPriority <=> $bPriority;
-                    }
-
-                    return ($b['primary'] ? 1 : 0) <=> ($a['primary'] ? 1 : 0);
+                if (count($candidateList) > self::LOOKUP_MAX_SIZE) {
+                    $candidateList = array_slice($candidateList, 0, self::LOOKUP_MAX_SIZE);
                 }
-            );
-
-            if (count($candidateList) > self::LOOKUP_MAX_SIZE) {
-                $candidateList = array_slice($candidateList, 0, self::LOOKUP_MAX_SIZE);
             }
 
-            /** @var list<array{entityType: string, entityId: string, primary: bool}> $validCandidates */
+            /** @var list<array{entityType: string, entityId: string, rank: int, seq: int}> $validCandidates */
             $validCandidates = [];
 
             foreach ($candidateList as $candidate) {
@@ -733,6 +743,15 @@ class EmailAddress extends Database implements
         }
 
         return $result;
+    }
+
+    /**
+     * @param array{entityType: string, entityId: string, rank: int, seq: int} $a
+     * @param array{entityType: string, entityId: string, rank: int, seq: int} $b
+     */
+    private static function compareCandidates(array $a, array $b): int
+    {
+        return ($a['rank'] <=> $b['rank']) ?: ($a['seq'] <=> $b['seq']);
     }
 
     /**
