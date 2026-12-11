@@ -46,6 +46,7 @@ use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
@@ -138,8 +139,9 @@ class Export
             loaderParams: $loaderParams,
             additionalFieldsLoader: $loader,
             recordService: $recordService,
-            processorParams: $processorParams
-        ) ;
+            processorParams: $processorParams,
+            applyAccessControl: $params->applyAccessControl(),
+        );
 
         $stream = $processor->process($processorParams, $exportCollection);
 
@@ -290,7 +292,7 @@ class Export
 
         $entityType = $params->getEntityType();
 
-        $searchParams = $params->getSearchParams();
+        $searchParams = $this->prepareSearchParams($params);
 
         $builder = $this->selectBuilderFactory
             ->create()
@@ -313,6 +315,37 @@ class Export
             ->clone($query)
             ->sth()
             ->find();
+    }
+
+    private function prepareSearchParams(Params $params): SearchParams
+    {
+        $entityType = $params->getEntityType();
+        $searchParams = $params->getSearchParams();
+
+        if ($this->metadata->get(['recordDefs', $entityType, 'forceSelectAllAttributes'])) {
+            return $searchParams->withSelect(['*']);
+        }
+
+        $select = $searchParams->getSelect();
+
+        if (!$select || in_array('*', $select, true)) {
+            return $searchParams->withSelect(['*']);
+        }
+
+        /** @var string[] $mandatoryAttributeList */
+        $mandatoryAttributeList = $this->metadata->get(['recordDefs', $entityType, 'mandatoryAttributeList']) ?? [];
+
+        if ($mandatoryAttributeList === []) {
+            return $searchParams;
+        }
+
+        $select = array_values(
+            array_unique(
+                array_merge($select, $mandatoryAttributeList)
+            )
+        );
+
+        return $searchParams->withSelect($select);
     }
 
     /**

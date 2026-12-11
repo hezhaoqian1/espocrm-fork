@@ -57,6 +57,7 @@ use OpenSpout\Common\Entity\Row;
 
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
+use Throwable;
 
 class OpenSpoutProcessor implements ProcessorInterface
 {
@@ -92,44 +93,83 @@ class OpenSpoutProcessor implements ProcessorInterface
             throw new RuntimeException("Could not create a temp file.");
         }
 
-        $options = new Options();
-        $options->setColumnWidthForRange(20, 1, count($params->getFieldList()));
+        $writer = null;
+        $sourceResource = null;
+        $resource = null;
 
-        $writer = new Writer($options);
+        try {
+            $options = new Options();
+            $options->setColumnWidthForRange(20, 1, count($params->getFieldList()));
 
-        $writer->openToFile($filePath);
+            $writer = new Writer($options);
 
-        $sheetView = (new SheetView())
-            ->withFreezeRow(2);
+            $writer->openToFile($filePath);
 
-        $writer->getCurrentSheet()->setSheetView($sheetView);
+            $sheetView = (new SheetView())
+                ->withFreezeRow(2);
 
-        $headerCells = [];
+            $writer->getCurrentSheet()->setSheetView($sheetView);
 
-        foreach ($params->getFieldList() as $name) {
-            $label = $this->translateLabel($params->getEntityType(), $name);
+            $headerCells = [];
 
-            $headerCells[] = Cell::fromValue($label, (new Style())->withFontBold(true));
+            foreach ($params->getFieldList() as $name) {
+                $label = $this->translateLabel($params->getEntityType(), $name);
+
+                $headerCells[] = Cell::fromValue($label, (new Style())->withFontBold(true));
+            }
+
+            $writer->addRow(new Row($headerCells));
+
+            foreach ($collection as $entity) {
+                $this->processRow($params, $entity, $writer);
+            }
+
+            $writer->close();
+            $writer = null;
+
+            $sourceResource = fopen($filePath, 'rb');
+
+            if ($sourceResource === false) {
+                throw new RuntimeException("Could not open temp.");
+            }
+
+            $resource = fopen('php://temp', 'r+b');
+
+            if ($resource === false) {
+                throw new RuntimeException("Could not open temp stream.");
+            }
+
+            if (stream_copy_to_stream($sourceResource, $resource) === false) {
+                throw new RuntimeException("Could not copy temp file.");
+            }
+
+            fclose($sourceResource);
+            $sourceResource = null;
+
+            $stream = new Stream($resource);
+            $resource = null;
+            $stream->seek(0);
+
+            return $stream;
+        } finally {
+            if ($writer !== null) {
+                try {
+                    $writer->close();
+                } catch (Throwable) {}
+            }
+
+            if (is_resource($sourceResource)) {
+                fclose($sourceResource);
+            }
+
+            if (is_resource($resource)) {
+                fclose($resource);
+            }
+
+            if (file_exists($filePath)) {
+                @unlink($filePath);
+            }
         }
-
-        $writer->addRow(new Row($headerCells));
-
-        foreach ($collection as $entity) {
-            $this->processRow($params, $entity, $writer);
-        }
-
-        $writer->close();
-
-        $resource = fopen($filePath, 'r+');
-
-        if ($resource === false) {
-            throw new RuntimeException("Could not open temp.");
-        }
-
-        $stream = new Stream($resource);
-        $stream->seek(0);
-
-        return $stream;
     }
 
     private function translateLabel(string $entityType, string $name): string

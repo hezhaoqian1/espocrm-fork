@@ -29,13 +29,14 @@
 
 namespace Espo\Tools\Export;
 
-use Espo\Core\InjectableFactory;
-use Espo\Entities\User;
-
-use Espo\Core\AclManager;
 use Espo\Core\Acl;
-
+use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\FieldProcessing\ListLoadProcessor;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\ServiceFactory;
+use Espo\Entities\User;
 
 class Factory
 {
@@ -56,9 +57,30 @@ class Factory
 
     public function createForUser(User $user): Export
     {
+        $acl = $this->aclManager->createUserAcl($user);
+
+        $userBindingContainer = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(Acl::class, $acl)
+            ->build();
+
+        $recordServiceFactory = $this->injectableFactory->createWithBinding(
+            ServiceFactory::class,
+            $userBindingContainer
+        );
+
+        $serviceContainer = new ServiceContainer($recordServiceFactory);
+
+        $listLoadProcessor = $this->injectableFactory->createWithBinding(
+            ListLoadProcessor::class,
+            $userBindingContainer
+        );
+
         $bindingContainer = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $this->aclManager->createUserAcl($user))
+            ->bindInstance(Acl::class, $acl)
+            ->bindInstance(ServiceContainer::class, $serviceContainer)
+            ->bindInstance(ListLoadProcessor::class, $listLoadProcessor)
             ->build();
 
         return $this->injectableFactory->createWithBinding(Export::class, $bindingContainer);

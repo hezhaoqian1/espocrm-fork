@@ -58,6 +58,10 @@ class FieldHelper
 
     public function getData(string $entityType, string $name): ?FieldData
     {
+        if (!$this->ormDefs->hasEntity($entityType)) {
+            return null;
+        }
+
         $entityDefs = $this->ormDefs->getEntity($entityType);
 
         if (!$this->isForeign($entityType, $name)) {
@@ -84,14 +88,16 @@ class FieldHelper
             $link = $fieldDefs->getParam('link');
             $field = $fieldDefs->getParam('field');
         } else if (str_contains($name, '_')) {
-            [$link, $field] = explode('_', $name);
+            $parts = explode('_', $name);
+
+            if (count($parts) === 2) {
+                [$link, $field] = $parts;
+            }
         }
 
-        if (!$link || !$field) {
+        if (!is_string($link) || $link === '' || !is_string($field) || $field === '') {
             return null;
         }
-
-        $entityDefs = $this->ormDefs->getEntity($entityType);
 
         if (!$entityDefs->hasRelation($link)) {
             return null;
@@ -105,8 +111,17 @@ class FieldHelper
 
         $foreignEntityType = $relationDefs->getForeignEntityType();
 
-        $type = $this->ormDefs
-            ->getEntity($foreignEntityType)
+        if (!$this->ormDefs->hasEntity($foreignEntityType)) {
+            return null;
+        }
+
+        $foreignEntityDefs = $this->ormDefs->getEntity($foreignEntityType);
+
+        if (!$foreignEntityDefs->hasField($field)) {
+            return null;
+        }
+
+        $type = $foreignEntityDefs
             ->getField($field)
             ->getType();
 
