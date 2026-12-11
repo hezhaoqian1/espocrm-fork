@@ -36,7 +36,6 @@ use Espo\Core\Mail\Account\SendingAccountProvider;
 use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Entities\Email;
-use Espo\Entities\Import;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 
@@ -59,12 +58,14 @@ class CheckFromAddress implements SaveHook
         }
 
         $fromAddress = $entity->getFromAddress();
+        $status = $entity->getStatus();
+
+        $isOutgoing =
+            $status === Email::STATUS_SENDING ||
+            ($status === Email::STATUS_DRAFT && $entity->getSendAt() !== null);
 
         // Should be after 'getFromAddress'.
-        if (
-            !$entity->isAttributeChanged('from') &&
-            $entity->getStatus() !== Email::STATUS_SENDING
-        ) {
+        if (!$entity->isAttributeChanged('from') && !$isOutgoing) {
             return;
         }
 
@@ -72,10 +73,7 @@ class CheckFromAddress implements SaveHook
             throw new BadRequest("No 'from' address");
         }
 
-        if (
-            $entity->getStatus() === Email::STATUS_ARCHIVED &&
-            $this->acl->checkScope(Import::ENTITY_TYPE)
-        ) {
+        if ($status === Email::STATUS_ARCHIVED && $this->acl->checkScope('Import')) {
             return;
         }
 
@@ -91,15 +89,22 @@ class CheckFromAddress implements SaveHook
             return;
         }
 
-        $system = $this->sendingAccountProvider->getSystem();
+        if ($this->configDataProvider->isSystemOutboundAddressShared()) {
+            $systemAddress = $this->configDataProvider->getSystemOutboundAddress();
 
-        if (
-            $system &&
-            $this->configDataProvider->isSystemOutboundAddressShared() &&
-            $system->getEmailAddress() &&
-            $fromAddress === strtolower($system->getEmailAddress())
-        ) {
-            return;
+            if ($systemAddress && $fromAddress === strtolower($systemAddress)) {
+                return;
+            }
+
+            $system = $this->sendingAccountProvider->getSystem();
+
+            if (
+                $system &&
+                $system->getEmailAddress() &&
+                $fromAddress === strtolower($system->getEmailAddress())
+            ) {
+                return;
+            }
         }
 
         throw new Forbidden("Not allowed 'from' address.");

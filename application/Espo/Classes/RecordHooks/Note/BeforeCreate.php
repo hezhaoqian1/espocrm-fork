@@ -39,6 +39,7 @@ use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\NoteUtil;
 
 /**
@@ -140,16 +141,13 @@ class BeforeCreate implements SaveHook
         $parentType = $entity->getParentType();
         $parentId = $entity->getParentId();
 
-        if (!$parentType && !$parentId) {
-            if ($this->user->isPortal()) {
-                throw new Forbidden("Portal users cannot create notes without a parent.");
-            }
-
+        if (
+            $parentType === null ||
+            $parentType === '' ||
+            $parentId === null ||
+            $parentId === ''
+        ) {
             return;
-        }
-
-        if (!$parentType || !$parentId) {
-            throw new BadRequest("Parent type and ID must both be provided.");
         }
 
         if ($entity->getTargetType()) {
@@ -158,14 +156,16 @@ class BeforeCreate implements SaveHook
 
         if (
             !$this->entityManager->hasRepository($parentType) ||
-            !$this->metadata->get(['scopes', $parentType, 'stream'])
+            !$this->entityManager->getRepository($parentType) instanceof RDBRepository ||
+            !$this->entityManager->getDefs()->hasEntity($parentType) ||
+            $this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild')
         ) {
             throw new Forbidden("No access to parent.");
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if ($parent && $this->acl->tryCheck($parent, AclTable::ACTION_STREAM)) {
+        if ($parent && $this->acl->check($parent, AclTable::ACTION_READ)) {
             return;
         }
 

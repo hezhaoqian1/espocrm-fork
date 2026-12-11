@@ -29,12 +29,17 @@
 
 namespace Espo\Core\Record;
 
-use Espo\Core\ServiceFactory as Factory;
-use Espo\Core\Utils\Metadata;
-use Espo\Entities\User;
 use Espo\Core\Acl;
 use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainer;
+use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\ServiceFactory as Factory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\Preferences;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Util as RepositoryUtil;
 
 use RuntimeException;
@@ -57,7 +62,8 @@ class ServiceFactory
         private Metadata $metadata,
         private User $user,
         private Acl $acl,
-        private AclManager $aclManager
+        private AclManager $aclManager,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
 
     /**
@@ -97,7 +103,9 @@ class ServiceFactory
      */
     public function create(string $entityType): Service
     {
-        $obj = $this->createInternal($entityType);
+        $bindingContainer = $this->createUserBindingContainer($this->user, $this->acl, $this->aclManager);
+
+        $obj = $this->createInternal($entityType, $bindingContainer);
 
         $obj->setUser($this->user);
         $obj->setAcl($this->acl);
@@ -112,9 +120,13 @@ class ServiceFactory
      */
     public function createForUser(string $entityType, User $user): Service
     {
-        $obj = $this->createInternal($entityType);
+        $this->userAclManagerProvider ??= $this->serviceFactory->createInstance(UserAclManagerProvider::class);
 
-        $acl = $this->aclManager->createUserAcl($user);
+        $aclManager = $this->userAclManagerProvider->get($user);
+        $acl = $aclManager->createUserAcl($user);
+        $bindingContainer = $this->createUserBindingContainer($user, $acl, $aclManager);
+
+        $obj = $this->createInternal($entityType, $bindingContainer);
 
         $obj->setUser($user);
         $obj->setAcl($acl);
@@ -122,23 +134,58 @@ class ServiceFactory
         return $obj;
     }
 
+    private function createUserBindingContainer(User $user, Acl $acl, AclManager $aclManager): BindingContainer
+    {
+        $builder = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(Acl::class, $acl)
+            ->bindInstance(AclManager::class, $aclManager);
+
+        if ($user->hasId()) {
+            $userId = $user->getId();
+
+            $builder->bindCallback(
+                Preferences::class,
+                static function (EntityManager $entityManager) use ($userId): Preferences {
+                    /** @var Preferences */
+                    return $entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId) ??
+                        $entityManager->getNewEntity(Preferences::ENTITY_TYPE);
+                }
+            );
+        } else {
+            $builder->bindCallback(
+                Preferences::class,
+                static function (EntityManager $entityManager): Preferences {
+                    /** @var Preferences */
+                    return $entityManager->getNewEntity(Preferences::ENTITY_TYPE);
+                }
+            );
+        }
+
+        return $builder->build();
+    }
+
     /**
      * @return Service<Entity>
      */
-    private function createInternal(string $entityType): Service
+    private function createInternal(string $entityType, ?BindingContainer $bindingContainer = null): Service
     {
         if (!$this->metadata->get(['scopes', $entityType, 'entity'])) {
             throw new RuntimeException("Can't create record service '{$entityType}', there's no such entity type.");
         }
 
         if (!$this->serviceFactory->checkExists($entityType)) {
-            return $this->createDefault($entityType);
+            return $this->createDefault($entityType, $bindingContainer);
         }
 
-        $service = $this->serviceFactory->createWith($entityType, ['entityType' => $entityType]);
+        $service = $this->serviceFactory->createWith(
+            $entityType,
+            ['entityType' => $entityType],
+            $bindingContainer
+        );
 
         if (!$service instanceof Service) {
-            return $this->createDefault($entityType);
+            return $this->createDefault($entityType, $bindingContainer);
         }
 
         return $service;
@@ -147,7 +194,7 @@ class ServiceFactory
     /**
      * @return Service<Entity>
      */
-    private function createDefault(string $entityType): Service
+    private function createDefault(string $entityType, ?BindingContainer $bindingContainer = null): Service
     {
         $default = self::RECORD_SERVICE_NAME;
 
@@ -157,7 +204,11 @@ class ServiceFactory
             $default = $this->defaultTypeMap[$type] ?? $default;
         }
 
-        $obj = $this->serviceFactory->createWith($default, ['entityType' => $entityType]);
+        $obj = $this->serviceFactory->createWith(
+            $default,
+            ['entityType' => $entityType],
+            $bindingContainer
+        );
 
         if (!$obj instanceof Service) {
             throw new RuntimeException("Service class {$default} is not instance of Record.");

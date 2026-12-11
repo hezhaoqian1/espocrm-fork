@@ -29,6 +29,8 @@
 
 namespace Espo\Classes\AssignmentNotificators;
 
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Name\Field;
@@ -39,6 +41,7 @@ use Espo\Entities\Note;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as StreamService;
 use Espo\Core\Notification\AssignmentNotificator;
@@ -136,11 +139,6 @@ class Email implements AssignmentNotificator
             }
         }
 
-        $data = [
-            'emailId' => $entity->getId(),
-            'emailName' => $entity->getSubject(),
-        ];
-
         /** @var EmailRepository $emailRepository */
         $emailRepository = $this->entityManager->getRepository(EmailEntity::ENTITY_TYPE);
         /** @var EmailAddressRepository $emailAddressRepository */
@@ -164,12 +162,6 @@ class Email implements AssignmentNotificator
                 Contact::ENTITY_TYPE,
                 Lead::ENTITY_TYPE,
             ]);
-
-            if ($person) {
-                $data[Note::DATA_ATTR_PERSON_TYPE] = $person->getEntityType();
-                $data[Note::DATA_ATTR_PERSON_NAME] = $person->get(Field::NAME);
-                $data[Note::DATA_ATTR_PERSON_ID] = $person->getId();
-            }
         }
 
         $userIdFrom = null;
@@ -178,12 +170,10 @@ class Email implements AssignmentNotificator
             $userIdFrom = $person->getId();
         }
 
-        if (empty($data[Note::DATA_ATTR_PERSON_ID])) {
-            $data[Note::DATA_ATTR_FROM_STRING] = Util::parseFromName($entity->getFromString() ?? '');
+        $rawFromString = Util::parseFromName($entity->getFromString() ?? '');
 
-            if (empty($data[Note::DATA_ATTR_FROM_STRING]) && $from) {
-                $data[Note::DATA_ATTR_FROM_STRING] = $from;
-            }
+        if (empty($rawFromString) && $from) {
+            $rawFromString = $from;
         }
 
         $parent = $entity->getParent();
@@ -228,7 +218,7 @@ class Email implements AssignmentNotificator
 
             $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-            if (!$user) {
+            if (!$user || !$user->isActive()) {
                 continue;
             }
 
@@ -236,7 +226,7 @@ class Email implements AssignmentNotificator
                 continue;
             }
 
-            if (!$this->aclManager->checkScope($user, EmailEntity::ENTITY_TYPE)) {
+            if (!$this->canReadEmail($user, $entity)) {
                 continue;
             }
 
@@ -275,16 +265,186 @@ class Email implements AssignmentNotificator
                 continue;
             }
 
+            $userData = [
+                'emailId' => $entity->getId(),
+            ];
+
+            if ($this->canReadEmailSubject($user)) {
+                $userData['emailName'] = $entity->getSubject();
+            }
+
+            if ($this->canReadEmailFrom($user)) {
+                if ($person && $this->canReadPerson($user, $person)) {
+                    $userData[Note::DATA_ATTR_PERSON_TYPE] = $person->getEntityType();
+                    $userData[Note::DATA_ATTR_PERSON_NAME] = $person->get(Field::NAME);
+                    $userData[Note::DATA_ATTR_PERSON_ID] = $person->getId();
+                } elseif (is_string($rawFromString) && $rawFromString !== '') {
+                    $userData[Note::DATA_ATTR_FROM_STRING] = $rawFromString;
+                }
+            }
+
             $notification = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
 
             $notification
                 ->setType(Notification::TYPE_EMAIL_RECEIVED)
                 ->setUserId($userId)
-                ->setData($data)
+                ->setData($userData)
                 ->setRelated(LinkParent::fromEntity($entity))
                 ->setActionId($params->getActionId());
 
             $this->entityManager->saveEntity($notification);
         }
+    }
+
+    private function canReadEmail(User $user, EmailEntity $entity): bool
+    {
+        try {
+            if (!$this->aclManager->checkScope($user, EmailEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        return $this->aclManager->tryCheck($user, $entity, Table::ACTION_READ);
+    }
+
+    private function canReadEmailSubject(User $user): bool
+    {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, EmailEntity::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, EmailEntity::ENTITY_TYPE, Table::ACTION_READ);
+
+        foreach ([Field::NAME, 'subject'] as $field) {
+            if (
+                !$this->aclManager->checkField($user, EmailEntity::ENTITY_TYPE, $field, Table::ACTION_READ) ||
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function canReadEmailFrom(User $user): bool
+    {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, EmailEntity::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, EmailEntity::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, EmailEntity::ENTITY_TYPE, Table::ACTION_READ);
+
+        if (in_array('fromEmailAddress', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach ([
+            'from',
+            'fromString',
+            'fromName',
+            'fromAddress',
+            'fromEmailAddress',
+            'fromEmailAddressId',
+            'fromEmailAddressName',
+        ] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, EmailEntity::ENTITY_TYPE, 'from', Table::ACTION_READ);
+    }
+
+    private function canReadPerson(User $user, Entity $person): bool
+    {
+        $entityType = $person->getEntityType();
+
+        try {
+            if (!$this->aclManager->checkScope($user, $entityType, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        if (!$this->aclManager->tryCheck($user, $person, Table::ACTION_READ)) {
+            return false;
+        }
+
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, $entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, $entityType, Table::ACTION_READ);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, $entityType, Table::ACTION_READ);
+
+        if (in_array('emailAddresses', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach ([Field::NAME, 'firstName', 'middleName', 'lastName', 'emailAddress', 'emailAddressData', 'emailAddresses'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        foreach ([Field::NAME, 'firstName', 'lastName', 'emailAddress'] as $field) {
+            if (!$this->aclManager->checkField($user, $entityType, $field, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        $dependees = [];
+        $defs = $this->entityManager->getDefs();
+
+        if ($defs->hasEntity($entityType)) {
+            $entityDefs = $defs->getEntity($entityType);
+
+            if ($entityDefs->hasAttribute(Field::NAME)) {
+                $depList = $entityDefs->getAttribute(Field::NAME)->getParam(AttributeParam::DEPENDEE_ATTRIBUTE_LIST);
+
+                if (is_array($depList)) {
+                    foreach ($depList as $dep) {
+                        if (is_string($dep) && $dep !== '') {
+                            $dependees[$dep] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($entityType === Lead::ENTITY_TYPE || $person instanceof Lead) {
+            $dependees['emailAddress'] = true;
+            $dependees['phoneNumber'] = true;
+            $dependees['accountName'] = true;
+        } elseif ($entityType === User::ENTITY_TYPE || $person instanceof User) {
+            $dependees['userName'] = true;
+        }
+
+        foreach (array_keys($dependees) as $dep) {
+            if (
+                !$this->aclManager->checkField($user, $entityType, $dep, Table::ACTION_READ) ||
+                in_array($dep, $forbiddenFields, true) ||
+                in_array($dep, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+
+            if ($dep === 'phoneNumber') {
+                if (
+                    in_array('phoneNumberData', $forbiddenFields, true) ||
+                    in_array('phoneNumberData', $forbiddenAttrs, true) ||
+                    in_array('phoneNumbers', $forbiddenFields, true) ||
+                    in_array('phoneNumbers', $forbiddenAttrs, true) ||
+                    in_array('phoneNumbers', $forbiddenLinks, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

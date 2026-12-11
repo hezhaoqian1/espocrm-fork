@@ -111,7 +111,7 @@ class RevokeMassAction implements MassAction
      */
     private function assertAccess(string $entityType): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->user->isEffectiveAdmin() || !$this->acl->checkAdmin()) {
             throw new Forbidden();
         }
 

@@ -35,6 +35,7 @@ use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\ORM\Defs\AttributeParam;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\Integration;
 use Espo\Entities\PhoneNumber;
 use Espo\ORM\Defs\Params\AttributeParam as OrmAttributeParam;
 use Espo\ORM\Entity;
@@ -76,7 +77,14 @@ class AttributeFetcher
             return $this->fetchRelated($entity, $link, $relatedAttribute);
         }
 
-        if (!$this->systemRestriction->checkAttributeRead($entity->getEntityType(), $attribute)) {
+        if (
+            !$this->systemRestriction->checkAttributeRead($entity->getEntityType(), $attribute) ||
+            $entity->getAttributeType($attribute) === Entity::PASSWORD ||
+            (
+                $entity instanceof Integration &&
+                ($attribute === 'data' || !$entity->hasAttribute($attribute))
+            )
+        ) {
             throw new NotAllowedUsage("Cannot read restricted attribute {$entity->getEntityType()}.$attribute.");
         }
 

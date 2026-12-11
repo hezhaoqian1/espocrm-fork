@@ -31,7 +31,7 @@ namespace Espo\Tools\Pdf\Util;
 
 class RegExp
 {
-    public const string INLINE_ATTACHMENT = "/src=\"\?entryPoint=attachment(?:&|&amp;)id=([A-Za-z0-9\-]*)\"/";
+    public const string INLINE_ATTACHMENT = "/(?<=^|[\s<])src=\"\?entryPoint=attachment(?:&|&amp;)id=([A-Za-z0-9\-]*)\"/";
 
     /** @noinspection SpellCheckingInspection */
     public const string BARCODE = '/<barcodeimage ' . 'data="([^"]+)"\/>/';

@@ -168,7 +168,12 @@ class FindRelatedOneType implements Func
                 $key = $arguments[$i];
                 $value = $arguments[$i + 1];
 
-                $this->findQueryUtil->assertWhereClauseKeyValid($entityType, $key);
+                if (!is_string($key)) {
+                    throw new NotAllowedUsage("Where key must be string.");
+                }
+
+                $this->findQueryUtil->assertWhereClauseKeyValid($foreignEntityType, $key);
+                $this->findQueryUtil->assertWhereClauseValueValid($value);
 
                 $whereClause[] = [$key => $value];
 

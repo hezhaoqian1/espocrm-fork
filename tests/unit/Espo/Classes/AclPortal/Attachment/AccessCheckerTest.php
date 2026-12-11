@@ -30,29 +30,25 @@
 namespace tests\unit\Espo\Classes\AclPortal\Attachment;
 
 use Espo\Classes\AclPortal\Attachment\AccessChecker;
-use Espo\Classes\AclPortal\Note\AccessChecker as PortalNoteAccessChecker;
 use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Table;
 use Espo\Core\Field\Link;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\AclManager;
-use Espo\Core\Utils\Config;
-use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
-use Espo\Entities\Portal;
 use Espo\Entities\Settings;
 use Espo\Entities\User;
+use Espo\ORM\Defs\Defs;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
-use Espo\ORM\EntityCollection;
-use Espo\ORM\Name\Attribute;
-use Espo\ORM\Repository\RDBRelation;
-use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\Tools\Stream\Service as StreamService;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 class AccessCheckerTest extends TestCase
 {
@@ -65,7 +61,42 @@ class AccessCheckerTest extends TestCase
             $defaultAccessChecker,
             $aclManager,
             $entityManager,
+            $this->createMock(StreamService::class),
         );
+    }
+
+    /**
+     * @param EntityManager&MockObject $entityManager
+     * @param string[] $validTypes
+     * @param string[] $skipRebuildTypes
+     */
+    private function configureValidRdbEntityTypes(
+        EntityManager $entityManager,
+        array $validTypes,
+        array $skipRebuildTypes = [],
+    ): void {
+        $allKnown = array_merge($validTypes, $skipRebuildTypes);
+        $rdbRepo = $this->createMock(RDBRepository::class);
+
+        $entityManager->method('hasRepository')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, $allKnown, true)
+        );
+        $entityManager->method('getRepository')->willReturnCallback(
+            static fn (string $type) => in_array($type, $allKnown, true) ? $rdbRepo : null
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, $allKnown, true)
+        );
+        $defs->method('getEntity')->willReturnCallback(
+            static fn (string $type): EntityDefs => EntityDefs::fromRaw(
+                ['skipRebuild' => in_array($type, $skipRebuildTypes, true)],
+                $type,
+            )
+        );
+
+        $entityManager->method('getDefs')->willReturn($defs);
     }
 
     /**
@@ -121,7 +152,7 @@ class AccessCheckerTest extends TestCase
         ?string $targetType = Note::TARGET_PORTALS,
         array $portalIds = [],
         ?string $createdById = 'staff-1',
-        bool $relatedExists = true,
+        ?stdClass $data = null,
     ): Note {
         $note = $this->createMock(Note::class);
         $note->method('isInternal')->willReturn($isInternal);
@@ -130,11 +161,9 @@ class AccessCheckerTest extends TestCase
         $note->method('getParentId')->willReturn($parentId);
         $note->method('getRelatedType')->willReturn($relatedType);
         $note->method('getRelatedId')->willReturn($relatedId);
-        $note->method('getRelated')->willReturn(
-            ($relatedId !== null && $relatedId !== '' && $relatedExists) ? $this->createMock(Entity::class) : null
-        );
         $note->method('getTargetType')->willReturn($targetType);
         $note->method('getCreatedById')->willReturn($createdById);
+        $note->method('getData')->willReturn($data ?? new stdClass());
         $note->method('getLinkMultipleIdList')
             ->with(Note::LINK_PORTALS)
             ->willReturn($portalIds);
@@ -162,11 +191,11 @@ class AccessCheckerTest extends TestCase
         $defaultChecker->expects($this->never())->method('checkEntityRead');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE, 'Case']);
         $entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-internal')->willReturn($note);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->expects($this->never())->method('checkEntityRead');
+        $aclManager->expects($this->never())->method('checkField');
 
         $checker = $this->createChecker($defaultChecker, $aclManager, $entityManager);
 
@@ -176,7 +205,7 @@ class AccessCheckerTest extends TestCase
     public function testTargetPortalsRespectsActiveSessionPortalIdAndIsolatesCrossPortal(): void
     {
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Note::ENTITY_TYPE)->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE]);
 
         $portalANote = $this->createPortalNote(portalIds: ['portal-1']);
         $portalBNote = $this->createPortalNote(portalIds: ['portal-2']);
@@ -187,22 +216,10 @@ class AccessCheckerTest extends TestCase
                 [Note::ENTITY_TYPE, 'note-portal-b', $portalBNote],
             ]);
 
-        $noteChecker = new PortalNoteAccessChecker(
-            $this->createMock(DefaultAccessChecker::class),
-            $this->createMock(AclManager::class),
-            $entityManager,
-            $this->createMock(Config::class),
-            $this->createMock(Metadata::class),
-        );
-
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')
-            ->willReturnCallback(
-                static fn (User $u, Note $n): bool => $noteChecker->checkEntityRead($u, $n, ScopeData::fromRaw(true))
-            );
-        $aclManager->method('checkField')->with($this->anything(), Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS)
+        $aclManager->method('checkField')
+            ->with($this->anything(), Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ)
             ->willReturn(true);
-        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
 
         $defaultChecker = $this->createMock(DefaultAccessChecker::class);
         $defaultChecker->expects($this->never())->method('checkEntityRead');
@@ -228,46 +245,22 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($checker->checkEntityRead($userInPortalA, $attachmentB, ScopeData::fromRaw(true)));
     }
 
-    public function testTargetPortalsCliContextRespectsActivePortalsOnly(): void
+    public function testTargetPortalsWithoutBoundPortalIdFailsClosed(): void
     {
         $user = $this->createPortalUser(id: 'portal-user-1', portalId: null);
-        $note = $this->createPortalNote(portalIds: ['portal-inactive']);
-
-        $activePortal = $this->createMock(Portal::class);
-        $activePortal->method('getId')->willReturn('portal-active');
-
-        $builder = $this->createMock(RDBRelationSelectBuilder::class);
-        $builder->method('where')->with(['isActive' => true])->willReturnSelf();
-        $builder->method('find')->willReturn(new EntityCollection([$activePortal], Portal::ENTITY_TYPE));
-
-        $relation = $this->createMock(RDBRelation::class);
-        $relation->method('select')->with([Attribute::ID])->willReturn($builder);
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getRelation')->with($user, User::LINK_PORTALS)->willReturn($relation);
+        $note = $this->createPortalNote(portalIds: ['portal-active']);
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Note::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-inactive')->willReturn($note);
-        $entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
-
-        $noteChecker = new PortalNoteAccessChecker(
-            $this->createMock(DefaultAccessChecker::class),
-            $this->createMock(AclManager::class),
-            $entityManager,
-            $this->createMock(Config::class),
-            $this->createMock(Metadata::class),
-        );
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE]);
+        $entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-cli')->willReturn($note);
+        $entityManager->expects($this->never())->method('getRDBRepository');
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')
-            ->willReturnCallback(
-                static fn (User $u, Note $n): bool => $noteChecker->checkEntityRead($u, $n, ScopeData::fromRaw(true))
-            );
+        $aclManager->method('checkField')->willReturn(true);
 
         $attachment = $this->createAttachment(
             parentType: Note::ENTITY_TYPE,
-            parentId: 'note-inactive',
+            parentId: 'note-cli',
             targetField: Note::FIELD_ATTACHMENTS,
         );
 
@@ -283,6 +276,7 @@ class AccessCheckerTest extends TestCase
     public function testEmailRelatedNoteDeniedWhenEmailAclDenied(): void
     {
         $user = $this->createPortalUser();
+        $email = $this->createMock(Email::class);
         $note = $this->createPortalNote(
             type: Note::TYPE_EMAIL_RECEIVED,
             parentType: 'Case',
@@ -301,13 +295,18 @@ class AccessCheckerTest extends TestCase
         $defaultChecker->expects($this->never())->method('checkEntityRead');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturn(true);
-        $entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-email')->willReturn($note);
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE, Email::ENTITY_TYPE, 'Case']);
+        $entityManager->method('getEntityById')->willReturnMap([
+            [Note::ENTITY_TYPE, 'note-email', $note],
+            [Email::ENTITY_TYPE, 'email-1', $email],
+        ]);
 
         $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('checkScope')->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
         $aclManager->expects($this->once())
-            ->method('checkEntityRead')
-            ->with($user, $note)
+            ->method('tryCheck')
+            ->with($user, $email, Table::ACTION_READ)
             ->willReturn(false);
 
         $checker = $this->createChecker($defaultChecker, $aclManager, $entityManager);
@@ -335,14 +334,13 @@ class AccessCheckerTest extends TestCase
         $defaultChecker->expects($this->never())->method('checkEntityRead');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE, 'Case']);
         $entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-1')->willReturn($note);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->with($user, $note)->willReturn(true);
         $aclManager->expects($this->once())
             ->method('checkField')
-            ->with($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS)
+            ->with($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ)
             ->willReturn(false);
 
         $checker = $this->createChecker($defaultChecker, $aclManager, $entityManager);
@@ -368,18 +366,16 @@ class AccessCheckerTest extends TestCase
         );
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE, Email::ENTITY_TYPE, 'Case']);
         $entityManager->method('getEntityById')->with(Note::ENTITY_TYPE, 'note-email')->willReturn($note);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->with($user, $note)->willReturn(true);
-        $aclManager->method('tryCheck')->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $aclManager->method('checkScope')->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
         $aclManager->method('checkField')
             ->willReturnMap([
                 [$user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ, true],
                 [$user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ, false],
             ]);
-        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
 
         $checker = $this->createChecker(
             $this->createMock(DefaultAccessChecker::class),
@@ -407,13 +403,13 @@ class AccessCheckerTest extends TestCase
         $defaultChecker->expects($this->never())->method('checkEntityRead');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with('Case')->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, ['Case']);
         $entityManager->method('getEntityById')->with('Case', 'case-1')->willReturn($case);
 
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->expects($this->once())
-            ->method('checkEntity')
-            ->with($user, $case)
+            ->method('tryCheck')
+            ->with($user, $case, Table::ACTION_READ)
             ->willReturn(false);
 
         $checker = $this->createChecker($defaultChecker, $aclManager, $entityManager);
@@ -436,10 +432,7 @@ class AccessCheckerTest extends TestCase
         );
 
         $defaultChecker = $this->createMock(DefaultAccessChecker::class);
-        $defaultChecker->expects($this->once())
-            ->method('checkEntityRead')
-            ->with($author, $draft, $this->anything())
-            ->willReturn(true);
+        $defaultChecker->expects($this->never())->method('checkEntityRead');
 
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->expects($this->never())->method('getEntityById');
@@ -489,7 +482,7 @@ class AccessCheckerTest extends TestCase
         );
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with('Case')->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, ['Case']);
         $entityManager->method('getEntityById')->with('Case', 'deleted-case-1')->willReturn(null);
 
         $checker = $this->createChecker(
@@ -521,13 +514,12 @@ class AccessCheckerTest extends TestCase
         );
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with('Case')->willReturn(true);
+        $this->configureValidRdbEntityTypes($entityManager, ['Case']);
         $entityManager->method('getEntityById')->with('Case', 'case-1')->willReturn($case);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntity')->with($user, $case)->willReturn(true);
-        $aclManager->method('checkField')->with($user, 'Case', 'attachments')->willReturn(true);
-        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('tryCheck')->with($user, $case, Table::ACTION_READ)->willReturn(true);
+        $aclManager->method('checkField')->with($user, 'Case', 'attachments', Table::ACTION_READ)->willReturn(true);
 
         $checker = $this->createChecker(
             $this->createMock(DefaultAccessChecker::class),
@@ -549,7 +541,6 @@ class AccessCheckerTest extends TestCase
             relatedType: Email::ENTITY_TYPE,
             relatedId: 'deleted-email-1',
             targetType: null,
-            relatedExists: false,
         );
         $attachment = $this->createAttachment(
             parentType: Note::ENTITY_TYPE,
@@ -559,13 +550,15 @@ class AccessCheckerTest extends TestCase
         );
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturn(true);
-        $entityManager->method('getEntityById')
-            ->with(Note::ENTITY_TYPE, 'note-portal-deleted-rel')
-            ->willReturn($note);
+        $this->configureValidRdbEntityTypes($entityManager, [Note::ENTITY_TYPE, Email::ENTITY_TYPE, 'Case']);
+        $entityManager->method('getEntityById')->willReturnMap([
+            [Note::ENTITY_TYPE, 'note-portal-deleted-rel', $note],
+            [Email::ENTITY_TYPE, 'deleted-email-1', null],
+        ]);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->expects($this->never())->method('checkEntityRead');
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('checkScope')->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
 
         $checker = $this->createChecker(
             $this->createMock(DefaultAccessChecker::class),

@@ -427,6 +427,11 @@ class Binding implements BindingProcessor
             'Espo\\Core\\Acl\\Table\\TableFactory',
             'Espo\\Core\\Acl\\Table\\DefaultTableFactory'
         );
+
+        $binder->bindImplementation(
+            'Espo\\Core\\Acl\\SystemRestriction',
+            'Espo\\Core\\Acl\\SystemRestriction'
+        );
     }
 
     private function bindWebSocket(Binder $binder): void

@@ -33,6 +33,8 @@ use Espo\Core\Utils\Metadata;
 use Espo\ORM\Defs;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Core\ORM\Entity as CoreEntity;
 
 use stdClass;
@@ -46,12 +48,33 @@ class LinkMultipleType
     private const COLUMN_TYPE_VARCHAR = 'varchar';
     private const COLUMN_TYPE_BOOL = 'bool';
 
-    public function __construct(private Metadata $metadata, private Defs $defs)
-    {}
+    public function __construct(
+        private Metadata $metadata,
+        private Defs $defs,
+        private ?EntityManager $entityManager = null,
+    ) {}
 
     public function checkRequired(Entity $entity, string $field): bool
     {
         if (!$entity instanceof CoreEntity) {
+            return false;
+        }
+
+        if (!$entity->has($field . 'Ids') && $entity->has($field . 'Columns')) {
+            $columnsData = $entity->get($field . 'Columns');
+
+            if ($columnsData instanceof stdClass) {
+                foreach (array_keys(get_object_vars($columnsData)) as $id) {
+                    if ((string) $id !== '') {
+                        return true;
+                    }
+                }
+            }
+
+            if (!$entity->isNew()) {
+                return count($this->getExistingIdList($entity, $field)) > 0;
+            }
+
             return false;
         }
 
@@ -64,28 +87,46 @@ class LinkMultipleType
     /** @noinspection PhpUnused */
     public function checkPattern(Entity $entity, string $field): bool
     {
-        /** @var ?mixed[] $idList */
+        $pattern = $this->metadata->get(['app', 'regExpPatterns', 'id', 'pattern']);
+        $preparedPattern = is_string($pattern) && $pattern !== '' ? '/^' . $pattern . '$/' : null;
+
         $idList = $entity->get($field . 'Ids');
 
-        if ($idList === null || $idList === []) {
-            return true;
-        }
-
-        $pattern = $this->metadata->get(['app', 'regExpPatterns', 'id', 'pattern']);
-
-        if (!$pattern) {
-            return true;
-        }
-
-        $preparedPattern = '/^' . $pattern . '$/';
-
-        foreach ($idList as $id) {
-            if (!is_string($id)) {
+        if ($idList !== null) {
+            if (!is_array($idList)) {
                 return false;
             }
 
-            if (!preg_match($preparedPattern, $id)) {
-                return false;
+            foreach ($idList as $id) {
+                if (!is_string($id) || $id === '') {
+                    return false;
+                }
+
+                if ($preparedPattern !== null && !preg_match($preparedPattern, $id)) {
+                    return false;
+                }
+            }
+        }
+
+        if ($entity->has($field . 'Columns')) {
+            $columnsData = $entity->get($field . 'Columns');
+
+            if ($columnsData !== null) {
+                if (!$columnsData instanceof stdClass) {
+                    return false;
+                }
+
+                foreach (array_keys(get_object_vars($columnsData)) as $id) {
+                    $idStr = (string) $id;
+
+                    if ($idStr === '') {
+                        return false;
+                    }
+
+                    if ($preparedPattern !== null && !preg_match($preparedPattern, $idStr)) {
+                        return false;
+                    }
+                }
             }
         }
 
@@ -99,17 +140,62 @@ class LinkMultipleType
             return true;
         }
 
-        $list = $entity->get($field . 'Ids');
+        if ($entity->has($field . 'Ids')) {
+            $list = $entity->get($field . 'Ids');
 
-        if (!is_array($list)) {
-            return true;
+            if ($list === null) {
+                return true;
+            }
+
+            if (!is_array($list)) {
+                return false;
+            }
+
+            return count($list) <= $maxCount;
         }
 
-        if (count($list) > $maxCount) {
-            return false;
+        if ($entity->has($field . 'Columns')) {
+            $columnsData = $entity->get($field . 'Columns');
+
+            if ($columnsData === null) {
+                return true;
+            }
+
+            if (!$columnsData instanceof stdClass) {
+                return false;
+            }
+
+            $columnIdList = array_map(
+                static fn ($id): string => (string) $id,
+                array_keys(get_object_vars($columnsData))
+            );
+
+            if ($entity->isNew()) {
+                return count(array_unique($columnIdList)) <= $maxCount;
+            }
+
+            $existingIdList = $this->getExistingIdList($entity, $field);
+
+            return count(array_unique(array_merge($existingIdList, $columnIdList))) <= $maxCount;
         }
 
         return true;
+    }
+
+    /** @noinspection PhpUnused */
+    public function rawCheckColumnsValid(stdClass $data, string $field): bool
+    {
+        $columnsAttribute = $field . 'Columns';
+
+        if (!property_exists($data, $columnsAttribute)) {
+            return true;
+        }
+
+        $columnsData = $data->$columnsAttribute;
+
+        return $columnsData === null ||
+            $columnsData instanceof stdClass ||
+            (is_array($columnsData) && ($columnsData === [] || !array_is_list($columnsData)));
     }
 
     /** @noinspection PhpUnused */
@@ -123,11 +209,14 @@ class LinkMultipleType
             return true;
         }
 
-        /** @var ?stdClass $columnsData */
         $columnsData = $entity->get($field . 'Columns');
 
         if ($columnsData === null) {
             return true;
+        }
+
+        if (!$columnsData instanceof stdClass) {
+            return false;
         }
 
         $entityDefs = $this->defs->getEntity($entity->getEntityType());
@@ -157,7 +246,8 @@ class LinkMultipleType
         $foreignEntityType = $relationDefs->getForeignEntityType();
 
         foreach (array_keys(get_object_vars($columnsData)) as $id) {
-            $itemData = $columnsData->$id;
+            $idStr = (string) $id;
+            $itemData = $columnsData->$idStr;
 
             if (!$itemData instanceof stdClass) {
                 return false;
@@ -179,6 +269,39 @@ class LinkMultipleType
         }
 
         return true;
+    }
+
+    /**
+     * Fetch existing linked IDs without mutating `$entity` (calling loadLinkMultipleField
+     * or getLinkMultipleIdList would populate `{field}Ids` and drop `{field}Columns` appends).
+     *
+     * @return string[]
+     */
+    private function getExistingIdList(Entity $entity, string $field): array
+    {
+        if (!$this->entityManager || $entity->isNew() || !$entity->hasId()) {
+            return [];
+        }
+
+        $entityDefs = $this->defs->getEntity($entity->getEntityType());
+
+        if (!$entityDefs->hasRelation($field)) {
+            return [];
+        }
+
+        $collection = $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->getRelation($entity, $field)
+            ->select([Attribute::ID])
+            ->find();
+
+        $idList = [];
+
+        foreach ($collection as $item) {
+            $idList[] = $item->getId();
+        }
+
+        return $idList;
     }
 
     /**

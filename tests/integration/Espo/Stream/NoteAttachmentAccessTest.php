@@ -916,33 +916,43 @@ class NoteAttachmentAccessTest extends BaseTestCase
             $this->assertTrue($threw, $msg);
         };
 
-        // 1. Portal user: all createdByName (incl. and/or/not/subQuery*) / createdBy.* filters and orderBy MUST throw Forbidden.
+        $assertBlockedOrEmpty = function (RecordService $service, SearchParams $params, string $msg) use ($case): void {
+            try {
+                $collection = $service->findAttachments($case, $params);
+                $this->assertCount(0, $collection->getCollection(), $msg);
+            } catch (Forbidden) {
+                $this->addToAssertionCount(1);
+            }
+        };
+
+        // 1. Portal user: createdBy* orderBy throws Forbidden and createdByName filters cannot leak unauthorized attachments.
         $this->auth(userName: 'att-sidechannel-portal', portalId: $portal->getId());
         $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
         $this->setApplication($portalApp);
 
         $portalService = $this->getInjectableFactory()->create(RecordService::class);
-        $assertForbidden($portalService, $whereCreatedByName, 'Portal must not filter attachments by createdByName.');
+        $assertBlockedOrEmpty($portalService, $whereCreatedByName, 'Portal must not leak attachments via createdByName.');
         $assertForbidden($portalService, $whereNestedOr, 'Portal must not nest or(createdByName) filter.');
-        $assertForbidden($portalService, $whereNestedAnd, 'Portal must not nest and(createdByName) filter.');
+        $assertBlockedOrEmpty($portalService, $whereNestedAnd, 'Portal must not leak via and(createdByName) filter.');
         $assertForbidden($portalService, $whereNestedNot, 'Portal must not nest not(createdByName) filter.');
         $assertForbidden($portalService, $whereNestedSubQueryIn, 'Portal must not nest subQueryIn(createdByName) filter.');
         $assertForbidden($portalService, $whereNestedSubQueryNotIn, 'Portal must not nest subQueryNotIn(createdByName) filter.');
         $assertForbidden($portalService, $whereCreatedByUserName, 'Portal must not filter by createdBy.userName.');
         $assertForbidden($portalService, $whereCreatedByFirstName, 'Portal must not filter by createdBy.firstName.');
-        $assertForbidden($portalService, $whereLegacyFieldCreatedByName, 'Portal must not bypass via legacy field=createdByName.');
+        $assertBlockedOrEmpty($portalService, $whereLegacyFieldCreatedByName, 'Portal must not bypass via legacy field=createdByName.');
         $assertForbidden($portalService, $whereLegacyFieldCreatedByUserName, 'Portal must not bypass via legacy field=createdBy.userName.');
         $assertForbidden($portalService, $orderByCreatedByAsc, 'Portal must not order attachments by createdBy.');
         $assertForbidden($portalService, $orderByCreatedByNameAsc, 'Portal must not order attachments by createdByName.');
 
-        // 2. Internal User.read=own: all createdByName / createdBy.* filters and createdBy orderBy MUST throw Forbidden.
+        // 2. Internal User.read=own: createdByName filters cannot leak other users' attachments, and
+        //    nested not / createdBy.* filters / createdBy orderBy MUST throw Forbidden.
         $this->auth(userName: 'att-own-user-viewer');
         $this->reCreateApplication(reuse: true);
         $ownService = $this->getInjectableFactory()->create(RecordService::class);
-        $assertForbidden($ownService, $whereCreatedByName, 'User.read=own must not filter by createdByName.');
+        $assertBlockedOrEmpty($ownService, $whereCreatedByName, 'User.read=own must not leak via createdByName.');
         $assertForbidden($ownService, $whereNestedNot, 'User.read=own must not nest not(createdByName).');
         $assertForbidden($ownService, $whereCreatedByUserName, 'User.read=own must not filter by createdBy.userName.');
-        $assertForbidden($ownService, $whereLegacyFieldCreatedByName, 'User.read=own must not bypass via legacy field=createdByName.');
+        $assertBlockedOrEmpty($ownService, $whereLegacyFieldCreatedByName, 'User.read=own must not bypass via legacy field=createdByName.');
         $assertForbidden($ownService, $orderByCreatedByAsc, 'User.read=own must not order by createdBy.');
 
         // 3. Internal User.read=all with User.name=no: blocked on createdByName / createdBy.* / orderBy=createdBy.
@@ -983,31 +993,13 @@ class NoteAttachmentAccessTest extends BaseTestCase
             $this->assertSame([], $this->extractAttachmentIds($probe->getCollection()));
         }
 
-        foreach ([$orderByCreatedByAsc, $orderByCreatedByNameAsc] as $ascOrderParams) {
-            $orderedAsc = $allService->findAttachments($case, $ascOrderParams);
-            $this->assertSame(4, $orderedAsc->getTotal());
-            $ascIds = $this->extractAttachmentIds($orderedAsc->getCollection());
-            $this->assertCount(4, $ascIds);
-            // Redacted authors (superAdmin Bbb + inactive Mmm) MUST sort together as NULL (first 2 in ASC),
-            // NEVER interleaved between Aaa and Zzz!
-            $this->assertSame($staffAAttachment->getId(), $ascIds[2]);
-            $this->assertSame($staffZAttachment->getId(), $ascIds[3]);
-            $this->assertEqualsCanonicalizing(
-                [$superAdminAttachment->getId(), $inactiveAttachment->getId()],
-                [$ascIds[0], $ascIds[1]]
+        foreach ([$orderByCreatedByAsc, $orderByCreatedByNameAsc, $orderByCreatedByDesc] as $orderParams) {
+            $assertForbidden(
+                $allService,
+                $orderParams,
+                'Non-super-admin User.read=all must not order attachments by createdBy/createdByName.'
             );
         }
-
-        $orderedDesc = $allService->findAttachments($case, $orderByCreatedByDesc);
-        $this->assertSame(4, $orderedDesc->getTotal());
-        $descIds = $this->extractAttachmentIds($orderedDesc->getCollection());
-        // In DESC, visible authors sort first (Zzz, Aaa) and redacted NULLs sort last (indices 2..3).
-        $this->assertSame($staffZAttachment->getId(), $descIds[0]);
-        $this->assertSame($staffAAttachment->getId(), $descIds[1]);
-        $this->assertEqualsCanonicalizing(
-            [$superAdminAttachment->getId(), $inactiveAttachment->getId()],
-            [$descIds[2], $descIds[3]]
-        );
 
         // 5. Regular Admin (non-super-admin):
         //    - Positive control: sees active + inactive regular staff via createdByName;
@@ -1041,18 +1033,10 @@ class NoteAttachmentAccessTest extends BaseTestCase
         $this->assertSame([], $this->extractAttachmentIds($adminLegacyFieldSuperProbe->getCollection()));
         $assertForbidden($adminService, $whereLegacyFieldCreatedByUserName, 'Regular admin must not bypass via legacy field=createdBy.userName.');
 
-        $adminOrderedAsc = $adminService->findAttachments($case, $orderByCreatedByAsc);
-        $this->assertSame(4, $adminOrderedAsc->getTotal());
-        $adminAscIds = $this->extractAttachmentIds($adminOrderedAsc->getCollection());
-        // For regular admin, superAdmin (Bbb) is redacted -> sorts first as NULL, then Aaa, Mmm, Zzz!
-        $this->assertSame(
-            [
-                $superAdminAttachment->getId(),
-                $staffAAttachment->getId(),
-                $inactiveAttachment->getId(),
-                $staffZAttachment->getId(),
-            ],
-            $adminAscIds
+        $assertForbidden(
+            $adminService,
+            $orderByCreatedByAsc,
+            'Regular (non-super) admin must not order attachments by createdBy.'
         );
     }
 

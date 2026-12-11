@@ -43,6 +43,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\User as UserRepository;
+use stdClass;
 
 class Helper
 {
@@ -127,7 +128,7 @@ class Helper
             return true;
         }
 
-        $teamIdList = $entity->getLinkMultipleIdList(self::FIELD_TEAMS);
+        $teamIdList = $this->getEffectiveLinkMultipleIdList($entity, self::FIELD_TEAMS);
 
         if ($teamIdList === []) {
             return $this->isPermittedTeamsEmpty($user, $entity);
@@ -136,19 +137,10 @@ class Helper
         $newIdList = [];
 
         if (!$entity->isNew()) {
-            $existingIdList = [];
-
-            $teamCollection = $this->entityManager
-                ->getRelation($entity, self::FIELD_TEAMS)
-                ->select(Attribute::ID)
-                ->find();
-
-            foreach ($teamCollection as $team) {
-                $existingIdList[] = $team->getId();
-            }
+            $existingIdList = $this->getExistingLinkMultipleIdList($entity, self::FIELD_TEAMS);
 
             foreach ($teamIdList as $id) {
-                if (!in_array($id, $existingIdList)) {
+                if (!in_array($id, $existingIdList, true)) {
                     $newIdList[] = $id;
                 }
             }
@@ -163,7 +155,7 @@ class Helper
         $userTeamIdList = $user->getLinkMultipleIdList(self::FIELD_TEAMS);
 
         foreach ($newIdList as $id) {
-            if (!in_array($id, $userTeamIdList)) {
+            if (!in_array($id, $userTeamIdList, true)) {
                 return false;
             }
         }
@@ -178,13 +170,17 @@ class Helper
         }
 
         $idsAttr = $field . 'Ids';
+        $columnsAttr = $field . 'Columns';
 
         if (!$entity->hasLinkMultipleField($field)) {
             return true;
         }
 
         if ($user->isPortal()) {
-            if (!$entity->isAttributeChanged($idsAttr)) {
+            if (
+                !$entity->isAttributeChanged($idsAttr) &&
+                !$entity->isAttributeChanged($columnsAttr)
+            ) {
                 return true;
             }
 
@@ -201,13 +197,15 @@ class Helper
             return true;
         }
 
-        $toProcess = $entity->isNew() || $entity->isAttributeChanged($idsAttr);
+        $toProcess = $entity->isNew() ||
+            $entity->isAttributeChanged($idsAttr) ||
+            $entity->isAttributeChanged($columnsAttr);
 
         if (!$toProcess) {
             return true;
         }
 
-        $userIds = $entity->getLinkMultipleIdList($field);
+        $userIds = $this->getEffectiveLinkMultipleIdList($entity, $field);
 
         if ($userIds === []) {
             if (
@@ -264,6 +262,10 @@ class Helper
         $ids = array_diff($this->getAddedLinkMultipleIds($entity, $field), [$user->getId()]);
         $ids = array_values($ids);
 
+        if ($ids === []) {
+            return true;
+        }
+
         $count = $this->entityManager
             ->getRDBRepositoryByClass(User::class)
             ->where([
@@ -283,10 +285,97 @@ class Helper
      */
     private function getAddedLinkMultipleIds(CoreEntity $entity, string $field): array
     {
+        $idsAttr = $field . 'Ids';
+        $columnsAttr = $field . 'Columns';
+
+        if (!$entity->has($idsAttr) && $entity->has($columnsAttr)) {
+            $columnIds = $this->extractColumnIdList($entity->get($columnsAttr));
+
+            if ($entity->isNew()) {
+                return $columnIds;
+            }
+
+            $previousIds = $this->getExistingLinkMultipleIdList($entity, $field);
+
+            return array_values(array_diff($columnIds, $previousIds));
+        }
+
         /** @var string[] $previousIds */
-        $previousIds = $entity->getFetched($field . 'Ids') ?? [];
+        $previousIds = $entity->getFetched($idsAttr) ??
+            (!$entity->isNew() ? $this->getExistingLinkMultipleIdList($entity, $field) : []);
 
         return array_values(array_diff($entity->getLinkMultipleIdList($field), $previousIds));
+    }
+
+    /**
+     * Resolve effective link-multiple IDs including `{field}Columns`-only payloads
+     * without calling `loadLinkMultipleField()` (which would mutate `$entity`).
+     *
+     * @return string[]
+     */
+    private function getEffectiveLinkMultipleIdList(CoreEntity $entity, string $field): array
+    {
+        $idsAttr = $field . 'Ids';
+        $columnsAttr = $field . 'Columns';
+
+        if ($entity->has($idsAttr)) {
+            return $entity->getLinkMultipleIdList($field);
+        }
+
+        if ($entity->has($columnsAttr)) {
+            $columnIds = $this->extractColumnIdList($entity->get($columnsAttr));
+
+            if ($entity->isNew()) {
+                return $columnIds;
+            }
+
+            $existingIds = $this->getExistingLinkMultipleIdList($entity, $field);
+
+            return array_values(array_unique(array_merge($existingIds, $columnIds)));
+        }
+
+        return $entity->getLinkMultipleIdList($field);
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getExistingLinkMultipleIdList(CoreEntity $entity, string $field): array
+    {
+        if ($entity->isNew() || !$entity->hasId()) {
+            return [];
+        }
+
+        $collection = $this->entityManager
+            ->getRelation($entity, $field)
+            ->select(Attribute::ID)
+            ->find();
+
+        $existingIdList = [];
+
+        foreach ($collection as $item) {
+            $existingIdList[] = $item->getId();
+        }
+
+        return $existingIdList;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function extractColumnIdList(mixed $rawColumns): array
+    {
+        if (!$rawColumns instanceof stdClass) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            array_map(
+                static fn ($id): string => (string) $id,
+                array_keys(get_object_vars($rawColumns))
+            ),
+            static fn (string $id): bool => $id !== ''
+        ));
     }
 
     private function isPermittedTeamsEmpty(User $user, CoreEntity $entity): bool
@@ -298,7 +387,7 @@ class Helper
         }
 
         if ($entity->hasLinkMultipleField(self::FIELD_ASSIGNED_USERS)) {
-            $assignedUserIdList = $entity->getLinkMultipleIdList(self::FIELD_ASSIGNED_USERS);
+            $assignedUserIdList = $this->getEffectiveLinkMultipleIdList($entity, self::FIELD_ASSIGNED_USERS);
 
             if ($assignedUserIdList === []) {
                 return false;

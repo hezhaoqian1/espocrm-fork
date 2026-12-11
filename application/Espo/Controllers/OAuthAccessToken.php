@@ -42,10 +42,15 @@ class OAuthAccessToken extends RecordBase
 {
     protected function checkAccess(): bool
     {
-        return $this->user->isEffectiveAdmin();
+        return $this->acl->checkAdmin();
     }
 
     public function postActionCreate(Request $request, Response $response): stdClass
+    {
+        throw new Forbidden();
+    }
+
+    public function postActionRestoreDeleted(Request $request): bool
     {
         throw new Forbidden();
     }

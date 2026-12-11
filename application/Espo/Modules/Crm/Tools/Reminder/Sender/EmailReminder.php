@@ -29,19 +29,26 @@
 
 namespace Espo\Modules\Crm\Tools\Reminder\Sender;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\Binding\Attributes\Qualify;
+use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
+use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Exceptions\SendingError;
+use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
+use Espo\Core\Utils\TemplateFileManager;
+use Espo\Core\Utils\Util;
 use Espo\Entities\Email;
+use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Reminder;
-use Espo\Core\ORM\Entity as CoreEntity;
-use Espo\Core\Utils\Util;
-use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
-use Espo\Core\Mail\EmailSender;
-use Espo\Core\ORM\EntityManager;
-use Espo\Core\Utils\Config;
-use Espo\Core\Utils\Language;
-use Espo\Core\Utils\TemplateFileManager;
 use RuntimeException;
 
 class EmailReminder
@@ -52,7 +59,10 @@ class EmailReminder
         private EmailSender $emailSender,
         private Config $config,
         private HtmlizerFactory $htmlizerFactory,
-        private Language $language
+        #[Qualify(Language::QUALIFIER_DEFAULT)]
+        private Language $language,
+        private UserAclManagerProvider $userAclManagerProvider,
+        private LanguageFactory $languageFactory,
     ) {}
 
     /**
@@ -68,14 +78,31 @@ class EmailReminder
             throw new RuntimeException("Bad reminder.");
         }
 
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return;
+        }
+
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
         $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
         if (
             !$user ||
+            !$user->isActive() ||
+            $user->isPortal() ||
             !$entity instanceof CoreEntity ||
             !$user->getEmailAddress()
         ) {
+            return;
+        }
+
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+            $hasAccess = $aclManager->check($user, $entity, Table::ACTION_READ);
+        } catch (NotAvailable|NotImplemented) {
+            $hasAccess = false;
+        }
+
+        if (!$hasAccess) {
             return;
         }
 
@@ -98,6 +125,7 @@ class EmailReminder
         $email->setSubject($subject);
         $email->setBody($body);
         $email->setIsHtml();
+        $email->set('isSystem', true);
 
         $this->emailSender->send($email);
     }
@@ -128,8 +156,9 @@ class EmailReminder
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
+        $userLanguage = $this->getUserLanguage($user);
         $siteUrl = rtrim($this->config->get('siteUrl'), '/');
-        $translatedEntityType = $this->language->translateLabel($entityType, 'scopeNames');
+        $translatedEntityType = $userLanguage->translateLabel($entityType, 'scopeNames');
 
         $data = [
             'recordUrl' => "$siteUrl/#$entityType/view/$entityId",
@@ -144,6 +173,7 @@ class EmailReminder
             $entity,
             $subjectTpl,
             $data,
+            true,
             true
         );
 
@@ -151,9 +181,26 @@ class EmailReminder
             $entity,
             $bodyTpl,
             $data,
-            false
+            false,
+            true
         );
 
         return [$subject, $body];
+    }
+
+    private function getUserLanguage(User $user): Language
+    {
+        /** @var ?Preferences $preferences */
+        $preferences = $user->hasId() ?
+            $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId()) :
+            null;
+
+        $langName = $preferences?->get('language');
+
+        if (is_string($langName) && $langName !== '') {
+            return $this->languageFactory->create($langName);
+        }
+
+        return $this->language;
     }
 }

@@ -31,6 +31,7 @@ namespace Espo\Core\Select\Text;
 
 use Espo\Core\Acl;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Select\Text\FullTextSearch\Data as FullTextSearchData;
 use Espo\Core\Select\Text\FullTextSearch\DataComposerFactory as FullTextSearchDataComposerFactory;
 use Espo\Core\Select\Text\FullTextSearch\DataComposer\Params as FullTextSearchDataComposerParams;
@@ -39,6 +40,7 @@ use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Part\Order as OrderExpr;
 use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\WhereItem;
+use Espo\ORM\Type\AttributeType;
 use Espo\Entities\User;
 
 class Applier
@@ -79,6 +81,10 @@ class Applier
         }
 
         $fullTextData = $this->composeFullTextSearchData($filter);
+
+        if ($fullTextData && !$this->isFullTextSearchAllowed($fullTextData)) {
+            $fullTextData = null;
+        }
 
         if ($fullTextData && !$forceFullText && $this->toSkipFullText($filter)) {
             $skipFullText = true;
@@ -218,6 +224,36 @@ class Applier
         $filterObj->apply($queryBuilder, $filterData);
     }
 
+    private function isFullTextSearchAllowed(FullTextSearchData $data): bool
+    {
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($this->entityType);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($this->entityType);
+
+        if ($forbiddenAttributeList === [] && $forbiddenFieldList === []) {
+            return true;
+        }
+
+        foreach ($data->getFieldList() as $field) {
+            if (
+                in_array($field, $forbiddenFieldList, true) ||
+                in_array($field, $forbiddenAttributeList, true)
+            ) {
+                return false;
+            }
+        }
+
+        foreach ($data->getColumnList() as $column) {
+            if (
+                in_array($column, $forbiddenAttributeList, true) ||
+                in_array($column, $forbiddenFieldList, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * @param string[] $list
      * @return string[]
@@ -227,11 +263,16 @@ class Applier
         $list = array_filter($list, function ($it) {
             $entityType = $this->entityType;
             $attribute = $it;
+            $isDotted = str_contains($it, '.');
 
-            if (str_contains($it, '.')) {
+            if ($isDotted) {
                 [$link, $attribute] = explode('.', $it, 2);
 
-                if (!$this->acl->checkLink($this->entityType, $link)) {
+                if (
+                    !$this->acl->checkLink($this->entityType, $link) ||
+                    in_array($link, $this->acl->getScopeForbiddenFieldList($this->entityType), true) ||
+                    in_array($link, $this->acl->getScopeForbiddenLinkList($this->entityType), true)
+                ) {
                     return false;
                 }
 
@@ -247,13 +288,138 @@ class Applier
                 }
             }
 
-            if (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType))) {
+            if (!$this->isAttributeAllowedForEntity($entityType, $attribute)) {
                 return false;
+            }
+
+            if ($this->getSafeAttributeType($entityType, $attribute) === AttributeType::FOREIGN) {
+                return $this->isForeignAttributeAllowed($entityType, $attribute, 0);
             }
 
             return true;
         });
 
         return array_values($list);
+    }
+
+    private function isAttributeAllowedForEntity(string $entityType, string $attribute): bool
+    {
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType);
+
+        if (
+            in_array($attribute, $forbiddenAttributeList, true) ||
+            in_array($attribute, $forbiddenFieldList, true)
+        ) {
+            return false;
+        }
+
+        if ($this->metadataProvider->getFieldType($entityType, $attribute) === FieldType::PERSON_NAME) {
+            $ucName = ucfirst($attribute);
+            $partList = ['first' . $ucName, 'last' . $ucName];
+            $format = $this->config->getPersonNameFormat();
+
+            if (
+                $format === 'firstMiddleLast' ||
+                $format === 'lastFirstMiddle'
+            ) {
+                $partList[] = 'middle' . $ucName;
+            }
+
+            foreach ($partList as $part) {
+                if (
+                    in_array($part, $forbiddenAttributeList, true) ||
+                    in_array($part, $forbiddenFieldList, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function getSafeAttributeType(string $entityType, string $attribute): ?string
+    {
+        $type = $this->metadataProvider->tryGetAttributeType($entityType, $attribute);
+
+        if ($type !== null) {
+            return $type;
+        }
+
+        try {
+            return $this->metadataProvider->getAttributeType($entityType, $attribute);
+        } catch (\RuntimeException) {
+            return null;
+        }
+    }
+
+    private function isForeignAttributeAllowed(string $entityType, string $attribute, int $depth = 0): bool
+    {
+        if ($depth >= 4) {
+            return false;
+        }
+
+        $link = $this->metadataProvider->getAttributeRelationParam($entityType, $attribute);
+
+        if ($link === null || $link === '') {
+            return false;
+        }
+
+        if (
+            !$this->acl->checkLink($entityType, $link) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($entityType), true) ||
+            in_array($link, $this->acl->getScopeForbiddenLinkList($entityType), true)
+        ) {
+            return false;
+        }
+
+        $foreignEntityType = $this->metadataProvider->getRelationEntityType($entityType, $link);
+
+        if ($foreignEntityType === null || $foreignEntityType === '') {
+            return false;
+        }
+
+        if (!$this->acl->tryCheck($foreignEntityType, Acl\Table::ACTION_READ)) {
+            return false;
+        }
+
+        $foreign = $this->metadataProvider->getAttributeForeignParam($entityType, $attribute);
+        $foreignAttrList = [];
+
+        if (is_array($foreign)) {
+            foreach ($foreign as $part) {
+                if ($part === ' ') {
+                    continue;
+                }
+
+                if (!is_string($part) || $part === '') {
+                    return false;
+                }
+
+                $foreignAttrList[] = $part;
+            }
+        } elseif (is_string($foreign) && $foreign !== '') {
+            $foreignAttrList[] = $foreign;
+        }
+
+        if ($foreignAttrList === []) {
+            return false;
+        }
+
+        foreach ($foreignAttrList as $foreignAttr) {
+            if (!$this->isAttributeAllowedForEntity($foreignEntityType, $foreignAttr)) {
+                return false;
+            }
+
+            if (
+                $this->getSafeAttributeType($foreignEntityType, $foreignAttr) === AttributeType::FOREIGN &&
+                !$this->isForeignAttributeAllowed($foreignEntityType, $foreignAttr, $depth + 1)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

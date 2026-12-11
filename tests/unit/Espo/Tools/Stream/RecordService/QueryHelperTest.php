@@ -29,30 +29,27 @@
 
 namespace tests\unit\Espo\Tools\Stream\RecordService;
 
-use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Select\SearchParams;
-use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\Scanner;
-use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
-use Espo\Entities\Portal;
 use Espo\Entities\User;
-use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\QueryBuilder as OrmQueryBuilder;
+use Espo\ORM\Query\Select as OrmSelect;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
-use Espo\ORM\Repository\RDBRelation;
-use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
@@ -72,10 +69,10 @@ class QueryHelperTest extends TestCase
     private Scanner $scanner;
     /** @var User&MockObject */
     private User $user;
-    /** @var UserAclManagerProvider&MockObject */
-    private UserAclManagerProvider $userAclManagerProvider;
     /** @var Metadata&MockObject */
     private Metadata $metadata;
+    /** @var Config&MockObject */
+    private Config $config;
     private QueryHelper $queryHelper;
 
     protected function setUp(): void
@@ -86,16 +83,12 @@ class QueryHelperTest extends TestCase
         $this->helper = $this->createMock(Helper::class);
         $this->scanner = new Scanner($this->entityManager);
         $this->user = $this->createMock(User::class);
-        $this->userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
         $this->metadata = $this->createMock(Metadata::class);
+        $this->config = $this->createMock(Config::class);
 
         $this->entityManager
             ->method('getQueryBuilder')
             ->willReturnCallback(static fn (): OrmQueryBuilder => new OrmQueryBuilder());
-
-        $this->metadata
-            ->method('get')
-            ->willReturn(['post']);
 
         $this->queryHelper = new QueryHelper(
             $this->entityManager,
@@ -103,33 +96,20 @@ class QueryHelperTest extends TestCase
             $this->aclManager,
             $this->helper,
             $this->scanner,
-            $this->user,
-            $this->userAclManagerProvider,
-            $this->metadata,
         );
+        $this->queryHelper->setUser($this->user);
+        $this->queryHelper->setMetadata($this->metadata);
+        $this->queryHelper->setConfig($this->config);
     }
 
-    public function testEmptySearchParamsForInternalUserReturnsPlainNoteBuilder(): void
+    public function testEmptySearchParamsReturnsPlainNoteBuilderWithoutCallingSelectBuilder(): void
     {
-        $this->user->method('isPortal')->willReturn(false);
-        $this->userAclManagerProvider->expects($this->never())->method('get');
         $this->selectBuilderFactory->expects($this->never())->method('create');
 
         $query = $this->queryHelper->buildBaseQueryBuilder(SearchParams::create())->build();
 
         $this->assertSame(Note::ENTITY_TYPE, $query->getFrom());
         $this->assertNull($query->getWhere());
-    }
-
-    public function testEmptySearchParamsForPortalUserEnforcesIsInternalFalse(): void
-    {
-        $this->user->method('isPortal')->willReturn(true);
-        $this->userAclManagerProvider->expects($this->never())->method('get');
-        $this->selectBuilderFactory->expects($this->never())->method('create');
-
-        $query = $this->queryHelper->buildBaseQueryBuilder(SearchParams::create())->build();
-
-        $this->assertSame([Note::FIELD_IS_INTERNAL => false], $query->getWhere()?->getRaw());
     }
 
     public function testWhereDataForbiddenDirectNestedAndComplex(): void
@@ -178,154 +158,44 @@ class QueryHelperTest extends TestCase
         }
     }
 
-    public function testWhereSuperParentForbidden(): void
+    public function testMalformedNonArrayWhereSubItemThrowsBadRequest(): void
     {
-        foreach (['superParent', 'superParentId', 'superParentType'] as $attr) {
-            $this->setUp();
-            $this->selectBuilderFactory->expects($this->never())->method('create');
-
-            try {
-                $this->queryHelper->buildBaseQueryBuilder(
-                    SearchParams::fromRaw([
-                        'where' => [
-                            ['type' => 'equals', 'attribute' => $attr, 'value' => 'acc1'],
-                        ],
-                    ])
-                );
-                $this->fail("Expected Forbidden exception for '$attr' in where.");
-            } catch (Forbidden $e) {
-                $this->assertSame("Not allowed 'superParent' attribute in where.", $e->getMessage());
-            }
-        }
-    }
-
-    public function testWherePostForbiddenWhenNotePostDenied(): void
-    {
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: false,
-            emailReadAllowed: true,
-            emailBodyAllowed: true,
-            emailBodyPlainAllowed: true,
-        );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
         $this->selectBuilderFactory->expects($this->never())->method('create');
 
-        $this->expectException(Forbidden::class);
-        $this->expectExceptionMessage("Forbidden attribute 'post' in where.");
+        $this->expectException(BadRequest::class);
 
         $this->queryHelper->buildBaseQueryBuilder(
-            SearchParams::fromRaw([
-                'where' => [
-                    ['type' => 'contains', 'attribute' => 'post', 'value' => 'secret'],
-                ],
-            ])
-        );
-    }
-
-    public function testWherePostForbiddenWhenNotePostInForbiddenAttributeList(): void
-    {
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: true,
-            emailReadAllowed: true,
-            emailBodyAllowed: true,
-            emailBodyPlainAllowed: true,
-            noteForbiddenAttributes: [Note::FIELD_POST],
-        );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-        $this->selectBuilderFactory->expects($this->never())->method('create');
-
-        $this->expectException(Forbidden::class);
-        $this->expectExceptionMessage("Forbidden attribute 'post' in where.");
-
-        $this->queryHelper->buildBaseQueryBuilder(
-            SearchParams::fromRaw([
-                'where' => [
-                    [
-                        'type' => 'or',
-                        'value' => [
-                            ['type' => 'contains', 'attribute' => 'post', 'value' => 'secret'],
-                            ['type' => 'equals', 'attribute' => 'type', 'value' => Note::TYPE_POST],
-                        ],
-                    ],
-                ],
-            ])
-        );
-    }
-
-    public function testTextFilterForcesEmptyResultAndSkipsSelectBuilderWhenNotePostDenied(): void
-    {
-        $this->user->method('isPortal')->willReturn(false);
-
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: false,
-            emailReadAllowed: true,
-            emailBodyAllowed: true,
-            emailBodyPlainAllowed: true,
-        );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-        $this->selectBuilderFactory->expects($this->never())->method('create');
-
-        $query = $this->queryHelper
-            ->buildBaseQueryBuilder(SearchParams::create()->withTextFilter('ft:confidential'))
-            ->build();
-
-        $this->assertSame([Attribute::ID => null], $query->getWhere()?->getRaw());
-    }
-
-    public function testTextFilterWithPrimaryFilterStripsTextFilterAndForcesEmptyWhenNotePostDenied(): void
-    {
-        $this->user->method('isPortal')->willReturn(false);
-
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: false,
-            emailReadAllowed: true,
-            emailBodyAllowed: true,
-            emailBodyPlainAllowed: true,
-        );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-
-        $capturedParams = null;
-        $this->mockSelectBuilder($capturedParams);
-
-        $query = $this->queryHelper
-            ->buildBaseQueryBuilder(
-                SearchParams::create()
-                    ->withTextFilter('secret')
-                    ->withPrimaryFilter('posts')
+            SearchParams::create()->withWhere(
+                Item::fromRaw(['type' => 'and', 'value' => [123]])
             )
-            ->build();
-
-        $this->assertInstanceOf(SearchParams::class, $capturedParams);
-        $this->assertNull($capturedParams->getTextFilter());
-        $this->assertSame('posts', $capturedParams->getPrimaryFilter());
-        $this->assertSame([Attribute::ID => null], $query->getWhere()?->getRaw());
+        );
     }
 
-    public function testTextFilterExcludesEmailNotesWhenEmailBodyOrBodyPlainOrScopeDenied(): void
+    public function testTextFilterExcludesEmailNotesWithSql3vlWhenEmailBodyOrScopeOrLevelDenied(): void
     {
         $cases = [
-            ['emailRead' => true, 'body' => false, 'bodyPlain' => true, 'emailForbiddenAttrs' => []],
-            ['emailRead' => true, 'body' => true, 'bodyPlain' => false, 'emailForbiddenAttrs' => []],
-            ['emailRead' => false, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => []],
-            ['emailRead' => true, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => ['body']],
-            ['emailRead' => true, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => ['bodyPlain']],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'body' => false, 'bodyPlain' => true, 'emailForbiddenAttrs' => []],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'body' => true, 'bodyPlain' => false, 'emailForbiddenAttrs' => []],
+            ['emailRead' => false, 'emailLevel' => Table::LEVEL_ALL, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => []],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_OWN, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => []],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => ['body']],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'body' => true, 'bodyPlain' => true, 'emailForbiddenAttrs' => ['bodyPlain']],
         ];
 
         foreach ($cases as $case) {
             $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
 
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
+            $acl = $this->createAclMock(
                 emailReadAllowed: $case['emailRead'],
+                emailReadLevel: $case['emailLevel'],
                 emailBodyAllowed: $case['body'],
                 emailBodyPlainAllowed: $case['bodyPlain'],
                 emailForbiddenAttributes: $case['emailForbiddenAttrs'],
             );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
+            $this->queryHelper->setAcl($acl);
 
             $capturedParams = null;
-            $this->mockSelectBuilder($capturedParams);
+            $this->mockNoteSelectBuilder($capturedParams);
 
             $query = $this->queryHelper
                 ->buildBaseQueryBuilder(SearchParams::create()->withTextFilter('secret-token'))
@@ -333,14 +203,11 @@ class QueryHelperTest extends TestCase
 
             $this->assertInstanceOf(SearchParams::class, $capturedParams);
             $this->assertSame('secret-token', $capturedParams->getTextFilter());
-            $this->assertSame(
-                [Note::FIELD_TYPE . '!=' => [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT]],
-                $query->getWhere()?->getRaw(),
-            );
+            $this->assertExcludeEmailNoteTypes3vlWhere($query->getWhere()?->getRaw());
         }
     }
 
-    public function testWherePostExcludesEmailNotesWhenEmailBodyDenied(): void
+    public function testWherePostExcludesEmailNotesWithSql3vlWhenEmailBodyDenied(): void
     {
         $whereVariants = [
             [['type' => 'contains', 'attribute' => 'post', 'value' => 'secret']],
@@ -359,44 +226,38 @@ class QueryHelperTest extends TestCase
 
         foreach ($whereVariants as $where) {
             $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
 
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
+            $acl = $this->createAclMock(
                 emailReadAllowed: true,
+                emailReadLevel: Table::LEVEL_ALL,
                 emailBodyAllowed: false,
                 emailBodyPlainAllowed: true,
             );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
+            $this->queryHelper->setAcl($acl);
 
             $capturedParams = null;
-            $this->mockSelectBuilder($capturedParams);
+            $this->mockNoteSelectBuilder($capturedParams);
 
             $query = $this->queryHelper
                 ->buildBaseQueryBuilder(SearchParams::fromRaw(['where' => $where]))
                 ->build();
 
-            $this->assertSame(
-                [Note::FIELD_TYPE . '!=' => [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT]],
-                $query->getWhere()?->getRaw(),
-            );
+            $this->assertExcludeEmailNoteTypes3vlWhere($query->getWhere()?->getRaw());
         }
     }
 
-    public function testTextFilterAndWherePostAllowEmailNotesWhenEmailBodyAndBodyPlainAllowed(): void
+    public function testTextFilterAndWherePostAllowEmailNotesWhenEmailBodyAndBodyPlainAllowedAtLevelAll(): void
     {
-        $this->user->method('isPortal')->willReturn(false);
-
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: true,
+        $acl = $this->createAclMock(
             emailReadAllowed: true,
+            emailReadLevel: Table::LEVEL_ALL,
             emailBodyAllowed: true,
             emailBodyPlainAllowed: true,
         );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
+        $this->queryHelper->setAcl($acl);
 
         $capturedParams = null;
-        $this->mockSelectBuilder($capturedParams);
+        $this->mockNoteSelectBuilder($capturedParams);
 
         $query = $this->queryHelper
             ->buildBaseQueryBuilder(
@@ -412,20 +273,18 @@ class QueryHelperTest extends TestCase
         $this->assertNull($query->getWhere());
     }
 
-    public function testSelectAndOrderByAreStrippedBeforePassingToSelectBuilder(): void
+    public function testSelectOffsetMaxSizeAndOrderByAreStrippedBeforePassingToSelectBuilder(): void
     {
-        $this->user->method('isPortal')->willReturn(false);
-
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: true,
+        $acl = $this->createAclMock(
             emailReadAllowed: true,
+            emailReadLevel: Table::LEVEL_ALL,
             emailBodyAllowed: true,
             emailBodyPlainAllowed: true,
         );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
+        $this->queryHelper->setAcl($acl);
 
         $capturedParams = null;
-        $this->mockSelectBuilder($capturedParams);
+        $this->mockNoteSelectBuilder($capturedParams);
 
         $searchParams = SearchParams::create()
             ->withPrimaryFilter('updates')
@@ -435,183 +294,179 @@ class QueryHelperTest extends TestCase
             ->withOffset(10)
             ->withMaxSize(25);
 
-        $this->queryHelper->buildBaseQueryBuilder($searchParams);
+        $query = $this->queryHelper->buildBaseQueryBuilder($searchParams)->build();
 
         $this->assertInstanceOf(SearchParams::class, $capturedParams);
         $this->assertNull($capturedParams->getSelect());
         $this->assertNull($capturedParams->getOrderBy());
-        $this->assertNull($capturedParams->getOrder());
         $this->assertNull($capturedParams->getOffset());
         $this->assertNull($capturedParams->getMaxSize());
         $this->assertSame('updates', $capturedParams->getPrimaryFilter());
+        $this->assertSame([], $query->getOrder());
     }
 
-    public function testNotAvailableAclFailsClosedForFilteredQueries(): void
+    public function testNullAclFailsClosedForEmailAndUserLinkFilters(): void
     {
-        // 1. textFilter -> strips textFilter, returns impossible-match query without calling SelectBuilder.
-        $this->user->method('isPortal')->willReturn(true);
-        $this->userAclManagerProvider->method('get')->with($this->user)->willThrowException(new NotAvailable());
-        $this->selectBuilderFactory->expects($this->never())->method('create');
+        // 1. textFilter without injected Acl -> excludes Email notes via SQL 3VL guard.
+        $capturedParams = null;
+        $this->mockNoteSelectBuilder($capturedParams);
 
         $query = $this->queryHelper
             ->buildBaseQueryBuilder(SearchParams::create()->withTextFilter('secret'))
             ->build();
 
-        $rawWhere = $query->getWhere()?->getRaw();
-        $this->assertIsArray($rawWhere);
-        $this->assertCount(2, $rawWhere);
-        $this->assertArrayHasKey(Note::FIELD_IS_INTERNAL, $rawWhere);
-        $this->assertFalse($rawWhere[Note::FIELD_IS_INTERNAL]);
-        $this->assertArrayHasKey(Attribute::ID, $rawWhere);
-        $this->assertNull($rawWhere[Attribute::ID]);
+        $this->assertExcludeEmailNoteTypes3vlWhere($query->getWhere()?->getRaw());
 
-        // 2. primaryFilter -> throws Forbidden instead of crashing inside SelectBuilder.
+        // 2. where createdBy* without injected Acl -> throws Forbidden.
         $this->setUp();
-        $this->user->method('isPortal')->willReturn(true);
-        $this->userAclManagerProvider->method('get')->with($this->user)->willThrowException(new NotAvailable());
-        $this->selectBuilderFactory->expects($this->never())->method('create');
+        $capturedParams2 = null;
+        $this->mockNoteSelectBuilder($capturedParams2);
 
         $this->expectException(Forbidden::class);
-        $this->queryHelper->buildBaseQueryBuilder(SearchParams::create()->withPrimaryFilter('posts'));
+        $this->expectExceptionMessage("Forbidden link 'createdBy' in where.");
+
+        $this->queryHelper->buildBaseQueryBuilder(
+            SearchParams::fromRaw([
+                'where' => [
+                    ['type' => 'equals', 'attribute' => 'createdById', 'value' => 'u1'],
+                ],
+            ])
+        );
     }
 
-    public function testBuildPostedToPortalQueryExcludesInactivePortalsAndIsolatesSessionPortal(): void
+    public function testBuildPostedToPortalQueryIsolatesSessionPortalAndChecksPortalPermission(): void
     {
         $baseBuilder = OrmSelectBuilder::create()->from(Note::ENTITY_TYPE);
 
-        // Case 1: Portal user with no session portalId -> returns only active linked portals + isInternal=false.
-        $portalUser = $this->createMock(User::class);
-        $portalUser->method('isPortal')->willReturn(true);
-        $portalUser->method('hasId')->willReturn(true);
-        $portalUser->method('getId')->willReturn('u-portal-1');
-        $portalUser->method('getPortalId')->willReturn(null);
+        // Case 1: Portal user with no session portalId -> fails closed (returns null).
+        $portalUserNoSession = $this->createMock(User::class);
+        $portalUserNoSession->method('isPortal')->willReturn(true);
+        $portalUserNoSession->method('getPortalId')->willReturn(null);
 
-        $activePortal = $this->createMock(Portal::class);
-        $activePortal->method('getId')->willReturn('portal-active');
+        $this->assertNull($this->queryHelper->buildPostedToPortalQuery($portalUserNoSession, $baseBuilder));
 
-        $relationBuilder = $this->createMock(RDBRelationSelectBuilder::class);
-        $relationBuilder->expects($this->once())->method('where')->with(['isActive' => true])->willReturnSelf();
-        $relationBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([$activePortal]));
+        // Case 2: Portal user with empty session portalId -> fails closed (returns null).
+        $portalUserEmpty = $this->createMock(User::class);
+        $portalUserEmpty->method('isPortal')->willReturn(true);
+        $portalUserEmpty->method('getPortalId')->willReturn('');
 
-        $relation = $this->createMock(RDBRelation::class);
-        $relation->expects($this->once())->method('select')->with([Attribute::ID])->willReturn($relationBuilder);
+        $this->assertNull($this->queryHelper->buildPostedToPortalQuery($portalUserEmpty, $baseBuilder));
 
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())->method('getRelation')->with($portalUser, User::LINK_PORTALS)->willReturn($relation);
-        $this->entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
+        // Case 3: Portal user logged into specific portalId -> filters NotePortal by portalId and deleted=false.
+        $portalUserActive = $this->createMock(User::class);
+        $portalUserActive->method('isPortal')->willReturn(true);
+        $portalUserActive->method('getId')->willReturn('u-portal-3');
+        $portalUserActive->method('getPortalId')->willReturn('portal-a');
 
-        $select = $this->queryHelper->buildPostedToPortalQuery($portalUser, $baseBuilder);
+        $select = $this->queryHelper->buildPostedToPortalQuery($portalUserActive, $baseBuilder);
         $this->assertNotNull($select);
         $whereRaw = $select->getWhere()?->getRaw();
         $this->assertIsArray($whereRaw);
-        $this->assertFalse($whereRaw[Note::FIELD_IS_INTERNAL]);
         $this->assertSame(Note::TARGET_PORTALS, $whereRaw['targetType']);
-
-        // Case 2: Portal user with only inactive portals -> returns null.
-        $this->setUp();
-        $portalUser2 = $this->createMock(User::class);
-        $portalUser2->method('isPortal')->willReturn(true);
-        $portalUser2->method('hasId')->willReturn(true);
-        $portalUser2->method('getId')->willReturn('u-portal-2');
-        $portalUser2->method('getPortalId')->willReturn(null);
-
-        $relationBuilder2 = $this->createMock(RDBRelationSelectBuilder::class);
-        $relationBuilder2->method('where')->with(['isActive' => true])->willReturnSelf();
-        $relationBuilder2->method('find')->willReturn(new EntityCollection([]));
-
-        $relation2 = $this->createMock(RDBRelation::class);
-        $relation2->method('select')->willReturn($relationBuilder2);
-
-        $userRepo2 = $this->createMock(RDBRepository::class);
-        $userRepo2->method('getRelation')->willReturn($relation2);
-        $this->entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo2);
-
-        $this->assertNull($this->queryHelper->buildPostedToPortalQuery($portalUser2, $baseBuilder));
-
-        // Case 3: Portal user logged into specific portalId -> filters relation by both isActive=true AND id=portalId.
-        $this->setUp();
-        $portalUser3 = $this->createMock(User::class);
-        $portalUser3->method('isPortal')->willReturn(true);
-        $portalUser3->method('hasId')->willReturn(true);
-        $portalUser3->method('getId')->willReturn('u-portal-3');
-        $portalUser3->method('getPortalId')->willReturn('portal-a');
-
-        $portalA = $this->createMock(Portal::class);
-        $portalA->method('getId')->willReturn('portal-a');
-
-        $seenWheres = [];
-        $relationBuilder3 = $this->createMock(RDBRelationSelectBuilder::class);
-        $relationBuilder3->method('where')->willReturnCallback(
-            static function (mixed $clause) use (&$seenWheres, $relationBuilder3): RDBRelationSelectBuilder {
-                $seenWheres[] = $clause;
-
-                return $relationBuilder3;
-            }
+        $this->assertSame('u-portal-3', $whereRaw['createdById!=']);
+        $this->assertFalse($whereRaw['isGlobal']);
+        $this->assertArrayHasKey('id=s', $whereRaw);
+        $subQuery = $whereRaw['id=s'];
+        $this->assertInstanceOf(OrmSelect::class, $subQuery);
+        $this->assertSame(
+            ['portalId' => 'portal-a', Attribute::DELETED => false],
+            $subQuery->getRaw()['whereClause'] ?? null,
         );
-        $relationBuilder3->method('find')->willReturn(new EntityCollection([$portalA]));
-
-        $relation3 = $this->createMock(RDBRelation::class);
-        $relation3->method('select')->willReturn($relationBuilder3);
-
-        $userRepo3 = $this->createMock(RDBRepository::class);
-        $userRepo3->method('getRelation')->willReturn($relation3);
-        $this->entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo3);
-
-        $select3 = $this->queryHelper->buildPostedToPortalQuery($portalUser3, $baseBuilder);
-        $this->assertNotNull($select3);
-        $this->assertSame([['isActive' => true], [Attribute::ID => 'portal-a']], $seenWheres);
 
         // Case 4: Internal user without portalPermission -> returns null.
-        $this->setUp();
-        $internalUser = $this->createMock(User::class);
-        $internalUser->method('isPortal')->willReturn(false);
+        $internalNoPerm = $this->createMock(User::class);
+        $internalNoPerm->method('isPortal')->willReturn(false);
         $this->aclManager->method('getPermissionLevel')
-            ->with($internalUser, Permission::PORTAL)
+            ->with($internalNoPerm, Permission::PORTAL)
             ->willReturn(Table::LEVEL_NO);
 
-        $this->assertNull($this->queryHelper->buildPostedToPortalQuery($internalUser, $baseBuilder));
+        $this->assertNull($this->queryHelper->buildPostedToPortalQuery($internalNoPerm, $baseBuilder));
+
+        // Case 5: Internal user with portalPermission === YES -> returns portals query.
+        $this->setUp();
+        $internalWithPerm = $this->createMock(User::class);
+        $internalWithPerm->method('isPortal')->willReturn(false);
+        $internalWithPerm->method('getId')->willReturn('u-internal');
+        $this->aclManager->method('getPermissionLevel')
+            ->with($internalWithPerm, Permission::PORTAL)
+            ->willReturn(Table::LEVEL_YES);
+
+        $internalSelect = $this->queryHelper->buildPostedToPortalQuery($internalWithPerm, $baseBuilder);
+        $this->assertNotNull($internalSelect);
+        $this->assertSame(Note::TARGET_PORTALS, $internalSelect->getWhere()?->getRaw()['targetType'] ?? null);
     }
 
-    public function testSuperParentNameInWhereThrowsForbiddenAndMalformedNonArrayThrowsBadRequest(): void
+    public function testWhereCreatedByGenderForbiddenWhenUserGenderDeniedAndOraclesBlocked(): void
     {
-        $this->user->method('isPortal')->willReturn(false);
-
-        $threwForbidden = false;
-
-        try {
-            $this->queryHelper->buildBaseQueryBuilder(
-                SearchParams::create()->withWhere(
-                    Item::fromRaw(['type' => 'equals', 'attribute' => 'superParentName', 'value' => 'Acme'])
-                )
-            );
-        } catch (Forbidden) {
-            $threwForbidden = true;
-        }
-
-        $this->assertTrue($threwForbidden);
-
-        $threwBadRequest = false;
-
-        try {
-            $this->queryHelper->buildBaseQueryBuilder(
-                SearchParams::create()->withWhere(
-                    Item::fromRaw(['type' => 'and', 'value' => [123]])
-                )
-            );
-        } catch (BadRequest) {
-            $threwBadRequest = true;
-        }
-
-        $this->assertTrue($threwBadRequest);
-    }
-
-    public function testWhereAndOrderByCreatedByGenderForbiddenForUnauthorizedUsersAndPortalUsers(): void
-    {
-        $whereVariants = [
+        $directVariants = [
             [['type' => 'equals', 'attribute' => 'createdByGender', 'value' => 'Female']],
             [['type' => 'equals', 'attribute' => 'note.createdByGender', 'value' => 'Female']],
             [['type' => 'equals', 'attribute' => 'LOWER:(createdByGender)', 'value' => 'female']],
             [['type' => 'equals', 'attribute' => 'createdBy.gender', 'value' => 'Female']],
+        ];
+
+        // 1. User.gender denied -> all shapes throw Forbidden.
+        foreach ($directVariants as $where) {
+            $this->setUp();
+
+            $acl = $this->createAclMock(
+                emailReadAllowed: true,
+                emailReadLevel: Table::LEVEL_ALL,
+                emailBodyAllowed: true,
+                emailBodyPlainAllowed: true,
+                userReadAllowed: true,
+                userGenderAllowed: false,
+            );
+            $this->queryHelper->setAcl($acl);
+
+            $capturedParams = null;
+            $this->mockNoteSelectBuilder($capturedParams);
+
+            try {
+                $this->queryHelper->buildBaseQueryBuilder(SearchParams::fromRaw(['where' => $where]));
+                $this->fail('Expected Forbidden for createdByGender when User.gender denied.');
+            } catch (Forbidden $e) {
+                $this->assertStringContainsString('in where.', $e->getMessage());
+            }
+        }
+
+        // 2. User.gender in forbiddenAttrs or User scope denied -> throws Forbidden.
+        foreach ([
+            ['userReadAllowed' => false, 'userGenderAllowed' => true, 'userForbiddenAttrs' => []],
+            ['userReadAllowed' => true, 'userGenderAllowed' => true, 'userForbiddenAttrs' => ['gender']],
+        ] as $cfg) {
+            $this->setUp();
+
+            $acl = $this->createAclMock(
+                emailReadAllowed: true,
+                emailReadLevel: Table::LEVEL_ALL,
+                emailBodyAllowed: true,
+                emailBodyPlainAllowed: true,
+                userReadAllowed: $cfg['userReadAllowed'],
+                userGenderAllowed: $cfg['userGenderAllowed'],
+                userForbiddenAttributes: $cfg['userForbiddenAttrs'],
+            );
+            $this->queryHelper->setAcl($acl);
+
+            $capturedParams = null;
+            $this->mockNoteSelectBuilder($capturedParams);
+
+            try {
+                $this->queryHelper->buildBaseQueryBuilder(
+                    SearchParams::fromRaw([
+                        'where' => [
+                            ['type' => 'equals', 'attribute' => 'createdByGender', 'value' => 'Female'],
+                        ],
+                    ])
+                );
+                $this->fail('Expected Forbidden for restricted user filtering by createdByGender.');
+            } catch (Forbidden $e) {
+                $this->assertSame("Forbidden attribute 'createdByGender' in where.", $e->getMessage());
+            }
+        }
+
+        // 3. Even when User.gender is allowed, disjunctive / negated / subQueryIn oracle patterns on createdBy* are blocked for non-SuperAdmin!
+        $oracleVariants = [
             [
                 [
                     'type' => 'or',
@@ -639,117 +494,80 @@ class QueryHelperTest extends TestCase
             ],
         ];
 
-        // 1. Default internal user (User.read = own, User.gender = false) blocked across all where shapes.
-        foreach ($whereVariants as $where) {
+        foreach ($oracleVariants as $where) {
             $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
+            $this->user->method('isSuperAdmin')->willReturn(false);
             $this->user->method('isEffectiveAdmin')->willReturn(false);
 
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
+            $acl = $this->createAclMock(
                 emailReadAllowed: true,
+                emailReadLevel: Table::LEVEL_ALL,
                 emailBodyAllowed: true,
                 emailBodyPlainAllowed: true,
-                userReadLevel: Table::LEVEL_OWN,
-                userGenderAllowed: false,
+                userReadAllowed: true,
+                userReadLevel: Table::LEVEL_ALL,
+                userGenderAllowed: true,
             );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-            $this->selectBuilderFactory->expects($this->never())->method('create');
+            $this->queryHelper->setAcl($acl);
+
+            $capturedParams = null;
+            $this->mockNoteSelectBuilder($capturedParams);
 
             try {
                 $this->queryHelper->buildBaseQueryBuilder(SearchParams::fromRaw(['where' => $where]));
-                $this->fail('Expected Forbidden for createdByGender in where.');
+                $this->fail('Expected Forbidden for existence-oracle filter on createdBy.');
             } catch (Forbidden $e) {
-                $this->assertSame("Not allowed 'createdByGender' attribute in where.", $e->getMessage());
-            }
-        }
-
-        // 2. Denied ACL configurations: User.read=team, User.gender=no, gender in forbiddenAttributes, portal user.
-        $deniedConfigs = [
-            ['isPortal' => false, 'userReadLevel' => Table::LEVEL_TEAM, 'userGenderAllowed' => true, 'userForbiddenAttrs' => []],
-            ['isPortal' => false, 'userReadLevel' => Table::LEVEL_ALL, 'userGenderAllowed' => false, 'userForbiddenAttrs' => []],
-            ['isPortal' => false, 'userReadLevel' => Table::LEVEL_ALL, 'userGenderAllowed' => true, 'userForbiddenAttrs' => ['gender']],
-            ['isPortal' => true, 'userReadLevel' => Table::LEVEL_ALL, 'userGenderAllowed' => true, 'userForbiddenAttrs' => []],
-        ];
-
-        foreach ($deniedConfigs as $cfg) {
-            $this->setUp();
-            $this->user->method('isPortal')->willReturn($cfg['isPortal']);
-            $this->user->method('isEffectiveAdmin')->willReturn(false);
-
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
-                emailReadAllowed: true,
-                emailBodyAllowed: true,
-                emailBodyPlainAllowed: true,
-                userReadLevel: $cfg['userReadLevel'],
-                userGenderAllowed: $cfg['userGenderAllowed'],
-                userForbiddenAttributes: $cfg['userForbiddenAttrs'],
-            );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-            $this->selectBuilderFactory->expects($this->never())->method('create');
-
-            try {
-                $this->queryHelper->buildBaseQueryBuilder(
-                    SearchParams::fromRaw([
-                        'where' => [
-                            ['type' => 'equals', 'attribute' => 'createdByGender', 'value' => 'Female'],
-                        ],
-                    ])
-                );
-                $this->fail('Expected Forbidden for restricted user filtering by createdByGender.');
-            } catch (Forbidden $e) {
-                $this->assertSame("Not allowed 'createdByGender' attribute in where.", $e->getMessage());
-            }
-        }
-
-        // 3. orderBy = createdByGender / createdBy.gender also blocked for unauthorized users (even with empty where).
-        foreach (['createdByGender', 'note.createdByGender', 'createdBy.gender'] as $orderBy) {
-            $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
-            $this->user->method('isEffectiveAdmin')->willReturn(false);
-
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
-                emailReadAllowed: true,
-                emailBodyAllowed: true,
-                emailBodyPlainAllowed: true,
-                userReadLevel: Table::LEVEL_OWN,
-                userGenderAllowed: false,
-            );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-            $this->selectBuilderFactory->expects($this->never())->method('create');
-
-            try {
-                $this->queryHelper->buildBaseQueryBuilder(SearchParams::create()->withOrderBy($orderBy));
-                $this->fail("Expected Forbidden for orderBy '$orderBy'.");
-            } catch (Forbidden $e) {
-                $this->assertSame("Not allowed 'createdByGender' attribute in orderBy.", $e->getMessage());
+                $this->assertSame("Forbidden existence-oracle filter on 'createdBy'.", $e->getMessage());
             }
         }
     }
 
-    public function testWhereAndOrderByCreatedByGenderAllowedForAuthorizedUserAndAdmin(): void
+    public function testWhereCreatedByGenderAppliesUserAclConstraintForRegularUserAndBypassesForSuperAdmin(): void
     {
-        // 1. Regular user with User.read=all and User.gender=yes succeeds with mandatory author filter.
-        $this->user->method('isPortal')->willReturn(false);
-        $this->user->method('isEffectiveAdmin')->willReturn(false);
+        // 1. Regular user with User.read=all and User.gender=yes gets createdById ACL subquery constraint.
         $this->user->method('isSuperAdmin')->willReturn(false);
-        $this->user->method('hasId')->willReturn(true);
-        $this->user->method('getId')->willReturn('u-reader');
+        $this->user->method('isEffectiveAdmin')->willReturn(false);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key): mixed => match ($key) {
+                'systemUserId' => 'system',
+                'personNameFormat' => 'firstLast',
+                default => null,
+            }
+        );
 
-        $acl = $this->createAclManagerMock(
-            notePostAllowed: true,
+        $acl = $this->createAclMock(
             emailReadAllowed: true,
+            emailReadLevel: Table::LEVEL_ALL,
             emailBodyAllowed: true,
             emailBodyPlainAllowed: true,
+            userReadAllowed: true,
             userReadLevel: Table::LEVEL_ALL,
             userGenderAllowed: true,
+            emailFromAllowed: true,
         );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
+        $this->queryHelper->setAcl($acl);
 
-        $capturedParams = null;
-        $this->mockSelectBuilder($capturedParams);
+        $noteSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $noteSelectBuilder->method('from')->with(Note::ENTITY_TYPE)->willReturnSelf();
+        $noteSelectBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $noteSelectBuilder->method('withWherePermissionCheck')->willReturnSelf();
+        $noteSelectBuilder->method('withSearchParams')->willReturnSelf();
+        $noteSelectBuilder->method('buildQueryBuilder')->willReturn(OrmSelectBuilder::create()->from(Note::ENTITY_TYPE));
+
+        $userSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $userSelectBuilder->expects($this->once())->method('from')->with(User::ENTITY_TYPE)->willReturnSelf();
+        $userSelectBuilder->expects($this->once())->method('forUser')->with($this->user)->willReturnSelf();
+        $userSelectBuilder->expects($this->once())->method('withAccessControlFilter')->willReturnSelf();
+        $userSelectBuilder->expects($this->once())->method('buildQueryBuilder')->willReturn(OrmSelectBuilder::create()->from(User::ENTITY_TYPE));
+
+        $call = 0;
+        $this->selectBuilderFactory->expects($this->exactly(2))->method('create')->willReturnCallback(
+            static function () use (&$call, $noteSelectBuilder, $userSelectBuilder): CoreSelectBuilder {
+                $call++;
+
+                return $call === 1 ? $noteSelectBuilder : $userSelectBuilder;
+            }
+        );
 
         $query = $this->queryHelper
             ->buildBaseQueryBuilder(
@@ -757,80 +575,45 @@ class QueryHelperTest extends TestCase
                     'where' => [
                         ['type' => 'equals', 'attribute' => 'createdByGender', 'value' => 'Female'],
                     ],
-                    'orderBy' => 'createdByGender',
                 ])
             )
             ->build();
 
-        $this->assertInstanceOf(SearchParams::class, $capturedParams);
-        $this->assertNull($capturedParams->getOrderBy());
         $whereRaw = $query->getWhere()?->getRaw();
         $this->assertIsArray($whereRaw);
         $this->assertArrayHasKey('OR', $whereRaw);
-        $orClauses = $whereRaw['OR'];
-        $this->assertSame(['createdById' => null], $orClauses[0]);
-        $this->assertFalse($orClauses[1]['createdBy.deleted']);
-        $this->assertTrue($orClauses[1]['createdBy.isActive']);
-        $this->assertSame(
-            [User::TYPE_SYSTEM, User::TYPE_SUPER_ADMIN, User::TYPE_API, User::TYPE_PORTAL],
-            $orClauses[1][0]['OR'][1]['createdBy.type!=']
-        );
-        $this->assertSame(['createdById' => 'u-reader'], $orClauses[2]);
+        // OR contains: readableUsersQuery IN, IS_NULL:(createdById):, systemUsersQuery IN, createdById = 'system'.
+        $this->assertCount(4, $whereRaw['OR']);
+        $this->assertArrayHasKey('createdById=s', $whereRaw['OR'][0]);
+        $this->assertSame(['IS_NULL:(createdById):' => null], $whereRaw['OR'][1]);
+        $this->assertArrayHasKey('createdById=s', $whereRaw['OR'][2]);
+        $this->assertSame(['createdById=:' => "'system'"], $whereRaw['OR'][3]);
 
-        // 1b. Pure orderBy=createdByGender (without where) MUST still apply mandatory User filter.
+        // 2. Unrestricted SuperAdmin bypasses createdById ACL constraint and email exclusion.
         $this->setUp();
-        $this->user->method('isPortal')->willReturn(false);
-        $this->user->method('isEffectiveAdmin')->willReturn(false);
-        $this->user->method('isSuperAdmin')->willReturn(false);
-        $this->user->method('hasId')->willReturn(true);
-        $this->user->method('getId')->willReturn('u-reader');
+        $this->user->method('isSuperAdmin')->willReturn(true);
+        $this->user->method('isEffectiveAdmin')->willReturn(true);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key): mixed => $key === 'personNameFormat' ? 'firstLast' : null
+        );
 
-        $orderOnlyAcl = $this->createAclManagerMock(
-            notePostAllowed: true,
+        $superAcl = $this->createAclMock(
             emailReadAllowed: true,
+            emailReadLevel: Table::LEVEL_ALL,
             emailBodyAllowed: true,
             emailBodyPlainAllowed: true,
+            userReadAllowed: true,
             userReadLevel: Table::LEVEL_ALL,
             userGenderAllowed: true,
-        );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($orderOnlyAcl);
-        $this->selectBuilderFactory->expects($this->never())->method('create');
-
-        $orderOnlyQuery = $this->queryHelper
-            ->buildBaseQueryBuilder(SearchParams::fromRaw(['orderBy' => 'createdByGender']))
-            ->build();
-
-        $orderOnlyWhereRaw = $orderOnlyQuery->getWhere()?->getRaw();
-        $this->assertIsArray($orderOnlyWhereRaw);
-        $this->assertArrayHasKey('OR', $orderOnlyWhereRaw);
-        $this->assertFalse($orderOnlyWhereRaw['OR'][1]['createdBy.deleted']);
-        $this->assertTrue($orderOnlyWhereRaw['OR'][1]['createdBy.isActive']);
-        $this->assertSame(
-            [User::TYPE_SYSTEM, User::TYPE_SUPER_ADMIN, User::TYPE_API, User::TYPE_PORTAL],
-            $orderOnlyWhereRaw['OR'][1][0]['OR'][1]['createdBy.type!=']
-        );
-
-        // 2. Effective admin succeeds without isActive restriction, while still excluding soft-deleted authors.
-        $this->setUp();
-        $this->user->method('isPortal')->willReturn(false);
-        $this->user->method('isEffectiveAdmin')->willReturn(true);
-        $this->user->method('isSuperAdmin')->willReturn(false);
-        $this->user->method('hasId')->willReturn(true);
-        $this->user->method('getId')->willReturn('u-admin');
-
-        $adminAcl = $this->createAclManagerMock(
-            notePostAllowed: true,
-            emailReadAllowed: true,
-            emailBodyAllowed: true,
-            emailBodyPlainAllowed: true,
+            emailFromAllowed: true,
             isAdmin: true,
         );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($adminAcl);
+        $this->queryHelper->setAcl($superAcl);
 
-        $adminCapturedParams = null;
-        $this->mockSelectBuilder($adminCapturedParams);
+        $capturedSuperParams = null;
+        $this->mockNoteSelectBuilder($capturedSuperParams);
 
-        $adminQuery = $this->queryHelper
+        $superQuery = $this->queryHelper
             ->buildBaseQueryBuilder(
                 SearchParams::fromRaw([
                     'where' => [
@@ -840,153 +623,35 @@ class QueryHelperTest extends TestCase
             )
             ->build();
 
-        $adminWhereRaw = $adminQuery->getWhere()?->getRaw();
-        $this->assertIsArray($adminWhereRaw);
-        $this->assertArrayHasKey('OR', $adminWhereRaw);
-        $adminAuthorClause = $adminWhereRaw['OR'][1];
-        $this->assertArrayHasKey('OR', $adminAuthorClause);
-        $this->assertSame(['createdBy.id' => null], $adminAuthorClause['OR'][0]);
-        $this->assertFalse($adminAuthorClause['OR'][1]['createdBy.deleted']);
-        $this->assertArrayNotHasKey('createdBy.isActive', $adminAuthorClause['OR'][1]);
-        $this->assertSame(
-            [User::TYPE_SYSTEM, User::TYPE_SUPER_ADMIN],
-            $adminAuthorClause['OR'][1][0]['OR'][1]['createdBy.type!=']
-        );
-
-        // 2b. Pure orderBy=createdBy.gender for admin also applies mandatory filter.
-        $this->setUp();
-        $this->user->method('isPortal')->willReturn(false);
-        $this->user->method('isEffectiveAdmin')->willReturn(true);
-        $this->user->method('isSuperAdmin')->willReturn(false);
-        $this->user->method('hasId')->willReturn(true);
-        $this->user->method('getId')->willReturn('u-admin');
-
-        $adminOrderOnlyAcl = $this->createAclManagerMock(
-            notePostAllowed: true,
-            emailReadAllowed: true,
-            emailBodyAllowed: true,
-            emailBodyPlainAllowed: true,
-            isAdmin: true,
-        );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($adminOrderOnlyAcl);
-        $this->selectBuilderFactory->expects($this->never())->method('create');
-
-        $adminOrderOnlyQuery = $this->queryHelper
-            ->buildBaseQueryBuilder(SearchParams::fromRaw(['orderBy' => 'createdBy.gender']))
-            ->build();
-
-        $adminOrderOnlyWhereRaw = $adminOrderOnlyQuery->getWhere()?->getRaw();
-        $this->assertIsArray($adminOrderOnlyWhereRaw);
-        $this->assertArrayHasKey('OR', $adminOrderOnlyWhereRaw);
-        $this->assertFalse($adminOrderOnlyWhereRaw['OR'][1]['OR'][1]['createdBy.deleted']);
+        $this->assertNull($superQuery->getWhere());
     }
 
-    public function testWhereAttachmentsForbiddenWhenNoteAttachmentsDenied(): void
-    {
-        $whereVariants = [
-            [['type' => 'isLinked', 'attribute' => 'attachments']],
-            [['type' => 'linkedWith', 'attribute' => 'attachments', 'value' => ['att-1']]],
-            [['type' => 'linkedWithAll', 'attribute' => 'attachments', 'value' => ['att-1']]],
-            [['type' => 'isNotLinked', 'attribute' => 'attachments']],
-            [['type' => 'notLinkedWith', 'attribute' => 'attachments', 'value' => ['att-1']]],
-            [['type' => 'contains', 'attribute' => 'attachments.name', 'value' => 'secret']],
-            [['type' => 'contains', 'attribute' => 'note.attachments.name', 'value' => 'secret']],
-            [['type' => 'contains', 'attribute' => 'LOWER:(note.attachments.name)', 'value' => 'secret']],
-            [
-                [
-                    'type' => 'or',
-                    'value' => [
-                        ['type' => 'equals', 'attribute' => 'type', 'value' => Note::TYPE_POST],
-                        ['type' => 'isLinked', 'attribute' => 'attachments'],
-                    ],
-                ],
-            ],
-        ];
-
-        // 1. Note.attachments checkField === false.
-        foreach ($whereVariants as $where) {
-            $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
-
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
-                emailReadAllowed: true,
-                emailBodyAllowed: true,
-                emailBodyPlainAllowed: true,
-                noteAttachmentsAllowed: false,
-            );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-            $this->selectBuilderFactory->expects($this->never())->method('create');
-
-            try {
-                $this->queryHelper->buildBaseQueryBuilder(SearchParams::fromRaw(['where' => $where]));
-                $this->fail('Expected Forbidden when Note.attachments is denied.');
-            } catch (Forbidden $e) {
-                $this->assertSame("Forbidden attribute 'attachments' in where.", $e->getMessage());
-            }
-        }
-
-        // 2. Forbidden virtual attributes (attachmentsIds, attachmentsNames) and forbidden link (attachments).
-        foreach ([
-            ['noteForbiddenAttributes' => ['attachmentsIds'], 'noteForbiddenLinks' => []],
-            ['noteForbiddenAttributes' => ['attachmentsNames'], 'noteForbiddenLinks' => []],
-            ['noteForbiddenAttributes' => [], 'noteForbiddenLinks' => [Note::FIELD_ATTACHMENTS]],
-        ] as $config) {
-            $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
-
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
-                emailReadAllowed: true,
-                emailBodyAllowed: true,
-                emailBodyPlainAllowed: true,
-                noteForbiddenAttributes: $config['noteForbiddenAttributes'],
-                noteAttachmentsAllowed: true,
-                noteForbiddenLinks: $config['noteForbiddenLinks'],
-            );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
-            $this->selectBuilderFactory->expects($this->never())->method('create');
-
-            try {
-                $this->queryHelper->buildBaseQueryBuilder(
-                    SearchParams::fromRaw([
-                        'where' => [
-                            ['type' => 'isLinked', 'attribute' => 'attachments'],
-                        ],
-                    ])
-                );
-                $this->fail('Expected Forbidden when Note.attachments virtual attribute or link is denied.');
-            } catch (Forbidden $e) {
-                $this->assertSame("Forbidden attribute 'attachments' in where.", $e->getMessage());
-            }
-        }
-    }
-
-    public function testWhereAttachmentsExcludesEmailNotesWhenEmailAttachmentsDeniedAndAllowsWhenPermitted(): void
+    public function testWhereAttachmentsExcludesEmailNotesWithSql3vlWhenEmailAttachmentsDeniedAndAllowsWhenPermitted(): void
     {
         $deniedCases = [
-            ['emailRead' => true, 'emailAttachments' => false, 'emailForbiddenAttrs' => []],
-            ['emailRead' => false, 'emailAttachments' => true, 'emailForbiddenAttrs' => []],
-            ['emailRead' => true, 'emailAttachments' => true, 'emailForbiddenAttrs' => ['attachmentsIds']],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'emailAttachments' => false, 'emailForbiddenAttrs' => [], 'emailForbiddenLinks' => []],
+            ['emailRead' => false, 'emailLevel' => Table::LEVEL_ALL, 'emailAttachments' => true, 'emailForbiddenAttrs' => [], 'emailForbiddenLinks' => []],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_TEAM, 'emailAttachments' => true, 'emailForbiddenAttrs' => [], 'emailForbiddenLinks' => []],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'emailAttachments' => true, 'emailForbiddenAttrs' => ['attachmentsIds'], 'emailForbiddenLinks' => []],
+            ['emailRead' => true, 'emailLevel' => Table::LEVEL_ALL, 'emailAttachments' => true, 'emailForbiddenAttrs' => [], 'emailForbiddenLinks' => ['attachments']],
         ];
 
         foreach ($deniedCases as $case) {
             $this->setUp();
-            $this->user->method('isPortal')->willReturn(false);
 
-            $acl = $this->createAclManagerMock(
-                notePostAllowed: true,
+            $acl = $this->createAclMock(
                 emailReadAllowed: $case['emailRead'],
+                emailReadLevel: $case['emailLevel'],
                 emailBodyAllowed: true,
                 emailBodyPlainAllowed: true,
                 emailForbiddenAttributes: $case['emailForbiddenAttrs'],
-                noteAttachmentsAllowed: true,
+                emailForbiddenLinks: $case['emailForbiddenLinks'],
                 emailAttachmentsAllowed: $case['emailAttachments'],
             );
-            $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($acl);
+            $this->queryHelper->setAcl($acl);
 
             $capturedParams = null;
-            $this->mockSelectBuilder($capturedParams);
+            $this->mockNoteSelectBuilder($capturedParams);
 
             $query = $this->queryHelper
                 ->buildBaseQueryBuilder(
@@ -998,37 +663,23 @@ class QueryHelperTest extends TestCase
                 )
                 ->build();
 
-            $whereRaw = $query->getWhere()?->getRaw();
-            $this->assertIsArray($whereRaw);
-            $this->assertSame(
-                [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT],
-                $whereRaw[Note::FIELD_TYPE . '!='] ?? null,
-            );
-            $this->assertSame(
-                [
-                    'relatedType' => null,
-                    'relatedType!=' => Email::ENTITY_TYPE,
-                ],
-                $whereRaw['OR'] ?? null,
-            );
+            $this->assertExcludeEmailNoteTypes3vlWhere($query->getWhere()?->getRaw());
         }
 
-        // Positive control: both Note.attachments and Email.attachments allowed -> no email exclusion injected.
+        // Positive control: Email.read=all and Email.attachments allowed -> no email exclusion injected.
         $this->setUp();
-        $this->user->method('isPortal')->willReturn(false);
 
-        $aclAllowed = $this->createAclManagerMock(
-            notePostAllowed: true,
+        $aclAllowed = $this->createAclMock(
             emailReadAllowed: true,
+            emailReadLevel: Table::LEVEL_ALL,
             emailBodyAllowed: true,
             emailBodyPlainAllowed: true,
-            noteAttachmentsAllowed: true,
             emailAttachmentsAllowed: true,
         );
-        $this->userAclManagerProvider->method('get')->with($this->user)->willReturn($aclAllowed);
+        $this->queryHelper->setAcl($aclAllowed);
 
         $capturedAllowed = null;
-        $this->mockSelectBuilder($capturedAllowed);
+        $this->mockNoteSelectBuilder($capturedAllowed);
 
         $allowedQuery = $this->queryHelper
             ->buildBaseQueryBuilder(
@@ -1043,28 +694,44 @@ class QueryHelperTest extends TestCase
         $this->assertNull($allowedQuery->getWhere());
     }
 
-    public function testPrecomputedPortalAndAccessListsAvoidRepeatedLookups(): void
+    public function testBuildAccessQueriesBuildsAllTeamOwnQueriesWithEmailAndLiveRelatedGuards(): void
     {
         $baseBuilder = OrmSelectBuilder::create()->from(Note::ENTITY_TYPE);
 
-        $portalUser = $this->createMock(User::class);
-        $portalUser->method('isPortal')->willReturn(true);
-        $portalUser->method('getId')->willReturn('u-portal');
-
-        // Precomputed activePortalIdList must bypass DB query completely (both non-empty and empty).
-        $this->entityManager->expects($this->never())->method('getRDBRepository');
-
-        $select = $this->queryHelper->buildPostedToPortalQuery($portalUser, $baseBuilder, ['p-1']);
-        $this->assertNotNull($select);
-        $this->assertNull($this->queryHelper->buildPostedToPortalQuery($portalUser, $baseBuilder, []));
-
-        // Precomputed onlyTeam / onlyOwn lists must bypass Helper scans completely.
         $regularUser = $this->createMock(User::class);
         $regularUser->method('getId')->willReturn('u-reg');
         $regularUser->method('getTeamIdList')->willReturn(['t-1']);
 
-        $this->helper->expects($this->never())->method('getOnlyTeamEntityTypeList');
-        $this->helper->expects($this->never())->method('getOnlyOwnEntityTypeList');
+        $this->helper->method('getOnlyTeamEntityTypeList')->with($regularUser)->willReturn(['Account']);
+        $this->helper->method('getOnlyOwnEntityTypeList')->with($regularUser)->willReturn(['Opportunity']);
+
+        $this->aclManager->method('checkScope')->willReturn(true);
+        $this->aclManager->method('getLevel')->with($regularUser, Email::ENTITY_TYPE, Table::ACTION_READ)->willReturn(Table::LEVEL_OWN);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->willReturn($repo);
+
+        $this->selectBuilderFactory->method('create')->willReturnCallback(
+            function () use ($regularUser): CoreSelectBuilder {
+                $fromType = null;
+                $sb = $this->createMock(CoreSelectBuilder::class);
+                $sb->method('from')->willReturnCallback(
+                    static function (string $entityType) use (&$fromType, $sb): CoreSelectBuilder {
+                        $fromType = $entityType;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('forUser')->with($regularUser)->willReturnSelf();
+                $sb->method('withAccessControlFilter')->willReturnSelf();
+                $sb->method('buildQueryBuilder')->willReturnCallback(
+                    static fn (): OrmSelectBuilder => OrmSelectBuilder::create()->from($fromType ?? 'Account')
+                );
+
+                return $sb;
+            }
+        );
 
         $queryList = [];
         $this->queryHelper->buildAccessQueries(
@@ -1072,76 +739,96 @@ class QueryHelperTest extends TestCase
             baseBuilder: $baseBuilder,
             queryList: $queryList,
             super: false,
-            onlyTeamEntityTypeList: ['Account'],
-            onlyOwnEntityTypeList: ['Opportunity'],
         );
 
         $this->assertCount(3, $queryList);
     }
 
+    private function assertExcludeEmailNoteTypes3vlWhere(mixed $whereRaw): void
+    {
+        $this->assertSame(
+            [
+                'OR' => [
+                    [
+                        [
+                            'OR' => [
+                                ['IS_NULL:(type):' => null],
+                                ['type!=' => [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED]],
+                            ],
+                        ],
+                        [
+                            'OR' => [
+                                ['IS_NULL:(relatedType):' => null],
+                                ['relatedType!=:' => "'Email'"],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            $whereRaw,
+        );
+    }
+
     /**
-     * @param string[] $noteForbiddenAttributes
      * @param string[] $emailForbiddenAttributes
-     * @param string[] $userForbiddenAttributes
-     * @param string[] $noteForbiddenLinks
      * @param string[] $emailForbiddenLinks
-     * @return AclManager&MockObject
+     * @param string[] $userForbiddenAttributes
+     * @return Acl&MockObject
      */
-    private function createAclManagerMock(
-        bool $notePostAllowed,
+    private function createAclMock(
         bool $emailReadAllowed,
-        bool $emailBodyAllowed,
-        bool $emailBodyPlainAllowed,
-        array $noteForbiddenAttributes = [],
+        string $emailReadLevel = Table::LEVEL_ALL,
+        bool $emailBodyAllowed = true,
+        bool $emailBodyPlainAllowed = true,
         array $emailForbiddenAttributes = [],
-        bool $noteAttachmentsAllowed = true,
+        array $emailForbiddenLinks = [],
         bool $emailAttachmentsAllowed = true,
+        bool $emailFromAllowed = true,
         bool $userReadAllowed = true,
         string $userReadLevel = Table::LEVEL_OWN,
         bool $userGenderAllowed = false,
-        bool $noteCreatedByGenderAllowed = true,
         array $userForbiddenAttributes = [],
         bool $isAdmin = false,
-        ?string $portalPermissionLevel = null,
-        array $noteForbiddenLinks = [],
-        array $emailForbiddenLinks = [],
-    ): AclManager {
-        $acl = $this->createMock(AclManager::class);
-        $effectivePortalPerm = $portalPermissionLevel ?? ($isAdmin ? Table::LEVEL_YES : Table::LEVEL_NO);
-
+    ): Acl {
+        $acl = $this->createMock(Acl::class);
         $acl->method('checkAdmin')->willReturn($isAdmin);
-        $acl->method('getPermissionLevel')->willReturnCallback(
-            static function (User $user, string $permission) use ($effectivePortalPerm): string {
-                if ($permission === Permission::PORTAL) {
-                    return $effectivePortalPerm;
+
+        $acl->method('checkScope')->willReturnCallback(
+            static function (string $scope, ?string $action = null) use ($emailReadAllowed, $userReadAllowed): bool {
+                if ($scope === Email::ENTITY_TYPE) {
+                    return $emailReadAllowed;
                 }
 
-                return Table::LEVEL_NO;
+                if ($scope === User::ENTITY_TYPE) {
+                    return $userReadAllowed;
+                }
+
+                return true;
+            }
+        );
+
+        $acl->method('getLevel')->willReturnCallback(
+            static function (string $scope, string $action) use ($emailReadLevel, $userReadLevel): string {
+                if ($scope === Email::ENTITY_TYPE && $action === Table::ACTION_READ) {
+                    return $emailReadLevel;
+                }
+
+                if ($scope === User::ENTITY_TYPE && $action === Table::ACTION_READ) {
+                    return $userReadLevel;
+                }
+
+                return Table::LEVEL_ALL;
             }
         );
 
         $acl->method('checkField')->willReturnCallback(
-            static function (User $user, string $scope, string $field) use (
-                $notePostAllowed,
+            static function (string $scope, string $field, ?string $action = null) use (
                 $emailBodyAllowed,
                 $emailBodyPlainAllowed,
-                $noteAttachmentsAllowed,
                 $emailAttachmentsAllowed,
+                $emailFromAllowed,
                 $userGenderAllowed,
-                $noteCreatedByGenderAllowed,
             ): bool {
-                if ($scope === Note::ENTITY_TYPE && $field === Note::FIELD_POST) {
-                    return $notePostAllowed;
-                }
-
-                if ($scope === Note::ENTITY_TYPE && $field === Note::FIELD_ATTACHMENTS) {
-                    return $noteAttachmentsAllowed;
-                }
-
-                if ($scope === Note::ENTITY_TYPE && $field === 'createdByGender') {
-                    return $noteCreatedByGenderAllowed;
-                }
-
                 if ($scope === Email::ENTITY_TYPE && $field === 'body') {
                     return $emailBodyAllowed;
                 }
@@ -1154,6 +841,10 @@ class QueryHelperTest extends TestCase
                     return $emailAttachmentsAllowed;
                 }
 
+                if ($scope === Email::ENTITY_TYPE && $field === 'from') {
+                    return $emailFromAllowed;
+                }
+
                 if ($scope === User::ENTITY_TYPE && $field === 'gender') {
                     return $userGenderAllowed;
                 }
@@ -1162,16 +853,13 @@ class QueryHelperTest extends TestCase
             }
         );
 
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+
         $acl->method('getScopeForbiddenAttributeList')->willReturnCallback(
-            static function (User $user, string $scope) use (
-                $noteForbiddenAttributes,
+            static function (string $scope, string $action = Table::ACTION_READ) use (
                 $emailForbiddenAttributes,
                 $userForbiddenAttributes,
             ): array {
-                if ($scope === Note::ENTITY_TYPE) {
-                    return $noteForbiddenAttributes;
-                }
-
                 if ($scope === Email::ENTITY_TYPE) {
                     return $emailForbiddenAttributes;
                 }
@@ -1185,53 +873,14 @@ class QueryHelperTest extends TestCase
         );
 
         $acl->method('getScopeForbiddenLinkList')->willReturnCallback(
-            static function (User $user, string $scope) use (
-                $noteForbiddenLinks,
-                $emailForbiddenLinks,
-            ): array {
-                if ($scope === Note::ENTITY_TYPE) {
-                    return $noteForbiddenLinks;
-                }
-
-                if ($scope === Email::ENTITY_TYPE) {
-                    return $emailForbiddenLinks;
-                }
-
-                return [];
-            }
-        );
-
-        $acl->method('tryCheck')->willReturnCallback(
-            static function (User $user, mixed $subject, ?string $action = null) use (
-                $emailReadAllowed,
-                $userReadAllowed,
-            ): bool {
-                if ($subject === Email::ENTITY_TYPE && $action === Table::ACTION_READ) {
-                    return $emailReadAllowed;
-                }
-
-                if ($subject === User::ENTITY_TYPE && $action === Table::ACTION_READ) {
-                    return $userReadAllowed;
-                }
-
-                return true;
-            }
-        );
-
-        $acl->method('getLevel')->willReturnCallback(
-            static function (User $user, string $scope, string $action) use ($userReadLevel): string {
-                if ($scope === User::ENTITY_TYPE && $action === Table::ACTION_READ) {
-                    return $userReadLevel;
-                }
-
-                return Table::LEVEL_ALL;
-            }
+            static fn (string $scope, string $action = Table::ACTION_READ): array =>
+                $scope === Email::ENTITY_TYPE ? $emailForbiddenLinks : []
         );
 
         return $acl;
     }
 
-    private function mockSelectBuilder(?SearchParams &$capturedParams): void
+    private function mockNoteSelectBuilder(?SearchParams &$capturedParams): void
     {
         $ormBuilder = OrmSelectBuilder::create()->from(Note::ENTITY_TYPE);
 

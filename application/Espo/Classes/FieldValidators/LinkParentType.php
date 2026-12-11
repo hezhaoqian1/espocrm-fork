@@ -66,11 +66,14 @@ class LinkParentType
 
     public function checkPattern(Entity $entity, string $field): bool
     {
-        /** @var ?string $idValue */
         $idValue = $entity->get($field . 'Id');
 
         if ($idValue === null) {
             return true;
+        }
+
+        if (!is_string($idValue)) {
+            return false;
         }
 
         $pattern = $this->metadata->get(['app', 'regExpPatterns', 'id', 'pattern']);
@@ -86,11 +89,14 @@ class LinkParentType
 
     public function checkValid(Entity $entity, string $field): bool
     {
-        /** @var ?string $typeValue */
         $typeValue = $entity->get($field . 'Type');
 
         if ($typeValue === null) {
             return true;
+        }
+
+        if (!is_string($typeValue) || $typeValue === '') {
+            return false;
         }
 
         /** @var ?string[] $entityTypeList */
@@ -100,7 +106,7 @@ class LinkParentType
             ->getParam('entityList');
 
         if ($entityTypeList !== null) {
-            return in_array($typeValue, $entityTypeList);
+            return in_array($typeValue, $entityTypeList, true);
         }
 
         return (bool) $this->metadata->get(['entityDefs', $typeValue]);

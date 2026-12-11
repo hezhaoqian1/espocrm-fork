@@ -142,7 +142,17 @@ class User extends Record implements LogAware
             $data->password = $this->hashPassword($data->password);
         }
 
-        if ($id === $this->user->getId()) {
+        $isSelfUpdate = strcasecmp(trim($id), $this->user->getId()) === 0;
+
+        if (!$isSelfUpdate) {
+            $existingUser = $this->entityManager->getEntityById(UserEntity::ENTITY_TYPE, $id);
+
+            if ($existingUser && $existingUser->getId() === $this->user->getId()) {
+                $isSelfUpdate = true;
+            }
+        }
+
+        if ($isSelfUpdate) {
             unset($data->isActive);
             unset($data->isPortalUser);
             unset($data->type);

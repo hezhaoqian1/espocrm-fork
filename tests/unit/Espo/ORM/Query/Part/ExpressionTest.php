@@ -447,4 +447,15 @@ class ExpressionTest extends \PHPUnit\Framework\TestCase
 
         $this->assertEquals($expected, $actual);
     }
+
+    public function testR5F3BackslashStringifyEscapesBackslashesAndQuotes(): void
+    {
+        $this->assertSame("'a\\\\'", Expr::value('a\\')->getValue());
+        $this->assertSame("'a\\\\\\'b'", Expr::value("a\\'b")->getValue());
+        $this->assertSame("'a\\\\\\\\b'", Expr::value('a\\\\b')->getValue());
+        $this->assertSame(
+            "CONCAT:('a\\\\', ', name, ')",
+            Expr::concat('a\\', ', name, ')->getValue()
+        );
+    }
 }

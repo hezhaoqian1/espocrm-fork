@@ -37,18 +37,16 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\AclManager;
 use Espo\Core\Utils\Config;
-use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
-use Espo\Entities\Portal;
+use Espo\Entities\Settings;
 use Espo\Entities\User;
+use Espo\ORM\Defs\Defs;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
-use Espo\ORM\EntityCollection;
-use Espo\ORM\Name\Attribute;
-use Espo\ORM\Repository\RDBRelation;
-use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 class AccessCheckerTest extends TestCase
 {
@@ -56,15 +54,47 @@ class AccessCheckerTest extends TestCase
         EntityManager $entityManager,
         ?DefaultAccessChecker $defaultAccessChecker = null,
         ?AclManager $aclManager = null,
-        ?Metadata $metadata = null,
     ): AccessChecker {
         return new AccessChecker(
             $defaultAccessChecker ?? $this->createMock(DefaultAccessChecker::class),
             $aclManager ?? $this->createMock(AclManager::class),
             $entityManager,
             $this->createMock(Config::class),
-            $metadata ?? $this->createMock(Metadata::class),
         );
+    }
+
+    /**
+     * @param EntityManager&MockObject $entityManager
+     * @param string[] $validTypes
+     * @param string[] $skipRebuildTypes
+     */
+    private function configureValidRdbEntityTypes(
+        EntityManager $entityManager,
+        array $validTypes,
+        array $skipRebuildTypes = [],
+    ): void {
+        $allKnown = array_merge($validTypes, $skipRebuildTypes);
+        $rdbRepo = $this->createMock(RDBRepository::class);
+
+        $entityManager->method('hasRepository')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, $allKnown, true)
+        );
+        $entityManager->method('getRepository')->willReturnCallback(
+            static fn (string $type) => in_array($type, $allKnown, true) ? $rdbRepo : null
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, $allKnown, true)
+        );
+        $defs->method('getEntity')->willReturnCallback(
+            static fn (string $type): EntityDefs => EntityDefs::fromRaw(
+                ['skipRebuild' => in_array($type, $skipRebuildTypes, true)],
+                $type,
+            )
+        );
+
+        $entityManager->method('getDefs')->willReturn($defs);
     }
 
     /**
@@ -74,7 +104,9 @@ class AccessCheckerTest extends TestCase
     {
         $note = $this->createMock(Note::class);
         $note->method('isInternal')->willReturn($isInternal);
-        $note->method('getRelated')->willReturn(null);
+        $note->method('getData')->willReturn(new stdClass());
+        $note->method('getRelatedType')->willReturn(null);
+        $note->method('getRelatedId')->willReturn(null);
         $note->method('getParentId')->willReturn(null);
         $note->method('getParentType')->willReturn(null);
         $note->method('getType')->willReturn(Note::TYPE_POST);
@@ -85,49 +117,6 @@ class AccessCheckerTest extends TestCase
             ->willReturn($portalIds);
 
         return $note;
-    }
-
-    /**
-     * @param EntityManager&MockObject $entityManager
-     * @param string[] $activePortalIds
-     */
-    private function mockActivePortals(EntityManager $entityManager, User $user, array $activePortalIds): void
-    {
-        $portals = [];
-
-        foreach ($activePortalIds as $id) {
-            $portal = $this->createMock(Portal::class);
-            $portal->method('getId')->willReturn($id);
-            $portals[] = $portal;
-        }
-
-        $collection = new EntityCollection($portals, Portal::ENTITY_TYPE);
-
-        $builder = $this->createMock(RDBRelationSelectBuilder::class);
-        $builder->expects($this->once())
-            ->method('where')
-            ->with(['isActive' => true])
-            ->willReturnSelf();
-        $builder->expects($this->once())
-            ->method('find')
-            ->willReturn($collection);
-
-        $relation = $this->createMock(RDBRelation::class);
-        $relation->expects($this->once())
-            ->method('select')
-            ->with([Attribute::ID])
-            ->willReturn($builder);
-
-        $repo = $this->createMock(RDBRepository::class);
-        $repo->expects($this->once())
-            ->method('getRelation')
-            ->with($user, User::LINK_PORTALS)
-            ->willReturn($relation);
-
-        $entityManager->expects($this->once())
-            ->method('getRDBRepository')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn($repo);
     }
 
     public function testTargetPortalsWithSessionPortalIdAllowed(): void
@@ -162,58 +151,27 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($checker->checkEntityRead($user, $note, ScopeData::fromRaw(true)));
     }
 
-    public function testTargetPortalsInCliContextAllowsIntersectingActivePortal(): void
+    public function testTargetPortalsWithoutBoundPortalIdFailsClosed(): void
     {
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('getRDBRepository');
 
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('u1');
-        $user->method('hasId')->willReturn(true);
-        $user->method('getPortalId')->willReturn(null);
+        $userWithNullPortal = $this->createMock(User::class);
+        $userWithNullPortal->method('getId')->willReturn('u1');
+        $userWithNullPortal->method('hasId')->willReturn(true);
+        $userWithNullPortal->method('getPortalId')->willReturn(null);
 
-        $this->mockActivePortals($entityManager, $user, ['portal-2', 'portal-9']);
+        $userWithEmptyPortal = $this->createMock(User::class);
+        $userWithEmptyPortal->method('getId')->willReturn('u2');
+        $userWithEmptyPortal->method('hasId')->willReturn(true);
+        $userWithEmptyPortal->method('getPortalId')->willReturn('');
 
         $note = $this->createPortalTargetNote(['portal-1', 'portal-2']);
 
         $checker = $this->createChecker($entityManager);
 
-        $this->assertTrue($checker->checkEntityRead($user, $note, ScopeData::fromRaw(true)));
-    }
-
-    public function testTargetPortalsInCliContextBlocksCrossPortal(): void
-    {
-        $entityManager = $this->createMock(EntityManager::class);
-
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('u1');
-        $user->method('hasId')->willReturn(true);
-        $user->method('getPortalId')->willReturn(null);
-
-        $this->mockActivePortals($entityManager, $user, ['portal-3']);
-
-        $note = $this->createPortalTargetNote(['portal-1', 'portal-2']);
-
-        $checker = $this->createChecker($entityManager);
-
-        $this->assertFalse($checker->checkEntityRead($user, $note, ScopeData::fromRaw(true)));
-    }
-
-    public function testTargetPortalsInCliContextBlocksWhenNoActivePortals(): void
-    {
-        $entityManager = $this->createMock(EntityManager::class);
-
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn('u1');
-        $user->method('hasId')->willReturn(true);
-        $user->method('getPortalId')->willReturn(null);
-
-        $this->mockActivePortals($entityManager, $user, []);
-
-        $note = $this->createPortalTargetNote(['portal-1']);
-
-        $checker = $this->createChecker($entityManager);
-
-        $this->assertFalse($checker->checkEntityRead($user, $note, ScopeData::fromRaw(true)));
+        $this->assertFalse($checker->checkEntityRead($userWithNullPortal, $note, ScopeData::fromRaw(true)));
+        $this->assertFalse($checker->checkEntityRead($userWithEmptyPortal, $note, ScopeData::fromRaw(true)));
     }
 
     public function testInternalNoteBlockedForPortalUser(): void
@@ -232,54 +190,91 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($checker->checkEntityRead($user, $note, ScopeData::fromRaw(true)));
     }
 
-    public function testCheckEntityCreateBlocksNoStreamNonStreamInvalidAndStandaloneNotes(): void
+    public function testCheckEntityCreateEnforcesParentReadStreamAndDelegatesStandaloneToDefaultChecker(): void
     {
         $user = $this->createMock(User::class);
         $parent = $this->createMock(Entity::class);
+        $pipelineEntity = $this->createMock(Entity::class);
 
-        $defaultChecker = $this->createMock(DefaultAccessChecker::class);
-        $defaultChecker->expects($this->never())->method('checkEntityCreate');
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->willReturnCallback(fn (string $type): bool => $type !== 'Bogus');
-        $entityManager->method('getEntityById')->willReturnMap([
-            ['Case', 'c1', $parent],
-            ['Case', 'c-missing', null],
-        ]);
-
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => false,
-        });
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->with($user, $parent, Table::ACTION_STREAM)
-            ->willReturnOnConsecutiveCalls(false, true);
-
-        $checker = $this->createChecker($entityManager, $defaultChecker, $aclManager, $metadata);
-        $scopeData = ScopeData::fromRaw((object) ['create' => Table::LEVEL_YES]);
-
-        // Standalone note (no parent) denied for portal user.
         $standalone = $this->createMock(Note::class);
         $standalone->method('getParentType')->willReturn(null);
         $standalone->method('getParentId')->willReturn(null);
+
+        $scopeData = ScopeData::fromRaw((object) ['create' => Table::LEVEL_YES]);
+
+        $defaultChecker = $this->createMock(DefaultAccessChecker::class);
+        $defaultChecker->expects($this->once())
+            ->method('checkEntityCreate')
+            ->with($user, $standalone, $scopeData)
+            ->willReturn(false);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $this->configureValidRdbEntityTypes(
+            $entityManager,
+            validTypes: ['Case', 'Pipeline'],
+            skipRebuildTypes: [Settings::ENTITY_TYPE],
+        );
+        $entityManager->method('getEntityById')->willReturnMap([
+            ['Case', 'c1', $parent],
+            ['Case', 'c-missing', null],
+            ['Pipeline', 'p1', $pipelineEntity],
+        ]);
+
+        $state = new class {
+            public int $caseAccessPhase = 0;
+        };
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static function (User $u, string|Entity $subject, ?string $action = null) use (
+                $user,
+                $parent,
+                $pipelineEntity,
+                $state,
+            ): bool {
+                if ($u !== $user) {
+                    return false;
+                }
+
+                if ($subject === $pipelineEntity) {
+                    return $action === Table::ACTION_READ;
+                }
+
+                if ($subject === $parent) {
+                    return match ($state->caseAccessPhase) {
+                        0 => $action === Table::ACTION_READ, // stream=false -> deny
+                        1 => $action === Table::ACTION_STREAM, // read=false -> deny
+                        default => in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true),
+                    };
+                }
+
+                return false;
+            }
+        );
+
+        $checker = $this->createChecker($entityManager, $defaultChecker, $aclManager);
+
+        // Standalone note (no parent) delegates to defaultAccessChecker.
         $this->assertFalse($checker->checkEntityCreate($user, $standalone, $scopeData));
 
-        // Half-linked parent denied.
+        // Half-linked parent denied without falling through to defaultAccessChecker.
         $halfLinked = $this->createMock(Note::class);
         $halfLinked->method('getParentType')->willReturn('Case');
         $halfLinked->method('getParentId')->willReturn(null);
         $this->assertFalse($checker->checkEntityCreate($user, $halfLinked, $scopeData));
 
-        // Bogus entityType denied without calling getEntityById.
+        // Bogus entityType denied safely.
         $bogus = $this->createMock(Note::class);
         $bogus->method('getParentType')->willReturn('Bogus');
         $bogus->method('getParentId')->willReturn('1');
         $this->assertFalse($checker->checkEntityCreate($user, $bogus, $scopeData));
 
-        // Non-stream scope (e.g. Pipeline) denied.
+        // skipRebuild entityType denied safely.
+        $settingsNote = $this->createMock(Note::class);
+        $settingsNote->method('getParentType')->willReturn(Settings::ENTITY_TYPE);
+        $settingsNote->method('getParentId')->willReturn('1');
+        $this->assertFalse($checker->checkEntityCreate($user, $settingsNote, $scopeData));
+
+        // Non-stream scope (Pipeline: read=true, stream=false) denied.
         $nonStream = $this->createMock(Note::class);
         $nonStream->method('getParentType')->willReturn('Pipeline');
         $nonStream->method('getParentId')->willReturn('p1');
@@ -295,9 +290,15 @@ class AccessCheckerTest extends TestCase
         $caseNote = $this->createMock(Note::class);
         $caseNote->method('getParentType')->willReturn('Case');
         $caseNote->method('getParentId')->willReturn('c1');
+        $state->caseAccessPhase = 0;
         $this->assertFalse($checker->checkEntityCreate($user, $caseNote, $scopeData));
 
-        // Positive control: stream allowed on Case succeeds.
+        // Read=no on Case denied even if stream=true.
+        $state->caseAccessPhase = 1;
+        $this->assertFalse($checker->checkEntityCreate($user, $caseNote, $scopeData));
+
+        // Positive control: read + stream allowed on Case succeeds.
+        $state->caseAccessPhase = 2;
         $this->assertTrue($checker->checkEntityCreate($user, $caseNote, $scopeData));
     }
 
@@ -310,28 +311,52 @@ class AccessCheckerTest extends TestCase
         $defaultChecker->method('checkEntityEdit')->willReturn(true);
         $defaultChecker->method('checkEntityDelete')->willReturn(true);
 
+        $entityManager = $this->createMock(EntityManager::class);
+        $this->configureValidRdbEntityTypes($entityManager, validTypes: ['Case']);
+        $entityManager->method('getEntityById')->willReturnMap([
+            ['Case', 'c1', $parent],
+        ]);
+
+        $state = (object) ['allowParentStream' => false];
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkOwnershipOwn')->willReturn(true);
-        $aclManager->method('tryCheck')
-            ->with($user, $parent, Table::ACTION_STREAM)
-            ->willReturnOnConsecutiveCalls(false, false, true, true);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static function (User $u, string|Entity $subject, ?string $action = null) use (
+                $user,
+                $parent,
+                $state,
+            ): bool {
+                if ($u !== $user || $subject !== $parent) {
+                    return false;
+                }
+
+                if ($action === Table::ACTION_READ) {
+                    return true;
+                }
+
+                return $action === Table::ACTION_STREAM && $state->allowParentStream;
+            }
+        );
 
         $note = $this->createMock(Note::class);
         $note->method('isInternal')->willReturn(false);
-        $note->method('getRelated')->willReturn(null);
+        $note->method('getType')->willReturn(Note::TYPE_POST);
+        $note->method('getData')->willReturn(new stdClass());
+        $note->method('getRelatedType')->willReturn(null);
+        $note->method('getRelatedId')->willReturn(null);
         $note->method('getParentType')->willReturn('Case');
         $note->method('getParentId')->willReturn('c1');
-        $note->method('getParent')->willReturn($parent);
         $note->method('get')->with(Field::CREATED_AT)->willReturn(null);
 
         $internalNote = $this->createMock(Note::class);
         $internalNote->method('isInternal')->willReturn(true);
         $internalNote->method('get')->with(Field::CREATED_AT)->willReturn(null);
 
-        $checker = $this->createChecker($this->createMock(EntityManager::class), $defaultChecker, $aclManager);
+        $checker = $this->createChecker($entityManager, $defaultChecker, $aclManager);
         $scopeData = ScopeData::fromRaw(true);
 
         // Parent access revoked -> edit and delete denied.
+        $state->allowParentStream = false;
         $this->assertFalse($checker->checkEntityEdit($user, $note, $scopeData));
         $this->assertFalse($checker->checkEntityDelete($user, $note, $scopeData));
 
@@ -340,6 +365,7 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($checker->checkEntityDelete($user, $internalNote, $scopeData));
 
         // Positive control: accessible parent -> edit and delete allowed.
+        $state->allowParentStream = true;
         $this->assertTrue($checker->checkEntityEdit($user, $note, $scopeData));
         $this->assertTrue($checker->checkEntityDelete($user, $note, $scopeData));
     }

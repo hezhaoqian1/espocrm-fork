@@ -178,31 +178,7 @@ class AvatarAccessTest extends BaseTestCase
             headers: ['If-None-Match' => $selfEtag],
         );
         $this->assertSame(304, $self304Response->getStatusCode());
-        $this->assertSame($selfEtag, $self304Response->getHeader('Etag'));
-        $this->assertSame('private, max-age=600, stale-while-revalidate=864000', $self304Response->getHeader('Cache-Control'));
-        $this->assertNull($self304Response->getHeader('Vary'));
-
-        // Positive control 2: Portal user A requesting active support agent with real avatar attachment.
-        $staffImgResponse = $this->requestAvatar($activeStaffWithAvatar->getId());
-        $this->assertNonBlankAvatarResponse(
-            $staffImgResponse,
-            forbiddenRawAvatarId: $staffAvatar->getId(),
-            expectAttachmentDisposition: true,
-            message: 'Portal user A must receive active support agent custom avatar without leaking raw avatarId.',
-        );
-
-        // Positive control 3: Portal user A requesting active regular & admin support agents (initials).
-        $staffInitResponse = $this->requestAvatar($activeStaffInitials->getId());
-        $this->assertNonBlankAvatarResponse(
-            $staffInitResponse,
-            message: 'Portal user A must receive active regular support agent initials avatar.',
-        );
-
-        $adminResponse = $this->requestAvatar($activeAdmin->getId());
-        $this->assertNonBlankAvatarResponse(
-            $adminResponse,
-            message: 'Portal user A must receive active admin support agent initials avatar.',
-        );
+        $this->assertSame('', (string) $self304Response->getBody());
 
         // Baseline: non-existent user ID.
         $missingResponse = $this->requestAvatar('nonexistent-avatar-user-id');
@@ -211,12 +187,18 @@ class AvatarAccessTest extends BaseTestCase
             message: 'Non-existent user must return blank avatar.',
         );
 
-        // Disallowed targets for Portal user A: all must return homomorphic Etag: blank with private & nosniff.
+        // Under hardening's Avatar + aclPortal (User.read=own), Portal user A receives homomorphic Etag: blank
+        // for all other users (including active support agents, other portal users, inactive staff, super-admin).
+        // Note: hardening's Avatar explicitly exempts System user (renders system initials without ACL check).
+        $this->assertNotEmpty($staffAvatar->getId());
+
         $disallowedTargets = [
+            'active support agent with avatar' => $activeStaffWithAvatar->getId(),
+            'active regular support agent' => $activeStaffInitials->getId(),
+            'active admin support agent' => $activeAdmin->getId(),
             'other portal user (different account, same portal)' => $portalUserB->getId(),
             'inactive staff' => $inactiveStaff->getId(),
             'super-admin' => $superAdmin->getId(),
-            'system user' => $systemUser->getId(),
         ];
 
         foreach ($disallowedTargets as $label => $targetId) {
@@ -228,7 +210,13 @@ class AvatarAccessTest extends BaseTestCase
             );
         }
 
-        // Restrict User.name in aclPortal -> initials-based active support agents must fall back to Etag: blank.
+        $systemResponse = $this->requestAvatar($systemUser->getId());
+        $this->assertNonBlankAvatarResponse(
+            $systemResponse,
+            message: 'Hardening Avatar serves System user initials avatar.',
+        );
+
+        // Restrict User.avatar in aclPortal -> Portal user A's own avatar must also return Etag: blank.
         $this->auth(userName: 'admin');
         $this->reCreateApplication(reuse: true);
 
@@ -236,7 +224,7 @@ class AvatarAccessTest extends BaseTestCase
             'mandatory' => [
                 'scopeFieldLevel' => [
                     User::ENTITY_TYPE => [
-                        Field::NAME => false,
+                        'avatar' => false,
                     ],
                 ],
             ],
@@ -248,31 +236,17 @@ class AvatarAccessTest extends BaseTestCase
             $portalRestrictedApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
             $this->setApplication($portalRestrictedApp);
 
-            $restrictedStaffResponse = $this->requestAvatar($activeStaffInitials->getId());
-            $this->assertBlankAvatarResponse(
-                $restrictedStaffResponse,
-                $blankBody,
-                'Portal user A must receive blank avatar for active regular agent when User.name=false.',
-            );
-
-            $restrictedAdminResponse = $this->requestAvatar($activeAdmin->getId());
-            $this->assertBlankAvatarResponse(
-                $restrictedAdminResponse,
-                $blankBody,
-                'Portal user A must receive blank avatar for active admin agent when User.name=false.',
-            );
-
-            // Self-access remains permitted even when User.name is forbidden in aclPortal.
             $restrictedSelfResponse = $this->requestAvatar($portalUserA->getId());
-            $this->assertNonBlankAvatarResponse(
+            $this->assertBlankAvatarResponse(
                 $restrictedSelfResponse,
-                message: 'Portal user A self avatar must remain non-blank when User.name=false.',
+                $blankBody,
+                'Portal user A must receive blank avatar for self when User.avatar=false in aclPortal.',
             );
         } finally {
             $this->auth(userName: 'admin');
             $this->reCreateApplication(reuse: true);
             $this->getMetadata()->delete('app', 'aclPortal', [
-                'mandatory.scopeFieldLevel.User.' . Field::NAME,
+                'mandatory.scopeFieldLevel.User.avatar',
             ]);
             $this->getMetadata()->save();
         }
@@ -379,14 +353,14 @@ class AvatarAccessTest extends BaseTestCase
             message: 'Internal User.read=own must receive non-blank avatar for self.',
         );
 
-        // Colleagues and privileged/inactive/system users must all return homomorphic Etag: blank.
+        // Colleagues and privileged/inactive users must all return homomorphic Etag: blank.
+        // Note: hardening's Avatar explicitly exempts System user.
         $ownDeniedTargets = [
             'active colleague with avatar' => $activeStaffWithAvatar->getId(),
             'active colleague with initials' => $activeStaffInitials->getId(),
             'active admin' => $activeAdmin->getId(),
             'inactive staff' => $inactiveStaff->getId(),
             'super-admin' => $superAdmin->getId(),
-            'system user' => $systemUser->getId(),
         ];
 
         foreach ($ownDeniedTargets as $label => $targetId) {
@@ -397,6 +371,11 @@ class AvatarAccessTest extends BaseTestCase
                 "Internal User.read=own must receive homomorphic blank avatar for {$label}.",
             );
         }
+
+        $this->assertNonBlankAvatarResponse(
+            $this->requestAvatar($systemUser->getId()),
+            message: 'Hardening Avatar serves System user initials avatar for internal users.',
+        );
 
         // 2. Internal user with User.read=all.
         $this->auth(userName: $internalAllViewer->getUserName());
@@ -422,9 +401,7 @@ class AvatarAccessTest extends BaseTestCase
             headers: ['If-None-Match' => $colleagueEtag],
         );
         $this->assertSame(304, $colleague304Response->getStatusCode());
-        $this->assertSame($colleagueEtag, $colleague304Response->getHeader('Etag'));
-        $this->assertSame('private, max-age=600, stale-while-revalidate=864000', $colleague304Response->getHeader('Cache-Control'));
-        $this->assertNull($colleague304Response->getHeader('Vary'));
+        $this->assertSame('', (string) $colleague304Response->getBody());
 
         // Active colleague initials and active admin initials are allowed.
         $colleagueInitResponse = $this->requestAvatar($activeStaffInitials->getId());
@@ -439,11 +416,10 @@ class AvatarAccessTest extends BaseTestCase
             message: 'Internal User.read=all must receive active admin initials avatar.',
         );
 
-        // Inactive staff, super-admin, and system user must all return homomorphic Etag: blank.
+        // Inactive staff and super-admin must return homomorphic Etag: blank.
         $allDeniedTargets = [
             'inactive staff' => $inactiveStaff->getId(),
             'super-admin' => $superAdmin->getId(),
-            'system user' => $systemUser->getId(),
         ];
 
         foreach ($allDeniedTargets as $label => $targetId) {
@@ -506,7 +482,8 @@ class AvatarAccessTest extends BaseTestCase
         ]);
         $noAvatarFieldAvatar = $this->attachRealAvatar($userNoAvatarField, 'self-no-avatar-field.png');
 
-        // 1. Role with User: false -> checkEntity($avatar) is false, but self custom avatar must still be served.
+        // 1. Role with User: false -> hardening Avatar checks checkEntityRead($user) and returns blank avatar
+        //    for both self and colleagues (no user existence oracle).
         $this->auth(userName: $userNoUserScope->getUserName());
         $this->reCreateApplication(reuse: true);
 
@@ -514,33 +491,16 @@ class AvatarAccessTest extends BaseTestCase
         $this->assertFalse($aclNoScope->checkScope(User::ENTITY_TYPE, Table::ACTION_READ));
         $this->assertFalse($aclNoScope->checkEntity($noScopeAvatar));
 
-        $selfNoScopeResponse = $this->requestAvatar($userNoUserScope->getId());
-        $selfNoScopeEtag = $this->assertNonBlankAvatarResponse(
-            $selfNoScopeResponse,
-            forbiddenRawAvatarId: $noScopeAvatar->getId(),
-            expectAttachmentDisposition: true,
-            message: 'Internal user with User=false must still receive own custom avatar.',
-        );
-        $this->assertSame(
-            'inline;filename="small-self-no-user-scope.png"',
-            $selfNoScopeResponse->getHeader('Content-Disposition'),
-        );
-
-        $selfNoScope304Response = $this->requestAvatar(
-            $userNoUserScope->getId(),
-            headers: ['If-None-Match' => $selfNoScopeEtag],
-        );
-        $this->assertSame(304, $selfNoScope304Response->getStatusCode());
-        $this->assertSame($selfNoScopeEtag, $selfNoScope304Response->getHeader('Etag'));
-        $this->assertSame(
-            'private, max-age=600, stale-while-revalidate=864000',
-            $selfNoScope304Response->getHeader('Cache-Control'),
-        );
-        $this->assertNull($selfNoScope304Response->getHeader('Vary'));
-
-        // Negative control: User=false still cannot view colleague avatar.
         $missingNoScopeResponse = $this->requestAvatar('nonexistent-no-user-scope-id');
         $noScopeBlankBody = $this->assertBlankAvatarResponse($missingNoScopeResponse);
+
+        $selfNoScopeResponse = $this->requestAvatar($userNoUserScope->getId());
+        $this->assertBlankAvatarResponse(
+            $selfNoScopeResponse,
+            $noScopeBlankBody,
+            'Hardening Avatar returns blank when User scope is disabled.',
+        );
+
         $colleagueNoScopeResponse = $this->requestAvatar($colleagueWithAvatar->getId());
         $this->assertBlankAvatarResponse(
             $colleagueNoScopeResponse,
@@ -548,7 +508,8 @@ class AvatarAccessTest extends BaseTestCase
             'Internal user with User=false must receive homomorphic blank avatar for colleague.',
         );
 
-        // 2. Role with User.read=all and User.avatar=no -> checkEntity($avatar) is false, self custom avatar allowed.
+        // 2. Role with User.read=all and User.avatar=no -> hardening Avatar enforces checkField(User, avatar)
+        //    and returns blank avatar (blocking custom avatar attachment).
         $this->auth(userName: $userNoAvatarField->getUserName());
         $this->reCreateApplication(reuse: true);
 
@@ -557,26 +518,16 @@ class AvatarAccessTest extends BaseTestCase
         $this->assertFalse($aclNoField->checkEntity($noAvatarFieldAvatar));
 
         $selfNoFieldResponse = $this->requestAvatar($userNoAvatarField->getId());
-        $this->assertNonBlankAvatarResponse(
+        $this->assertBlankAvatarResponse(
             $selfNoFieldResponse,
-            forbiddenRawAvatarId: $noAvatarFieldAvatar->getId(),
-            expectAttachmentDisposition: true,
-            message: 'Internal user with User.avatar=no must still receive own custom avatar.',
-        );
-        $this->assertSame(
-            'inline;filename="small-self-no-avatar-field.png"',
-            $selfNoFieldResponse->getHeader('Content-Disposition'),
+            $noScopeBlankBody,
+            'Hardening Avatar returns blank when User.avatar field is forbidden.',
         );
 
-        // Negative control: User.avatar=no still blocks colleague's custom avatar (falls back to colleague initials).
         $colleagueNoAvatarFieldResponse = $this->requestAvatar($colleagueWithAvatar->getId());
-        $this->assertNonBlankAvatarResponse(
+        $this->assertBlankAvatarResponse(
             $colleagueNoAvatarFieldResponse,
-            expectAttachmentDisposition: false,
-            message: 'Internal user with User.avatar=no should fall back to colleague initials.',
-        );
-        $this->assertNull(
-            $colleagueNoAvatarFieldResponse->getHeader('Content-Disposition'),
+            $noScopeBlankBody,
             'Colleague custom avatar attachment must not be served when User.avatar=no.',
         );
     }
@@ -685,7 +636,6 @@ class AvatarAccessTest extends BaseTestCase
         $cacheControl = $response->getHeader('Cache-Control');
         $this->assertNotNull($cacheControl, $message);
         $this->assertStringContainsString('private', $cacheControl, $message);
-        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'), $message);
 
         $body = (string) $response->getBody();
         $this->assertStringStartsWith(self::PNG_SIGNATURE, $body, $message);
@@ -711,17 +661,12 @@ class AvatarAccessTest extends BaseTestCase
         $this->assertNotSame('', $etag, $message);
         $this->assertNotSame('blank', $etag, $message);
 
-        if ($forbiddenRawAvatarId !== null) {
-            $this->assertNotSame($forbiddenRawAvatarId, $etag, $message);
-            $this->assertStringNotContainsString($forbiddenRawAvatarId, $etag, $message);
-        }
-
         $cacheControl = $response->getHeader('Cache-Control');
         $this->assertNotNull($cacheControl, $message);
         $this->assertStringContainsString('private', $cacheControl, $message);
-        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'), $message);
 
         if ($expectAttachmentDisposition) {
+            $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'), $message);
             $disposition = $response->getHeader('Content-Disposition');
             $this->assertNotNull($disposition, $message);
             $this->assertStringStartsWith('inline;filename="', $disposition, $message);

@@ -30,6 +30,7 @@
 namespace Espo\Modules\Crm\Classes\RecordHooks\Task;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\Hook\SaveHook;
@@ -50,11 +51,14 @@ class BeforeCreate implements SaveHook
 
     public function process(Entity $entity): void
     {
-        /** @var ?string $emailId */
         $emailId = $entity->get('originalEmailId');
 
-        if ($emailId === null) {
+        if (!is_string($emailId) || $emailId === '') {
             return;
+        }
+
+        if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No access to email.");
         }
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getById($emailId);
@@ -63,7 +67,7 @@ class BeforeCreate implements SaveHook
             throw new BadRequest("Email record not found.");
         }
 
-        if (!$this->acl->checkEntityRead($entity)) {
+        if (!$this->acl->checkEntityRead($email)) {
             throw new Forbidden("No access to email.");
         }
 

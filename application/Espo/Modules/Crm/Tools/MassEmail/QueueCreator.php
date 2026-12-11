@@ -29,9 +29,20 @@
 
 namespace Espo\Modules\Crm\Tools\MassEmail;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Log;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Campaign;
+use Espo\Modules\Crm\Entities\TargetList;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
@@ -41,11 +52,15 @@ use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Core\Exceptions\Error;
 use Espo\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
+use RuntimeException;
 use stdClass;
+use Throwable;
 
-class QueueCreator
+class QueueCreator implements InjectableFactoryAware
 {
     private const ERASED_PREFIX = 'ERASED:';
+
+    private ?InjectableFactory $injectableFactory = null;
 
     /** @var string[] */
     protected array $targetLinkList;
@@ -54,8 +69,15 @@ class QueueCreator
         protected EntityManager $entityManager,
         private Metadata $metadata,
         private Log $log,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
+        private ?SelectBuilderFactory $selectBuilderFactory = null,
     ) {
         $this->targetLinkList = $this->metadata->get(['scopes', 'TargetList', 'targetLinkList']) ?? [];
+    }
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
     }
 
     private function cleanupQueueItems(MassEmail $massEmail): void
@@ -80,13 +102,23 @@ class QueueCreator
      * @param iterable<Entity> $additionalTargetList
      * @throws Error
      */
-    public function create(MassEmail $massEmail, bool $isTest = false, iterable $additionalTargetList = []): void
-    {
-        if (!$isTest && $massEmail->getStatus() !== MassEmail::STATUS_PENDING) {
+    public function create(
+        MassEmail $massEmail,
+        bool $isTest = false,
+        iterable $additionalTargetList = [],
+        ?User $user = null,
+    ): void {
+        if ($isTest) {
+            $this->createTestItems($massEmail, $additionalTargetList, $user);
+
+            return;
+        }
+
+        if ($massEmail->getStatus() !== MassEmail::STATUS_PENDING) {
             throw new Error("Mass Email {$massEmail->getId()} should has status 'Pending'.");
         }
 
-        if ($this->toSkipAsInactive($massEmail, $isTest)) {
+        if ($this->toSkipAsInactive($massEmail, false)) {
             $this->log->notice("Skipping mass email {id} queue creation for inactive campaign.", [
                 'id' => $massEmail->getId(),
             ]);
@@ -94,25 +126,150 @@ class QueueCreator
             return;
         }
 
-        $withOptedOut = $massEmail->getCampaign()?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
+        $claimState = new stdClass();
+        $claimState->claimed = false;
 
-        if (!$isTest) {
-            $this->cleanupQueueItems($massEmail);
+        try {
+            $this->entityManager->getTransactionManager()->run(
+                function () use ($massEmail, $additionalTargetList, $user, $claimState): void {
+                    $locked = $this->entityManager
+                        ->getRDBRepositoryByClass(MassEmail::class)
+                        ->forUpdate()
+                        ->where([
+                            Attribute::ID => $massEmail->getId(),
+                            'status' => MassEmail::STATUS_PENDING,
+                            Attribute::DELETED => false,
+                        ])
+                        ->findOne();
+
+                    if (!$locked) {
+                        return;
+                    }
+
+                    $claimState->claimed = true;
+
+                    $actorContext = $this->resolveAuthorizedActor($locked, $user);
+
+                    if ($actorContext === null) {
+                        $this->markMassEmailFailed($locked);
+                        $massEmail->setStatus(MassEmail::STATUS_FAILED);
+
+                        $this->log->warning(
+                            "Mass Email {id} queue creation blocked: acting user is missing, inactive, or lacks required ACL.",
+                            ['id' => $locked->getId()]
+                        );
+
+                        return;
+                    }
+
+                    [$actingUser, $aclManager] = $actorContext;
+
+                    $withOptedOut = $locked->getCampaign()?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
+
+                    $this->cleanupQueueItems($locked);
+
+                    $itemList = $this->getItemList($locked, $withOptedOut, $actingUser, $aclManager);
+
+                    foreach ($additionalTargetList as $record) {
+                        if (!$this->canAccessTarget($record, $actingUser, $aclManager)) {
+                            continue;
+                        }
+
+                        $item = $record->getValueMap();
+                        $item->entityType = $record->getEntityType();
+                        $itemList[] = $item;
+                    }
+
+                    $queuedIds = $this->insertQueueItems($locked, $itemList, $withOptedOut, false);
+
+                    $nextStatus = $queuedIds === [] ?
+                        MassEmail::STATUS_COMPLETE :
+                        MassEmail::STATUS_IN_PROCESS;
+
+                    $locked->setStatus($nextStatus);
+                    $this->entityManager->saveEntity($locked, [SaveOption::SKIP_MODIFIED_BY => true]);
+
+                    $massEmail->setFetched('status', $nextStatus);
+                    $massEmail->setStatus($nextStatus);
+                }
+            );
+        } catch (Throwable $e) {
+            if ($this->isClaimed($claimState)) {
+                $this->markMassEmailFailedIfPending($massEmail);
+            }
+
+            throw $e;
         }
+    }
+
+    private function isClaimed(stdClass $claimState): bool
+    {
+        return (bool) ($claimState->claimed ?? false);
+    }
+
+    /**
+     * Create test queue items for a specific user and return their IDs.
+     *
+     * @param iterable<Entity> $additionalTargetList
+     * @return string[]
+     */
+    public function createForTest(
+        MassEmail $massEmail,
+        iterable $additionalTargetList,
+        ?User $user = null,
+    ): array {
+        return $this->createTestItems($massEmail, $additionalTargetList, $user);
+    }
+
+    /**
+     * @param iterable<Entity> $additionalTargetList
+     * @return string[]
+     */
+    private function createTestItems(
+        MassEmail $massEmail,
+        iterable $additionalTargetList,
+        ?User $user,
+    ): array {
+        $actorContext = $this->resolveAuthorizedActor($massEmail, $user);
+
+        if ($actorContext === null) {
+            $this->log->warning(
+                "Mass Email {id} test queue creation blocked: acting user is missing, inactive, or lacks required ACL.",
+                ['id' => $massEmail->getId()]
+            );
+
+            return [];
+        }
+
+        [$actingUser, $aclManager] = $actorContext;
+        $withOptedOut = $massEmail->getCampaign()?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
 
         $itemList = [];
 
-        if (!$isTest) {
-            $itemList = $this->getItemList($massEmail, $withOptedOut);
-        }
-
         foreach ($additionalTargetList as $record) {
+            if (!$this->canAccessTarget($record, $actingUser, $aclManager)) {
+                continue;
+            }
+
             $item = $record->getValueMap();
-
             $item->entityType = $record->getEntityType();
-
             $itemList[] = $item;
         }
+
+        return $this->insertQueueItems($massEmail, $itemList, $withOptedOut, true);
+    }
+
+    /**
+     * @param stdClass[] $itemList
+     * @return string[]
+     */
+    private function insertQueueItems(
+        MassEmail $massEmail,
+        array $itemList,
+        bool $withOptedOut,
+        bool $isTest,
+    ): array {
+        $createdIdList = [];
 
         foreach ($itemList as $item) {
             $emailAddress = $item->emailAddress ?? null;
@@ -146,19 +303,152 @@ class QueueCreator
             ]);
 
             $this->entityManager->saveEntity($queueItem);
+
+            $createdIdList[] = $queueItem->getId();
         }
 
-        if ($isTest) {
-            return;
+        return $createdIdList;
+    }
+
+    private function markMassEmailFailed(MassEmail $massEmail): void
+    {
+        $massEmail->setStatus(MassEmail::STATUS_FAILED);
+
+        $this->entityManager->saveEntity($massEmail, [SaveOption::SKIP_MODIFIED_BY => true]);
+    }
+
+    private function markMassEmailFailedIfPending(MassEmail $massEmail): void
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(MassEmail::ENTITY_TYPE)
+            ->set(['status' => MassEmail::STATUS_FAILED])
+            ->where([
+                Attribute::ID => $massEmail->getId(),
+                'status' => MassEmail::STATUS_PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $updated = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->rowCount();
+
+        if ($updated === 1) {
+            $massEmail->setFetched('status', MassEmail::STATUS_FAILED);
+            $massEmail->setStatus(MassEmail::STATUS_FAILED);
+        }
+    }
+
+    /**
+     * @return ?array{User, AclManager}
+     */
+    private function resolveAuthorizedActor(MassEmail $massEmail, ?User $explicitUser): ?array
+    {
+        $user = $explicitUser;
+
+        if (!$user) {
+            $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
+            $modifiedById = $massEmail->get('modifiedById');
+
+            if (is_string($modifiedById) && $modifiedById !== '') {
+                $modifierQuery = $this->entityManager
+                    ->getQueryBuilder()
+                    ->select()
+                    ->from(User::ENTITY_TYPE)
+                    ->withDeleted()
+                    ->where([Attribute::ID => $modifiedById])
+                    ->build();
+
+                $modifier = $userRepository->clone($modifierQuery)->findOne();
+
+                if ($modifier && $modifier->isSystem()) {
+                    $modifiedById = null;
+                } elseif ($modifier && !$modifier->get(Attribute::DELETED)) {
+                    $user = $modifier;
+                } else {
+                    return null;
+                }
+            }
+
+            if (!$user && (!is_string($modifiedById) || $modifiedById === '')) {
+                $createdById = $massEmail->get('createdById');
+
+                if (!is_string($createdById) || $createdById === '') {
+                    return null;
+                }
+
+                $user = $userRepository->getById($createdById);
+            }
         }
 
-        $massEmail->setStatus(MassEmail::STATUS_IN_PROCESS);
-
-        if ($itemList === []) {
-            $massEmail->setStatus(MassEmail::STATUS_COMPLETE);
+        if (!$user || !$user->isActive() || $user->isPortal()) {
+            return null;
         }
 
-        $this->entityManager->saveEntity($massEmail);
+        try {
+            $aclManager = $this->getUserAclManagerProvider()->get($user);
+
+            if (!$aclManager->checkEntityRead($user, $massEmail)) {
+                return null;
+            }
+
+            $campaign = $massEmail->getCampaign();
+
+            if ($campaign && !$aclManager->checkEntityRead($user, $campaign)) {
+                return null;
+            }
+
+            $emailTemplate = $massEmail->getEmailTemplate();
+
+            if (!$emailTemplate || !$aclManager->checkEntityRead($user, $emailTemplate)) {
+                return null;
+            }
+        } catch (NotAvailable|NotImplemented) {
+            return null;
+        }
+
+        return [$user, $aclManager];
+    }
+
+    private function canAccessTarget(Entity $record, User $user, AclManager $aclManager): bool
+    {
+        $entityType = $record->getEntityType();
+
+        try {
+            return $aclManager->checkEntityRead($user, $record) &&
+                $aclManager->checkField($user, $entityType, Field::EMAIL_ADDRESS, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function getUserAclManagerProvider(): UserAclManagerProvider
+    {
+        if ($this->userAclManagerProvider === null) {
+            if ($this->injectableFactory === null) {
+                throw new RuntimeException('UserAclManagerProvider is not initialized.');
+            }
+
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        return $this->userAclManagerProvider;
+    }
+
+    private function getSelectBuilderFactory(): SelectBuilderFactory
+    {
+        if ($this->selectBuilderFactory === null) {
+            if ($this->injectableFactory === null) {
+                throw new RuntimeException('SelectBuilderFactory is not initialized.');
+            }
+
+            $this->selectBuilderFactory = $this->injectableFactory->create(SelectBuilderFactory::class);
+        }
+
+        return $this->selectBuilderFactory;
     }
 
     private function getEmailAddressRepository(): EmailAddressRepository
@@ -177,13 +467,18 @@ class QueueCreator
     /**
      * @return stdClass[]
      */
-    private function getItemList(MassEmail $massEmail, bool $withOptedOut): array
-    {
+    private function getItemList(
+        MassEmail $massEmail,
+        bool $withOptedOut,
+        User $user,
+        AclManager $aclManager,
+    ): array {
         $metTargetHash = [];
         $metEmailAddressHash = [];
 
         $itemList = [];
 
+        // Keep excludingTargetLists unfiltered so legal/GDPR exclusions always apply.
         foreach ($massEmail->getExcludingTargetLists() as $excludingTargetList) {
             foreach ($this->targetLinkList as $link) {
                 $targets = $this->entityManager
@@ -206,22 +501,57 @@ class QueueCreator
             }
         }
 
+        $targetListDefs = $this->entityManager->getDefs()->getEntity(TargetList::ENTITY_TYPE);
+
         foreach ($massEmail->getTargetLists() as $targetList) {
+            try {
+                if (!$aclManager->checkEntityRead($user, $targetList)) {
+                    continue;
+                }
+            } catch (NotImplemented) {
+                continue;
+            }
+
             foreach ($this->targetLinkList as $link) {
+                if (!$targetListDefs->hasRelation($link)) {
+                    continue;
+                }
+
+                $targetEntityType = $targetListDefs->getRelation($link)->getForeignEntityType();
+
+                if (
+                    !$aclManager->checkScope($user, $targetEntityType, Table::ACTION_READ) ||
+                    !$aclManager->checkField($user, $targetEntityType, Field::EMAIL_ADDRESS, Table::ACTION_READ)
+                ) {
+                    continue;
+                }
+
                 $where = [];
 
                 if (!$withOptedOut) {
                     $where = ['@relation.optedOut' => false];
                 }
 
+                $targetSelectQuery = $this->getSelectBuilderFactory()
+                    ->create()
+                    ->from($targetEntityType)
+                    ->forUser($user)
+                    ->withAccessControlFilter()
+                    ->build();
+
                 $records = $this->entityManager
+                    ->getRDBRepository(TargetList::ENTITY_TYPE)
                     ->getRelation($targetList, $link)
-                    ->select([Attribute::ID, Field::EMAIL_ADDRESS])
+                    ->clone($targetSelectQuery)
                     ->sth()
                     ->where($where)
                     ->find();
 
                 foreach ($records as $record) {
+                    if (!$this->canAccessTarget($record, $user, $aclManager)) {
+                        continue;
+                    }
+
                     $hashId = $record->getEntityType() . '-' . $record->getId();
 
                     $emailAddress = $record->get(Field::EMAIL_ADDRESS);

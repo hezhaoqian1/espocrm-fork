@@ -29,9 +29,11 @@
 
 namespace tests\unit\Espo\Tools\Attachment;
 
+use Closure;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Field\Link;
@@ -40,15 +42,16 @@ use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\JobScheduler;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\ORM\Type\FieldType;
-use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\File\MimeType;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
-use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Checker;
 use Espo\Tools\Attachment\DetailsObtainer;
@@ -56,6 +59,7 @@ use Espo\Tools\Attachment\Jobs\MoveToStorage;
 use Espo\Tools\Attachment\UploadService;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class UploadServiceSecurityTest extends TestCase
 {
@@ -90,19 +94,63 @@ class UploadServiceSecurityTest extends TestCase
     }
 
     /**
-     * @return User&MockObject
+     * @return TransactionManager&MockObject
      */
-    private function createUser(
-        string $id = 'user-1',
-        bool $isEffectiveAdmin = false,
-        bool $hasId = true,
-    ): User {
-        $user = $this->createMock(User::class);
-        $user->method('getId')->willReturn($id);
-        $user->method('hasId')->willReturn($hasId);
-        $user->method('isEffectiveAdmin')->willReturn($isEffectiveAdmin);
+    private function createStatefulTransactionManager(): TransactionManager
+    {
+        $state = new class () {
+            public int $level = 0;
+            /** @var list<Closure(): void> */
+            public array $afterCommit = [];
+            /** @var list<Closure(): void> */
+            public array $afterRollback = [];
+        };
 
-        return $user;
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('getLevel')->willReturnCallback(static fn (): int => $state->level);
+        $tm->method('start')->willReturnCallback(static function () use ($state): void {
+            $state->level++;
+        });
+        $tm->method('addAfterCommitCallback')->willReturnCallback(
+            static function (Closure $cb) use ($state): void {
+                $state->afterCommit[] = $cb;
+            }
+        );
+        $tm->method('addAfterRollbackCallback')->willReturnCallback(
+            static function (Closure $cb) use ($state): void {
+                $state->afterRollback[] = $cb;
+            }
+        );
+        $tm->method('commit')->willReturnCallback(static function () use ($state): void {
+            if ($state->level > 0) {
+                $state->level--;
+            }
+
+            if ($state->level === 0) {
+                $callbacks = $state->afterCommit;
+                $state->afterCommit = [];
+                $state->afterRollback = [];
+
+                foreach ($callbacks as $cb) {
+                    $cb();
+                }
+            }
+        });
+        $tm->method('rollback')->willReturnCallback(static function () use ($state): void {
+            if ($state->level > 0) {
+                $state->level--;
+            }
+
+            $callbacks = $state->afterRollback;
+            $state->afterCommit = [];
+            $state->afterRollback = [];
+
+            foreach ($callbacks as $cb) {
+                $cb();
+            }
+        });
+
+        return $tm;
     }
 
     /**
@@ -116,12 +164,16 @@ class UploadServiceSecurityTest extends TestCase
         string $name = 'file.bin',
         string $type = 'application/octet-stream',
         ?string $parentType = 'Account',
+        ?string $parentId = null,
+        ?string $relatedId = null,
         ?string $targetField = 'attachments',
         bool $isBeingUploaded = true,
         string $storage = EspoUploadDir::NAME,
+        ?string $rawSourceId = null,
     ): Attachment {
         $attachment = $this->createMock(Attachment::class);
         $attachment->method('getId')->willReturn($id);
+        $attachment->method('getSourceId')->willReturn($rawSourceId ?? $id);
         $attachment->method('hasId')->willReturn(true);
         $attachment->method('getCreatedBy')->willReturn(Link::create($createdById));
         $attachment->method('getSize')->willReturn($size);
@@ -129,13 +181,19 @@ class UploadServiceSecurityTest extends TestCase
         $attachment->method('getName')->willReturn($name);
         $attachment->method('getType')->willReturn($type);
         $attachment->method('getParentType')->willReturn($parentType);
+        $attachment->method('getParentId')->willReturn($parentId);
+        $attachment->method('getRelatedId')->willReturn($relatedId);
         $attachment->method('getTargetField')->willReturn($targetField);
         $attachment->method('isBeingUploaded')->willReturn($isBeingUploaded);
         $attachment->method('getStorage')->willReturn($storage);
         $attachment->method('get')->willReturnCallback(
-            static function (string $attribute) use ($createdById): mixed {
+            static function (string $attribute) use ($createdById, $rawSourceId): mixed {
                 if ($attribute === 'createdById') {
                     return $createdById;
+                }
+
+                if ($attribute === 'sourceId') {
+                    return $rawSourceId;
                 }
 
                 return null;
@@ -146,37 +204,51 @@ class UploadServiceSecurityTest extends TestCase
     }
 
     /**
-     * @return ServiceContainer&MockObject
-     */
-    private function createRecordServiceContainer(?Attachment $attachment, string $id = 'att-1'): ServiceContainer
-    {
-        $recordService = $this->createMock(RecordService::class);
-        $recordService->method('getEntity')
-            ->with($id)
-            ->willReturn($attachment);
-
-        $container = $this->createMock(ServiceContainer::class);
-        $container->method('get')
-            ->with(Attachment::ENTITY_TYPE)
-            ->willReturn($recordService);
-
-        return $container;
-    }
-
-    /**
      * @return EntityManager&MockObject
      */
-    private function createEntityManagerWithFilePath(Attachment $attachment, string $filePath): EntityManager
-    {
-        $repository = $this->createMock(AttachmentRepository::class);
-        $repository->method('getFilePath')
-            ->with($attachment)
-            ->willReturn($filePath);
+    private function createEntityManagerForUpload(
+        ?Attachment $attachment,
+        string $filePath = '/tmp/espo-upload',
+        ?Attachment $copiedRef = null,
+        ?TransactionManager $transactionManager = null,
+    ): EntityManager {
+        $forUpdateBuilder = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateBuilder->method('forUpdate')->willReturnSelf();
+        $forUpdateBuilder->method('where')->willReturnSelf();
+        $forUpdateBuilder->method('findOne')->willReturn($attachment);
+
+        $copyRefBuilder = $this->createMock(RDBSelectBuilder::class);
+        $copyRefBuilder->method('where')->willReturnSelf();
+        $copyRefBuilder->method('findOne')->willReturn($copiedRef);
+
+        /** @var RDBRepository<Attachment>&MockObject $rdbRepo */
+        $rdbRepo = $this->createMock(RDBRepository::class);
+        $rdbRepo->method('select')->willReturnCallback(
+            static function (mixed $select) use ($forUpdateBuilder, $copyRefBuilder): RDBSelectBuilder {
+                if (is_array($select) && count($select) === 1) {
+                    return $copyRefBuilder;
+                }
+
+                return $forUpdateBuilder;
+            }
+        );
+
+        $attachmentRepo = $this->createMock(AttachmentRepository::class);
+        if ($attachment !== null) {
+            $attachmentRepo->method('getFilePath')
+                ->with($attachment)
+                ->willReturn($filePath);
+        }
 
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')
+            ->willReturn($transactionManager ?? $this->createStatefulTransactionManager());
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($rdbRepo);
         $entityManager->method('getRepositoryByClass')
             ->with(Attachment::class)
-            ->willReturn($repository);
+            ->willReturn($attachmentRepo);
 
         return $entityManager;
     }
@@ -238,7 +310,6 @@ class UploadServiceSecurityTest extends TestCase
 
         $attachment = $this->createAttachment(
             id: 'att-inline-1',
-            createdById: 'user-1',
             size: $totalSize,
             role: Attachment::ROLE_INLINE_ATTACHMENT,
             name: 'evil.png',
@@ -247,18 +318,20 @@ class UploadServiceSecurityTest extends TestCase
             targetField: 'body',
         );
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')
             ->with(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)
+            ->willReturn(true);
+        $acl->expects($this->once())
+            ->method('checkEntityRead')
+            ->with($attachment)
             ->willReturn(true);
         $acl->expects($this->once())
             ->method('checkEntityEdit')
             ->with($attachment)
             ->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $filePath);
+        $entityManager = $this->createEntityManagerForUpload($attachment, $filePath);
         $entityManager->expects($this->once())
             ->method('removeEntity')
             ->with($attachment);
@@ -271,7 +344,7 @@ class UploadServiceSecurityTest extends TestCase
             ->willReturn(true);
         $fileManager->method('getSize')
             ->with($filePath)
-            ->willReturn($existingSize);
+            ->willReturnOnConsecutiveCalls($existingSize, $totalSize);
         $fileManager->expects($this->once())
             ->method('appendContents')
             ->with($filePath, $chunk)
@@ -298,13 +371,12 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $jobSchedulerFactory,
-            $this->createRecordServiceContainer($attachment, 'att-inline-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $detailsObtainer,
             $checker,
-            $user,
         );
 
         $this->expectException(ForbiddenSilent::class);
@@ -313,7 +385,7 @@ class UploadServiceSecurityTest extends TestCase
         $service->uploadChunk('att-inline-1', $this->encodeDataUrl($chunk, 'image/png'));
     }
 
-    public function testInlineAttachmentRealMagicBytesRejectHtmlDisguisedAsPngAndDeleteTempFile(): void
+    public function testInlineAttachmentRealMagicBytesRejectHtmlDisguisedAsPng(): void
     {
         $tempFile = $this->createTempFilePath();
         $chunk1 = '<html><body>';
@@ -322,7 +394,6 @@ class UploadServiceSecurityTest extends TestCase
 
         $attachment = $this->createAttachment(
             id: 'att-inline-real-1',
-            createdById: 'user-1',
             size: $totalSize,
             role: Attachment::ROLE_INLINE_ATTACHMENT,
             name: 'evil.png',
@@ -331,13 +402,12 @@ class UploadServiceSecurityTest extends TestCase
             targetField: 'body',
         );
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $tempFile);
+        $entityManager = $this->createEntityManagerForUpload($attachment, $tempFile);
         $entityManager->expects($this->once())
             ->method('removeEntity')
             ->with($attachment);
@@ -353,13 +423,12 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $jobSchedulerFactory,
-            $this->createRecordServiceContainer($attachment, 'att-inline-real-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             new FileManager(),
             $detailsObtainer,
             $this->createRealImageChecker($detailsObtainer),
-            $user,
         );
 
         $service->uploadChunk('att-inline-real-1', $this->encodeDataUrl($chunk1, 'image/png'));
@@ -370,8 +439,6 @@ class UploadServiceSecurityTest extends TestCase
             $this->fail('Expected ForbiddenSilent to be thrown for HTML disguised as PNG.');
         } catch (ForbiddenSilent $e) {
             $this->assertSame('Detected mime type does not correspond to extension.', $e->getMessage());
-            // Physical file unlinking is delegated to RemoveFile hook via removeEntity() to preserve sourceId ref-counting.
-            $this->assertFileExists($tempFile);
         }
     }
 
@@ -382,22 +449,17 @@ class UploadServiceSecurityTest extends TestCase
 
         $attachment = $this->createAttachment(
             id: 'att-size-1',
-            createdById: 'user-1',
             size: 10,
         );
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $filePath);
-        $entityManager->expects($this->once())
-            ->method('removeEntity')
-            ->with($attachment);
-        $entityManager->expects($this->never())
-            ->method('saveEntity');
+        $entityManager = $this->createEntityManagerForUpload($attachment, $filePath);
+        $entityManager->expects($this->never())->method('removeEntity');
+        $entityManager->expects($this->never())->method('saveEntity');
 
         $fileManager = $this->createMock(FileManager::class);
         $fileManager->method('isFile')->with($filePath)->willReturn(true);
@@ -416,16 +478,16 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $jobSchedulerFactory,
-            $this->createRecordServiceContainer($attachment, 'att-size-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $detailsObtainer,
             $checker,
-            $user,
         );
 
-        $this->expectException(BadRequest::class);
+        $this->expectException(Error::class);
+        $this->expectExceptionMessage('File size mismatch.');
 
         $service->uploadChunk('att-size-1', $this->encodeDataUrl($chunk));
     }
@@ -437,22 +499,17 @@ class UploadServiceSecurityTest extends TestCase
 
         $attachment = $this->createAttachment(
             id: 'att-max-1',
-            createdById: 'user-1',
             size: 20,
         );
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $filePath);
-        $entityManager->expects($this->once())
-            ->method('removeEntity')
-            ->with($attachment);
-        $entityManager->expects($this->never())
-            ->method('saveEntity');
+        $entityManager = $this->createEntityManagerForUpload($attachment, $filePath);
+        $entityManager->expects($this->never())->method('removeEntity');
+        $entityManager->expects($this->never())->method('saveEntity');
 
         $fileManager = $this->createMock(FileManager::class);
         $fileManager->method('isFile')->with($filePath)->willReturn(true);
@@ -471,28 +528,27 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $jobSchedulerFactory,
-            $this->createRecordServiceContainer($attachment, 'att-max-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $detailsObtainer,
             $checker,
-            $user,
         );
 
         $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Max attachment size exceeded.');
 
         $service->uploadChunk('att-max-1', $this->encodeDataUrl($chunk));
     }
 
-    public function testMaxFileSizeZeroAllowsNormalUploadPositiveControl(): void
+    public function testNormalNonImageUploadWithinLimitSucceedsPositiveControl(): void
     {
-        $filePath = '/tmp/espo-unlimited-upload';
+        $filePath = '/tmp/espo-normal-upload';
         $payload = '0123456789abcdef';
 
         $attachment = $this->createAttachment(
-            id: 'att-unlimited-1',
-            createdById: 'user-1',
+            id: 'att-normal-1',
             size: strlen($payload),
             role: Attachment::ROLE_ATTACHMENT,
             name: 'document.pdf',
@@ -502,65 +558,98 @@ class UploadServiceSecurityTest extends TestCase
             ->method('set')
             ->with('isBeingUploaded', false);
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $filePath);
+        $entityManager = $this->createEntityManagerForUpload($attachment, $filePath);
         $entityManager->expects($this->never())->method('removeEntity');
         $entityManager->expects($this->once())->method('saveEntity')->with($attachment);
 
         $fileManager = $this->createMock(FileManager::class);
         $fileManager->method('isFile')->with($filePath)->willReturn(false);
+        $fileManager->method('getSize')->with($filePath)->willReturn(strlen($payload));
         $fileManager->expects($this->once())
             ->method('appendContents')
             ->with($filePath, $payload)
             ->willReturn(true);
 
         $detailsObtainer = $this->createMock(DetailsObtainer::class);
-        $detailsObtainer->method('getUploadMaxSize')->with($attachment)->willReturn(0);
+        $detailsObtainer->method('getUploadMaxSize')->with($attachment)->willReturn(1024);
         $detailsObtainer->method('getFieldType')->with($attachment)->willReturn(FieldType::FILE);
 
         $checker = $this->createMock(Checker::class);
         $checker->expects($this->never())->method('checkTypeImage');
 
         $service = new UploadService(
-            $this->createJobSchedulerFactoryExpectingSchedule('att-unlimited-1'),
-            $this->createRecordServiceContainer($attachment, 'att-unlimited-1'),
+            $this->createJobSchedulerFactoryExpectingSchedule('att-normal-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $detailsObtainer,
             $checker,
-            $user,
         );
 
-        $service->uploadChunk('att-unlimited-1', $this->encodeDataUrl($payload, 'application/pdf'));
+        $service->uploadChunk('att-normal-1', $this->encodeDataUrl($payload, 'application/pdf'));
     }
 
-    public function testNonCreatorDeniedWhenCheckEntityEditFailsWithoutTouchingFile(): void
+    public function testDeniedWhenCheckEntityReadFailsWithoutTouchingFile(): void
     {
-        $attachment = $this->createAttachment(
-            id: 'att-owner-1',
-            createdById: 'owner-user',
-            size: 10,
-        );
-
-        $attacker = $this->createUser(id: 'other-user', isEffectiveAdmin: false);
+        $attachment = $this->createAttachment(id: 'att-read-denied');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')
             ->with(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)
+            ->willReturn(true);
+        $acl->expects($this->once())
+            ->method('checkEntityRead')
+            ->with($attachment)
+            ->willReturn(false);
+        $acl->expects($this->never())->method('checkEntityEdit');
+
+        $entityManager = $this->createEntityManagerForUpload($attachment);
+        $entityManager->expects($this->never())->method('removeEntity');
+        $entityManager->expects($this->never())->method('saveEntity');
+
+        $fileManager = $this->createMock(FileManager::class);
+        $fileManager->expects($this->never())->method('isFile');
+        $fileManager->expects($this->never())->method('appendContents');
+
+        $service = new UploadService(
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createMock(ServiceContainer::class),
+            $acl,
+            $entityManager,
+            $fileManager,
+            $this->createMock(DetailsObtainer::class),
+            $this->createMock(Checker::class),
+        );
+
+        $this->expectException(Forbidden::class);
+
+        $service->uploadChunk('att-read-denied', $this->encodeDataUrl('evil'));
+    }
+
+    public function testDeniedWhenCheckEntityEditFailsWithoutTouchingFile(): void
+    {
+        $attachment = $this->createAttachment(id: 'att-edit-denied');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)
+            ->willReturn(true);
+        $acl->expects($this->once())
+            ->method('checkEntityRead')
+            ->with($attachment)
             ->willReturn(true);
         $acl->expects($this->once())
             ->method('checkEntityEdit')
             ->with($attachment)
             ->willReturn(false);
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getRepositoryByClass');
+        $entityManager = $this->createEntityManagerForUpload($attachment);
         $entityManager->expects($this->never())->method('removeEntity');
         $entityManager->expects($this->never())->method('saveEntity');
 
@@ -571,111 +660,104 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $this->createMock(JobSchedulerFactory::class),
-            $this->createRecordServiceContainer($attachment, 'att-owner-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $this->createMock(DetailsObtainer::class),
             $this->createMock(Checker::class),
-            $attacker,
         );
 
         $this->expectException(Forbidden::class);
 
-        $service->uploadChunk('att-owner-1', $this->encodeDataUrl('evil'));
+        $service->uploadChunk('att-edit-denied', $this->encodeDataUrl('evil'));
     }
 
-    public function testNonCreatorDeniedEvenWhenCheckEntityEditReturnsTrueWithoutTouchingFile(): void
+    public function testAlreadyLinkedAttachmentIsRejectedBeforeTouchingFile(): void
     {
         $attachment = $this->createAttachment(
-            id: 'att-owner-2',
-            createdById: 'owner-user',
-            size: 10,
+            id: 'att-linked-1',
+            parentId: 'account-123',
         );
-
-        $attacker = $this->createUser(id: 'other-user', isEffectiveAdmin: false);
-
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')
-            ->with(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)
-            ->willReturn(true);
-        $acl->expects($this->once())
-            ->method('checkEntityEdit')
-            ->with($attachment)
-            ->willReturn(true);
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getRepositoryByClass');
-        $entityManager->expects($this->never())->method('removeEntity');
-        $entityManager->expects($this->never())->method('saveEntity');
-
-        $fileManager = $this->createMock(FileManager::class);
-        $fileManager->expects($this->never())->method('isFile');
-        $fileManager->expects($this->never())->method('appendContents');
-        $fileManager->expects($this->never())->method('removeFile');
-
-        $service = new UploadService(
-            $this->createMock(JobSchedulerFactory::class),
-            $this->createRecordServiceContainer($attachment, 'att-owner-2'),
-            $acl,
-            $entityManager,
-            $fileManager,
-            $this->createMock(DetailsObtainer::class),
-            $this->createMock(Checker::class),
-            $attacker,
-        );
-
-        $this->expectException(Forbidden::class);
-
-        $service->uploadChunk('att-owner-2', $this->encodeDataUrl('evil'));
-    }
-
-    public function testEffectiveAdminCanUploadChunkForAnotherUsersAttachmentPositiveControl(): void
-    {
-        $filePath = '/tmp/espo-admin-upload';
-        $payload = 'admin-ok';
-
-        $attachment = $this->createAttachment(
-            id: 'att-admin-1',
-            createdById: 'owner-user',
-            size: strlen($payload),
-        );
-        $attachment->expects($this->once())
-            ->method('set')
-            ->with('isBeingUploaded', false);
-
-        $admin = $this->createUser(id: 'admin-1', isEffectiveAdmin: true);
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
-        $acl->expects($this->once())->method('checkEntityEdit')->with($attachment)->willReturn(true);
-
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $filePath);
-        $entityManager->expects($this->once())->method('saveEntity')->with($attachment);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
+        $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
         $fileManager = $this->createMock(FileManager::class);
-        $fileManager->method('isFile')->with($filePath)->willReturn(false);
-        $fileManager->expects($this->once())->method('appendContents')->with($filePath, $payload);
-
-        $detailsObtainer = $this->createMock(DetailsObtainer::class);
-        $detailsObtainer->method('getUploadMaxSize')->with($attachment)->willReturn(1024);
-        $detailsObtainer->method('getFieldType')->with($attachment)->willReturn(FieldType::FILE);
+        $fileManager->expects($this->never())->method('appendContents');
 
         $service = new UploadService(
-            $this->createJobSchedulerFactoryExpectingSchedule('att-admin-1'),
-            $this->createRecordServiceContainer($attachment, 'att-admin-1'),
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createMock(ServiceContainer::class),
             $acl,
-            $entityManager,
+            $this->createEntityManagerForUpload($attachment),
             $fileManager,
-            $detailsObtainer,
+            $this->createMock(DetailsObtainer::class),
             $this->createMock(Checker::class),
-            $admin,
         );
 
-        $service->uploadChunk('att-admin-1', $this->encodeDataUrl($payload));
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('already linked');
+
+        $service->uploadChunk('att-linked-1', $this->encodeDataUrl('evil'));
     }
 
-    public function testCreatorInlineAttachmentPassesCheckTypeImageAndClearsIsBeingUploadedPositiveControl(): void
+    public function testCopiedOrCopyReferencedAttachmentIsRejectedBeforeTouchingFile(): void
+    {
+        // 1. Attachment has sourceId set (is a copy).
+        $copiedAttachment = $this->createAttachment(
+            id: 'att-copy-1',
+            rawSourceId: 'att-original-1',
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+        $acl->method('checkEntityEdit')->willReturn(true);
+
+        $fileManager = $this->createMock(FileManager::class);
+        $fileManager->expects($this->never())->method('appendContents');
+
+        $service1 = new UploadService(
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createMock(ServiceContainer::class),
+            $acl,
+            $this->createEntityManagerForUpload($copiedAttachment),
+            $fileManager,
+            $this->createMock(DetailsObtainer::class),
+            $this->createMock(Checker::class),
+        );
+
+        try {
+            $service1->uploadChunk('att-copy-1', $this->encodeDataUrl('evil'));
+            $this->fail('Expected Forbidden for copied attachment.');
+        } catch (Forbidden $e) {
+            $this->assertStringContainsString('copied attachment', $e->getMessage());
+        }
+
+        // 2. Attachment is referenced by another copy.
+        $referencedAttachment = $this->createAttachment(id: 'att-original-2');
+        $copyReference = $this->createAttachment(id: 'att-copy-ref-2', rawSourceId: 'att-original-2');
+
+        $service2 = new UploadService(
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createMock(ServiceContainer::class),
+            $acl,
+            $this->createEntityManagerForUpload($referencedAttachment, copiedRef: $copyReference),
+            $fileManager,
+            $this->createMock(DetailsObtainer::class),
+            $this->createMock(Checker::class),
+        );
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('referenced by copies');
+
+        $service2->uploadChunk('att-original-2', $this->encodeDataUrl('evil'));
+    }
+
+    public function testInlineAttachmentPassesCheckTypeImageAndClearsIsBeingUploadedPositiveControl(): void
     {
         $tempFile = $this->createTempFilePath();
         $pngBytes = base64_decode(self::VALID_PNG_BASE64, true);
@@ -686,7 +768,6 @@ class UploadServiceSecurityTest extends TestCase
 
         $attachment = $this->createAttachment(
             id: 'att-inline-ok-1',
-            createdById: 'user-1',
             size: strlen($pngBytes),
             role: Attachment::ROLE_INLINE_ATTACHMENT,
             name: 'valid.png',
@@ -698,13 +779,12 @@ class UploadServiceSecurityTest extends TestCase
             ->method('set')
             ->with('isBeingUploaded', false);
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $tempFile);
+        $entityManager = $this->createEntityManagerForUpload($attachment, $tempFile);
         $entityManager->expects($this->never())->method('removeEntity');
         $entityManager->expects($this->once())->method('saveEntity')->with($attachment);
 
@@ -714,13 +794,12 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $this->createJobSchedulerFactoryExpectingSchedule('att-inline-ok-1'),
-            $this->createRecordServiceContainer($attachment, 'att-inline-ok-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             new FileManager(),
             $detailsObtainer,
             $this->createRealImageChecker($detailsObtainer),
-            $user,
         );
 
         $service->uploadChunk('att-inline-ok-1', $this->encodeDataUrl($part1, 'image/png'));
@@ -730,14 +809,13 @@ class UploadServiceSecurityTest extends TestCase
         $this->assertSame($pngBytes, file_get_contents($tempFile));
     }
 
-    public function testInlineAttachmentRealMagicBytesRejectSvgDisguisedAsPngAndDeleteTempFile(): void
+    public function testInlineAttachmentRealMagicBytesRejectSvgDisguisedAsPng(): void
     {
         $tempFile = $this->createTempFilePath();
         $svgPayload = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
 
         $attachment = $this->createAttachment(
             id: 'att-inline-svg-1',
-            createdById: 'user-1',
             size: strlen($svgPayload),
             role: Attachment::ROLE_INLINE_ATTACHMENT,
             name: 'vector.png',
@@ -746,13 +824,12 @@ class UploadServiceSecurityTest extends TestCase
             targetField: 'body',
         );
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $tempFile);
+        $entityManager = $this->createEntityManagerForUpload($attachment, $tempFile);
         $entityManager->expects($this->once())->method('removeEntity')->with($attachment);
         $entityManager->expects($this->never())->method('saveEntity');
 
@@ -765,13 +842,12 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $jobSchedulerFactory,
-            $this->createRecordServiceContainer($attachment, 'att-inline-svg-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             new FileManager(),
             $detailsObtainer,
             $this->createRealImageChecker($detailsObtainer),
-            $user,
         );
 
         try {
@@ -779,47 +855,52 @@ class UploadServiceSecurityTest extends TestCase
             $this->fail('Expected ForbiddenSilent to be thrown for SVG disguised as PNG.');
         } catch (ForbiddenSilent $e) {
             $this->assertSame('Detected mime type does not correspond to extension.', $e->getMessage());
-            // Physical file unlinking is delegated to RemoveFile hook via removeEntity() to preserve sourceId ref-counting.
-            $this->assertFileExists($tempFile);
         }
     }
 
-    public function testUserWithoutIdDeniedEvenWhenAttachmentHasNoCreator(): void
+    public function testRollbackTruncatesAppendedChunkOnFinalizeSaveFailure(): void
     {
-        $attachment = $this->createMock(Attachment::class);
-        $attachment->method('getId')->willReturn('att-orphan-1');
-        $attachment->method('hasId')->willReturn(true);
-        $attachment->method('getCreatedBy')->willReturn(null);
-        $attachment->method('get')->willReturn(null);
-        $attachment->method('isBeingUploaded')->willReturn(true);
-        $attachment->method('getStorage')->willReturn(EspoUploadDir::NAME);
+        $tempFile = $this->createTempFilePath();
+        file_put_contents($tempFile, 'prefix');
 
-        $user = $this->createUser(id: '', isEffectiveAdmin: false, hasId: false);
+        $chunk = '-tail';
+        $attachment = $this->createAttachment(
+            id: 'att-rollback-1',
+            size: strlen('prefix') + strlen($chunk),
+            name: 'doc.txt',
+            type: 'text/plain',
+        );
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $fileManager = $this->createMock(FileManager::class);
-        $fileManager->expects($this->never())->method('appendContents');
+        $entityManager = $this->createEntityManagerForUpload($attachment, $tempFile);
+        $entityManager->expects($this->once())
+            ->method('saveEntity')
+            ->willThrowException(new RuntimeException('DB write failed'));
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('removeEntity');
+        $detailsObtainer = $this->createMock(DetailsObtainer::class);
+        $detailsObtainer->method('getUploadMaxSize')->with($attachment)->willReturn(1024);
+        $detailsObtainer->method('getFieldType')->with($attachment)->willReturn(FieldType::FILE);
 
         $service = new UploadService(
             $this->createMock(JobSchedulerFactory::class),
-            $this->createRecordServiceContainer($attachment, 'att-orphan-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
-            $fileManager,
-            $this->createMock(DetailsObtainer::class),
+            new FileManager(),
+            $detailsObtainer,
             $this->createMock(Checker::class),
-            $user,
         );
 
-        $this->expectException(Forbidden::class);
-
-        $service->uploadChunk('att-orphan-1', $this->encodeDataUrl('data'));
+        try {
+            $service->uploadChunk('att-rollback-1', $this->encodeDataUrl($chunk, 'text/plain'));
+            $this->fail('Expected RuntimeException on saveEntity failure.');
+        } catch (RuntimeException) {
+            $this->assertSame('prefix', file_get_contents($tempFile));
+        }
     }
 
     public function testNullDeclaredSizeRejectedBeforeAppendContents(): void
@@ -828,18 +909,16 @@ class UploadServiceSecurityTest extends TestCase
 
         $attachment = $this->createAttachment(
             id: 'att-null-size-1',
-            createdById: 'user-1',
             size: null,
         );
 
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
-        $entityManager = $this->createEntityManagerWithFilePath($attachment, $filePath);
-        $entityManager->expects($this->once())->method('removeEntity')->with($attachment);
+        $entityManager = $this->createEntityManagerForUpload($attachment, $filePath);
+        $entityManager->expects($this->never())->method('removeEntity');
         $entityManager->expects($this->never())->method('saveEntity');
 
         $fileManager = $this->createMock(FileManager::class);
@@ -851,49 +930,40 @@ class UploadServiceSecurityTest extends TestCase
 
         $service = new UploadService(
             $this->createMock(JobSchedulerFactory::class),
-            $this->createRecordServiceContainer($attachment, 'att-null-size-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $detailsObtainer,
             $this->createMock(Checker::class),
-            $user,
         );
 
-        $this->expectException(BadRequest::class);
+        $this->expectException(Error::class);
+        $this->expectExceptionMessage('File size mismatch.');
 
         $service->uploadChunk('att-null-size-1', $this->encodeDataUrl('hello'));
     }
 
     public function testChunkWithExtraBase64DelimiterIsRejectedWithBadRequest(): void
     {
-        $attachment = $this->createAttachment(
-            id: 'att-extra-b64-1',
-            createdById: 'user-1',
-            size: 100,
-        );
-
-        $user = $this->createUser(id: 'user-1');
-
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
-        $acl->method('checkEntityEdit')->with($attachment)->willReturn(true);
 
         $fileManager = $this->createMock(FileManager::class);
         $fileManager->expects($this->never())->method('appendContents');
 
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('getTransactionManager');
         $entityManager->expects($this->never())->method('removeEntity');
 
         $service = new UploadService(
             $this->createMock(JobSchedulerFactory::class),
-            $this->createRecordServiceContainer($attachment, 'att-extra-b64-1'),
+            $this->createMock(ServiceContainer::class),
             $acl,
             $entityManager,
             $fileManager,
             $this->createMock(DetailsObtainer::class),
             $this->createMock(Checker::class),
-            $user,
         );
 
         $this->expectException(BadRequest::class);

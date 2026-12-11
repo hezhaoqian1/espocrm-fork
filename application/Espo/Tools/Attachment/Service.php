@@ -31,24 +31,44 @@ namespace Espo\Tools\Attachment;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Entities\Attachment;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
+use RuntimeException;
 
 class Service
 {
+    private const int REMOTE_COPY_CHUNK_SIZE = 8 * 1024;
+
+    private ServiceContainer $recordServiceContainer;
+    private EntityManager $entityManager;
+    private AccessChecker $accessChecker;
+    private ?Acl $acl;
+    private ?InjectableFactory $injectableFactory;
+    private ?FileStorageManager $fileStorageManager;
+
     public function __construct(
-        private ServiceContainer $recordServiceContainer,
-        private EntityManager $entityManager,
-        private AccessChecker $accessChecker,
-        private Acl $acl,
-        private DetailsObtainer $detailsObtainer,
-        private Checker $checker,
-    ) {}
+        ServiceContainer $recordServiceContainer,
+        EntityManager $entityManager,
+        AccessChecker $accessChecker,
+        ?Acl $acl = null,
+        ?InjectableFactory $injectableFactory = null,
+        ?FileStorageManager $fileStorageManager = null,
+    ) {
+        $this->recordServiceContainer = $recordServiceContainer;
+        $this->entityManager = $entityManager;
+        $this->accessChecker = $accessChecker;
+        $this->acl = $acl;
+        $this->injectableFactory = $injectableFactory;
+        $this->fileStorageManager = $fileStorageManager;
+    }
 
     /**
      * Get file data (for downloading).
@@ -67,12 +87,8 @@ class Service
             throw new NotFound();
         }
 
-        if (!$this->acl->checkEntityRead($attachment)) {
-            throw new Forbidden("No 'read' access.");
-        }
-
         if ($attachment->isBeingUploaded()) {
-            throw new Forbidden("Attachment is being uploaded.");
+            throw new Forbidden("Attachment is still being uploaded.");
         }
 
         return new FileData(
@@ -91,8 +107,12 @@ class Service
      */
     public function copy(string $id, FieldData $data): Attachment
     {
+        if ($this->acl === null || $this->injectableFactory === null) {
+            throw new RuntimeException("Acl and InjectableFactory are required for Attachment\\Service::copy().");
+        }
+
         if (!$this->acl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)) {
-            throw new Forbidden();
+            throw new Forbidden("No create access to Attachment.");
         }
 
         $this->accessChecker->check($data);
@@ -106,57 +126,108 @@ class Service
             throw new NotFound();
         }
 
-        if (!$this->acl->checkEntityRead($attachment)) {
-            throw new Forbidden("No 'read' access.");
-        }
-
         if ($attachment->isBeingUploaded()) {
-            throw new Forbidden("Attachment is being uploaded.");
+            throw new Forbidden("Cannot copy an attachment that is still being uploaded.");
         }
 
-        $parentType = $data->getParentType();
-        $relatedType = $parentType !== null ? null : $data->getRelatedType();
+        $fileStorageManager = $this->fileStorageManager ??
+            $this->injectableFactory->create(FileStorageManager::class);
 
-        $repository = $this->getAttachmentRepository();
+        if (!$fileStorageManager->exists($attachment)) {
+            throw new NotFound("Attachment file not found.");
+        }
 
-        $candidate = $repository->getNew()
-            ->setName($attachment->getName())
-            ->setType($attachment->getType())
-            ->setTargetField($data->getField())
-            ->setRole(Attachment::ROLE_ATTACHMENT);
+        $copied = $this->getAttachmentRepository()->buildCopiedAttachment($attachment, Attachment::ROLE_ATTACHMENT);
 
-        $candidate->set('parentType', $parentType);
-        $candidate->set('relatedType', $relatedType);
+        if ($data->getParentType() !== null) {
+            $copied->set('parentType', $data->getParentType());
+            $copied->set('relatedType', null);
+        } else {
+            $copied->set('parentType', null);
+            $copied->set('relatedType', $data->getRelatedType());
+        }
 
-        $actualSize = $repository->getSize($attachment);
-        $declaredSize = $attachment->getSize() ?? 0;
-        $effectiveSize = max($actualSize, $declaredSize);
+        $copied->setTargetField($data->getField());
 
-        $maxSize = $this->detailsObtainer->getUploadMaxSize($candidate);
+        $detailsObtainer = $this->injectableFactory->create(DetailsObtainer::class);
+        $actualSize = $fileStorageManager->getSize($attachment);
+        $size = max((int) ($copied->getSize() ?? 0), $actualSize);
+        $maxSize = $detailsObtainer->getUploadMaxSize($copied);
 
-        if ($maxSize > 0 && $effectiveSize > $maxSize) {
+        if ($maxSize && $size > $maxSize) {
             throw new Forbidden("Max attachment size exceeded.");
         }
 
-        if ($this->detailsObtainer->getFieldType($candidate) === FieldType::IMAGE) {
-            $filePath = $repository->getFilePath($attachment);
-
-            $this->checker->checkTypeImage($candidate, $filePath);
-        } else {
-            $this->checker->checkType($candidate);
+        if ($copied->getSize() !== $actualSize) {
+            $copied->setSize($actualSize);
         }
 
-        $copied = $repository->getCopiedAttachment($attachment, Attachment::ROLE_ATTACHMENT);
+        $checker = $this->injectableFactory->create(Checker::class);
 
-        $copied->set('parentType', $parentType);
-        $copied->set('relatedType', $relatedType);
-        $copied->setTargetField($data->getField());
-        $copied->setRole(Attachment::ROLE_ATTACHMENT);
-        $copied->setSize($actualSize);
+        if ($detailsObtainer->getFieldType($copied) === FieldType::IMAGE) {
+            // Validate extension, image allowance, and declared MIME type before any remote storage I/O.
+            $checker->checkTypeImage($copied, null);
 
-        $repository->save($copied);
+            if ($fileStorageManager->isLocal($attachment)) {
+                $checker->checkTypeImage($copied, $fileStorageManager->getLocalFilePath($attachment));
+            } else {
+                $this->checkRemoteImageContents($checker, $fileStorageManager, $attachment, $copied);
+            }
+        } else {
+            $checker->checkType($copied);
+        }
+
+        $this->getAttachmentRepository()->save($copied);
 
         return $copied;
+    }
+
+    /**
+     * Stream a remote attachment in fixed chunks to a scoped temp file for finfo validation,
+     * avoiding full-file RAM buffering and process-lifetime temp-file leaks.
+     *
+     * @throws Forbidden
+     */
+    private function checkRemoteImageContents(
+        Checker $checker,
+        FileStorageManager $fileStorageManager,
+        Attachment $sourceAttachment,
+        Attachment $copiedAttachment,
+    ): void {
+        $tmpHandle = tmpfile();
+
+        if ($tmpHandle === false) {
+            throw new RuntimeException("Could not create temporary file for image validation.");
+        }
+
+        $stream = $fileStorageManager->getStream($sourceAttachment);
+
+        try {
+            while (!$stream->eof()) {
+                $chunk = $stream->read(self::REMOTE_COPY_CHUNK_SIZE);
+
+                if ($chunk === '') {
+                    break;
+                }
+
+                if (fwrite($tmpHandle, $chunk) === false) {
+                    throw new RuntimeException("Could not write temporary file for image validation.");
+                }
+            }
+
+            fflush($tmpHandle);
+            $meta = stream_get_meta_data($tmpHandle);
+            $tmpPath = $meta['uri'] ?? '';
+
+            if ($tmpPath === '') {
+                throw new RuntimeException("Could not resolve temporary file path for image validation.");
+            }
+
+            $checker->checkTypeImage($copiedAttachment, $tmpPath);
+        } finally {
+            $stream->close();
+            fclose($tmpHandle);
+        }
     }
 
     private function getAttachmentRepository(): AttachmentRepository

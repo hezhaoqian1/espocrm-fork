@@ -38,14 +38,17 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity\EmptyValue;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Relation\EmptyRelations;
+use Espo\ORM\Relation\RDBRelations;
 use Espo\ORM\Relation\Relations;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Value\ValueAccessorFactory;
 use Espo\ORM\Value\ValueAccessor;
 use stdClass;
 use InvalidArgumentException;
+use ReflectionClass;
 use RuntimeException;
 use Throwable;
+use UnitEnum;
 
 use const JSON_THROW_ON_ERROR;
 
@@ -272,6 +275,7 @@ class BaseEntity implements Entity
         $this->valuesContainer[$attribute] = $value;
 
         $this->writtenMap[$attribute] = true;
+        unset($this->clearedMap[$attribute]);
     }
 
     /**
@@ -285,6 +289,17 @@ class BaseEntity implements Entity
         $this->valuesContainer[$attribute] = $value;
 
         unset($this->writtenMap[$attribute]);
+        unset($this->clearedMap[$attribute]);
+    }
+
+    protected function isAttributeCleared(string $attribute): bool
+    {
+        return isset($this->clearedMap[$attribute]);
+    }
+
+    protected function unsetAttributeCleared(string $attribute): void
+    {
+        unset($this->clearedMap[$attribute]);
     }
 
     /**
@@ -921,6 +936,34 @@ class BaseEntity implements Entity
     }
 
     /**
+     * Whether an attribute is currently loaded in this entity's container without triggering partial loading.
+     *
+     * @internal
+     */
+    public function hasLoadedAttribute(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return $this->id !== null;
+        }
+
+        return $this->hasInContainer($attribute);
+    }
+
+    /**
+     * Whether an attribute's fetched value is currently loaded without triggering partial loading.
+     *
+     * @internal
+     */
+    public function hasLoadedFetchedAttribute(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return $this->id !== null;
+        }
+
+        return $this->hasInFetchedContainer($attribute);
+    }
+
+    /**
      * Is partially loaded.
      *
      * @internal
@@ -975,6 +1018,144 @@ class BaseEntity implements Entity
     public function setAsNotBeingSaved(): void
     {
         $this->isBeingSaved = false;
+    }
+
+    /**
+     * Capture persistence state for transactional rollback restoration.
+     *
+     * @internal
+     * @return array{
+     *     isNotNew: bool,
+     *     isSaved: bool,
+     *     isFetched: bool,
+     *     isPartiallyLoaded: bool,
+     *     id: ?string,
+     *     valuesContainer: array<string, mixed>,
+     *     fetchedValuesContainer: array<string, mixed>,
+     *     writtenMap: array<string, bool>,
+     *     clearedMap: array<string, true>,
+     *     relationsSetData: ?array<string, ?Entity>,
+     * }
+     */
+    public function captureSaveState(): array
+    {
+        return [
+            'isNotNew' => $this->isNotNew,
+            'isSaved' => $this->isSaved,
+            'isFetched' => $this->isFetched,
+            'isPartiallyLoaded' => $this->isPartiallyLoaded,
+            'id' => $this->id,
+            'valuesContainer' => $this->cloneStateContainer($this->valuesContainer),
+            'fetchedValuesContainer' => $this->cloneStateContainer($this->fetchedValuesContainer),
+            'writtenMap' => $this->writtenMap,
+            'clearedMap' => $this->clearedMap,
+            'relationsSetData' => $this->relations instanceof RDBRelations ?
+                $this->relations->captureSetData() :
+                null,
+        ];
+    }
+
+    /**
+     * Restore persistence state captured before a rolled-back save.
+     *
+     * @internal
+     * @param array{
+     *     isNotNew: bool,
+     *     isSaved: bool,
+     *     isFetched: bool,
+     *     isPartiallyLoaded: bool,
+     *     id: ?string,
+     *     valuesContainer: array<string, mixed>,
+     *     fetchedValuesContainer: array<string, mixed>,
+     *     writtenMap: array<string, bool>,
+     *     clearedMap: array<string, true>,
+     *     relationsSetData?: ?array<string, ?Entity>,
+     * } $state
+     */
+    public function restoreSaveState(array $state): void
+    {
+        $this->isNotNew = $state['isNotNew'];
+        $this->isSaved = $state['isSaved'];
+        $this->isFetched = $state['isFetched'];
+        $this->isPartiallyLoaded = $state['isPartiallyLoaded'];
+        $this->id = $state['id'];
+        $this->valuesContainer = $this->cloneStateContainer($state['valuesContainer']);
+        $this->fetchedValuesContainer = $this->cloneStateContainer($state['fetchedValuesContainer']);
+        $this->writtenMap = $state['writtenMap'];
+        $this->clearedMap = $state['clearedMap'];
+
+        $relationsSetData = $state['relationsSetData'] ?? null;
+
+        if ($this->relations instanceof RDBRelations && $relationsSetData !== null) {
+            $this->relations->restoreSetData($relationsSetData);
+        } else {
+            $this->relations->resetAll();
+        }
+    }
+
+    /**
+     * Invalidate cached loaded relation data without discarding staged set-relation assignments
+     * or entity attributes.
+     *
+     * @internal
+     */
+    public function clearLoadedRelations(): void
+    {
+        if ($this->relations instanceof RDBRelations) {
+            $this->relations->clearLoadedData();
+
+            return;
+        }
+
+        $this->relations->resetAll();
+    }
+
+    /**
+     * @param array<string, mixed> $container
+     * @return array<string, mixed>
+     */
+    private function cloneStateContainer(array $container): array
+    {
+        $copy = [];
+
+        foreach ($container as $key => $value) {
+            $copy[$key] = $this->cloneStateValue($value);
+        }
+
+        return $copy;
+    }
+
+    private function cloneStateValue(mixed $value): mixed
+    {
+        if ($value instanceof stdClass) {
+            $copy = (object) [];
+
+            foreach (get_object_vars($value) as $key => $item) {
+                $copy->$key = $this->cloneStateValue($item);
+            }
+
+            return $copy;
+        }
+
+        if (is_array($value)) {
+            $copy = [];
+
+            foreach ($value as $key => $item) {
+                $copy[$key] = $this->cloneStateValue($item);
+            }
+
+            return $copy;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value;
+        }
+
+        if (is_object($value)) {
+            return (new ReflectionClass($value))->isCloneable() ? clone $value : $value;
+        }
+
+        return $value;
     }
 
     /**
@@ -1109,18 +1290,42 @@ class BaseEntity implements Entity
         }
     }
 
+    /**
+     * @return array<string, true>
+     */
+    protected function getPartialLoadClearedMap(): array
+    {
+        return $this->clearedMap;
+    }
+
     private function checkAttributeToFullyLoad(string $attribute): bool
     {
+        if (
+            $this->getAttributeType($attribute) !== self::FOREIGN &&
+            $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&
+            $this->getAttributeParam($attribute, 'select') === null
+        ) {
+            return false;
+        }
+
         return
             !$this->isNew() &&
             $this->isPartiallyLoaded &&
             $this->hasAttribute($attribute) &&
             !$this->hasInContainer($attribute) &&
-            !($this->clearedMap[$attribute] ?? false);
+            !($this->getPartialLoadClearedMap()[$attribute] ?? false);
     }
 
     private function checkAttributeFetchedToFullyLoad(string $attribute): bool
     {
+        if (
+            $this->getAttributeType($attribute) !== self::FOREIGN &&
+            $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&
+            $this->getAttributeParam($attribute, 'select') === null
+        ) {
+            return false;
+        }
+
         return
             !$this->isNew() &&
             $this->isPartiallyLoaded &&
@@ -1135,15 +1340,35 @@ class BaseEntity implements Entity
     private function loadPartiallyLoaded(): void
     {
         $previous = $this->isPartiallyLoaded;
+        $clearedSnapshot = $this->clearedMap;
+        $writtenSnapshot = $this->writtenMap;
+        $partialLoadClearedMap = $this->getPartialLoadClearedMap();
+        $stagedRelationsSetData = $this->relations instanceof RDBRelations ?
+            $this->relations->captureSetData() :
+            null;
 
         $this->isPartiallyLoaded = false;
 
         try {
-            $this->loader->load($this, $this->clearedMap);
+            $this->loader->load($this, $partialLoadClearedMap);
         } catch (Throwable $e) {
             $this->isPartiallyLoaded = $previous;
 
             throw $e;
+        } finally {
+            $this->writtenMap = $writtenSnapshot;
+
+            if ($clearedSnapshot !== []) {
+                $this->clearedMap = array_merge($this->clearedMap, $clearedSnapshot);
+            }
+
+            if (
+                $this->relations instanceof RDBRelations &&
+                $stagedRelationsSetData !== null &&
+                $stagedRelationsSetData !== []
+            ) {
+                $this->relations->restoreSetData($stagedRelationsSetData, clearLoadedData: false);
+            }
         }
     }
 
@@ -1153,20 +1378,116 @@ class BaseEntity implements Entity
             return null;
         }
 
-        $scale = $this->getAttributeParam($attribute, AttributeParam::SCALE);
-
-        $value = strval($value);
-
-        $parts = explode('.', $value, 2);
-
-        $left = $parts[0];
-        $right = $parts[1] ?? '';
-
-        if (strlen($right) < $scale) {
-            $value = $left . '.' . str_pad($right, $scale, '0');
+        if (is_float($value) && !is_finite($value)) {
+            return null;
         }
 
-        return $value;
+        $rawScale = $this->getAttributeParam($attribute, AttributeParam::SCALE);
+        $hasScale = is_int($rawScale) && $rawScale >= 0;
+        $scale = $hasScale ? $rawScale : 0;
+
+        $normalized = $this->normalizeDecimalString(
+            is_float($value) ? (string) $value : trim((string) $value, " \t\n\r\v\f")
+        );
+
+        if ($normalized === null) {
+            return null;
+        }
+
+        if ($hasScale) {
+            $parts = explode('.', $normalized, 2);
+
+            $left = $parts[0];
+            $right = rtrim($parts[1] ?? '', '0');
+
+            if ($scale > 0) {
+                if (strlen($right) < $scale) {
+                    $right = str_pad($right, $scale, '0');
+                }
+
+                $normalized = $left . '.' . $right;
+            } else {
+                $normalized = $right !== '' ? ($left . '.' . $right) : $left;
+            }
+        }
+
+        return $normalized;
+    }
+
+    private function normalizeDecimalString(string $value): ?string
+    {
+        if ($value === '' || str_contains($value, "\0")) {
+            return null;
+        }
+
+        if (stripos($value, 'e') === false) {
+            if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?\z/', $value, $m)) {
+                return null;
+            }
+
+            $sign = $m[1] === '-' ? '-' : '';
+            $intPart = $m[2];
+            $fracPart = $m[3] ?? '';
+
+            if ($intPart === '' && $fracPart === '') {
+                return null;
+            }
+
+            if (ltrim($intPart . $fracPart, '0') === '') {
+                $sign = '';
+            }
+
+            $intPart = ltrim($intPart, '0');
+            $intPart = $intPart === '' ? '0' : $intPart;
+
+            return $fracPart !== '' ?
+                ($sign . $intPart . '.' . $fracPart) :
+                ($sign . $intPart);
+        }
+
+        if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?[eE]([+-]?\d+)\z/', $value, $m)) {
+            return null;
+        }
+
+        $sign = $m[1] === '-' ? '-' : '';
+        $intPart = $m[2];
+        $fracPart = $m[3];
+
+        if ($intPart === '' && $fracPart === '') {
+            return null;
+        }
+
+        $digits = $intPart . $fracPart;
+
+        if (ltrim($digits, '0') === '') {
+            return '0';
+        }
+
+        $exp = (int) $m[4];
+
+        if ($exp > 1000 || $exp < -1000) {
+            return null;
+        }
+
+        $decimalPos = strlen($intPart) + $exp;
+
+        if ($decimalPos <= 0) {
+            $right = rtrim(str_repeat('0', -$decimalPos) . $digits, '0');
+
+            return $right !== '' ? ($sign . '0.' . $right) : '0';
+        }
+
+        if ($decimalPos >= strlen($digits)) {
+            $left = ltrim($digits . str_repeat('0', $decimalPos - strlen($digits)), '0');
+
+            return $left !== '' ? ($sign . $left) : '0';
+        }
+
+        $left = ltrim(substr($digits, 0, $decimalPos), '0');
+        $left = $left === '' ? '0' : $left;
+        $right = rtrim(substr($digits, $decimalPos), '0');
+
+        return $right !== '' ? ($sign . $left . '.' . $right) : ($sign . $left);
     }
 
     private function prepareFetched(string $attribute): void

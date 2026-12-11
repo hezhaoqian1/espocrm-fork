@@ -71,13 +71,9 @@ class Service
             throw new ForbiddenSilent();
         }
 
+        $this->factory->check($action, $entityType);
+
         $params = $serviceParams->getParams();
-
-        if ($params->getEntityType() !== $entityType) {
-            throw new BadRequest("Entity type mismatch.");
-        }
-
-        $this->factory->validate($action, $entityType);
 
         if ($serviceParams->isIdle()) {
             if ($this->user->isPortal()) {

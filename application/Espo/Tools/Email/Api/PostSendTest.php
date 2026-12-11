@@ -43,9 +43,7 @@ use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\SmtpParams;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Entities\Email;
-use Espo\Entities\EmailAccount;
 use Espo\Entities\User;
-use Espo\ORM\EntityManager;
 use Espo\Tools\Email\SendService;
 use Espo\Tools\Email\TestSendData;
 
@@ -59,8 +57,7 @@ class PostSendTest implements Action
         private Acl $acl,
         private HostCheck $hostCheck,
         private AddressUtil $addressUtil,
-        private User $user,
-        private EntityManager $entityManager,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -72,11 +69,7 @@ class PostSendTest implements Action
      */
     public function process(Request $request): Response
     {
-        if ($this->user->isPortal()) {
-            throw new Forbidden();
-        }
-
-        if (!$this->acl->checkScope(Email::ENTITY_TYPE)) {
+        if ($this->user?->isPortal() || !$this->acl->checkScope(Email::ENTITY_TYPE)) {
             throw new Forbidden();
         }
 
@@ -88,7 +81,7 @@ class PostSendTest implements Action
         $port = $data->port ?? null;
         $username = $data->username ?? null;
         $password = $data->password ?? null;
-        $auth = $data->auth ?? false;
+        $auth = $data->auth ?? null;
         $authMechanism = $data->authMechanism ?? null;
         $security = $data->security ?? null;
         $userId = $data->userId ?? null;
@@ -120,6 +113,10 @@ class PostSendTest implements Action
             throw new BadRequest("Bad `userId`.");
         }
 
+        if ($auth !== null && !is_bool($auth)) {
+            throw new BadRequest("Bad `auth`.");
+        }
+
         if ($username !== null && !is_string($username)) {
             throw new BadRequest("Bad `username`.");
         }
@@ -144,16 +141,16 @@ class PostSendTest implements Action
             throw new BadRequest("Bad `fromName`.");
         }
 
-        $this->checkAccess($type, $id, $userId);
+        $testSendData = new TestSendData($emailAddress, $type, $id, $userId);
 
-        $auth = (bool) $auth;
+        $this->sendService->checkSendTestEmailAccess($testSendData);
 
         $smtpParams = SmtpParams
             ::create($server, $port)
             ->withSecurity($security)
             ->withFromName($fromName)
             ->withFromAddress($fromAddress)
-            ->withAuth($auth);
+            ->withAuth((bool) ($auth ?? false));
 
         if ($auth) {
             $smtpParams = $smtpParams
@@ -169,78 +166,8 @@ class PostSendTest implements Action
             throw new Forbidden("Not allowed internal host.");
         }
 
-        $testSendData = new TestSendData($emailAddress, $type, $id, $userId);
-
         $this->sendService->sendTestEmail($smtpParams, $testSendData);
 
         return ResponseComposer::json(true);
-    }
-
-    /**
-     * @throws Forbidden
-     */
-    private function checkAccess(?string $type, ?string $id, ?string $userId): void
-    {
-        if (
-            $userId !== null &&
-            $userId !== '' &&
-            $userId !== $this->user->getId() &&
-            !$this->user->isEffectiveAdmin()
-        ) {
-            throw new Forbidden();
-        }
-
-        if ($type === null || $type === '') {
-            if (!$this->user->isEffectiveAdmin()) {
-                throw new Forbidden();
-            }
-
-            return;
-        }
-
-        if ($type === 'inboundEmail') {
-            if (!$this->user->isEffectiveAdmin()) {
-                throw new Forbidden();
-            }
-
-            return;
-        }
-
-        if ($type === 'emailAccount') {
-            if (
-                !$this->acl->checkScope(EmailAccount::ENTITY_TYPE) ||
-                !$this->acl->checkScope('EmailAccountScope')
-            ) {
-                throw new Forbidden();
-            }
-
-            if ($id === null || $id === '') {
-                return;
-            }
-
-            /** @var ?EmailAccount $emailAccount */
-            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
-
-            if (!$emailAccount) {
-                throw new Forbidden();
-            }
-
-            $assignedUserId = $emailAccount->get('assignedUserId');
-
-            if (
-                !$this->user->isEffectiveAdmin() &&
-                (
-                    !is_string($assignedUserId) ||
-                    $assignedUserId === '' ||
-                    $assignedUserId !== $this->user->getId()
-                )
-            ) {
-                throw new Forbidden();
-            }
-
-            return;
-        }
-
-        throw new Forbidden("Invalid test email type.");
     }
 }

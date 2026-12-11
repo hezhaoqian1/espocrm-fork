@@ -36,7 +36,9 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Mail\Exceptions\NoSmtp;
+use Espo\Core\Name\Field;
 use Espo\Entities\InboundEmail;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\MassEmail as MassEmailEntity;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
@@ -50,7 +52,8 @@ class Service
         private EntityManager $entityManager,
         private Acl $acl,
         private QueueCreator $queueCreator,
-        private SendingProcessor $sendingProcessor
+        private SendingProcessor $sendingProcessor,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -123,13 +126,20 @@ class Service
             $targetId = $item->id;
             $targetType = $item->type;
 
+            if (!is_string($targetId) || !is_string($targetType) || !$this->entityManager->hasRepository($targetType)) {
+                throw new BadRequest("Invalid target.");
+            }
+
             $target = $this->entityManager->getEntityById($targetType, $targetId);
 
             if (!$target) {
                 throw new Error("Target not found.");
             }
 
-            if (!$this->acl->check($target, Table::ACTION_READ)) {
+            if (
+                !$this->acl->check($target, Table::ACTION_READ) ||
+                !$this->acl->checkField($targetType, Field::EMAIL_ADDRESS, Table::ACTION_READ)
+            ) {
                 throw new Forbidden();
             }
 
@@ -147,25 +157,44 @@ class Service
             throw new Forbidden();
         }
 
-        $this->createTestQueue($massEmail, $targetList);
-        $this->processTestSending($massEmail);
+        $emailTemplate = $massEmail->getEmailTemplate();
+
+        if (!$emailTemplate || !$this->acl->check($emailTemplate, Table::ACTION_READ)) {
+            throw new Forbidden();
+        }
+
+        $campaign = $massEmail->getCampaign();
+
+        if ($campaign && !$this->acl->check($campaign, Table::ACTION_READ)) {
+            throw new Forbidden();
+        }
+
+        $itemIdList = $this->createTestQueue($massEmail, $targetList);
+
+        if ($itemIdList === []) {
+            return;
+        }
+
+        $this->processTestSending($massEmail, $itemIdList);
     }
 
     /**
      * @param iterable<Entity> $targetList
-     * @throws Error
+     * @return string[]
      */
-    private function createTestQueue(MassEmailEntity $massEmail, iterable $targetList): void
+    private function createTestQueue(MassEmailEntity $massEmail, iterable $targetList): array
     {
-        $this->queueCreator->create($massEmail, true, $targetList);
+        return $this->queueCreator->createForTest($massEmail, $targetList, $this->user);
     }
 
     /**
+     * @param string[] $itemIdList
      * @throws Error
+     * @throws Forbidden
      * @throws NoSmtp
      */
-    private function processTestSending(MassEmailEntity $massEmail): void
+    private function processTestSending(MassEmailEntity $massEmail, array $itemIdList): void
     {
-        $this->sendingProcessor->process($massEmail, true);
+        $this->sendingProcessor->process($massEmail, true, $this->user, $itemIdList);
     }
 }

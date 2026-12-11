@@ -34,7 +34,9 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\DateTime;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Tools\Calendar\Item as CalendarItem;
 use Espo\Modules\Crm\Tools\Calendar\Service;
 
@@ -45,10 +47,16 @@ use stdClass;
  */
 class GetBusyRanges implements Action
 {
-    public function __construct(private Service $calendarService) {}
+    public function __construct(
+        private Service $calendarService,
+        private ?User $user = null,
+    ) {}
 
     public function process(Request $request): Response
     {
+        if ($this->user?->isPortal()) {
+            throw new Forbidden();
+        }
         $from = $request->getQueryParam('from');
         $to = $request->getQueryParam('to');
         $userIdListString = $request->getQueryParam('userIdList');

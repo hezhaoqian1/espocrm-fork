@@ -29,11 +29,16 @@
 
 namespace Espo\Tools\Notification;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item;
+use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Entities\Email;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
@@ -44,23 +49,22 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\DeleteBuilder;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
-use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\UpdateBuilder;
+use Espo\ORM\Repository\RDBRepository;
+use InvalidArgumentException;
 
 class GroupAllService
 {
-    private const int ITERATION_LIMIT = 50;
-    private const int FILTER_BATCH_MIN_SIZE = 20;
-    private const int FILTER_BATCH_MAX_SIZE = 200;
-    private const int FILTER_UNBOUNDED_BATCH_SIZE = 100;
+    private const int MAX_LOOKAHEAD_BATCHES = 20;
 
     public function __construct(
         private EntityManager $entityManager,
+        private Acl $acl,
         private User $user,
         private RecordService $recordService,
         private SelectBuilderFactory $selectBuilderFactory,
-        private AccessChecker $accessChecker,
     ) {}
 
     /**
@@ -70,16 +74,13 @@ class GroupAllService
      */
     public function get(string $type, string $groupId, SearchParams $searchParams): RecordCollection
     {
-        try {
-            $recordCollection = $this->getInternal($type, $groupId, $searchParams);
+        $recordCollection = $this->getInternal($type, $groupId, $searchParams);
 
-            $this->markAsRead($recordCollection);
+        $recordCollection = $this->sliceUnread($recordCollection, $searchParams);
 
-            return $recordCollection;
-        } finally {
-            $this->accessChecker->clearCache();
-            $this->recordService->clearAccessCache();
-        }
+        $this->markAsRead($recordCollection);
+
+        return $recordCollection;
     }
 
     /**
@@ -89,15 +90,19 @@ class GroupAllService
      */
     private function getInternal(string $type, string $groupId, SearchParams $searchParams): RecordCollection
     {
-        if ($type === Notification::GROUP_TYPE_RECORD) {
-            return $this->getNote($groupId, $searchParams);
+        $collection = null;
+
+        if ($type == Notification::GROUP_TYPE_RECORD) {
+            $collection = $this->getNote($groupId, $searchParams);
+        } else if ($type == Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+            $collection = $this->getEmailReceived($searchParams);
         }
 
-        if ($type === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
-            return $this->getEmailReceived($searchParams);
+        if (!$collection) {
+            throw new BadRequest("Bad group.");
         }
 
-        throw new BadRequest("Bad group.");
+        return $collection;
     }
 
     /**
@@ -113,29 +118,33 @@ class GroupAllService
 
         [, $entityType, $id] = explode('_', $groupId, 3);
 
-        if (
-            $entityType === '' ||
-            $id === '' ||
-            !$this->accessChecker->checkEntityRead($this->user, $entityType, $id)
-        ) {
-            return $this->createEmptyCollection();
+        if (!$this->canReadRecordGroup($entityType, $id)) {
+            /** @var Collection<Notification> $collection */
+            $collection = $this->entityManager->getCollectionFactory()->create(Notification::ENTITY_TYPE);
+
+            return RecordCollection::create($collection, 0);
         }
 
-        $baseSearchParams = $searchParams
-            ->withOffset(null)
-            ->withMaxSize(null)
-            ->withSelect(null);
+        $maxSize = $searchParams->getMaxSize();
 
-        $builder = $this->prepareBuilder($baseSearchParams)
-            ->where([
-                Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
-                Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
-                Notification::ATTR_RELATED_PARENT_ID => $id,
-            ])
-            ->order([])
-            ->order(Notification::ATTR_NUMBER, Order::DESC);
+        return $this->fetchPreparedGroup(
+            $searchParams,
+            $maxSize,
+            function (SearchParams $batchParams, ?string $beforeNumber) use ($entityType, $id): Select {
+                $builder = $this->prepareBuilder($batchParams, $beforeNumber)
+                    ->where([
+                        Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
+                        Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
+                        Notification::ATTR_RELATED_PARENT_ID => $id,
+                    ]);
 
-        return $this->fetchFilteredCollection($builder, $searchParams);
+                foreach ($this->recordService->getNoteGroupPartitionWhere($this->user) as $whereItem) {
+                    $builder->where($whereItem);
+                }
+
+                return $builder->build();
+            }
+        );
     }
 
     /**
@@ -145,147 +154,31 @@ class GroupAllService
      */
     private function getEmailReceived(SearchParams $searchParams): RecordCollection
     {
-        if (!$this->accessChecker->checkScopeRead($this->user, Email::ENTITY_TYPE)) {
-            return $this->createEmptyCollection();
+        if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+            /** @var Collection<Notification> $collection */
+            $collection = $this->entityManager->getCollectionFactory()->create(Notification::ENTITY_TYPE);
+
+            return RecordCollection::create($collection, 0);
         }
 
-        $baseSearchParams = $searchParams
-            ->withOffset(null)
-            ->withMaxSize(null)
-            ->withSelect(null);
-
-        $builder = $this->prepareBuilder($baseSearchParams)
-            ->where([
-                Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
-            ])
-            ->order([])
-            ->order(Notification::ATTR_NUMBER, Order::DESC);
-
-        return $this->fetchFilteredCollection($builder, $searchParams);
-    }
-
-    /**
-     * @return RecordCollection<Notification>
-     */
-    private function fetchFilteredCollection(
-        SelectBuilder $baseBuilder,
-        SearchParams $searchParams,
-    ): RecordCollection {
-        $offset = max(0, $searchParams->getOffset() ?? 0);
         $maxSize = $searchParams->getMaxSize();
-        $maxSize = $maxSize !== null ? max(0, $maxSize) : null;
-        $needed = $maxSize !== null ? $offset + $maxSize + 1 : null;
-        $batchSize = $needed !== null ?
-            min(max($needed, self::FILTER_BATCH_MIN_SIZE), self::FILTER_BATCH_MAX_SIZE) :
-            self::FILTER_UNBOUNDED_BATCH_SIZE;
 
-        /** @var Notification[] $list */
-        $list = [];
-        $cursorNumber = null;
+        return $this->fetchPreparedGroup(
+            $searchParams,
+            $maxSize,
+            function (SearchParams $batchParams, ?string $beforeNumber): Select {
+                $builder = $this->prepareBuilder($batchParams, $beforeNumber)
+                    ->where([
+                        Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
+                    ]);
 
-        for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
-            $iterationBuilder = (clone $baseBuilder)->limit(0, $batchSize);
-
-            if ($cursorNumber !== null) {
-                $iterationBuilder->where([Notification::ATTR_NUMBER . '<' => $cursorNumber]);
-            }
-
-            /** @var Notification[] $subList */
-            $subList = iterator_to_array($this->runQuery($iterationBuilder->build()));
-
-            if ($subList === []) {
-                break;
-            }
-
-            $last = end($subList);
-            $rawNumber = $last->get(Notification::ATTR_NUMBER);
-            $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
-
-            $this->recordService->prefetchForNotifications($this->user, $subList);
-
-            foreach ($subList as $entity) {
-                if ($this->recordService->checkListItemAccess($entity, $this->user)) {
-                    $list[] = $entity;
-
-                    if ($needed !== null && count($list) >= $needed) {
-                        break 2;
-                    }
+                foreach ($this->recordService->getEmailGroupPartitionWhere($this->user) as $whereItem) {
+                    $builder->where($whereItem);
                 }
+
+                return $builder->build();
             }
-
-            if (count($subList) < $batchSize || $cursorNumber === null) {
-                break;
-            }
-        }
-
-        $slicedList = array_slice($list, $offset, $maxSize !== null ? $maxSize + 1 : null);
-
-        $effectiveMaxSize = $maxSize;
-
-        if (!$this->hasBeforeNumber($searchParams)) {
-            $amendedMaxSize = $this->computeAmendedMaxSize($slicedList, $maxSize);
-
-            if ($amendedMaxSize !== null) {
-                $effectiveMaxSize = $amendedMaxSize;
-                $slicedList = array_slice($slicedList, 0, $effectiveMaxSize + 1);
-            }
-        }
-
-        $visibleList = $effectiveMaxSize !== null ?
-            array_slice($slicedList, 0, $effectiveMaxSize) :
-            $slicedList;
-
-        $this->recordService->prepareListItems($visibleList, $this->user);
-
-        /** @var EntityCollection<Notification> $collection */
-        $collection = new EntityCollection($slicedList, Notification::ENTITY_TYPE);
-
-        return RecordCollection::createNoCount($collection, $effectiveMaxSize);
-    }
-
-    /**
-     * @param Notification[] $list
-     */
-    private function computeAmendedMaxSize(array $list, ?int $maxSize): ?int
-    {
-        $firstReadIndex = -1;
-        $hasNotRead = false;
-        $hasNotReadAfterRead = false;
-
-        foreach ($list as $i => $entity) {
-            if ($maxSize !== null && $i >= $maxSize) {
-                break;
-            }
-
-            if ($entity->isRead() && $firstReadIndex === -1) {
-                $firstReadIndex = $i;
-            }
-
-            if (!$entity->isRead()) {
-                $hasNotRead = true;
-            }
-
-            if ($firstReadIndex !== -1 && !$entity->isRead()) {
-                $hasNotReadAfterRead = true;
-            }
-        }
-
-        if ($firstReadIndex !== -1 && $hasNotRead && !$hasNotReadAfterRead) {
-            return $firstReadIndex;
-        }
-
-        return null;
-    }
-
-    /**
-     * @return RecordCollection<Notification>
-     */
-    private function createEmptyCollection(): RecordCollection
-    {
-        /** @var Collection<Notification> $collection */
-        $collection = $this->entityManager->getCollectionFactory()->create(Notification::ENTITY_TYPE);
-
-        return RecordCollection::create($collection, 0);
+        );
     }
 
     /**
@@ -293,7 +186,7 @@ class GroupAllService
      */
     private function runQuery(Select $query): Collection
     {
-        return $this->entityManager
+        return$this->entityManager
             ->getRDBRepositoryByClass(Notification::class)
             ->clone($query)
             ->find();
@@ -310,20 +203,16 @@ class GroupAllService
 
         [$type,] = explode('_', $groupId, 2);
 
-        try {
-            if ($type === Notification::GROUP_TYPE_RECORD) {
-                $this->markReadNote($groupId);
+        if ($type == Notification::GROUP_TYPE_RECORD) {
+            $this->markReadNote($groupId);
 
-                return;
-            }
+            return;
+        }
 
-            if ($type === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
-                $this->markReadEmailReceived();
+        if ($type == Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+            $this->markReadEmailReceived();
 
-                return;
-            }
-        } finally {
-            $this->accessChecker->clearCache();
+            return;
         }
 
         throw new BadRequest("Bad group type.");
@@ -371,9 +260,9 @@ class GroupAllService
      * @throws BadRequest
      * @throws Forbidden
      */
-    private function prepareBuilder(SearchParams $searchParams): SelectBuilder
+    private function prepareBuilder(SearchParams $searchParams, ?string $beforeNumber = null): SelectBuilder
     {
-        return $this->selectBuilderFactory
+        $builder = $this->selectBuilderFactory
             ->create()
             ->from(Notification::ENTITY_TYPE)
             ->withSearchParams($searchParams)
@@ -382,6 +271,16 @@ class GroupAllService
             ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
             ]);
+
+        if ($beforeNumber !== null && $beforeNumber !== '') {
+            if (!RecordService::isValidBeforeNumber($beforeNumber)) {
+                throw new BadRequest("Invalid beforeNumber cursor.");
+            }
+
+            $builder->where([Notification::ATTR_NUMBER . '<' => $beforeNumber]);
+        }
+
+        return $builder;
     }
 
     /**
@@ -395,20 +294,16 @@ class GroupAllService
 
         [$type,] = explode('_', $groupId, 2);
 
-        try {
-            if ($type === Notification::GROUP_TYPE_RECORD) {
-                $this->removeNote($groupId);
+        if ($type == Notification::GROUP_TYPE_RECORD) {
+            $this->removeNote($groupId);
 
-                return;
-            }
+            return;
+        }
 
-            if ($type === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
-                $this->removeEmailReceived();
+        if ($type == Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+            $this->removeEmailReceived();
 
-                return;
-            }
-        } finally {
-            $this->accessChecker->clearCache();
+            return;
         }
 
         throw new BadRequest("Bad group type.");
@@ -425,94 +320,44 @@ class GroupAllService
 
         [, $entityType, $id] = explode('_', $groupId, 3);
 
-        if (
-            $entityType === '' ||
-            $id === '' ||
-            !$this->accessChecker->checkEntityRead($this->user, $entityType, $id)
-        ) {
-            return;
+        $builder = DeleteBuilder::create()
+            ->from(Notification::ENTITY_TYPE)
+            ->where([
+                Notification::ATTR_USER_ID => $this->user->getId(),
+            ])
+            ->where([
+                Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
+                Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
+                Notification::ATTR_RELATED_PARENT_ID => $id,
+            ]);
+
+        foreach ($this->recordService->getNoteGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
         }
 
-        $this->removeAccessibleByWhere([
-            Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
-            Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
-            Notification::ATTR_RELATED_PARENT_ID => $id,
-        ]);
+        $query = $builder->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
     }
 
     private function removeEmailReceived(): void
     {
-        if (!$this->accessChecker->checkScopeRead($this->user, Email::ENTITY_TYPE)) {
-            return;
-        }
-
-        $this->removeAccessibleByWhere([
-            Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
-        ]);
-    }
-
-    /**
-     * @param array<string, mixed> $where
-     */
-    private function removeAccessibleByWhere(array $where): void
-    {
-        $cursorNumber = null;
-
-        for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
-            $queryWhere = array_merge($where, [
+        $builder = DeleteBuilder::create()
+            ->from(Notification::ENTITY_TYPE)
+            ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
+            ])
+            ->where([
+                Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
             ]);
 
-            if ($cursorNumber !== null) {
-                $queryWhere[Notification::ATTR_NUMBER . '<'] = $cursorNumber;
-            }
-
-            $batch = $this->entityManager
-                ->getRDBRepositoryByClass(Notification::class)
-                ->where($queryWhere)
-                ->order(Notification::ATTR_NUMBER, Order::DESC)
-                ->limit(0, self::FILTER_UNBOUNDED_BATCH_SIZE)
-                ->find();
-
-            /** @var Notification[] $subList */
-            $subList = iterator_to_array($batch);
-
-            if ($subList === []) {
-                break;
-            }
-
-            $last = end($subList);
-            $rawNumber = $last->get(Notification::ATTR_NUMBER);
-            $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
-
-            $this->accessChecker->prefetchForNotifications($this->user, $subList);
-
-            $ids = [];
-
-            foreach ($subList as $entity) {
-                if ($this->accessChecker->check($this->user, $entity)) {
-                    $ids[] = $entity->getId();
-                }
-            }
-
-            if ($ids !== []) {
-                $query = DeleteBuilder::create()
-                    ->from(Notification::ENTITY_TYPE)
-                    ->where([
-                        Notification::ATTR_USER_ID => $this->user->getId(),
-                    ])
-                    ->where(
-                        Cond::in(Expr::column(Attribute::ID), $ids)
-                    )
-                    ->build();
-
-                $this->entityManager->getQueryExecutor()->execute($query);
-            }
-
-            if (count($subList) < self::FILTER_UNBOUNDED_BATCH_SIZE || $cursorNumber === null) {
-                break;
-            }
+        foreach ($this->recordService->getEmailGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
         }
+
+        $query = $builder->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
     }
 
     /**
@@ -526,93 +371,412 @@ class GroupAllService
 
         [, $entityType, $id] = explode('_', $groupId, 3);
 
-        if (
-            $entityType === '' ||
-            $id === '' ||
-            !$this->accessChecker->checkEntityRead($this->user, $entityType, $id)
-        ) {
-            return;
+        $builder = UpdateBuilder::create()
+            ->in(Notification::ENTITY_TYPE)
+            ->where([
+                Notification::ATTR_USER_ID => $this->user->getId(),
+            ])
+            ->where([
+                Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
+                Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
+                Notification::ATTR_RELATED_PARENT_ID => $id,
+                Notification::ATTR_READ => false,
+            ])
+            ->set([
+                Notification::ATTR_READ => true,
+            ]);
+
+        foreach ($this->recordService->getNoteGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
         }
 
-        $this->markAccessibleUnreadByWhere([
-            Notification::FIELD_TYPE => $this->recordService->getRecordGroupNoteTypes(),
-            Notification::ATTR_RELATED_PARENT_TYPE => $entityType,
-            Notification::ATTR_RELATED_PARENT_ID => $id,
-        ]);
+        $query = $builder->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
     }
 
     private function markReadEmailReceived(): void
     {
-        if (!$this->accessChecker->checkScopeRead($this->user, Email::ENTITY_TYPE)) {
-            return;
-        }
-
-        $this->markAccessibleUnreadByWhere([
-            Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
-        ]);
-    }
-
-    /**
-     * @param array<string, mixed> $where
-     */
-    private function markAccessibleUnreadByWhere(array $where): void
-    {
-        $cursorNumber = null;
-
-        for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
-            $queryWhere = array_merge($where, [
+        $builder = UpdateBuilder::create()
+            ->in(Notification::ENTITY_TYPE)
+            ->where([
                 Notification::ATTR_USER_ID => $this->user->getId(),
+            ])
+            ->where([
+                Notification::FIELD_TYPE => Notification::TYPE_EMAIL_RECEIVED,
                 Notification::ATTR_READ => false,
+            ])
+            ->set([
+                Notification::ATTR_READ => true,
             ]);
 
-            if ($cursorNumber !== null) {
-                $queryWhere[Notification::ATTR_NUMBER . '<'] = $cursorNumber;
-            }
-
-            $batch = $this->entityManager
-                ->getRDBRepositoryByClass(Notification::class)
-                ->where($queryWhere)
-                ->order(Notification::ATTR_NUMBER, Order::DESC)
-                ->limit(0, self::FILTER_UNBOUNDED_BATCH_SIZE)
-                ->find();
-
-            /** @var Notification[] $subList */
-            $subList = iterator_to_array($batch);
-
-            if ($subList === []) {
-                break;
-            }
-
-            $last = end($subList);
-            $rawNumber = $last->get(Notification::ATTR_NUMBER);
-            $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
-
-            $this->accessChecker->prefetchForNotifications($this->user, $subList);
-
-            $ids = [];
-
-            foreach ($subList as $entity) {
-                if ($this->accessChecker->check($this->user, $entity)) {
-                    $ids[] = $entity->getId();
-                }
-            }
-
-            $this->markAsReadByIds($ids);
-
-            if (count($subList) < self::FILTER_UNBOUNDED_BATCH_SIZE || $cursorNumber === null) {
-                break;
-            }
+        foreach ($this->recordService->getEmailGroupPartitionWhere($this->user) as $whereItem) {
+            $builder->where($whereItem);
         }
+
+        $query = $builder->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query);
     }
 
     private function hasBeforeNumber(SearchParams $searchParams): bool
     {
-        foreach ($searchParams->getWhere()?->getItemList() ?? [] as $item) {
-            if ($item->getAttribute() === Notification::ATTR_NUMBER) {
-                return true;
+        $where = $searchParams->getWhere();
+
+        if (!$where) {
+            return false;
+        }
+
+        return $this->hasBeforeNumberItem($where);
+    }
+
+    private function hasBeforeNumberItem(Item $item): bool
+    {
+        $type = $item->getType();
+
+        if (in_array($type, [WhereItemType::AND, WhereItemType::OR], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                return false;
+            }
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeWhereSubItem($subRaw);
+
+                if ($subItem !== null && $this->hasBeforeNumberItem($subItem)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (in_array($type, [WhereItemType::NOT, WhereItemType::SUBQUERY_IN, WhereItemType::SUBQUERY_NOT_IN], true)) {
+            $value = $item->getValue();
+
+            if ($value instanceof Item) {
+                return $this->hasBeforeNumberItem($value);
+            }
+
+            if (!is_array($value)) {
+                return false;
+            }
+
+            $single = $this->normalizeWhereSubItem($value);
+
+            if ($single !== null) {
+                return $this->hasBeforeNumberItem($single);
+            }
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeWhereSubItem($subRaw);
+
+                if ($subItem !== null && $this->hasBeforeNumberItem($subItem)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return $item->getAttribute() === Notification::ATTR_NUMBER;
+    }
+
+    /**
+     * @param callable(SearchParams, ?string): Select $buildQuery
+     * @return RecordCollection<Notification>
+     */
+    private function fetchPreparedGroup(SearchParams $searchParams, ?int $maxSize, callable $buildQuery): RecordCollection
+    {
+        if ($maxSize !== null && $maxSize <= 0) {
+            /** @var EntityCollection<Notification> $empty */
+            $empty = new EntityCollection([], Notification::ENTITY_TYPE);
+
+            return new RecordCollection($empty, RecordCollection::TOTAL_HAS_NO_MORE);
+        }
+
+        $hasLimit = $maxSize !== null;
+        $batchParams = $hasLimit ? $searchParams->withMaxSize($maxSize + 1) : $searchParams;
+
+        $offset = $searchParams->getOffset();
+        $orderBy = $searchParams->getOrderBy();
+        $order = $searchParams->getOrder();
+        $isNumberDesc = ($orderBy === null && $order === null) ||
+            ($orderBy === Notification::ATTR_NUMBER && $order === SearchParams::ORDER_DESC);
+        $canLookahead = $hasLimit && ($offset === null || $offset === 0) && $isNumberDesc;
+
+        $kept = [];
+        $cursorBeforeNumber = $this->extractInitialBeforeNumber($searchParams);
+        $nextCursorParam = null;
+        $rawHasMore = false;
+        $batches = 0;
+
+        while (true) {
+            $batches++;
+
+            $query = $buildQuery($batchParams, $nextCursorParam);
+            $rawCollection = $this->runQuery($query);
+            $rawList = [...$rawCollection];
+            $batchRawHasMore = $hasLimit && count($rawList) > $maxSize;
+            $rawHasMore = $batchRawHasMore;
+
+            $prepared = $this->recordService->prepareCollection(
+                new EntityCollection($rawList, Notification::ENTITY_TYPE),
+                $this->user,
+            );
+
+            foreach ($prepared as $item) {
+                $kept[] = $item;
+            }
+
+            if (!$canLookahead || !$batchRawHasMore || count($kept) >= $maxSize) {
+                break;
+            }
+
+            $lastNumber = $this->extractCursorNumber($rawList);
+
+            if ($lastNumber === null || !$this->isStrictlyBeforeCursor($lastNumber, $cursorBeforeNumber)) {
+                break;
+            }
+
+            if ($batches >= self::MAX_LOOKAHEAD_BATCHES) {
+                break;
+            }
+
+            $cursorBeforeNumber = $lastNumber;
+            $nextCursorParam = $lastNumber;
+        }
+
+        if ($hasLimit) {
+            $hasMore = count($kept) > $maxSize ||
+                ($rawHasMore && count($kept) > 0);
+
+            if (count($kept) > $maxSize) {
+                $kept = array_slice($kept, 0, $maxSize);
+            }
+
+            /** @var EntityCollection<Notification> $wrapped */
+            $wrapped = new EntityCollection($kept, Notification::ENTITY_TYPE);
+
+            return new RecordCollection(
+                $wrapped,
+                $hasMore ? RecordCollection::TOTAL_HAS_MORE : RecordCollection::TOTAL_HAS_NO_MORE,
+            );
+        }
+
+        /** @var EntityCollection<Notification> $wrapped */
+        $wrapped = new EntityCollection($kept, Notification::ENTITY_TYPE);
+
+        return RecordCollection::createNoCount($wrapped, $maxSize);
+    }
+
+    private function extractInitialBeforeNumber(SearchParams $searchParams): ?string
+    {
+        $where = $searchParams->getWhere();
+
+        if (!$where) {
+            return null;
+        }
+
+        return $this->extractBeforeNumberFromItem($where);
+    }
+
+    private function extractBeforeNumberFromItem(Item $item): ?string
+    {
+        $type = $item->getType();
+
+        // Only descend AND groups (never OR/NOT/SUBQUERY) so the extracted value is a true upper bound.
+        if ($type === WhereItemType::AND) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                return null;
+            }
+
+            $tightest = null;
+
+            foreach ($value as $subRaw) {
+                $subItem = $this->normalizeWhereSubItem($subRaw);
+
+                if ($subItem === null) {
+                    continue;
+                }
+
+                $candidate = $this->extractBeforeNumberFromItem($subItem);
+
+                if (
+                    $candidate !== null &&
+                    ($tightest === null || $this->isStrictlyBeforeCursor($candidate, $tightest))
+                ) {
+                    $tightest = $candidate;
+                }
+            }
+
+            return $tightest;
+        }
+
+        if ($item->getAttribute() === Notification::ATTR_NUMBER && $type === WhereItemType::LESS_THAN) {
+            $val = $item->getValue();
+
+            if (is_int($val)) {
+                return $val >= 0 ? (string) $val : null;
+            }
+
+            if (is_string($val) && RecordService::isValidBeforeNumber($val)) {
+                return $val;
             }
         }
 
-        return false;
+        return null;
+    }
+
+    private function normalizeWhereSubItem(mixed $raw): ?Item
+    {
+        if ($raw instanceof Item) {
+            return $raw;
+        }
+
+        if (!is_array($raw) || !isset($raw['type']) || !is_string($raw['type'])) {
+            return null;
+        }
+
+        try {
+            return Item::fromRaw($raw);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    /**
+     * @param Notification[] $rawList
+     */
+    private function extractCursorNumber(array $rawList): ?string
+    {
+        $last = $rawList[count($rawList) - 1] ?? null;
+
+        if (!$last instanceof Notification) {
+            return null;
+        }
+
+        $num = $last->get(Notification::ATTR_NUMBER);
+
+        if (is_int($num)) {
+            return (string) $num;
+        }
+
+        if (is_string($num) && $num !== '' && ctype_digit($num)) {
+            return $num;
+        }
+
+        return null;
+    }
+
+    private function isStrictlyBeforeCursor(string $candidate, ?string $previous): bool
+    {
+        if ($previous === null || $previous === '') {
+            return true;
+        }
+
+        if (!ctype_digit($previous)) {
+            return $candidate !== $previous;
+        }
+
+        $a = ltrim($candidate, '0');
+        $b = ltrim($previous, '0');
+        $a = $a === '' ? '0' : $a;
+        $b = $b === '' ? '0' : $b;
+
+        if (strlen($a) !== strlen($b)) {
+            return strlen($a) < strlen($b);
+        }
+
+        return strcmp($a, $b) < 0;
+    }
+
+    /**
+     * @param RecordCollection<Notification> $recordCollection
+     * @return RecordCollection<Notification>
+     */
+    private function sliceUnread(RecordCollection $recordCollection, SearchParams $searchParams): RecordCollection
+    {
+        $offset = $searchParams->getOffset();
+        $orderBy = $searchParams->getOrderBy();
+        $order = $searchParams->getOrder();
+        $isNumberDesc = ($orderBy === null && $order === null) ||
+            ($orderBy === Notification::ATTR_NUMBER && $order === SearchParams::ORDER_DESC);
+
+        if (
+            $this->hasBeforeNumber($searchParams) ||
+            ($offset !== null && $offset > 0) ||
+            !$isNumberDesc
+        ) {
+            return $recordCollection;
+        }
+
+        $items = [...$recordCollection->getCollection()];
+        $firstReadIndex = -1;
+        $hasNotRead = false;
+        $hasNotReadAfterRead = false;
+
+        foreach ($items as $i => $entity) {
+            if ($entity->isRead() && $firstReadIndex === -1) {
+                $firstReadIndex = $i;
+            }
+
+            if (!$entity->isRead()) {
+                $hasNotRead = true;
+            }
+
+            if ($firstReadIndex !== -1 && !$entity->isRead()) {
+                $hasNotReadAfterRead = true;
+            }
+        }
+
+        if ($firstReadIndex !== -1 && $hasNotRead && !$hasNotReadAfterRead) {
+            /** @var EntityCollection<Notification> $sliced */
+            $sliced = new EntityCollection(
+                array_slice($items, 0, $firstReadIndex),
+                Notification::ENTITY_TYPE,
+            );
+
+            return new RecordCollection($sliced, RecordCollection::TOTAL_HAS_MORE);
+        }
+
+        return $recordCollection;
+    }
+
+    private function canReadScope(string $scope): bool
+    {
+        try {
+            return $this->acl->checkScope($scope, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            return false;
+        }
+    }
+
+    private function canReadRecordGroup(string $entityType, string $id): bool
+    {
+        if (!$this->canReadScope($entityType)) {
+            return false;
+        }
+
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return false;
+        }
+
+        $repository = $this->entityManager->getRepository($entityType);
+
+        if (!$repository instanceof RDBRepository) {
+            return false;
+        }
+
+        $record = $this->entityManager->getEntityById($entityType, $id);
+
+        if ($record) {
+            return $this->acl->tryCheck($record, Table::ACTION_READ);
+        }
+
+        return $this->recordService->canReadMissingRecord($entityType, $this->user);
     }
 }

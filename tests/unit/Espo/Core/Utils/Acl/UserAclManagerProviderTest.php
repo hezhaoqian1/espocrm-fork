@@ -38,10 +38,8 @@ use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Entities\Portal;
 use Espo\Entities\User;
-use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
@@ -65,11 +63,11 @@ class UserAclManagerProviderTest extends TestCase
         $selectBuilder = $this->createMock(RDBRelationSelectBuilder::class);
         $selectBuilder->expects($this->once())
             ->method('order')
-            ->with(Attribute::ID, Order::ASC)
+            ->with(Attribute::ID)
             ->willReturnSelf();
         $selectBuilder->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection([], Portal::ENTITY_TYPE));
+            ->method('findOne')
+            ->willReturn(null);
 
         $relation = $this->createMock(RDBRelation::class);
         $relation->expects($this->once())
@@ -129,24 +127,21 @@ class UserAclManagerProviderTest extends TestCase
         $user->method('hasId')->willReturn(true);
         $user->method('getId')->willReturn('portal-user-2');
 
-        $portalA = $this->createMock(Portal::class);
-        $portalA->method('getId')->willReturn('portal-a');
         $portalB = $this->createMock(Portal::class);
         $portalB->method('getId')->willReturn('portal-b');
 
         $selectBuilder = $this->createMock(RDBRelationSelectBuilder::class);
         $selectBuilder->expects($this->once())
-            ->method('order')
-            ->with(Attribute::ID, Order::ASC)
-            ->willReturnSelf();
-        $selectBuilder->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
+            ->method('findOne')
+            ->willReturn($portalB);
 
         $relation = $this->createMock(RDBRelation::class);
         $relation->expects($this->once())
             ->method('where')
-            ->with(['isActive' => true])
+            ->with([
+                'id' => 'portal-b',
+                'isActive' => true,
+            ])
             ->willReturn($selectBuilder);
 
         $userRepo = $this->createMock(RDBRepository::class);
@@ -162,5 +157,68 @@ class UserAclManagerProviderTest extends TestCase
         $provider = new UserAclManagerProvider($em, $baseAcl, $portalAclContainer, $appState, $config);
 
         $this->assertSame($portalBAcl, $provider->get($user));
+    }
+
+    public function testFallsBackDeterministicallyByIdWhenDefaultPortalIsUnavailable(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $baseAcl = $this->createMock(AclManager::class);
+        $portalAclContainer = $this->createMock(PortalAclManagerContainer::class);
+        $appState = $this->createMock(ApplicationState::class);
+        $appState->method('isPortal')->willReturn(false);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->with('defaultPortalId')->willReturn('portal-inactive');
+
+        $user = $this->createMock(User::class);
+        $user->method('isPortal')->willReturn(true);
+        $user->method('hasId')->willReturn(true);
+        $user->method('getId')->willReturn('portal-user-3');
+
+        $portalA = $this->createMock(Portal::class);
+        $portalA->method('getId')->willReturn('portal-a');
+
+        $defaultBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $defaultBuilder->expects($this->once())
+            ->method('findOne')
+            ->willReturn(null);
+
+        $fallbackBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $fallbackBuilder->expects($this->once())
+            ->method('order')
+            ->with(Attribute::ID)
+            ->willReturnSelf();
+        $fallbackBuilder->expects($this->once())
+            ->method('findOne')
+            ->willReturn($portalA);
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->exactly(2))
+            ->method('where')
+            ->willReturnCallback(
+                function (array $where) use ($defaultBuilder, $fallbackBuilder): RDBRelationSelectBuilder {
+                    if ($where === ['id' => 'portal-inactive', 'isActive' => true]) {
+                        return $defaultBuilder;
+                    }
+
+                    $this->assertSame(['isActive' => true], $where);
+
+                    return $fallbackBuilder;
+                }
+            );
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getRelation')->with($user, User::LINK_PORTALS)->willReturn($relation);
+        $em->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
+
+        $portalAAcl = $this->createMock(PortalAclManager::class);
+        $portalAclContainer->expects($this->once())
+            ->method('get')
+            ->with($portalA)
+            ->willReturn($portalAAcl);
+
+        $provider = new UserAclManagerProvider($em, $baseAcl, $portalAclContainer, $appState, $config);
+
+        $this->assertSame($portalAAcl, $provider->get($user));
     }
 }

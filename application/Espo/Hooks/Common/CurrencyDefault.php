@@ -29,29 +29,49 @@
 
 namespace Espo\Hooks\Common;
 
+use Espo\Core\Hook\Hook\BeforeSave;
 use Espo\Core\ORM\Type\FieldType;
-use Espo\ORM\Entity;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
+use Espo\ORM\Entity;
+use Espo\ORM\Repository\Option\SaveOptions;
 
-class CurrencyDefault
+/**
+ * @implements BeforeSave<Entity>
+ */
+class CurrencyDefault implements BeforeSave
 {
-    public static int $order = 200;
+    public static int $order = 0;
 
-    public function __construct(private Config $config, private FieldUtil $fieldUtil)
-    {}
+    public function __construct(
+        private Config $config,
+        private FieldUtil $fieldUtil,
+    ) {}
 
-    public function beforeSave(Entity $entity): void
+    public function beforeSave(Entity $entity, SaveOptions $options): void
     {
         $fieldList = $this->fieldUtil->getFieldByTypeList($entity->getEntityType(), FieldType::CURRENCY);
 
+        if ($fieldList === []) {
+            return;
+        }
+
         $defaultCurrency = $this->config->get('defaultCurrency');
+
+        if (!$defaultCurrency) {
+            return;
+        }
 
         foreach ($fieldList as $field) {
             $currencyAttribute = $field . 'Currency';
+            $value = $entity->get($field);
+
+            if ($value === null || $value === '') {
+                continue;
+            }
 
             if ($entity->isNew()) {
-                if ($entity->get($field) && !$entity->get($currencyAttribute)) {
+                if (!$entity->get($currencyAttribute)) {
                     $entity->set($currencyAttribute, $defaultCurrency);
                 }
 
@@ -59,7 +79,11 @@ class CurrencyDefault
             }
 
             if (
-                $entity->isAttributeChanged($field) && $entity->has($currencyAttribute) &&
+                (
+                    $entity->isAttributeChanged($field) ||
+                    $entity->isAttributeChanged($currencyAttribute)
+                ) &&
+                $entity->has($currencyAttribute) &&
                 !$entity->get($currencyAttribute)
             ) {
                 $entity->set($currencyAttribute, $defaultCurrency);

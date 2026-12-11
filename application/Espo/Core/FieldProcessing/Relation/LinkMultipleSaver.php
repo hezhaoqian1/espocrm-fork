@@ -37,6 +37,7 @@ use Espo\ORM\Repository\Option\SaveContext;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\ORM\Defs\Params\RelationParam;
 use RuntimeException;
+use stdClass;
 
 /**
  * Saves a link-multiple field or has-many relation set in a link stub attribute.
@@ -86,11 +87,20 @@ class LinkMultipleSaver
         } else if ($entity->has($columnsAttribute)) {
             $skipRemove = true;
 
-            $specifiedIdList = array_keys(
-                get_object_vars(
-                    $entity->get($columnsAttribute) ?? (object) []
-                )
-            );
+            $rawColumns = $entity->get($columnsAttribute);
+
+            if ($rawColumns === null) {
+                $specifiedIdList = [];
+            } else {
+                if (!$rawColumns instanceof stdClass) {
+                    throw new RuntimeException("Invalid columns data in link-multiple.");
+                }
+
+                $specifiedIdList = array_map(
+                    static fn ($id): string => (string) $id,
+                    array_keys(get_object_vars($rawColumns))
+                );
+            }
         } else {
             return;
         }
@@ -126,9 +136,10 @@ class LinkMultipleSaver
 
         $repository = $this->entityManager->getRDBRepository($entity->getEntityType());
 
-        $columnData = !empty($columns) ?
+        $rawColumnData = !empty($columns) ?
             $entity->get($columnsAttribute) :
             null;
+        $columnData = $rawColumnData instanceof stdClass ? $rawColumnData : null;
 
         if (!$skipRemove || !$skipUpdate) {
             $foreignEntityList = $repository->getRelation($entity, $name)->find();
@@ -217,7 +228,7 @@ class LinkMultipleSaver
         foreach ($toCreateIdList as $id) {
             $data = null;
 
-            if (is_array($columns) && isset($columnData->$id)) {
+            if (is_array($columns) && $columnData && isset($columnData->$id) && $columnData->$id instanceof stdClass) {
                 $data = (array) $columnData->$id;
 
                 foreach ($data as $column => $v) {
@@ -244,6 +255,10 @@ class LinkMultipleSaver
         }
 
         foreach ($toUpdateIdList as $id) {
+            if (!$columnData || !isset($columnData->$id) || !$columnData->$id instanceof stdClass) {
+                continue;
+            }
+
             $data = (array) $columnData->$id;
 
             if (is_array($columns)) {

@@ -32,15 +32,47 @@ namespace Espo\Tools\Pdf;
 use Psr\Http\Message\StreamInterface;
 use GuzzleHttp\Psr7\Stream;
 
+use LogicException;
 use RuntimeException;
 
 class ZipContents implements Contents
 {
-    public function __construct(private string $filePath) {}
+    public function __construct(
+        private string $filePath,
+        private bool $unlinkOnDestruct = true,
+    ) {}
+
+    public function __destruct()
+    {
+        if ($this->unlinkOnDestruct && is_file($this->filePath)) {
+            @unlink($this->filePath);
+        }
+    }
+
+    public function __clone(): void
+    {
+        $this->unlinkOnDestruct = false;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        throw new LogicException("ZipContents cannot be serialized.");
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __unserialize(array $data): void
+    {
+        throw new LogicException("ZipContents cannot be unserialized.");
+    }
 
     public function getStream(): StreamInterface
     {
-        $resource = fopen($this->filePath, 'r+');
+        $resource = fopen($this->filePath, 'rb');
 
         if ($resource === false) {
             throw new RuntimeException("Could not open {$this->filePath}.");
@@ -51,11 +83,23 @@ class ZipContents implements Contents
 
     public function getString(): string
     {
-        return $this->getStream()->getContents();
+        $stream = $this->getStream();
+
+        try {
+            return $stream->getContents();
+        } finally {
+            $stream->close();
+        }
     }
 
     public function getLength(): int
     {
-        return (int) $this->getStream()->getSize();
+        $stream = $this->getStream();
+
+        try {
+            return (int) $stream->getSize();
+        } finally {
+            $stream->close();
+        }
     }
 }

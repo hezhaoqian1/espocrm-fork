@@ -31,11 +31,14 @@ namespace tests\unit\Espo\Tools\Email;
 
 use Espo\Classes\RecordHooks\Email\CheckFromAddress;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\DateTime;
 use Espo\Core\Field\EmailAddress as EmailAddressValue;
 use Espo\Core\Field\EmailAddressGroup;
+use Espo\Core\Field\Link;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\Mail\Account\Account;
 use Espo\Core\Mail\Account\GroupAccount\AccountFactory as GroupAccountFactory;
@@ -160,15 +163,11 @@ class SendServiceSecurityTest extends TestCase
         $attacker = $this->createMockUser('attacker-id', isAdmin: false, isPortal: false);
 
         $this->acl->method('checkScope')
-            ->willReturnMap([
-                [EmailAccount::ENTITY_TYPE, true],
-                ['EmailAccountScope', true],
-            ]);
+            ->with(EmailAccount::ENTITY_TYPE)
+            ->willReturn(true);
 
         $victimAccount = $this->createMock(EmailAccount::class);
-        $victimAccount->method('get')
-            ->with('assignedUserId')
-            ->willReturn('victim-id');
+        $victimAccount->method('getAssignedUser')->willReturn(Link::create('victim-id'));
         $victimAccount->method('getSmtpHandlerClassName')
             ->willReturn('Espo\\Core\\Mail\\Smtp\\Handler');
 
@@ -191,15 +190,41 @@ class SendServiceSecurityTest extends TestCase
         $this->createService($attacker)->sendTestEmail($params, $data);
     }
 
-    public function testSendTestEmailBlocksNonExistentEmailAccountWithForbidden(): void
+    public function testSendTestEmailBlocksOwnerEmailAccountWhenEntityEditDenied(): void
+    {
+        $owner = $this->createMockUser('owner-id', isAdmin: false, isPortal: false);
+
+        $ownAccount = $this->createMock(EmailAccount::class);
+        $ownAccount->method('getAssignedUser')->willReturn(Link::create('owner-id'));
+
+        $this->acl->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
+        $this->acl->expects($this->once())->method('checkEntityEdit')->with($ownAccount)->willReturn(false);
+
+        $this->entityManager->method('getEntityById')
+            ->with(EmailAccount::ENTITY_TYPE, 'own-account-id')
+            ->willReturn($ownAccount);
+
+        $this->handlerProcessor->expects($this->never())->method('handle');
+        $this->emailSender->expects($this->never())->method('withSmtpParams');
+
+        $params = SmtpParams::create('smtp.example.com', 587)
+            ->withAuth(true)
+            ->withPassword('x');
+
+        $data = new TestSendData('owner@example.com', 'emailAccount', 'own-account-id', null);
+
+        $this->expectException(Forbidden::class);
+
+        $this->createService($owner)->sendTestEmail($params, $data);
+    }
+
+    public function testSendTestEmailBlocksNonExistentEmailAccountWithForbiddenForNonAdmin(): void
     {
         $attacker = $this->createMockUser('attacker-id', isAdmin: false, isPortal: false);
 
         $this->acl->method('checkScope')
-            ->willReturnMap([
-                [EmailAccount::ENTITY_TYPE, true],
-                ['EmailAccountScope', true],
-            ]);
+            ->with(EmailAccount::ENTITY_TYPE)
+            ->willReturn(true);
 
         $this->entityManager->method('getEntityById')
             ->with(EmailAccount::ENTITY_TYPE, 'missing-account-id')
@@ -217,6 +242,32 @@ class SendServiceSecurityTest extends TestCase
         $this->expectException(Forbidden::class);
 
         $this->createService($attacker)->sendTestEmail($params, $data);
+    }
+
+    public function testSendTestEmailAdminMissingEmailAccountThrowsNotFound(): void
+    {
+        $admin = $this->createMockUser('admin-id', isAdmin: true, isPortal: false);
+
+        $this->acl->method('checkScope')
+            ->with(EmailAccount::ENTITY_TYPE)
+            ->willReturn(true);
+
+        $this->entityManager->method('getEntityById')
+            ->with(EmailAccount::ENTITY_TYPE, 'missing-account-id')
+            ->willReturn(null);
+
+        $this->handlerProcessor->expects($this->never())->method('handle');
+        $this->emailSender->expects($this->never())->method('withSmtpParams');
+
+        $params = SmtpParams::create('smtp.example.com', 587)
+            ->withAuth(true)
+            ->withPassword('x');
+
+        $data = new TestSendData('admin@example.com', 'emailAccount', 'missing-account-id', null);
+
+        $this->expectException(NotFound::class);
+
+        $this->createService($admin)->sendTestEmail($params, $data);
     }
 
     public function testSendTestEmailBlocksNonAdminInboundEmailWithNonNullPassword(): void
@@ -275,9 +326,9 @@ class SendServiceSecurityTest extends TestCase
         $this->createService($portalUser)->sendTestEmail($params, $data);
     }
 
-    public function testSendTestEmailBlocksInvalidType(): void
+    public function testSendTestEmailBlocksNonAdminInvalidType(): void
     {
-        $admin = $this->createMockUser('admin-id', isAdmin: true, isPortal: false);
+        $user = $this->createMockUser('user-id', isAdmin: false, isPortal: false);
 
         $this->handlerProcessor->expects($this->never())->method('handle');
         $this->emailSender->expects($this->never())->method('withSmtpParams');
@@ -286,23 +337,23 @@ class SendServiceSecurityTest extends TestCase
             ->withAuth(true)
             ->withPassword('x');
 
-        $data = new TestSendData('admin@example.com', 'unknownType', 'some-id', null);
+        $data = new TestSendData('user@example.com', 'unknownType', 'some-id', null);
 
         $this->expectException(Forbidden::class);
 
-        $this->createService($admin)->sendTestEmail($params, $data);
+        $this->createService($user)->sendTestEmail($params, $data);
     }
 
-    public function testSendTestEmailBlocksUserWithoutEmailAccountScope(): void
+    public function testSendTestEmailBlocksUserWithoutEmailAccountScopeOrCreatePermission(): void
     {
         $user = $this->createMockUser('user-id', isAdmin: false, isPortal: false);
 
-        // Mirrors real EspoCRM mandatory ACL where EmailAccount is always true, while EmailAccountScope is false.
+        // Case 1: No EmailAccount scope access at all.
         $this->acl->method('checkScope')
-            ->willReturnMap([
-                [EmailAccount::ENTITY_TYPE, true],
-                ['EmailAccountScope', false],
-            ]);
+            ->willReturnCallback(
+                static fn (string $scope, ?string $action = null): bool =>
+                    $scope === EmailAccount::ENTITY_TYPE && $action === null
+            );
 
         $this->handlerProcessor->expects($this->never())->method('handle');
         $this->emailSender->expects($this->never())->method('withSmtpParams');
@@ -322,21 +373,15 @@ class SendServiceSecurityTest extends TestCase
     {
         $owner = $this->createMockUser('owner-id', isAdmin: false, isPortal: false);
 
-        $this->acl->method('checkScope')
-            ->willReturnMap([
-                [EmailAccount::ENTITY_TYPE, true],
-                ['EmailAccountScope', true],
-            ]);
-
         /** @var class-string<object> $handlerClass */
         $handlerClass = HandlerProcessor::class;
 
         $ownAccount = $this->createMock(EmailAccount::class);
-        $ownAccount->method('get')
-            ->with('assignedUserId')
-            ->willReturn('owner-id');
-        $ownAccount->method('getSmtpHandlerClassName')
-            ->willReturn($handlerClass);
+        $ownAccount->method('getAssignedUser')->willReturn(Link::create('owner-id'));
+        $ownAccount->method('getSmtpHandlerClassName')->willReturn($handlerClass);
+
+        $this->acl->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
+        $this->acl->expects($this->once())->method('checkEntityEdit')->with($ownAccount)->willReturn(true);
 
         $this->entityManager->method('getEntityById')
             ->with(EmailAccount::ENTITY_TYPE, 'own-account-id')
@@ -409,28 +454,6 @@ class SendServiceSecurityTest extends TestCase
         $this->createService($admin)->sendTestEmail($params, $data);
     }
 
-    public function testSendTestEmailAdminMissingInboundEmailThrowsNotFound(): void
-    {
-        $admin = $this->createMockUser('admin-id', isAdmin: true, isPortal: false);
-
-        $this->entityManager->method('getEntityById')
-            ->with(InboundEmail::ENTITY_TYPE, 'missing-inbound')
-            ->willReturn(null);
-
-        $this->handlerProcessor->expects($this->never())->method('handle');
-        $this->emailSender->expects($this->never())->method('withSmtpParams');
-
-        $params = SmtpParams::create('smtp.example.com', 587)
-            ->withAuth(true)
-            ->withPassword('x');
-
-        $data = new TestSendData('admin@example.com', 'inboundEmail', 'missing-inbound', null);
-
-        $this->expectException(NotFound::class);
-
-        $this->createService($admin)->sendTestEmail($params, $data);
-    }
-
     public function testPostSendTestRejectsPortalUserBeforeHostCheck(): void
     {
         $portalUser = $this->createMockUser('portal-id', isAdmin: false, isPortal: true);
@@ -448,7 +471,6 @@ class SendServiceSecurityTest extends TestCase
             $hostCheck,
             $addressUtil,
             $portalUser,
-            $this->entityManager,
         );
 
         $request = $this->createMock(Request::class);
@@ -469,29 +491,27 @@ class SendServiceSecurityTest extends TestCase
     public function testPostSendTestRejectsNonOwnerEmailAccountBeforeHostCheck(): void
     {
         $attacker = $this->createMockUser('attacker-id', isAdmin: false, isPortal: false);
-        $sendService = $this->createMock(SendService::class);
         $hostCheck = $this->createMock(HostCheck::class);
         $addressUtil = $this->createMock(AddressUtil::class);
 
         $this->acl->method('checkScope')->willReturn(true);
 
         $victimAccount = $this->createMock(EmailAccount::class);
-        $victimAccount->method('get')->with('assignedUserId')->willReturn('victim-id');
+        $victimAccount->method('getAssignedUser')->willReturn(Link::create('victim-id'));
 
         $this->entityManager->method('getEntityById')
             ->with(EmailAccount::ENTITY_TYPE, 'victim-acc-id')
             ->willReturn($victimAccount);
 
         $hostCheck->expects($this->never())->method('isHostAndNotInternal');
-        $sendService->expects($this->never())->method('sendTestEmail');
+        $this->emailSender->expects($this->never())->method('withSmtpParams');
 
         $action = new PostSendTest(
-            $sendService,
+            $this->createService($attacker),
             $this->acl,
             $hostCheck,
             $addressUtil,
             $attacker,
-            $this->entityManager,
         );
 
         $request = $this->createMock(Request::class);
@@ -510,30 +530,28 @@ class SendServiceSecurityTest extends TestCase
         $action->process($request);
     }
 
-    public function testPostSendTestBlocksUserWithoutEmailAccountScopeBeforeHostCheck(): void
+    public function testPostSendTestBlocksUserWithoutEmailAccountCreateAccessBeforeHostCheck(): void
     {
         $user = $this->createMockUser('user-id', isAdmin: false, isPortal: false);
-        $sendService = $this->createMock(SendService::class);
         $hostCheck = $this->createMock(HostCheck::class);
         $addressUtil = $this->createMock(AddressUtil::class);
 
         $this->acl->method('checkScope')
-            ->willReturnMap([
-                [Email::ENTITY_TYPE, true],
-                [EmailAccount::ENTITY_TYPE, true],
-                ['EmailAccountScope', false],
-            ]);
+            ->willReturnCallback(
+                static fn (string $scope, ?string $action = null): bool =>
+                    $scope === Email::ENTITY_TYPE ||
+                    ($scope === EmailAccount::ENTITY_TYPE && $action !== Table::ACTION_CREATE)
+            );
 
         $hostCheck->expects($this->never())->method('isHostAndNotInternal');
-        $sendService->expects($this->never())->method('sendTestEmail');
+        $this->emailSender->expects($this->never())->method('withSmtpParams');
 
         $action = new PostSendTest(
-            $sendService,
+            $this->createService($user),
             $this->acl,
             $hostCheck,
             $addressUtil,
             $user,
-            $this->entityManager,
         );
 
         $request = $this->createMock(Request::class);
@@ -600,6 +618,35 @@ class SendServiceSecurityTest extends TestCase
         $email->method('isAttributeChanged')->willReturnCallback(
             static fn (string $attr): bool => $attr === 'from'
         );
+
+        $hook = new CheckFromAddress(
+            $user,
+            $this->accountProvider,
+            $this->acl,
+            $this->configDataProvider,
+        );
+
+        $this->expectException(Forbidden::class);
+
+        $hook->process($email);
+    }
+
+    public function testCheckFromAddressBlocksScheduledDraftWithSpoofedFromEvenWhenFromUnchanged(): void
+    {
+        $user = $this->createMockUser('user-1', isAdmin: false, emailAddresses: ['alice@example.com']);
+
+        $this->acl->method('checkScope')
+            ->with(Import::ENTITY_TYPE)
+            ->willReturn(true);
+
+        $this->accountProvider->method('getShared')->willReturn(null);
+        $this->accountProvider->method('getSystem')->willReturn(null);
+
+        $email = $this->createMock(Email::class);
+        $email->method('getFromAddress')->willReturn('ceo@example.com');
+        $email->method('getStatus')->willReturn(Email::STATUS_DRAFT);
+        $email->method('getSendAt')->willReturn(DateTime::createNow());
+        $email->method('isAttributeChanged')->willReturn(false);
 
         $hook = new CheckFromAddress(
             $user,
@@ -742,7 +789,7 @@ class SendServiceSecurityTest extends TestCase
         $email = $this->createSendEmailMock('ceo@example.com');
 
         $this->expectException(Forbidden::class);
-        $this->expectExceptionMessage('Not allowed to send from this address.');
+        $this->expectExceptionMessage("Not allowed 'from' address.");
 
         $this->createService($user)->send($email, $user);
     }

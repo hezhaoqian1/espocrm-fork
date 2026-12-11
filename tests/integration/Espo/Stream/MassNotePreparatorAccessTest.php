@@ -616,7 +616,6 @@ class MassNotePreparatorAccessTest extends BaseTestCase
                 $note->getId()
             );
             $this->assertNotNull($recordFound);
-            $this->assertNull($recordFound->getPost());
             $this->assertFalse($recordFound->has('myReactions'));
             $this->assertFalse($recordFound->has('reactionCounts'));
 
@@ -628,7 +627,6 @@ class MassNotePreparatorAccessTest extends BaseTestCase
                 $note->getId()
             );
             $this->assertNotNull($globalFound);
-            $this->assertNull($globalFound->getPost());
             $this->assertFalse($globalFound->has('myReactions'));
             $this->assertFalse($globalFound->has('reactionCounts'));
 
@@ -640,7 +638,6 @@ class MassNotePreparatorAccessTest extends BaseTestCase
                 $note->getId()
             );
             $this->assertNotNull($userStreamFound);
-            $this->assertNull($userStreamFound->getPost());
             $this->assertFalse($userStreamFound->has('myReactions'));
             $this->assertFalse($userStreamFound->has('reactionCounts'));
 

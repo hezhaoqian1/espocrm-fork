@@ -29,21 +29,30 @@
 
 namespace tests\integration\Espo\Core\Select;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Espo\Core\Acl\Table;
 use Espo\Core\Application;
 use Espo\Core\Container;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailAdditionalApplier;
+use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
 use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\ItemBuilder;
+use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Select;
@@ -1161,5 +1170,803 @@ class SelectBuilderTest extends BaseTestCase
             ->relate($emailAddress);
 
         return $emailAddress->getId();
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNonUtcAllDayMeetingDateOnlyTaskAndNestedDateWhereItem(): void
+    {
+        $utcTz = new DateTimeZone('UTC');
+        $selectedTz = null;
+        $localToday = null;
+        $utcToday = null;
+
+        // Pick a timezone whose local calendar date strictly differs from UTC right now
+        // (Pacific/Kiritimati UTC+14 and Pacific/Midway UTC-11 are 25 hours apart, so at least one
+        // is always on a different calendar date than UTC at every instant of the day).
+        $nowUtc = new DateTimeImmutable('now', $utcTz);
+        $utcToday = $nowUtc->format('Y-m-d');
+
+        foreach (['Pacific/Kiritimati', 'Pacific/Midway'] as $candidate) {
+            $candidateDate = $nowUtc->setTimezone(new DateTimeZone($candidate))->format('Y-m-d');
+            if ($candidateDate !== $utcToday) {
+                $selectedTz = $candidate;
+                $localToday = $candidateDate;
+                break;
+            }
+        }
+
+        $this->assertNotNull($selectedTz);
+        $this->assertNotNull($localToday);
+        $this->assertNotNull($utcToday);
+        $this->assertNotSame($utcToday, $localToday);
+
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser('tz_overseas_user', [
+            'data' => [
+                Meeting::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Task::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Opportunity::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+
+        /** @var Preferences $prefs */
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $prefs->set('timeZone', $selectedTz);
+        $em->saveEntity($prefs);
+
+        // 1. All-day Meetings: one on local user's today, one on UTC's today.
+        $meetingLocal = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay Local Today',
+            'isAllDay' => true,
+            'dateStartDate' => $localToday,
+            'dateEndDate' => $localToday,
+        ]);
+        $meetingUtc = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay UTC Today',
+            'isAllDay' => true,
+            'dateStartDate' => $utcToday,
+            'dateEndDate' => $utcToday,
+        ]);
+
+        // 2. Date-only Tasks: one due on local user's today, one due on UTC's today.
+        $taskLocal = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'DateOnly Task Local Today',
+            'dateStartDate' => $localToday,
+            'dateEndDate' => $localToday,
+            'status' => Task::STATUS_NOT_STARTED,
+        ]);
+        $taskUtc = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'DateOnly Task UTC Today',
+            'dateStartDate' => $utcToday,
+            'dateEndDate' => $utcToday,
+            'status' => Task::STATUS_NOT_STARTED,
+        ]);
+
+        // 3. Opportunities with pure date field closeDate.
+        $oppLocal = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Opp Local Today',
+            'closeDate' => $localToday,
+        ]);
+        $oppUtc = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Opp UTC Today',
+            'closeDate' => $utcToday,
+        ]);
+
+        $this->authenticate('tz_overseas_user');
+
+        $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        // Check Meeting primary filter 'todays' (uses Meeting\Where\DateTimeItemTransformer).
+        $meetingResult = $serviceContainer->getByClass(Meeting::class)->find(
+            SearchParams::create()
+                ->withPrimaryFilter('todays')
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => Type::IN,
+                    'attribute' => 'id',
+                    'value' => [$meetingLocal->getId(), $meetingUtc->getId()],
+                ]))
+        );
+        $meetingIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($meetingResult->getCollection())
+        );
+        $this->assertSame(
+            [$meetingLocal->getId()],
+            $meetingIds,
+            "All-day Meeting 'todays' filter must use user timezone '$selectedTz' ($localToday), not UTC ($utcToday)."
+        );
+
+        // Check Task primary filter 'todays' (Task also uses Meeting\Where\DateTimeItemTransformer).
+        $taskResult = $serviceContainer->getByClass(Task::class)->find(
+            SearchParams::create()
+                ->withPrimaryFilter('todays')
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => Type::IN,
+                    'attribute' => 'id',
+                    'value' => [$taskLocal->getId(), $taskUtc->getId()],
+                ]))
+        );
+        $taskIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($taskResult->getCollection())
+        );
+        $this->assertSame(
+            [$taskLocal->getId()],
+            $taskIds,
+            "Date-only Task 'todays' filter must use user timezone '$selectedTz' ($localToday), not UTC ($utcToday)."
+        );
+
+        // Check pure date field Opportunity.closeDate nested inside ItemBuilder::setItemList()
+        // (exercises Item::getRaw() -> Item::fromRaw() round-trip for Data\Date).
+        $dateTodayItem = ItemBuilder::create()
+            ->setType(Type::TODAY)
+            ->setAttribute('closeDate')
+            ->setData(WhereDateData::create()->withTimeZone($selectedTz))
+            ->build();
+
+        $idInItem = ItemBuilder::create()
+            ->setType(Type::IN)
+            ->setAttribute('id')
+            ->setValue([$oppLocal->getId(), $oppUtc->getId()])
+            ->build();
+
+        $nestedWhere = ItemBuilder::create()
+            ->setType(Type::AND)
+            ->setItemList([$dateTodayItem, $idInItem])
+            ->build();
+
+        $oppResult = $serviceContainer->getByClass(Opportunity::class)->find(
+            SearchParams::create()->withWhere($nestedWhere)
+        );
+        $oppIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($oppResult->getCollection())
+        );
+        $this->assertSame(
+            [$oppLocal->getId()],
+            $oppIds,
+            "Nested Data\\Date WhereItem must preserve 'date' => true and timeZone '$selectedTz' across getRaw()/fromRaw()."
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testDateTimeBetweenDstNotOnAndAfterXDaysOnMeetings(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->getInjectableFactory()->create(SelectBuilderFactory::class);
+
+        // 1. Fall-back DST day 2026-11-01 in America/New_York:
+        //    23:30:00 EST = 2026-11-02 04:30:00 UTC (must be INCLUDED in BETWEEN ['2026-11-01', '2026-11-01']).
+        $mDstLate = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'DST FallBack 23:30 EST',
+            'dateStart' => '2026-11-02 04:30:00',
+            'dateEnd' => '2026-11-02 05:00:00',
+        ]);
+        //    00:30:00 EST next day 2026-11-02 = 2026-11-02 05:30:00 UTC (must be EXCLUDED).
+        $mNextDay = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'DST Next Day 00:30 EST',
+            'dateStart' => '2026-11-02 05:30:00',
+            'dateEnd' => '2026-11-02 06:00:00',
+        ]);
+
+        $betweenQuery = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::BETWEEN,
+                        'attribute' => 'dateStart',
+                        'value' => ['2026-11-01', '2026-11-01'],
+                        'dateTime' => true,
+                        'timeZone' => 'America/New_York',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$mDstLate->getId(), $mNextDay->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $betweenIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Meeting::class)->clone($betweenQuery)->find())
+        );
+        $this->assertSame(
+            [$mDstLate->getId()],
+            $betweenIds,
+            'BETWEEN on 25-hour fall-back DST day must include 23:30 EST (04:30 UTC next day).'
+        );
+
+        // 2. NOT_ON '2026-03-10' in Asia/Tokyo must exclude BOTH timed and all-day meetings on 2026-03-10.
+        $mTimedOn = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed On 2026-03-10 JST',
+            'dateStart' => '2026-03-10 05:00:00', // 14:00 JST
+            'dateEnd' => '2026-03-10 06:00:00',
+        ]);
+        $mAllDayOn = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay On 2026-03-10',
+            'isAllDay' => true,
+            'dateStartDate' => '2026-03-10',
+            'dateEndDate' => '2026-03-10',
+        ]);
+        $mTimedOther = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed On 2026-03-11 JST',
+            'dateStart' => '2026-03-11 05:00:00',
+            'dateEnd' => '2026-03-11 06:00:00',
+        ]);
+
+        $notOnQuery = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::NOT_ON,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-03-10',
+                        'dateTime' => true,
+                        'timeZone' => 'Asia/Tokyo',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$mTimedOn->getId(), $mAllDayOn->getId(), $mTimedOther->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $notOnIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Meeting::class)->clone($notOnQuery)->find())
+        );
+        $this->assertSame(
+            [$mTimedOther->getId()],
+            $notOnIds,
+            'NOT_ON must exclude timed and all-day Meetings occurring on the specified local date.'
+        );
+
+        // 3. AFTER_X_DAYS(5) in Asia/Tokyo must treat timed and all-day meetings identically:
+        //    both on (today+5) are EXCLUDED, both on (today+6) are INCLUDED.
+        $tokyoTz = new DateTimeZone('Asia/Tokyo');
+        $utcTz = new DateTimeZone('UTC');
+        $nowTokyo = new DateTimeImmutable('now', $tokyoTz);
+        $day5Date = $nowTokyo->modify('+5 day')->format('Y-m-d');
+        $day6Date = $nowTokyo->modify('+6 day')->format('Y-m-d');
+
+        $mTimedDay5 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed Day +5',
+            'dateStart' => $nowTokyo->modify('+5 day')->setTime(14, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+            'dateEnd' => $nowTokyo->modify('+5 day')->setTime(15, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+        ]);
+        $mAllDayDay5 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay Day +5',
+            'isAllDay' => true,
+            'dateStartDate' => $day5Date,
+            'dateEndDate' => $day5Date,
+        ]);
+        $mTimedDay6 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed Day +6',
+            'dateStart' => $nowTokyo->modify('+6 day')->setTime(10, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+            'dateEnd' => $nowTokyo->modify('+6 day')->setTime(11, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+        ]);
+        $mAllDayDay6 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay Day +6',
+            'isAllDay' => true,
+            'dateStartDate' => $day6Date,
+            'dateEndDate' => $day6Date,
+        ]);
+
+        $afterXQuery = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::AFTER_X_DAYS,
+                        'attribute' => 'dateStart',
+                        'value' => 5,
+                        'dateTime' => true,
+                        'timeZone' => 'Asia/Tokyo',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [
+                            $mTimedDay5->getId(),
+                            $mAllDayDay5->getId(),
+                            $mTimedDay6->getId(),
+                            $mAllDayDay6->getId(),
+                        ],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $afterXIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Meeting::class)->clone($afterXQuery)->find())
+        );
+        $this->assertEqualsCanonicalizing(
+            [$mTimedDay6->getId(), $mAllDayDay6->getId()],
+            $afterXIds,
+            'AFTER_X_DAYS must exclude day +5 and include day +6 consistently for both timed and all-day Meetings.'
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testR16F1F2MultiWordEntityNotLinkedWithAndReadScopeAndUserTeamsAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->factory;
+
+        // 1. R16-F1 / QA 05:15 CRITICAL: Multi-word entities (TargetList, DocumentFolder) MUST work
+        //    with notLinkedWith (MANY_MANY + HAS_MANY) & NOT subquery via BOTH RDBRepository (BaseMapper)
+        //    AND direct QueryExecutor::execute().
+        $team1 = $em->createEntity('Team', [Field::NAME => 'R16Team1']);
+        $tlLinked = $em->createEntity('TargetList', [
+            Field::NAME => 'R16TL_Linked',
+            'teamsIds' => [$team1->getId()],
+        ]);
+        $tlUnlinked = $em->createEntity('TargetList', [
+            Field::NAME => 'R16TL_Unlinked',
+        ]);
+
+        $notLinkedQuery = $factory->create()
+            ->from('TargetList')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'teams',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$tlLinked->getId(), $tlUnlinked->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        // 1a. Via RDBRepository::clone()->find() & count() (passes through BaseMapper::addFromAliasToSelectQuery()).
+        $foundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('TargetList')->clone($notLinkedQuery)->find())
+        );
+        $this->assertSame([$tlUnlinked->getId()], $foundIds);
+        $this->assertSame(1, $em->getRDBRepository('TargetList')->clone($notLinkedQuery)->count());
+
+        // 1b. Via direct QueryExecutor::execute() (bypasses BaseMapper).
+        $directRows = $em->getQueryExecutor()->execute($notLinkedQuery)->fetchAll();
+        $this->assertCount(1, $directRows);
+
+        // 1c. Multi-word entity DocumentFolder with HAS_MANY notLinkedWith (children) & wrapped in NOT subquery.
+        $parentA = $em->createEntity('DocumentFolder', [Field::NAME => 'R16ParentA']);
+        $parentB = $em->createEntity('DocumentFolder', [Field::NAME => 'R16ParentB']);
+        $childA = $em->createEntity('DocumentFolder', [
+            Field::NAME => 'R16ChildA',
+            'parentId' => $parentA->getId(),
+        ]);
+
+        $folderNotLinkedQuery = $factory->create()
+            ->from('DocumentFolder')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'children',
+                        'value' => [$childA->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$parentA->getId(), $parentB->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $folderFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('DocumentFolder')->clone($folderNotLinkedQuery)->find())
+        );
+        $this->assertSame([$parentB->getId()], $folderFoundIds);
+
+        // Wrapped inside NOT subquery (groupProcessSubQuery must preserve fromAlias).
+        $subNotLinkedQuery = $factory->create()
+            ->from('TargetList')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::NOT,
+                        'value' => [
+                            [
+                                'type' => Type::IS_NOT_LINKED_WITH,
+                                'attribute' => 'teams',
+                                'value' => [$team1->getId()],
+                            ],
+                        ],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$tlLinked->getId(), $tlUnlinked->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $subFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('TargetList')->clone($subNotLinkedQuery)->find())
+        );
+        $this->assertSame([$tlLinked->getId()], $subFoundIds);
+
+        // Multi-word entity direct arrayNoneOf and arrayIsEmpty (convertArrayNoneOf / convertArrayIsEmpty).
+        $lsWithVal = $em->createEntity('LayoutSet', [
+            Field::NAME => 'R16LsWithVal',
+            'layoutList' => ['Account.list'],
+        ]);
+        $lsEmpty = $em->createEntity('LayoutSet', [
+            Field::NAME => 'R16LsEmpty',
+            'layoutList' => [],
+        ]);
+        $em->createEntity('ArrayValue', [
+            'entityType' => 'LayoutSet',
+            'entityId' => $lsWithVal->getId(),
+            'attribute' => 'layoutList',
+            'value' => 'Account.list',
+        ]);
+
+        $arrayNoneOfQuery = $factory->create()
+            ->from('LayoutSet')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::ARRAY_NONE_OF,
+                        'attribute' => 'layoutList',
+                        'value' => ['Account.list'],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$lsWithVal->getId(), $lsEmpty->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $arrayNoneOfIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('LayoutSet')->clone($arrayNoneOfQuery)->find())
+        );
+        $this->assertSame([$lsEmpty->getId()], $arrayNoneOfIds);
+
+        $arrayIsEmptyQuery = $factory->create()
+            ->from('LayoutSet')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::ARRAY_IS_EMPTY,
+                        'attribute' => 'layoutList',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$lsWithVal->getId(), $lsEmpty->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $arrayIsEmptyIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('LayoutSet')->clone($arrayIsEmptyQuery)->find())
+        );
+        $this->assertSame([$lsEmpty->getId()], $arrayIsEmptyIds);
+
+        // 2. QA 05:15 HIGH: Role with User {read=no, edit=own} & Team {read=all} MUST be blocked on isUserFromTeams;
+        //    Role with Account {create=yes, read=no} MUST be blocked on account.name.
+        $noUserReadCreated = $this->createUser('r16_no_user_read', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                'Team' => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_OWN],
+            ],
+        ]);
+        /** @var User $noUserRead */
+        $noUserRead = $em->getEntityById(User::ENTITY_TYPE, $noUserReadCreated->getId());
+
+        $userReadBlocked = false;
+        try {
+            $factory->create()
+                ->from(Account::ENTITY_TYPE)
+                ->forUser($noUserRead)
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => [$team1->getId()],
+                ]))
+                ->build();
+        } catch (Forbidden) {
+            $userReadBlocked = true;
+        }
+        $this->assertTrue(
+            $userReadBlocked,
+            'QA 05:15 HIGH: isUserFromTeams must deny access when User scope has read=no (even if edit=own).'
+        );
+
+        $createOnlyAccountCreated = $this->createUser('r16_create_only_acc', [
+            'data' => [
+                Opportunity::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Account::ENTITY_TYPE => ['create' => Table::LEVEL_YES, 'read' => Table::LEVEL_NO],
+            ],
+        ]);
+        /** @var User $createOnlyAccount */
+        $createOnlyAccount = $em->getEntityById(User::ENTITY_TYPE, $createOnlyAccountCreated->getId());
+
+        $foreignReadBlocked = false;
+        try {
+            $factory->create()
+                ->from(Opportunity::ENTITY_TYPE)
+                ->forUser($createOnlyAccount)
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => Type::EQUALS,
+                    'attribute' => 'account.name',
+                    'value' => 'Secret',
+                ]))
+                ->build();
+        } catch (Forbidden) {
+            $foreignReadBlocked = true;
+        }
+        $this->assertTrue(
+            $foreignReadBlocked,
+            'QA 05:15 HIGH: Foreign attribute filter account.name must deny access when Account has create=yes, read=no.'
+        );
+
+        // 3. R16-F2 HIGH: Role with User {read=all} & Team {read=all} but fieldData.User.teams.read=no
+        //    MUST be blocked on isUserFromTeams, whereas unrestricted reader succeeds.
+        $hiddenUserTeamsCreated = $this->createUser('r16_hidden_user_teams', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                'Team' => ['read' => Table::LEVEL_ALL],
+            ],
+            'fieldData' => [
+                User::ENTITY_TYPE => [
+                    'teams' => ['read' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        /** @var User $hiddenUserTeams */
+        $hiddenUserTeams = $em->getEntityById(User::ENTITY_TYPE, $hiddenUserTeamsCreated->getId());
+
+        $userTeamsFieldBlocked = false;
+        try {
+            $factory->create()
+                ->from(Account::ENTITY_TYPE)
+                ->forUser($hiddenUserTeams)
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => [$team1->getId()],
+                ]))
+                ->build();
+        } catch (Forbidden) {
+            $userTeamsFieldBlocked = true;
+        }
+        $this->assertTrue(
+            $userTeamsFieldBlocked,
+            'R16-F2 HIGH: isUserFromTeams must deny access when User.teams field read is forbidden.'
+        );
+
+        $allowedReaderCreated = $this->createUser('r16_allowed_reader', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                'Team' => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var User $allowedReader */
+        $allowedReader = $em->getEntityById(User::ENTITY_TYPE, $allowedReaderCreated->getId());
+
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($allowedReader, 'teams')->relate($team1);
+        $accountInTeam = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R16AccountInTeam',
+            'assignedUserId' => $allowedReader->getId(),
+        ]);
+
+        $allowedQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($allowedReader)
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => 'isUserFromTeams',
+                        'attribute' => 'assignedUser',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::EQUALS,
+                        'attribute' => 'id',
+                        'value' => $accountInTeam->getId(),
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $allowedFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($allowedQuery)->find())
+        );
+        $this->assertSame([$accountInTeam->getId()], $allowedFoundIds);
+
+        // 4. R19-F1 HIGH: isUserFromTeams must enforce User record-level ACL (read=own & Mandatory filter).
+        $otherActiveUserCreated = $this->createUser('r19_other_active', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var User $otherActiveUser */
+        $otherActiveUser = $em->getEntityById(User::ENTITY_TYPE, $otherActiveUserCreated->getId());
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($otherActiveUser, 'teams')->relate($team1);
+
+        $inactiveUserCreated = $this->createUser([
+            'userName' => 'r19_inactive_user',
+            'isActive' => false,
+        ]);
+        /** @var User $inactiveUser */
+        $inactiveUser = $em->getEntityById(User::ENTITY_TYPE, $inactiveUserCreated->getId());
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($inactiveUser, 'teams')->relate($team1);
+
+        $ownUserReaderCreated = $this->createUser('r19_own_user_reader', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_OWN],
+                'Team' => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var User $ownUserReader */
+        $ownUserReader = $em->getEntityById(User::ENTITY_TYPE, $ownUserReaderCreated->getId());
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($ownUserReader, 'teams')->relate($team1);
+
+        $accOwn = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R19AccOwn',
+            'assignedUserId' => $ownUserReader->getId(),
+        ]);
+        $accOther = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R19AccOther',
+            'assignedUserId' => $otherActiveUser->getId(),
+        ]);
+        $accInactive = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R19AccInactive',
+            'assignedUserId' => $inactiveUser->getId(),
+        ]);
+        $candidateIds = [$accOwn->getId(), $accOther->getId(), $accInactive->getId()];
+
+        // User with User {read=own} must ONLY see accounts assigned to self, never other/inactive users in team1.
+        $ownUserQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($ownUserReader)
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => 'isUserFromTeams',
+                        'attribute' => 'assignedUser',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => $candidateIds,
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $ownFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($ownUserQuery)->find())
+        );
+        $this->assertSame(
+            [$accOwn->getId()],
+            $ownFoundIds,
+            'R19-F1 HIGH: User with User.read=own must not probe other users or inactive users via isUserFromTeams.'
+        );
+
+        // Non-admin user with User {read=all} must see active users in team1, but NOT inactive users (Mandatory filter).
+        $allActiveQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($allowedReader)
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => 'isUserFromTeams',
+                        'attribute' => 'assignedUser',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => $candidateIds,
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $allActiveFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($allActiveQuery)->find())
+        );
+        sort($allActiveFoundIds);
+        $expectedActiveIds = [$accOwn->getId(), $accOther->getId()];
+        sort($expectedActiveIds);
+        $this->assertSame(
+            $expectedActiveIds,
+            $allActiveFoundIds,
+            'R19-F1 HIGH: Non-admin isUserFromTeams must enforce User Mandatory filter (excluding inactive users).'
+        );
+
+        // 5. R19-F3 HIGH: Outer query with fromAlias='sq' + notLinkedWith MUST still return unlinked rows (not 0 rows from sq.id=sq.id).
+        $em->getRDBRepository(Account::ENTITY_TYPE)->getRelation($accOwn, 'teams')->relate($team1);
+        $whereApplier = $this->getContainer()
+            ->getByClass(InjectableFactory::class)
+            ->create(\Espo\Core\Select\Applier\Factory::class)
+            ->createWhere(Account::ENTITY_TYPE, $this->getContainer()->getByClass(User::class));
+        $sqQb = \Espo\ORM\Query\SelectBuilder::create()->from(Account::ENTITY_TYPE, 'sq');
+        $whereApplier->apply(
+            $sqQb,
+            WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'teams',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$accOwn->getId(), $accOther->getId()],
+                    ],
+                ],
+            ]),
+            \Espo\Core\Select\Where\Params::fromAssoc([])
+        );
+        $sqFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($sqQb->build())->find())
+        );
+        $this->assertSame(
+            [$accOther->getId()],
+            $sqFoundIds,
+            'R19-F3 HIGH: notLinkedWith on outer fromAlias="sq" must return unlinked rows instead of 0 rows.'
+        );
     }
 }

@@ -60,7 +60,6 @@ class GroupService
             return $this->getInternal($notification);
         } finally {
             $this->accessChecker->clearCache();
-            $this->recordService->clearAccessCache();
         }
     }
 
@@ -116,10 +115,10 @@ class GroupService
             $rawNumber = $last->get(Notification::ATTR_NUMBER);
             $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
 
-            $this->recordService->prefetchForNotifications($this->user, $subList);
+            $this->accessChecker->prefetchForNotifications($this->user, $subList);
 
             foreach ($subList as $entity) {
-                if ($this->recordService->checkListItemAccess($entity, $this->user)) {
+                if ($this->accessChecker->check($this->user, $entity)) {
                     $list[] = $entity;
 
                     if (count($list) >= self::LIMIT) {
@@ -133,10 +132,10 @@ class GroupService
             }
         }
 
-        $this->recordService->prepareListItems($list, $this->user);
-
         /** @var EntityCollection<Notification> $collection */
         $collection = new EntityCollection($list, Notification::ENTITY_TYPE);
+
+        $collection = $this->recordService->prepareCollection($collection, $this->user);
 
         return RecordCollection::create($collection, count($collection));
     }

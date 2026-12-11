@@ -29,13 +29,19 @@
 
 namespace Espo\Core\Select\Where\ItemConverters;
 
+use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Di\InjectableFactorySetter;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\ItemConverter;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Defs;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\WhereClause;
@@ -46,11 +52,15 @@ use Espo\ORM\Query\SelectBuilder as QueryBuilder;
 /**
  * @noinspection PhpUnused
  */
-class IsUserFromTeams implements ItemConverter
+class IsUserFromTeams implements ItemConverter, InjectableFactoryAware
 {
+    use InjectableFactorySetter;
+
     public function __construct(
         private string $entityType,
         private Defs $ormDefs,
+        private ?User $user = null,
+        private ?SelectBuilderFactory $selectBuilderFactory = null,
     ) {}
 
     public function convert(QueryBuilder $queryBuilder, Item $item): WhereClauseItem
@@ -92,13 +102,62 @@ class IsUserFromTeams implements ItemConverter
         }
 
         if ($relationType === Entity::BELONGS_TO) {
+            $teamUserSubQuery = SelectBuilder::create()
+                ->from(Team::RELATIONSHIP_TEAM_USER, 'sqTeamUser')
+                ->select('userId')
+                ->where(['teamId' => $value])
+                ->build();
+
+            if ($this->user !== null && !$this->user->isSystem()) {
+                if (!$this->user->isFetched() || !$this->user->hasId()) {
+                    return Condition::in(
+                        Expression::column($defs->getKey()),
+                        []
+                    );
+                }
+
+                $selectBuilderFactory = $this->selectBuilderFactory;
+
+                if ($selectBuilderFactory === null && $this->injectableFactory instanceof InjectableFactory) {
+                    $selectBuilderFactory = $this->injectableFactory->createWithBinding(
+                        SelectBuilderFactory::class,
+                        BindingContainerBuilder::create()
+                            ->bindInstance(User::class, $this->user)
+                            ->build()
+                    );
+                }
+
+                if ($selectBuilderFactory === null) {
+                    return Condition::in(
+                        Expression::column($defs->getKey()),
+                        []
+                    );
+                }
+
+                $allowedUserQuery = $selectBuilderFactory
+                    ->create()
+                    ->from(User::ENTITY_TYPE)
+                    ->forUser($this->user)
+                    ->withAccessControlFilter()
+                    ->build();
+
+                $userIdSubQuery = SelectBuilder::create()
+                    ->clone($allowedUserQuery)
+                    ->select([Attribute::ID])
+                    ->order([])
+                    ->limit(null, null)
+                    ->where([Attribute::ID . '=s' => $teamUserSubQuery])
+                    ->build();
+
+                return Condition::in(
+                    Expression::column($defs->getKey()),
+                    $userIdSubQuery
+                );
+            }
+
             return Condition::in(
                 Expression::column($defs->getKey()),
-                SelectBuilder::create()
-                    ->from(Team::RELATIONSHIP_TEAM_USER, 'sq')
-                    ->select('userId')
-                    ->where(['teamId' => $value])
-                    ->build()
+                $teamUserSubQuery
             );
         }
 

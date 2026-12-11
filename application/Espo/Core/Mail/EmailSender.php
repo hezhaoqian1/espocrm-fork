@@ -122,6 +122,11 @@ class EmailSender
         return $this->createSender()->withAddedHeader($name, $value);
     }
 
+    public function withoutInlineAttachments(bool $skip = true): Sender
+    {
+        return $this->createSender()->withoutInlineAttachments($skip);
+    }
+
     /**
      * Whether system SMTP is configured.
      */

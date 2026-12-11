@@ -3798,4 +3798,278 @@ class MysqlQueryComposerTest extends TestCase
 
         $this->assertEquals($expected, $sql);
     }
+
+    public function testR5F3AndRound4F5BackslashExpressionInjectionAndCurrencyCodeEscaping(): void
+    {
+        // 1. Util::isArgumentString() must reject single quotes, unclosed escaped quotes, and split literals.
+        $this->assertFalse(Util::isArgumentString("'"));
+        $this->assertFalse(Util::isArgumentString('"'));
+        $this->assertFalse(Util::isArgumentString("'a\\'"));
+        $this->assertFalse(Util::isArgumentString("'a', 'b'"));
+        $this->assertTrue(Util::isArgumentString("''"));
+        $this->assertTrue(Util::isArgumentString("'a\\\\'"));
+        $this->assertTrue(Util::isArgumentString("'a\\\\\\'b'"));
+
+        // 2. Util::parseArgumentListFromFunctionContent() must track escaped backslashes cleanly.
+        $this->assertSame(
+            ["'foo\\\\'", "'bar'"],
+            Util::parseArgumentListFromFunctionContent("'foo\\\\', 'bar'")
+        );
+        $this->assertSame(
+            ["'a\\\\'", "', name, '"],
+            Util::parseArgumentListFromFunctionContent("'a\\\\', ', name, '")
+        );
+
+        // 3. Expr::concat() and Expr::in() with trailing backslash must NEVER inject unquoted columns.
+        $concatQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::concat('a\\', ', name, '), 'leaked')
+            ->build();
+        $concatSql = $this->query->composeSelect($concatQuery);
+        $this->assertStringNotContainsString(
+            'account.name',
+            $concatSql,
+            'R5-F3: Trailing backslash in Expr::concat() must not inject column reference.'
+        );
+
+        $inQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->where(Expression::in(Expression::column('name'), ['a\\', ', name']))
+            ->build();
+        $inSql = $this->query->composeSelect($inQuery);
+        $this->assertStringNotContainsString(
+            ', account.name',
+            $inSql,
+            'R5-F3: Trailing backslash in Expr::in() must not inject column tautology.'
+        );
+
+        // 4. Verify exact unescaping round-trip passed to PDO::quote() for backslashes & quotes.
+        $quotedInputs = [];
+        $spyPdo = $this->createMock('MockPDO');
+        $spyPdo->method('quote')->willReturnCallback(static function (string $s) use (&$quotedInputs): string {
+            $quotedInputs[] = $s;
+
+            return "'" . str_replace(["\\", "'"], ["\\\\", "\\'"], $s) . "'";
+        });
+        $spyComposer = new QueryComposer($spyPdo, $this->entityFactory, $this->metadata);
+
+        $roundTripQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::concat('a\\', "a\\'b", 'a\\\\b', "a'b"), 'rt')
+            ->build();
+        $spyComposer->composeSelect($roundTripQuery);
+        $this->assertSame(['a\\', "a\\'b", 'a\\\\b', "a'b"], $quotedInputs);
+
+        // 5. ROUND4-F5: FieldConverters\Currency::convert() must safely compose CURRENCY_RATE without raw interpolation.
+        $malCode = "USD'), IF:(EQUAL:(1, 1), name, 0), CONCAT:('";
+        $shortCode = "a')";
+        $config = $this->createMock(\Espo\Core\Utils\Config::class);
+        $config->method('get')->willReturnCallback(static fn (string $k): mixed => match ($k) {
+            'currencyNoJoinMode' => true,
+            default => null,
+        });
+        $configDataProvider = $this->createMock(\Espo\Core\Currency\ConfigDataProvider::class);
+        $configDataProvider->method('getDefaultCurrency')->willReturn('USD');
+        $configDataProvider->method('getCurrencyList')->willReturn([$malCode, $shortCode, 'USD']);
+
+        $converter = new \Espo\Core\Utils\Database\Orm\FieldConverters\Currency($config, $configDataProvider);
+        $fieldDefs = \Espo\ORM\Defs\FieldDefs::fromRaw(['type' => 'currency'], 'amount');
+        $entityDefs = $converter->convert($fieldDefs, 'Account');
+        $convertedSelect = $entityDefs->getAttribute('amountConverted')->getParam('select')['select'] ?? '';
+        $this->assertIsString($convertedSelect);
+
+        $seenCurrencyArgs = [];
+        $rateConverter = new class ($seenCurrencyArgs) implements FunctionConverter {
+            /** @param list<string> $seen */
+            public function __construct(private array &$seen) {}
+
+            public function convert(string ...$argumentList): string
+            {
+                $this->seen[] = $argumentList[0] ?? '';
+
+                return '1.0';
+            }
+        };
+        $fcFactory = $this->createMock(FunctionConverterFactory::class);
+        $fcFactory->method('isCreatable')->willReturnCallback(static fn (string $name): bool => $name === 'CURRENCY_RATE');
+        $fcFactory->method('create')->willReturn($rateConverter);
+
+        $currencyComposer = new QueryComposer($spyPdo, $this->entityFactory, $this->metadata, $fcFactory);
+        $currQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::create($convertedSelect), 'converted')
+            ->build();
+        $currSql = $currencyComposer->composeSelect($currQuery);
+        $this->assertStringNotContainsString(
+            'account.name',
+            $currSql,
+            'ROUND4-F5: Malicious currency code must not inject unquoted column expressions via CURRENCY_RATE.'
+        );
+        $this->assertCount(3, $seenCurrencyArgs);
+        $this->assertSame("'USD\'), IF:(EQUAL:(1, 1), name, 0), CONCAT:(\''", $seenCurrencyArgs[0]);
+        $this->assertSame("'a\')'", $seenCurrencyArgs[1]);
+        $this->assertSame("'USD'", $seenCurrencyArgs[2]);
+    }
+
+    public function testR12F1F2F7CteUnionOrderListTzAndComplexAttributeExtraction(): void
+    {
+        // 1. R12-F1: quoteIdentifier() must escape embedded backticks, CTE name must be sanitized,
+        //    and Union orderBy direction must be strictly allowlisted.
+        $cteUnion = \Espo\ORM\Query\UnionBuilder::create()
+            ->all()
+            ->query(SelectBuilder::create()->from('Account')->select('id')->build())
+            ->build();
+        $cteQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->withRecursive($cteUnion, 'cte` as (select 1), `x')
+            ->build();
+        $cteSql = $this->query->composeSelect($cteQuery);
+        $this->assertStringNotContainsString(
+            '`cte` as (select 1)',
+            $cteSql,
+            'R12-F1: withRecursive CTE name must be sanitized before identifier quoting.'
+        );
+
+        $unionQuery = \Espo\ORM\Query\Union::fromRaw([
+            'queries' => [
+                SelectBuilder::create()->from('Account')->select('id')->build(),
+            ],
+            'orderBy' => [
+                ['id', 'ASC, (SELECT 1)'],
+            ],
+        ]);
+        $unionSql = $this->query->composeUnion($unionQuery);
+        $this->assertStringNotContainsString(
+            '(SELECT 1)',
+            $unionSql,
+            'R12-F1: Union ORDER BY direction must only allow ASC/DESC.'
+        );
+        $this->assertStringEndsWith('ORDER BY `id` ASC', $unionSql);
+
+        // 2. R12-F2: LIST: ordering must stringify via Expression\Util (preserving colons, quotes, backslashes)
+        //    instead of driver PDO::quote() and unlimited explode(':').
+        $listQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->order("LIST:name:O'Brien,A:B,a\\_COMMA_secret")
+            ->build();
+        $listSql = $this->query->composeSelect($listQuery);
+        $this->assertStringNotContainsString(
+            'account.secret',
+            $listSql,
+            'R12-F2: LIST: ordering must not split trailing backslash/comma into column references.'
+        );
+        $this->assertStringContainsString(
+            'A:B',
+            $listSql,
+            'R12-F2: LIST: ordering must preserve colons inside list values (explode limit 3).'
+        );
+
+        // 3. R12-F7 / QA 01:04 F3: Util::getAllAttributesFromComplexExpression() must check
+        //    isArgumentString() BEFORE splitting on ':' and only skip leading '#'.
+        $this->assertSame(
+            ['name'],
+            Util::getAllAttributesFromComplexExpression("CONCAT:(name, ':')")
+        );
+        $this->assertSame(
+            ['createdAt'],
+            Util::getAllAttributesFromComplexExpression("EQUAL:(createdAt, '2026-01-01 12:00:00')")
+        );
+        $this->assertSame(
+            ['name'],
+            Util::getAllAttributesFromComplexExpression("CONCAT:(name, ':teams.id')")
+        );
+        $this->assertSame(
+            ['sec#ret', 'link.sec#ret', 'l#ink.secret'],
+            Util::getAllAttributesFromComplexExpression('CONCAT:(sec#ret, link.sec#ret, l#ink.secret)')
+        );
+        $this->assertSame(
+            [],
+            Util::getAllAttributesFromComplexExpression('CONCAT:(#validAlias, sq.#validCol)')
+        );
+
+        // 4. R12-F3 (MySQL TZ symmetry): fractional offset rounding & non-numeric rejection.
+        $tzRounded = SelectBuilder::create()
+            ->from('Comment')
+            ->select(Expression::create("TZ:(createdAt, '5.3')"), 't')
+            ->build();
+        $tzSql = $this->query->composeSelect($tzRounded);
+        $this->assertStringContainsString("'+05:18'", $tzSql);
+
+        $badTzThrown = false;
+        try {
+            $this->query->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(Expression::create("TZ:(createdAt, 'not-a-number')"), 't')
+                    ->build()
+            );
+        } catch (\RuntimeException) {
+            $badTzThrown = true;
+        }
+        $this->assertTrue($badTzThrown, 'TZ: must reject non-numeric offset strings.');
+
+        // 5. R12 R2 blockers: empty/falsy function names (!:, 0:,  :) must throw Not allowed function
+        //    instead of falling through to getFunctionArgumentPart(), and TZ: must reject overflow / out-of-range
+        //    offsets & format -0.001 as +00:00.
+        foreach (
+            [
+                "!:('name', '')",
+                "0:('name', '')",
+                " :('name', '')",
+                " :('name', '')=",
+                ":('name', '')=",
+                ":name",
+                "!:'name'",
+                "CONCAT:(name, :('name', ''))",
+                "!:('post', '.name')",
+            ] as $falsyFnExpr
+        ) {
+            $thrown = false;
+            try {
+                $this->query->composeSelect(
+                    SelectBuilder::create()
+                        ->from('Comment')
+                        ->select('id')
+                        ->where([$falsyFnExpr => 'x'])
+                        ->build()
+                );
+            } catch (\RuntimeException) {
+                $thrown = true;
+            }
+            $this->assertTrue(
+                $thrown,
+                "R12 R2: Falsy/empty function expression '{$falsyFnExpr}' must throw RuntimeException."
+            );
+        }
+
+        foreach (['1e307', '1.6e17', '1e18', '100', '-25'] as $badOffset) {
+            $thrown = false;
+            try {
+                $this->query->composeSelect(
+                    SelectBuilder::create()
+                        ->from('Comment')
+                        ->select(Expression::create("TZ:(createdAt, '{$badOffset}')"), 't')
+                        ->build()
+                );
+            } catch (\RuntimeException) {
+                $thrown = true;
+            }
+            $this->assertTrue(
+                $thrown,
+                "R12 R2: MySQL TZ: must reject out-of-range/overflow offset '{$badOffset}'."
+            );
+        }
+
+        $negZeroTzSql = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(Expression::create("TZ:(createdAt, '-0.001')"), 't')
+                ->build()
+        );
+        $this->assertStringContainsString("'+00:00'", $negZeroTzSql);
+        $this->assertStringNotContainsString("'-00:00'", $negZeroTzSql);
+    }
 }

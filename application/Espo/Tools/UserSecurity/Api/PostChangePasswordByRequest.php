@@ -52,7 +52,7 @@ class PostChangePasswordByRequest implements Action
         $requestId = $data->requestId ?? null;
         $password = $data->password ?? null;
 
-        if (!$requestId || $password === null) {
+        if (!is_string($requestId) || $requestId === '' || !is_string($password)) {
             throw new BadRequest();
         }
 

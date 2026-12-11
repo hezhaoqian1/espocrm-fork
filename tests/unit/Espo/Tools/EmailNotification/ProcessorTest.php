@@ -30,6 +30,7 @@
 namespace tests\unit\Espo\Tools\EmailNotification;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Htmlizer\Htmlizer;
@@ -42,11 +43,11 @@ use Espo\Core\Name\Link;
 use Espo\Core\ORM\Entity;
 use Espo\Core\ORM\Helper as OrmHelper;
 use Espo\Core\Portal\AclManager as PortalAclManager;
-use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Config\ApplicationConfig;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\TemplateFileManager;
@@ -56,6 +57,7 @@ use Espo\Entities\Notification;
 use Espo\Entities\Portal;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
+use Espo\ORM\Entity as OrmEntity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\SelectBuilder;
@@ -66,9 +68,9 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\Repositories\Portal as PortalRepository;
 use Espo\Tools\EmailNotification\Processor;
 use Espo\Tools\Stream\NoteAccessControl;
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 class ProcessorTest extends TestCase
 {
@@ -85,7 +87,7 @@ class ProcessorTest extends TestCase
     private NoteAccessControl&MockObject $noteAccessControl;
     private ApplicationConfig&MockObject $applicationConfig;
     private UserAclManagerProvider&MockObject $userAclManagerProvider;
-    private PortalAclManagerContainer&MockObject $portalAclManagerContainer;
+    private LanguageFactory&MockObject $languageFactory;
 
     protected function setUp(): void
     {
@@ -102,7 +104,7 @@ class ProcessorTest extends TestCase
         $this->noteAccessControl = $this->createMock(NoteAccessControl::class);
         $this->applicationConfig = $this->createMock(ApplicationConfig::class);
         $this->userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
-        $this->portalAclManagerContainer = $this->createMock(PortalAclManagerContainer::class);
+        $this->languageFactory = $this->createMock(LanguageFactory::class);
 
         $this->emailSender->method('withParams')->willReturn($this->sender);
         $this->sender->method('withAddedHeader')->willReturn($this->sender);
@@ -112,7 +114,7 @@ class ProcessorTest extends TestCase
         $this->language->method('translateOption')->willReturn('Closed');
     }
 
-    private function createTestableProcessor(bool $withPortalContainer = true): TestableProcessor
+    private function createTestableProcessor(): TestableProcessor
     {
         return new TestableProcessor(
             $this->entityManager,
@@ -127,7 +129,7 @@ class ProcessorTest extends TestCase
             $this->noteAccessControl,
             $this->applicationConfig,
             $this->userAclManagerProvider,
-            $withPortalContainer ? $this->portalAclManagerContainer : null,
+            $this->languageFactory,
         );
     }
 
@@ -135,8 +137,6 @@ class ProcessorTest extends TestCase
         string $id,
         bool $isActive = true,
         bool $isPortal = false,
-        bool $isSystem = false,
-        bool $isApi = false,
         ?string $email = 'user@example.com',
     ): User&MockObject {
         $user = $this->createMock(User::class);
@@ -144,8 +144,6 @@ class ProcessorTest extends TestCase
         $user->method('hasId')->willReturn(true);
         $user->method('isActive')->willReturn($isActive);
         $user->method('isPortal')->willReturn($isPortal);
-        $user->method('isSystem')->willReturn($isSystem);
-        $user->method('isApi')->willReturn($isApi);
         $user->method('getEmailAddress')->willReturn($email);
         $user->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
             'emailAddress' => $email,
@@ -192,21 +190,14 @@ class ProcessorTest extends TestCase
         return $email;
     }
 
-    public function testQueryBuildersFilterActiveAndExcludedUserTypes(): void
+    public function testQueryBuildersApplyExpectedFilters(): void
     {
         $selectBuilderMention = $this->createMock(SelectBuilder::class);
         $selectBuilderMention->method('from')->with(Notification::ENTITY_TYPE)->willReturnSelf();
-        $selectBuilderMention->expects($this->once())->method('join')->with('user')->willReturnSelf();
         $selectBuilderMention->expects($this->once())
             ->method('where')
             ->with([
                 'type' => Notification::TYPE_MENTION_IN_POST,
-                'user.isActive' => true,
-                'user.type!=' => [
-                    User::TYPE_SYSTEM,
-                    User::TYPE_API,
-                    User::TYPE_PORTAL,
-                ],
             ])
             ->willReturnSelf();
 
@@ -233,7 +224,7 @@ class ProcessorTest extends TestCase
             'streamEmailNotificationsTypeList' => [Note::TYPE_POST],
             'streamEmailNotificationsEntityList' => ['Case'],
             'streamEmailNotifications' => true,
-            'portalStreamEmailNotifications' => true,
+            'portalStreamEmailNotifications' => false,
             default => $default,
         });
 
@@ -246,53 +237,57 @@ class ProcessorTest extends TestCase
                 'type' => Notification::TYPE_NOTE,
                 'relatedType' => Note::ENTITY_TYPE,
                 'note.type' => [Note::TYPE_POST],
-                'user.isActive' => true,
-                'user.type!=' => [
-                    User::TYPE_SYSTEM,
-                    User::TYPE_API,
-                ],
             ],
             $noteWhereCalls[0],
         );
+        $this->assertSame(
+            [
+                'OR' => [
+                    ['relatedParentType' => ['Case']],
+                    ['relatedParentType' => null],
+                ],
+            ],
+            $noteWhereCalls[1],
+        );
+        $this->assertSame(
+            ['user.type!=' => User::TYPE_PORTAL],
+            $noteWhereCalls[2],
+        );
     }
 
-    /**
-     * @return array<string, array{bool, bool, bool, bool}>
-     */
-    public static function ineligibleMentionUsersProvider(): array
+    public function testMentionBlocksInactiveUserAndPortalUserOnInternalNote(): void
     {
-        return [
-            'inactive' => [false, false, false, false],
-            'portal' => [true, true, false, false],
-            'system' => [true, false, true, false],
-            'api' => [true, false, false, true],
-        ];
-    }
+        $inactiveUser = $this->makeUser('u-inactive', isActive: false);
+        $portalUser = $this->makeUser('u-portal', isActive: true, isPortal: true);
+        $prefs = $this->makePreferences();
 
-    #[DataProvider('ineligibleMentionUsersProvider')]
-    public function testMentionBlocksIneligibleUsers(
-        bool $isActive,
-        bool $isPortal,
-        bool $isSystem,
-        bool $isApi,
-    ): void {
-        $user = $this->makeUser('u1', $isActive, $isPortal, $isSystem, $isApi);
-        $notification = $this->makeNotification('u1', 'n1');
+        $internalNote = $this->createMock(Note::class);
+        $internalNote->method('isInternal')->willReturn(true);
 
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
+            [User::ENTITY_TYPE, 'u-inactive', $inactiveUser],
+            [User::ENTITY_TYPE, 'u-portal', $portalUser],
+            [Preferences::ENTITY_TYPE, 'u-portal', $prefs],
+            [Note::ENTITY_TYPE, 'n-internal', $internalNote],
         ]);
 
+        $this->userAclManagerProvider->expects($this->never())->method('get');
         $this->sender->expects($this->never())->method('send');
 
-        $this->createTestableProcessor()->callProcessNotificationMentionInPost($notification);
+        $processor = $this->createTestableProcessor();
+        $processor->callProcessNotificationMentionInPost($this->makeNotification('u-inactive', 'n-internal'));
+        $processor->callProcessNotificationMentionInPost($this->makeNotification('u-portal', 'n-internal'));
     }
 
-    public function testMentionBlocksPrivateNoteWhenCheckEntityReadFalse(): void
+    public function testMentionBlocksPrivateNoteWhenTryCheckReadFalse(): void
     {
         $user = $this->makeUser('u1');
         $prefs = $this->makePreferences();
         $note = $this->createMock(Note::class);
+        $note->method('getRelated')->willReturn(null);
+        $note->method('getParentId')->willReturn(null);
+        $note->method('getParentType')->willReturn(null);
+
         $notification = $this->makeNotification('u1', 'n1');
 
         $this->entityManager->method('getEntityById')->willReturnMap([
@@ -303,8 +298,8 @@ class ProcessorTest extends TestCase
 
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->expects($this->once())
-            ->method('checkEntityRead')
-            ->with($user, $note)
+            ->method('tryCheck')
+            ->with($user, $note, Table::ACTION_READ)
             ->willReturn(false);
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
@@ -320,6 +315,7 @@ class ProcessorTest extends TestCase
         $notification = $this->makeNotification('u1', 'n1');
 
         $note = $this->createMock(Note::class);
+        $note->method('getRelated')->willReturn(null);
         $note->method('getParentId')->willReturn('c1');
         $note->method('getParentType')->willReturn('Case');
         $note->method('getType')->willReturn(Note::TYPE_POST);
@@ -327,11 +323,6 @@ class ProcessorTest extends TestCase
         $note->method('get')->willReturn('Author');
 
         $parent = $this->makeSimpleEntity('Case', 'Top Secret Case');
-
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => null,
-        });
 
         $this->entityManager->method('getEntityById')->willReturnMap([
             [User::ENTITY_TYPE, 'u1', $user],
@@ -348,15 +339,11 @@ class ProcessorTest extends TestCase
             ->willReturn($emailRepo);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $parent, true],
-        ]);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
-        $aclManager->method('checkField')->willReturnMap([
-            [$user, 'Case', Field::NAME, 'read', false],
-            [$user, Note::ENTITY_TYPE, Note::FIELD_POST, 'read', true],
-        ]);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
+        $aclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool => !($scope === 'Case' && $field === Field::NAME)
+        );
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
 
@@ -381,7 +368,7 @@ class ProcessorTest extends TestCase
         $this->createTestableProcessor()->callProcessNotificationMentionInPost($notification);
 
         $this->assertArrayHasKey('parentName', $capturedData);
-        $this->assertNull($capturedData['parentName']);
+        $this->assertSame('', $capturedData['parentName']);
     }
 
     public function testNoteNotificationBlocksPortalUserOnInternalNote(): void
@@ -412,7 +399,7 @@ class ProcessorTest extends TestCase
         $this->userAclManagerProvider->expects($this->never())->method('get');
         $this->sender->expects($this->never())->method('send');
 
-        $this->createTestableProcessor(withPortalContainer: false)->callProcessNotificationNote($notification);
+        $this->createTestableProcessor()->callProcessNotificationNote($notification);
     }
 
     public function testNoteNotificationCatchesNotAvailable(): void
@@ -450,23 +437,19 @@ class ProcessorTest extends TestCase
 
         $this->sender->expects($this->never())->method('send');
 
-        $this->createTestableProcessor(withPortalContainer: false)->callProcessNotificationNote($notification);
+        $this->createTestableProcessor()->callProcessNotificationNote($notification);
     }
 
     public function testNotePostBlocksWhenParentStreamDenied(): void
     {
         $user = $this->makeUser('u1');
         $note = $this->createMock(Note::class);
+        $note->method('getRelated')->willReturn(null);
         $note->method('getParentId')->willReturn('c1');
         $note->method('getParentType')->willReturn('Case');
         $note->method('isInternal')->willReturn(false);
 
         $parent = $this->makeSimpleEntity('Case');
-
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => null,
-        });
 
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
@@ -474,64 +457,47 @@ class ProcessorTest extends TestCase
         ]);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $parent, true],
-        ]);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(false);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
-        $this->htmlizerFactory->expects($this->never())->method('createForUser');
+
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->expects($this->never())->method('render');
+        $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
+
         $this->sender->expects($this->never())->method('send');
 
         $this->createTestableProcessor()->callProcessNotificationNotePost($note, $user);
     }
 
-    public function testNoteStatusDoesNotMutateNoteAndChecksSuperParentAndStatusFieldAcl(): void
+    public function testNoteStatusAppliesNoteAccessControlAndRedactsUnreadableSuperParent(): void
     {
         $user = $this->makeUser('u1');
-
-        $note = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'superParentId' => ['type' => Entity::FOREIGN_ID],
-                    'superParentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'superParentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                    'data' => ['type' => Entity::JSON_OBJECT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-            ],
-            $this->entityManager,
-        );
-
-        $originalData = (object) [
-            'value' => 'Closed',
-            'fields' => ['status', 'secretField'],
-            'attributes' => (object) [
-                'was' => (object) ['secretField' => 'old'],
-                'became' => (object) ['secretField' => 'new'],
-            ],
-        ];
-        $note->set([
-            'id' => 'n1',
-            'type' => Note::TYPE_UPDATE,
-            'parentId' => 'c1',
-            'parentType' => 'Case',
-            'superParentId' => 'a1',
-            'superParentType' => 'Account',
-            'data' => $originalData,
-            'isInternal' => false,
-            'createdByName' => 'Admin',
-        ]);
-
         $parent = $this->makeSimpleEntity('Case', 'Case 1');
         $superParent = $this->makeSimpleEntity('Account', 'Secret Account');
+
+        $note = $this->makeNoteWithRelations(
+            [
+                'id' => 'n1',
+                'type' => Note::TYPE_UPDATE,
+                'parentId' => 'c1',
+                'parentType' => 'Case',
+                'superParentId' => 'a1',
+                'superParentType' => 'Account',
+                'data' => (object) [
+                    'value' => 'Closed',
+                    'fields' => ['status', 'secretField'],
+                    'attributes' => (object) [
+                        'was' => (object) ['secretField' => 'old'],
+                        'became' => (object) ['secretField' => 'new'],
+                    ],
+                ],
+                'isInternal' => false,
+                'createdByName' => 'Admin',
+            ],
+            superParent: $superParent,
+        );
 
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
@@ -547,27 +513,25 @@ class ProcessorTest extends TestCase
 
         $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
             'scopes.Case.statusField' => 'status',
-            ['scopes', 'Case', 'stream'] => true,
             default => null,
         });
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $parent, true],
-            [$user, $superParent, false],
-        ]);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
-        $aclManager->method('checkField')->willReturnMap([
-            [$user, 'Case', 'status', 'read', true],
-            [$user, 'Case', Field::NAME, 'read', true],
-        ]);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
+        $aclManager->expects($this->once())
+            ->method('tryCheck')
+            ->with($user, $superParent, Table::ACTION_READ)
+            ->willReturn(false);
+        $aclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool => $scope === 'Case' && $field === Field::NAME
+        );
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
 
-        // Simulate NoteAccessControl mutating the passed Note copy.
         $this->noteAccessControl->expects($this->once())
             ->method('apply')
+            ->with($note, $user)
             ->willReturnCallback(function (Note $passedNote): void {
                 $d = $passedNote->getData();
                 $d->fields = ['status'];
@@ -595,28 +559,28 @@ class ProcessorTest extends TestCase
 
         $this->createTestableProcessor()->callProcessNotificationNoteStatus($note, $user);
 
-        // Original $note must NOT be mutated!
-        $this->assertSame(['status', 'secretField'], $note->getData()->fields);
-        $this->assertSame('old', $note->getData()->attributes->was->secretField);
-        $this->assertNull($note->get('superParentName'));
-
-        // Unreadable superParentName/Type/Id must all be redacted.
+        // Unreadable superParentName/Type/Id must all be redacted in template data.
         $this->assertNull($capturedData['superParentName']);
         $this->assertNull($capturedData['superParentType']);
         $this->assertNull($capturedData['superParentId']);
         $this->assertSame('Case 1', $capturedData['parentName']);
+        $this->assertSame(['status'], $note->getData()->fields);
+        $this->assertFalse(property_exists($note->getData()->attributes->was, 'secretField'));
     }
 
-    public function testNoteStatusBlockedWhenStatusFieldForbidden(): void
+    public function testNoteStatusBlockedWhenStatusFieldForbiddenByNoteAccessControl(): void
     {
         $user = $this->makeUser('u1');
+        $parent = $this->makeSimpleEntity('Case', 'Case 1');
 
-        $note = $this->createMock(Note::class);
-        $note->method('getParentId')->willReturn('c1');
-        $note->method('getParentType')->willReturn('Case');
-        $note->method('isInternal')->willReturn(false);
-
-        $parent = $this->makeSimpleEntity('Case');
+        $note = $this->makeNoteWithRelations([
+            'id' => 'n-status-denied',
+            'type' => Note::TYPE_UPDATE,
+            'parentId' => 'c1',
+            'parentType' => 'Case',
+            'isInternal' => false,
+            'data' => (object) ['value' => 'Closed'],
+        ]);
 
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
@@ -625,20 +589,30 @@ class ProcessorTest extends TestCase
 
         $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
             'scopes.Case.statusField' => 'status',
-            ['scopes', 'Case', 'stream'] => true,
             default => null,
         });
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $parent, true],
-        ]);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
-        $aclManager->method('checkField')->with($user, 'Case', 'status')->willReturn(false);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
-        $this->noteAccessControl->expects($this->never())->method('apply');
+
+        // Simulate NoteAccessControl scrubbing forbidden status field's value.
+        $this->noteAccessControl->expects($this->once())
+            ->method('apply')
+            ->with($note, $user)
+            ->willReturnCallback(function (Note $passedNote): void {
+                $d = $passedNote->getData();
+                unset($d->value);
+                $passedNote->setData($d);
+            });
+
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->expects($this->never())->method('render');
+        $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
+
         $this->sender->expects($this->never())->method('send');
 
         $this->createTestableProcessor()->callProcessNotificationNoteStatus($note, $user);
@@ -657,11 +631,6 @@ class ProcessorTest extends TestCase
         $emailSubject = $this->createMock(Email::class);
         $parent = $this->makeSimpleEntity('Case');
 
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => null,
-        });
-
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Email::ENTITY_TYPE, 'em1', $emailSubject],
@@ -669,12 +638,10 @@ class ProcessorTest extends TestCase
         ]);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $parent, true],
-            [$user, $emailSubject, false],
-        ]);
-        $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
+        $aclManager->expects($this->once())
+            ->method('tryCheck')
+            ->with($user, $emailSubject, Table::ACTION_READ)
+            ->willReturn(false);
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
         $this->sender->expects($this->never())->method('send');
@@ -686,33 +653,35 @@ class ProcessorTest extends TestCase
     {
         $user = $this->makeUser('u1');
 
-        $note = $this->createMock(Note::class);
-        $note->method('get')->with('parentId')->willReturn('c1');
-        $note->method('getParentType')->willReturn('Case');
-        $note->method('isInternal')->willReturn(false);
-        $note->method('getData')->willReturn((object) ['emailId' => 'em1']);
+        $note = $this->makeNoteWithRelations([
+            'id' => 'n-email-stream-denied',
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentId' => 'c1',
+            'parentType' => 'Case',
+            'isInternal' => false,
+            'data' => (object) ['emailId' => 'em1'],
+        ]);
 
         $emailSubject = $this->createMock(Email::class);
         $parent = $this->makeSimpleEntity('Case');
 
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => null,
-        });
+        $emptyRel = $this->createMock(RDBRelation::class);
+        $emptyRel->method('find')->willReturn(new EntityCollection([], 'EmailAddress'));
 
         $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRelation')
+            ->with($user, Link::EMAIL_ADDRESSES)
+            ->willReturn($emptyRel);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Email::ENTITY_TYPE, 'em1', $emailSubject],
             ['Case', 'c1', $parent],
         ]);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $emailSubject, true],
-            [$user, $parent, true],
-        ]);
+        $aclManager->method('tryCheck')->with($user, $emailSubject, Table::ACTION_READ)->willReturn(true);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(false);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
         $this->sender->expects($this->never())->method('send');
@@ -724,25 +693,7 @@ class ProcessorTest extends TestCase
     {
         $user = $this->makeUser('u1');
 
-        $note = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'parentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                    'relatedId' => ['type' => Entity::FOREIGN_ID],
-                    'relatedType' => ['type' => Entity::FOREIGN_TYPE],
-                    'post' => ['type' => Entity::TEXT],
-                    'data' => ['type' => Entity::JSON_OBJECT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                ],
-            ],
-            $this->entityManager,
-        );
-        $note->set([
+        $note = $this->makeNoteWithRelations([
             'id' => 'n-email-1',
             'type' => Note::TYPE_EMAIL_RECEIVED,
             'parentId' => 'c1',
@@ -763,14 +714,9 @@ class ProcessorTest extends TestCase
         ]);
 
         $parent = $this->makeSimpleEntity('Case', 'Public Case');
-
         $emailSubject = $this->createMock(Email::class);
         $contact = $this->makeSimpleEntity('Contact', 'Readable Contact');
 
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => null,
-        });
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             ['Case', 'c1', $parent],
@@ -787,28 +733,35 @@ class ProcessorTest extends TestCase
             ->with($user, Link::EMAIL_ADDRESSES)
             ->willReturn($eaRelation);
 
-        // Contact is fully readable, Email.name is readable, ONLY Email.from & Email.subject are forbidden!
+        // Contact is readable, Email.name is readable, ONLY Email.from, Email.subject & Email.body are forbidden.
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $parent, true],
-            [$user, $emailSubject, true],
-            [$user, $contact, true],
+        $aclManager->method('tryCheck')->willReturnMap([
+            [$user, $emailSubject, Table::ACTION_READ, true],
+            [$user, $contact, Table::ACTION_READ, true],
         ]);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
-        $aclManager->method('checkField')->willReturnMap([
-            [$user, Email::ENTITY_TYPE, 'from', 'read', false],
-            [$user, Email::ENTITY_TYPE, 'fromName', 'read', true],
-            [$user, Email::ENTITY_TYPE, 'fromString', 'read', true],
-            [$user, Email::ENTITY_TYPE, Field::NAME, 'read', true],
-            [$user, Email::ENTITY_TYPE, 'subject', 'read', false],
-            [$user, Email::ENTITY_TYPE, 'body', 'read', false],
-            [$user, Email::ENTITY_TYPE, 'bodyPlain', 'read', true],
-            [$user, Note::ENTITY_TYPE, Note::FIELD_POST, 'read', true],
-            [$user, 'Case', Field::NAME, 'read', true],
-            [$user, 'Contact', Field::NAME, 'read', true],
-        ]);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
+        $aclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool => match ([$scope, $field]) {
+                [Email::ENTITY_TYPE, 'from'] => false,
+                [Email::ENTITY_TYPE, 'subject'] => false,
+                [Email::ENTITY_TYPE, 'body'] => false,
+                default => true,
+            }
+        );
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+
+        // Processor MUST pass a clone of $note to NoteAccessControl::apply() so original $note is not mutated.
+        $this->noteAccessControl->expects($this->once())
+            ->method('apply')
+            ->willReturnCallback(function (Note $passedNote, User $passedUser) use ($note, $user): void {
+                $this->assertSame($user, $passedUser);
+                $this->assertNotSame($note, $passedNote);
+                $d = clone $passedNote->getData();
+                unset($d->emailName, $d->personEntityName, $d->fromString);
+                $passedNote->setData($d);
+                $passedNote->clear('post');
+            });
 
         $renderedEntity = null;
         $capturedData = [];
@@ -831,33 +784,48 @@ class ProcessorTest extends TestCase
         $this->assertSame('', $capturedData['subject']);
         $this->assertSame('', $capturedData['post']);
 
-        // 2. Passed entity must be a sanitized clone (never leaks {{data.*}} or {{post}}) without mutating $note.
+        // 2. Passed entity must be a sanitized clone without mutating original $note.
         $this->assertInstanceOf(Note::class, $renderedEntity);
         $this->assertNotSame($note, $renderedEntity);
         $this->assertFalse(property_exists($renderedEntity->getData(), 'emailName'));
         $this->assertFalse(property_exists($renderedEntity->getData(), 'personEntityName'));
         $this->assertFalse(property_exists($renderedEntity->getData(), 'fromString'));
-        $this->assertSame('', $renderedEntity->getPost());
+        $this->assertNull($renderedEntity->getPost());
         $this->assertSame('Secret Subject', $note->getData()->emailName);
+        $this->assertSame('Secret Body', $note->getPost());
     }
 
-    public function testUnknownParentOrRelatedTypeSkipsBeforeCheckEntityRead(): void
+    public function testUnknownParentTypeSkipsBeforeGetEntityByIdAndCheckEntityRead(): void
     {
         $user = $this->makeUser('u1');
         $note = $this->createMock(Note::class);
+        $note->method('getRelated')->willReturn(null);
         $note->method('getParentType')->willReturn('RemovedEntity');
         $note->method('getParentId')->willReturn('p1');
-        $note->method('getRelatedType')->willReturn(null);
         $note->method('isInternal')->willReturn(false);
 
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->expects($this->never())->method('checkEntityRead');
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->expects($this->never())->method('render');
+        $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
+
         $this->entityManager->method('hasRepository')->with('RemovedEntity')->willReturn(false);
-        $this->userAclManagerProvider->expects($this->never())->method('get');
+        $this->entityManager->method('getEntityById')->willReturnCallback(
+            function (string $entityType): ?OrmEntity {
+                $this->assertNotSame('RemovedEntity', $entityType);
+
+                return null;
+            }
+        );
         $this->sender->expects($this->never())->method('send');
 
         $this->createTestableProcessor()->callProcessNotificationNotePost($note, $user);
     }
 
-    public function testPortalSiteUrlFiltersActivePortalsAndHandlesNoActivePortal(): void
+    public function testPortalSiteUrlUsesResolvedActivePortalAndBlocksUserWithoutActivePortal(): void
     {
         $userWithActive = $this->makeUser('p1', isPortal: true);
         $userWithoutActive = $this->makeUser('p2', isPortal: true);
@@ -865,51 +833,42 @@ class ProcessorTest extends TestCase
         $activePortal = $this->createMock(Portal::class);
         $activePortal->method('hasId')->willReturn(true);
         $activePortal->method('getId')->willReturn('portal-active');
-        $activePortal->method('get')->with('url')->willReturn('https://portal.example.com/');
-
-        $builderActive = $this->createMock(RDBRelationSelectBuilder::class);
-        $builderActive->method('order')->willReturnSelf();
-        $builderActive->method('find')
-            ->willReturn(new EntityCollection([$activePortal], Portal::ENTITY_TYPE));
-
-        $builderEmpty = $this->createMock(RDBRelationSelectBuilder::class);
-        $builderEmpty->method('order')->willReturnSelf();
-        $builderEmpty->method('find')
-            ->willReturn(new EntityCollection([], Portal::ENTITY_TYPE));
-
-        $rel1 = $this->createMock(RDBRelation::class);
-        $rel1->expects($this->once())->method('where')->with(['isActive' => true])->willReturn($builderActive);
-
-        $rel2 = $this->createMock(RDBRelation::class);
-        $rel2->expects($this->once())->method('where')->with(['isActive' => true])->willReturn($builderEmpty);
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getRelation')->willReturnMap([
-            [$userWithActive, User::LINK_PORTALS, $rel1],
-            [$userWithoutActive, User::LINK_PORTALS, $rel2],
-        ]);
+        $activePortal->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal.example.com/',
+            default => null,
+        });
 
         $portalRepo = $this->createMock(PortalRepository::class);
         $portalRepo->expects($this->once())->method('loadUrlField')->with($activePortal);
 
-        $this->entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
         $this->entityManager->method('getRepository')->with(Portal::ENTITY_TYPE)->willReturn($portalRepo);
-
-        $note = $this->createMock(Note::class);
-        $note->method('getParentId')->willReturn(null);
-        $note->method('getParentType')->willReturn(null);
-        $note->method('isInternal')->willReturn(false);
-        $note->method('getPost')->willReturn('Hi');
-        $note->method('get')->willReturn('Author');
-
-        $portalAclManager = $this->createMock(PortalAclManager::class);
-        $portalAclManager->method('checkEntityRead')->willReturn(true);
-        $portalAclManager->method('checkField')->willReturn(true);
-        $this->portalAclManagerContainer->method('get')->with($activePortal)->willReturn($portalAclManager);
-
         $this->entityManager->method('getNewEntity')
             ->with(Email::ENTITY_TYPE)
             ->willReturnCallback(fn () => $this->makeEmailStub());
+
+        $portalAclManager = $this->createMock(PortalAclManager::class);
+        $this->userAclManagerProvider->method('get')->willReturnCallback(
+            static function (User $u) use ($userWithActive, $portalAclManager): AclManager {
+                if ($u === $userWithActive) {
+                    return $portalAclManager;
+                }
+
+                throw new NotAvailable('No active portal');
+            }
+        );
+        $this->userAclManagerProvider->method('resolveActivePortal')->willReturnMap([
+            [$userWithActive, $activePortal],
+            [$userWithoutActive, null],
+        ]);
+
+        $note = $this->createMock(Note::class);
+        $note->method('getRelated')->willReturn(null);
+        $note->method('getParentId')->willReturn(null);
+        $note->method('getParentType')->willReturn(null);
+        $note->method('isInternal')->willReturn(false);
+        $note->method('getCreatedById')->willReturn('p1');
+        $note->method('getPost')->willReturn('Hi');
+        $note->method('get')->willReturn('Author');
 
         $urls = [];
         $htmlizer = $this->createMock(Htmlizer::class);
@@ -920,7 +879,7 @@ class ProcessorTest extends TestCase
         });
         $this->htmlizerFactory->expects($this->once())
             ->method('createForUser')
-            ->with($userWithActive, null, $portalAclManager)
+            ->with($userWithActive)
             ->willReturn($htmlizer);
 
         $processor = $this->createTestableProcessor();
@@ -933,32 +892,35 @@ class ProcessorTest extends TestCase
         $this->assertSame('https://portal.example.com/#Notification', $urls[1]);
     }
 
-    public function testMultiPortalTargetPortalsNoteUsesMatchedPortalAclHtmlizerAndUrl(): void
+    public function testMultiPortalTargetPortalsNoteUsesMatchedPortalUrl(): void
     {
         $user = $this->makeRealPortalUser('p-multi');
 
         $portalA = $this->createMock(Portal::class);
         $portalA->method('hasId')->willReturn(true);
         $portalA->method('getId')->willReturn('portal-a');
-        $portalA->method('get')->with('url')->willReturn('https://portal-a.example.com/');
+        $portalA->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal-a.example.com/',
+            default => null,
+        });
 
         $portalB = $this->createMock(Portal::class);
         $portalB->method('hasId')->willReturn(true);
         $portalB->method('getId')->willReturn('portal-b');
-        $portalB->method('get')->with('url')->willReturn('https://portal-b.example.com/');
-
-        $this->config->method('get')->willReturnCallback(fn (string $key, mixed $default = null) => match ($key) {
-            'defaultPortalId' => 'portal-a',
-            default => $default,
+        $portalB->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal-b.example.com/',
+            default => null,
         });
 
         $builder = $this->createMock(RDBRelationSelectBuilder::class);
-        $builder->method('order')->willReturnSelf();
-        $builder->method('find')
-            ->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
+        $builder->expects($this->once())->method('order')->with('id')->willReturnSelf();
+        $builder->expects($this->once())->method('findOne')->willReturn($portalB);
 
         $rel = $this->createMock(RDBRelation::class);
-        $rel->method('where')->with(['isActive' => true])->willReturn($builder);
+        $rel->expects($this->once())
+            ->method('where')
+            ->with(['id' => ['portal-b'], 'isActive' => true])
+            ->willReturn($builder);
 
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getRelation')->with($user, User::LINK_PORTALS)->willReturn($rel);
@@ -972,69 +934,23 @@ class ProcessorTest extends TestCase
             ->with(Email::ENTITY_TYPE)
             ->willReturnCallback(fn () => $this->makeEmailStub());
 
-        $note = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'targetType' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'portalsIds' => [
-                        'type' => Entity::JSON_ARRAY,
-                        'isLinkMultipleIdList' => true,
-                        'relation' => Note::LINK_PORTALS,
-                    ],
-                    'post' => ['type' => Entity::TEXT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-                'relations' => [
-                    Note::LINK_PORTALS => ['type' => Entity::MANY_MANY],
-                ],
-            ],
-            $this->entityManager,
-        );
-        $note->set([
+        $portalAclManager = $this->createMock(PortalAclManager::class);
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($portalAclManager);
+        $this->userAclManagerProvider->method('resolveActivePortal')->with($user)->willReturn($portalA);
+
+        $note = $this->makeNoteWithRelations([
             'id' => 'n-portal-b',
             'type' => Note::TYPE_POST,
             'targetType' => Note::TARGET_PORTALS,
             'portalsIds' => ['portal-b'],
-            'post' => 'Secret Portal B Announcement',
+            'post' => 'Portal B Announcement',
             'isInternal' => false,
             'createdByName' => 'Admin',
         ]);
 
-        // Portal A allows Note.post, Portal B FORBIDS Note.post.
-        $portalAAclManager = $this->createMock(PortalAclManager::class);
-        $portalAAclManager->expects($this->never())->method('checkEntityRead');
-        $portalAAclManager->expects($this->never())->method('checkField');
-
-        $seenPortalIdOnCheck = null;
-        $portalBAclManager = $this->createMock(PortalAclManager::class);
-        $portalBAclManager->expects($this->once())->method('checkEntityRead')
-            ->willReturnCallback(function (User $u, Entity $e) use ($user, $note, &$seenPortalIdOnCheck): bool {
-                $this->assertSame($user->getId(), $u->getId());
-                $this->assertSame($note, $e);
-                $seenPortalIdOnCheck = $u->getPortalId();
-
-                return true;
-            });
-        $portalBAclManager->method('checkField')->willReturnMap([
-            [$user, Note::ENTITY_TYPE, Note::FIELD_POST, 'read', false],
-        ]);
-
-        $this->portalAclManagerContainer->method('get')->willReturnMap([
-            [$portalA, $portalAAclManager],
-            [$portalB, $portalBAclManager],
-        ]);
-
         $capturedData = [];
-        $renderedEntity = null;
-        $htmlizerB = $this->createMock(Htmlizer::class);
-        $htmlizerB->method('render')->willReturnCallback(function (Note $entity, $tpl, $data) use (&$capturedData, &$renderedEntity) {
-            $renderedEntity = $entity;
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->method('render')->willReturnCallback(function (Note $entity, $tpl, $data) use (&$capturedData) {
             $capturedData = $data;
 
             return 'rendered';
@@ -1042,48 +958,45 @@ class ProcessorTest extends TestCase
 
         $this->htmlizerFactory->expects($this->once())
             ->method('createForUser')
-            ->with($user, null, $portalBAclManager)
-            ->willReturn($htmlizerB);
+            ->with($user)
+            ->willReturn($htmlizer);
 
         $this->sender->expects($this->once())->method('send');
 
         $this->createTestableProcessor()->callProcessNotificationNotePost($note, $user);
 
-        $this->assertSame('portal-b', $seenPortalIdOnCheck);
-        $this->assertNull($user->getPortalId());
         $this->assertSame('https://portal-b.example.com/#Notification', $capturedData['url']);
-        $this->assertSame('', $capturedData['post']);
-        $this->assertInstanceOf(Note::class, $renderedEntity);
-        $this->assertSame('', $renderedEntity->getPost());
-        $this->assertSame('Secret Portal B Announcement', $note->getPost());
     }
 
-    public function testMultiPortalHalfParentedTargetPortalsNoteFiltersToTargetPortalAndBindsPortalId(): void
+    public function testMultiPortalHalfParentedTargetPortalsNoteResolvesMatchedPortalUrl(): void
     {
         $user = $this->makeRealPortalUser('p-half-parent');
 
         $portalA = $this->createMock(Portal::class);
         $portalA->method('hasId')->willReturn(true);
         $portalA->method('getId')->willReturn('portal-a');
-        $portalA->method('get')->with('url')->willReturn('https://portal-a.example.com/');
+        $portalA->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal-a.example.com/',
+            default => null,
+        });
 
         $portalB = $this->createMock(Portal::class);
         $portalB->method('hasId')->willReturn(true);
         $portalB->method('getId')->willReturn('portal-b');
-        $portalB->method('get')->with('url')->willReturn('https://portal-b.example.com/');
-
-        $this->config->method('get')->willReturnCallback(fn (string $key, mixed $default = null) => match ($key) {
-            'defaultPortalId' => 'portal-a',
-            default => $default,
+        $portalB->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal-b.example.com/',
+            default => null,
         });
 
         $builder = $this->createMock(RDBRelationSelectBuilder::class);
-        $builder->method('order')->willReturnSelf();
-        $builder->method('find')
-            ->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
+        $builder->expects($this->once())->method('order')->with('id')->willReturnSelf();
+        $builder->expects($this->once())->method('findOne')->willReturn($portalB);
 
         $rel = $this->createMock(RDBRelation::class);
-        $rel->method('where')->with(['isActive' => true])->willReturn($builder);
+        $rel->expects($this->once())
+            ->method('where')
+            ->with(['id' => ['portal-b'], 'isActive' => true])
+            ->willReturn($builder);
 
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getRelation')->with($user, User::LINK_PORTALS)->willReturn($rel);
@@ -1097,32 +1010,12 @@ class ProcessorTest extends TestCase
             ->with(Email::ENTITY_TYPE)
             ->willReturnCallback(fn () => $this->makeEmailStub());
 
+        $portalAclManager = $this->createMock(PortalAclManager::class);
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($portalAclManager);
+        $this->userAclManagerProvider->method('resolveActivePortal')->with($user)->willReturn($portalA);
+
         // Half-parented note: parentId set, parentType null, targetType=portals targeting ONLY portal-b.
-        $note = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'targetType' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'portalsIds' => [
-                        'type' => Entity::JSON_ARRAY,
-                        'isLinkMultipleIdList' => true,
-                        'relation' => Note::LINK_PORTALS,
-                    ],
-                    'post' => ['type' => Entity::TEXT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-                'relations' => [
-                    Note::LINK_PORTALS => ['type' => Entity::MANY_MANY],
-                ],
-            ],
-            $this->entityManager,
-        );
-        $note->set([
+        $note = $this->makeNoteWithRelations([
             'id' => 'n-half-parent',
             'type' => Note::TYPE_POST,
             'targetType' => Note::TARGET_PORTALS,
@@ -1134,30 +1027,9 @@ class ProcessorTest extends TestCase
             'createdByName' => 'Admin',
         ]);
 
-        // Portal A must NEVER be consulted.
-        $portalAAclManager = $this->createMock(PortalAclManager::class);
-        $portalAAclManager->expects($this->never())->method('checkEntityRead');
-
-        $seenPortalId = null;
-        $portalBAclManager = $this->createMock(PortalAclManager::class);
-        $portalBAclManager->expects($this->once())->method('checkEntityRead')
-            ->willReturnCallback(function (User $u, Entity $e) use ($user, $note, &$seenPortalId): bool {
-                $this->assertSame($user->getId(), $u->getId());
-                $this->assertSame($note, $e);
-                $seenPortalId = $u->getPortalId();
-
-                return true;
-            });
-        $portalBAclManager->method('checkField')->willReturn(true);
-
-        $this->portalAclManagerContainer->method('get')->willReturnMap([
-            [$portalA, $portalAAclManager],
-            [$portalB, $portalBAclManager],
-        ]);
-
         $capturedData = [];
-        $htmlizerB = $this->createMock(Htmlizer::class);
-        $htmlizerB->method('render')->willReturnCallback(function (Note $entity, $tpl, $data) use (&$capturedData) {
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->method('render')->willReturnCallback(function (Note $entity, $tpl, $data) use (&$capturedData) {
             $capturedData = $data;
 
             return 'rendered-half';
@@ -1165,276 +1037,149 @@ class ProcessorTest extends TestCase
 
         $this->htmlizerFactory->expects($this->once())
             ->method('createForUser')
-            ->with($user, null, $portalBAclManager)
-            ->willReturn($htmlizerB);
+            ->with($user)
+            ->willReturn($htmlizer);
 
         $this->sender->expects($this->once())->method('send');
 
         $this->createTestableProcessor()->callProcessNotificationNotePost($note, $user);
 
-        $this->assertSame('portal-b', $seenPortalId);
-        $this->assertNull($user->getPortalId());
         $this->assertSame('https://portal-b.example.com/#Notification', $capturedData['url']);
     }
 
-    public function testMultiPortalParentedCaseNoteFallsThroughToSecondaryPortalAndCachesHtmlizerPerPortal(): void
+    public function testPortalParentedCaseNoteEnforcesAclRedactsParentNameAndUsesPortalUrl(): void
     {
-        $user = $this->makeRealPortalUser('p-multi-2');
+        $user = $this->makeRealPortalUser('p-case-1');
 
         $portalA = $this->createMock(Portal::class);
         $portalA->method('hasId')->willReturn(true);
         $portalA->method('getId')->willReturn('portal-a');
-        $portalA->method('get')->with('url')->willReturn('https://portal-a.example.com/');
-
-        $portalB = $this->createMock(Portal::class);
-        $portalB->method('hasId')->willReturn(true);
-        $portalB->method('getId')->willReturn('portal-b');
-        $portalB->method('get')->with('url')->willReturn('https://portal-b.example.com/');
-
-        $this->config->method('get')->willReturnCallback(fn (string $key, mixed $default = null) => match ($key) {
-            'defaultPortalId' => 'portal-a',
-            default => $default,
-        });
-
-        $builder = $this->createMock(RDBRelationSelectBuilder::class);
-        $builder->method('order')->willReturnSelf();
-        $builder->method('find')
-            ->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
-
-        $rel = $this->createMock(RDBRelation::class);
-        $rel->expects($this->once())->method('where')->with(['isActive' => true])->willReturn($builder);
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getRelation')->with($user, User::LINK_PORTALS)->willReturn($rel);
-
-        $portalRepo = $this->createMock(PortalRepository::class);
-
-        $case = $this->makeSimpleEntity('Case', 'Confidential Portal B Case');
-
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
+        $portalA->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal-a.example.com/',
             default => null,
         });
+
+        $portalRepo = $this->createMock(PortalRepository::class);
+        $portalRepo->expects($this->once())->method('loadUrlField')->with($portalA);
+
+        $allowedCase = $this->makeSimpleEntity('Case', 'Confidential Portal Case');
+        $deniedCase = $this->makeSimpleEntity('Case', 'Denied Portal Case');
+
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            ['Case', 'c1', $case],
+            ['Case', 'c-allow', $allowedCase],
+            ['Case', 'c-deny', $deniedCase],
         ]);
-        $this->entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
         $this->entityManager->method('getRepository')->with(Portal::ENTITY_TYPE)->willReturn($portalRepo);
         $this->entityManager->method('getNewEntity')
             ->with(Email::ENTITY_TYPE)
             ->willReturnCallback(fn () => $this->makeEmailStub());
 
-        $caseNote = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'parentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                    'post' => ['type' => Entity::TEXT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-            ],
-            $this->entityManager,
-        );
-        $caseNote->set([
-            'id' => 'n-case',
+        $deniedNote = $this->makeNoteWithRelations([
+            'id' => 'n-case-deny',
             'type' => Note::TYPE_POST,
-            'parentId' => 'c1',
+            'parentId' => 'c-deny',
             'parentType' => 'Case',
-            'parentName' => 'Confidential Portal B Case',
-            'post' => 'Case update for Portal B',
+            'post' => 'Denied update',
+            'isInternal' => false,
+            'createdByName' => 'Agent',
+        ]);
+        $allowedNote = $this->makeNoteWithRelations([
+            'id' => 'n-case-allow',
+            'type' => Note::TYPE_POST,
+            'parentId' => 'c-allow',
+            'parentType' => 'Case',
+            'post' => 'Case update for Portal A',
             'isInternal' => false,
             'createdByName' => 'Agent',
         ]);
 
-        $portalANote = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'targetType' => ['type' => Entity::VARCHAR],
-                    'portalsIds' => [
-                        'type' => Entity::JSON_ARRAY,
-                        'isLinkMultipleIdList' => true,
-                        'relation' => Note::LINK_PORTALS,
-                    ],
-                    'post' => ['type' => Entity::TEXT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-                'relations' => [
-                    Note::LINK_PORTALS => ['type' => Entity::MANY_MANY],
-                ],
-            ],
-            $this->entityManager,
+        $portalAclManager = $this->createMock(PortalAclManager::class);
+        $portalAclManager->method('checkEntityStream')->willReturnMap([
+            [$user, $deniedCase, false],
+            [$user, $allowedCase, true],
+        ]);
+        $portalAclManager->method('checkEntityRead')->willReturnMap([
+            [$user, $deniedCase, true],
+            [$user, $allowedCase, true],
+        ]);
+        $portalAclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool => !($scope === 'Case' && $field === Field::NAME)
         );
-        $portalANote->set([
-            'id' => 'n-portal-a',
-            'type' => Note::TYPE_POST,
-            'targetType' => Note::TARGET_PORTALS,
-            'portalsIds' => ['portal-a'],
-            'post' => 'Portal A Announcement',
-            'isInternal' => false,
-            'createdByName' => 'Admin',
-        ]);
 
-        // Portal A denies Case note, allows Portal A standalone note; receives bound portalId = 'portal-a'.
-        $portalAAclManager = $this->createMock(PortalAclManager::class);
-        $portalAAclManager->method('checkEntityRead')
-            ->willReturnCallback(function (User $u, Entity $e) use ($user, $caseNote, $portalANote): bool {
-                $this->assertSame($user->getId(), $u->getId());
-                $this->assertSame('portal-a', $u->getPortalId());
-
-                if ($e === $caseNote) {
-                    return false;
-                }
-
-                if ($e === $portalANote) {
-                    return true;
-                }
-
-                return false;
-            });
-        $portalAAclManager->method('checkField')->willReturn(true);
-
-        // Portal B grants Case note (read+stream), forbids Case.name, allows Note.post; receives bound portalId = 'portal-b'.
-        $portalBAclManager = $this->createMock(PortalAclManager::class);
-        $portalBAclManager->method('checkEntityRead')
-            ->willReturnCallback(function (User $u, Entity $e) use ($user, $caseNote, $case): bool {
-                $this->assertSame($user->getId(), $u->getId());
-                $this->assertSame('portal-b', $u->getPortalId());
-
-                return $e === $caseNote || $e === $case;
-            });
-        $portalBAclManager->method('checkEntityStream')
-            ->willReturnCallback(function (User $u, Entity $e) use ($user, $case): bool {
-                $this->assertSame($user->getId(), $u->getId());
-                $this->assertSame('portal-b', $u->getPortalId());
-                $this->assertSame($case, $e);
-
-                return true;
-            });
-        $portalBAclManager->method('checkField')->willReturnMap([
-            [$user, Note::ENTITY_TYPE, Note::FIELD_POST, 'read', true],
-            [$user, 'Case', Field::NAME, 'read', false],
-        ]);
-
-        $this->portalAclManagerContainer->method('get')->willReturnMap([
-            [$portalA, $portalAAclManager],
-            [$portalB, $portalBAclManager],
-        ]);
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($portalAclManager);
+        $this->userAclManagerProvider->method('resolveActivePortal')->with($user)->willReturn($portalA);
 
         /** @var list<array<string, mixed>> $capturedPayloads */
         $capturedPayloads = [];
-        $htmlizerA = $this->createMock(Htmlizer::class);
-        $htmlizerA->method('render')->willReturnCallback(function ($entity, $tpl, $data) use (&$capturedPayloads) {
-            $capturedPayloads[] = ['portal' => 'A', 'data' => $data];
+        $htmlizer = $this->createMock(Htmlizer::class);
+        $htmlizer->method('render')->willReturnCallback(function ($entity, $tpl, $data) use (&$capturedPayloads) {
+            $capturedPayloads[] = $data;
 
-            return 'rendered-a';
+            return 'rendered';
         });
-        $htmlizerB = $this->createMock(Htmlizer::class);
-        $htmlizerB->method('render')->willReturnCallback(function ($entity, $tpl, $data) use (&$capturedPayloads) {
-            $capturedPayloads[] = ['portal' => 'B', 'data' => $data];
+        $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
 
-            return 'rendered-b';
-        });
-
-        // Distinct Htmlizer created per (user, portal) pair.
-        $this->htmlizerFactory->expects($this->exactly(2))
-            ->method('createForUser')
-            ->willReturnCallback(function (User $u, $params, ?AclManager $am) use ($user, $portalAAclManager, $portalBAclManager, $htmlizerA, $htmlizerB): Htmlizer {
-                $this->assertSame($user, $u);
-                $this->assertNull($params);
-
-                if ($am === $portalAAclManager) {
-                    return $htmlizerA;
-                }
-
-                $this->assertSame($portalBAclManager, $am);
-
-                return $htmlizerB;
-            });
-
-        $this->sender->expects($this->exactly(2))->method('send');
+        $this->sender->expects($this->once())->method('send');
 
         $processor = $this->createTestableProcessor();
-        $processor->callProcessNotificationNotePost($portalANote, $user);
-        $processor->callProcessNotificationNotePost($caseNote, $user);
+        $processor->callProcessNotificationNotePost($deniedNote, $user);
+        $processor->callProcessNotificationNotePost($allowedNote, $user);
 
-        // First 2 renders (subject+body) used Portal A; next 2 renders used Portal B with Portal B URL & Case.name redacted.
-        $this->assertCount(4, $capturedPayloads);
-        $this->assertSame('A', $capturedPayloads[0]['portal']);
-        $this->assertSame('https://portal-a.example.com/#Notification', $capturedPayloads[0]['data']['url']);
-        $this->assertSame('B', $capturedPayloads[2]['portal']);
-        $this->assertSame('https://portal-b.example.com/#Case/view/c1', $capturedPayloads[2]['data']['url']);
-        $this->assertNull($capturedPayloads[2]['data']['parentName']);
-        $this->assertStringContainsString('Case update for Portal B', (string) $capturedPayloads[2]['data']['post']);
+        $this->assertCount(2, $capturedPayloads);
+        $this->assertSame('https://portal-a.example.com/#Case/view/c-allow', $capturedPayloads[0]['url']);
+        $this->assertSame('', $capturedPayloads[0]['parentName']);
+        $this->assertStringContainsString('Case update for Portal A', (string) $capturedPayloads[0]['post']);
     }
 
-    public function testSanitizesSuperParentAndRelatedNameAcrossAllFourNotificationMethods(): void
+    public function testEnforcesRelatedSuperParentAndEmailSubjectAclAcrossNotificationMethods(): void
     {
         $user = $this->makeUser('u1');
         $prefs = $this->makePreferences();
 
         $case = $this->makeSimpleEntity('Case', 'Visible Case');
         $secretAccount = $this->makeSimpleEntity('Account', 'Secret SuperParent Account');
+        $unreadableRelated = $this->makeSimpleEntity('Opportunity', 'Secret Related');
         $emailSubject = $this->makeSimpleEntity(Email::ENTITY_TYPE, 'Secret Email Subject');
 
-        $noteDefs = [
-            'attributes' => [
-                'id' => ['type' => Entity::ID],
-                'type' => ['type' => Entity::VARCHAR],
-                'parentId' => ['type' => Entity::FOREIGN_ID],
-                'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                'parentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                'superParentId' => ['type' => Entity::FOREIGN_ID],
-                'superParentType' => ['type' => Entity::FOREIGN_TYPE],
-                'superParentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                'relatedId' => ['type' => Entity::FOREIGN_ID],
-                'relatedType' => ['type' => Entity::FOREIGN_TYPE],
-                'relatedName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                'post' => ['type' => Entity::TEXT],
-                'data' => ['type' => Entity::JSON_OBJECT],
-                'isInternal' => ['type' => Entity::BOOL],
-                'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+        $blockedRelatedNote = $this->makeNoteWithRelations(
+            [
+                'id' => 'n-blocked-related',
+                'type' => Note::TYPE_POST,
+                'parentId' => 'c1',
+                'parentType' => 'Case',
+                'relatedId' => 'opp-secret',
+                'relatedType' => 'Opportunity',
+                'post' => 'Hello @u1',
+                'isInternal' => false,
+                'createdByName' => 'Author',
             ],
-        ];
+            related: $unreadableRelated,
+        );
 
-        $baseNoteData = [
-            'id' => 'n-sanitize',
-            'type' => Note::TYPE_POST,
-            'parentId' => 'c1',
-            'parentType' => 'Case',
-            'parentName' => 'Visible Case',
-            'superParentId' => 'acc-secret',
-            'superParentType' => 'Account',
-            'superParentName' => 'Secret SuperParent Account',
-            'relatedId' => 'em1',
-            'relatedType' => Email::ENTITY_TYPE,
-            'relatedName' => 'Secret Email Subject',
-            'post' => 'Hello @u1',
-            'data' => (object) [
-                'value' => 'Closed',
-                'emailId' => 'em1',
-                'emailName' => 'Secret Email Subject',
+        $statusAndEmailNote = $this->makeNoteWithRelations(
+            [
+                'id' => 'n-status-email',
+                'type' => Note::TYPE_UPDATE,
+                'parentId' => 'c1',
+                'parentType' => 'Case',
+                'superParentId' => 'acc-secret',
+                'superParentType' => 'Account',
+                'post' => 'Email body',
+                'data' => (object) [
+                    'value' => 'Closed',
+                    'emailId' => 'em1',
+                    'emailName' => 'Secret Email Subject',
+                ],
+                'isInternal' => false,
+                'createdByName' => 'Author',
             ],
-            'isInternal' => false,
-            'createdByName' => 'Author',
-        ];
+            superParent: $secretAccount,
+        );
 
-        $note = new Note(Note::ENTITY_TYPE, $noteDefs, $this->entityManager);
-        $note->set($baseNoteData);
-
-        $notification = $this->makeNotification('u1', 'n-sanitize');
+        $notification = $this->makeNotification('u1', 'n-blocked-related');
 
         $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
             'scopes.Case.statusField' => 'status',
             default => null,
         });
@@ -1443,7 +1188,7 @@ class ProcessorTest extends TestCase
         $this->entityManager->method('getEntityById')->willReturnMap([
             [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
-            [Note::ENTITY_TYPE, 'n-sanitize', $note],
+            [Note::ENTITY_TYPE, 'n-blocked-related', $blockedRelatedNote],
             ['Case', 'c1', $case],
             ['Account', 'acc-secret', $secretAccount],
             [Email::ENTITY_TYPE, 'em1', $emailSubject],
@@ -1458,76 +1203,58 @@ class ProcessorTest extends TestCase
         $emptyRel->method('find')->willReturn(new EntityCollection([], 'EmailAddress'));
         $this->entityManager->method('getRelation')->willReturn($emptyRel);
 
-        // Account (superParent) read is DENIED; Email.name is allowed, Email.subject is DENIED (so relatedName must be cleared).
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $note, true],
-            [$user, $case, true],
-            [$user, $emailSubject, true],
-            [$user, $secretAccount, false],
-        ]);
         $aclManager->method('checkEntityStream')->with($user, $case)->willReturn(true);
+        $aclManager->method('checkEntityRead')->with($user, $case)->willReturn(true);
+        $aclManager->method('tryCheck')->willReturnMap([
+            [$user, $unreadableRelated, Table::ACTION_READ, false],
+            [$user, $secretAccount, Table::ACTION_READ, false],
+            [$user, $emailSubject, Table::ACTION_READ, true],
+        ]);
         $aclManager->method('checkField')->willReturnCallback(
             static fn (User $u, string $scope, string $field): bool => !($scope === Email::ENTITY_TYPE && $field === 'subject')
         );
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
 
-        /** @var list<Note> $renderedCopies */
-        $renderedCopies = [];
+        /** @var list<array<string, mixed>> $capturedDataList */
+        $capturedDataList = [];
         $htmlizer = $this->createMock(Htmlizer::class);
-        $htmlizer->method('render')->willReturnCallback(function (Note $entity) use (&$renderedCopies): string {
-            $renderedCopies[] = $entity;
+        $htmlizer->method('render')->willReturnCallback(function (Note $entity, $tpl, $data) use (&$capturedDataList): string {
+            $capturedDataList[] = $data;
 
             return 'rendered';
         });
         $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
 
+        // Only Status + EmailReceived should send (Mention + Post blocked by unreadable related entity).
+        $this->sender->expects($this->exactly(2))->method('send');
+
         $processor = $this->createTestableProcessor();
         $processor->callProcessNotificationMentionInPost($notification);
-        $processor->callProcessNotificationNotePost($note, $user);
-        $processor->callProcessNotificationNoteStatus($note, $user);
-        $processor->callProcessNotificationNoteEmailReceived($note, $user);
+        $processor->callProcessNotificationNotePost($blockedRelatedNote, $user);
+        $processor->callProcessNotificationNoteStatus($statusAndEmailNote, $user);
+        $processor->callProcessNotificationNoteEmailReceived($statusAndEmailNote, $user);
 
-        // 4 methods x 2 renders (subject + body) = 8 rendered Note clones.
-        $this->assertCount(8, $renderedCopies);
+        // 2 sent methods x 2 renders (subject + body) = 4 renders.
+        $this->assertCount(4, $capturedDataList);
 
-        foreach ($renderedCopies as $copy) {
-            $this->assertNotSame($note, $copy);
-            $this->assertNull($copy->getSuperParentType());
-            $this->assertNull($copy->getSuperParentId());
-            $this->assertNull($copy->get('superParentName'));
-            $this->assertNull($copy->get('relatedName'));
-        }
+        // Status notification redacted superParent*.
+        $this->assertNull($capturedDataList[0]['superParentName']);
+        $this->assertNull($capturedDataList[0]['superParentType']);
+        $this->assertNull($capturedDataList[0]['superParentId']);
 
-        // Original $note must remain untouched.
-        $this->assertSame('Account', $note->getSuperParentType());
-        $this->assertSame('acc-secret', $note->getSuperParentId());
-        $this->assertSame('Secret SuperParent Account', $note->get('superParentName'));
-        $this->assertSame('Secret Email Subject', $note->get('relatedName'));
+        // EmailReceived notification redacted subject when Email.subject field is denied.
+        $this->assertSame('', $capturedDataList[2]['subject']);
     }
 
-    public function testNoteEmailReceivedFallsBackToFromStringOnlyWhenPersonDeleted(): void
+    public function testNoteEmailReceivedFromNameFallbackAndEmailFromFieldAcl(): void
     {
         $user = $this->makeUser('u1');
         $parent = $this->makeSimpleEntity('Case', 'Support Case');
         $emailSubject = $this->makeSimpleEntity(Email::ENTITY_TYPE, 'Customer Inquiry');
         $liveForbiddenPerson = $this->makeSimpleEntity('Contact', 'Secret Contact');
 
-        $noteDeletedPerson = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'data' => ['type' => Entity::JSON_OBJECT],
-                    'post' => ['type' => Entity::TEXT],
-                ],
-            ],
-            $this->entityManager,
-        );
-        $noteDeletedPerson->set([
+        $noteDeletedPerson = $this->makeNoteWithRelations([
             'id' => 'n-deleted',
             'type' => Note::TYPE_EMAIL_RECEIVED,
             'parentId' => 'case-1',
@@ -1543,9 +1270,12 @@ class ProcessorTest extends TestCase
             ],
         ]);
 
-        $noteLiveForbiddenPerson = clone $noteDeletedPerson;
-        $noteLiveForbiddenPerson->set([
+        $noteLiveForbiddenPerson = $this->makeNoteWithRelations([
             'id' => 'n-live-forbidden',
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentId' => 'case-1',
+            'parentType' => 'Case',
+            'post' => 'Hello',
             'data' => (object) [
                 'emailId' => 'em-1',
                 'emailName' => 'Customer Inquiry',
@@ -1555,11 +1285,6 @@ class ProcessorTest extends TestCase
                 'fromString' => 'secret@example.org',
             ],
         ]);
-
-        $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
-            ['scopes', 'Case', 'stream'] => true,
-            default => null,
-        });
 
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
@@ -1576,21 +1301,37 @@ class ProcessorTest extends TestCase
             ->with(Email::ENTITY_TYPE)
             ->willReturnCallback(fn () => $this->makeEmailStub());
 
+        $aclState = (object) ['allowEmailFrom' => true];
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $noteDeletedPerson, true],
-            [$user, $noteLiveForbiddenPerson, true],
-            [$user, $parent, true],
-            [$user, $emailSubject, true],
-            [$user, $liveForbiddenPerson, false],
+        $aclManager->method('tryCheck')->willReturnMap([
+            [$user, $emailSubject, Table::ACTION_READ, true],
+            [$user, $liveForbiddenPerson, Table::ACTION_READ, false],
         ]);
         $aclManager->method('checkEntityStream')->with($user, $parent)->willReturn(true);
-        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('checkEntityRead')->with($user, $parent)->willReturn(true);
+        $aclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool =>
+                !($scope === Email::ENTITY_TYPE && $field === 'from') || $aclState->allowEmailFrom
+        );
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+
+        // Simulate NoteAccessControl scrubbing unreadable personEntity* attributes on cloned Note.
+        $this->noteAccessControl->method('apply')->willReturnCallback(
+            static function (Note $passedNote) use ($aclState): void {
+                $d = clone $passedNote->getData();
+                unset($d->personEntityName, $d->personEntityType, $d->personEntityId);
+
+                if (!$aclState->allowEmailFrom) {
+                    unset($d->fromString);
+                }
+
+                $passedNote->setData($d);
+            }
+        );
 
         /** @var list<string> $capturedFromNames */
         $capturedFromNames = [];
-        /** @var list<\stdClass> $capturedNoteData */
+        /** @var list<stdClass> $capturedNoteData */
         $capturedNoteData = [];
         $htmlizer = $this->createMock(Htmlizer::class);
         $htmlizer->method('render')->willReturnCallback(function ($entity, $tpl, $data) use (&$capturedFromNames, &$capturedNoteData): string {
@@ -1604,94 +1345,71 @@ class ProcessorTest extends TestCase
         $this->htmlizerFactory->method('createForUser')->with($user)->willReturn($htmlizer);
 
         $processor = $this->createTestableProcessor();
+        // 1. Email.from readable: deleted person & unreadable person both scrub personEntity* and fall back to fromString.
+        $aclState->allowEmailFrom = true;
         $processor->callProcessNotificationNoteEmailReceived($noteDeletedPerson, $user);
         $processor->callProcessNotificationNoteEmailReceived($noteLiveForbiddenPerson, $user);
 
-        // Deleted person falls back to fromString (subject + body); live unreadable person stays empty (fail closed).
-        $this->assertSame(['former@example.org', 'former@example.org', '', ''], $capturedFromNames);
-        $this->assertCount(4, $capturedNoteData);
+        // 2. Email.from forbidden: fromName stays empty and fromString is scrubbed.
+        $aclState->allowEmailFrom = false;
+        $processor->callProcessNotificationNoteEmailReceived($noteLiveForbiddenPerson, $user);
 
-        // Even when falling back to fromString on a deleted person, unverified personEntity* fields MUST be scrubbed on $noteCopy.
-        $this->assertFalse(property_exists($capturedNoteData[0], 'personEntityName'));
-        $this->assertFalse(property_exists($capturedNoteData[0], 'personEntityType'));
-        $this->assertFalse(property_exists($capturedNoteData[0], 'personEntityId'));
+        $this->assertSame(
+            [
+                'former@example.org',
+                'former@example.org',
+                'secret@example.org',
+                'secret@example.org',
+                '',
+                '',
+            ],
+            $capturedFromNames,
+        );
+        $this->assertCount(6, $capturedNoteData);
+
+        foreach ([0, 2, 4] as $idx) {
+            $this->assertFalse(property_exists($capturedNoteData[$idx], 'personEntityName'));
+            $this->assertFalse(property_exists($capturedNoteData[$idx], 'personEntityType'));
+            $this->assertFalse(property_exists($capturedNoteData[$idx], 'personEntityId'));
+        }
+
         $this->assertSame('former@example.org', $capturedNoteData[0]->fromString ?? null);
-
-        // Live unreadable person: personEntity* AND fromString scrubbed.
-        $this->assertFalse(property_exists($capturedNoteData[2], 'personEntityName'));
-        $this->assertFalse(property_exists($capturedNoteData[2], 'personEntityType'));
-        $this->assertFalse(property_exists($capturedNoteData[2], 'personEntityId'));
-        $this->assertFalse(property_exists($capturedNoteData[2], 'fromString'));
+        $this->assertSame('secret@example.org', $capturedNoteData[2]->fromString ?? null);
+        $this->assertFalse(property_exists($capturedNoteData[4], 'fromString'));
     }
 
-    public function testSanitizePortalUpdateNoteRedactsForbiddenAttributesLinkNamesAndCreatedByFields(): void
+    public function testNoteStatusDelegatesPortalUpdateNoteScrubbingToNoteAccessControl(): void
     {
         $user = $this->makeRealPortalUser('p-upd-sanitize');
-        $staffAuthor = $this->makeSimpleEntity(User::ENTITY_TYPE, 'Internal Staff Name');
-        $allowedContact = $this->makeSimpleEntity('Contact', 'Visible Contact');
-        $hiddenContact = $this->makeSimpleEntity('Contact', 'Hidden Contact');
         $case = $this->makeSimpleEntity('Case', 'Visible Case');
 
         $portal = $this->createMock(Portal::class);
         $portal->method('hasId')->willReturn(true);
         $portal->method('getId')->willReturn('portal-upd');
-        $portal->method('get')->with('url')->willReturn('https://portal-upd.example.com/');
-
-        $builder = $this->createMock(RDBRelationSelectBuilder::class);
-        $builder->method('order')->willReturnSelf();
-        $builder->method('find')
-            ->willReturn(new EntityCollection([$portal], Portal::ENTITY_TYPE));
-
-        $rel = $this->createMock(RDBRelation::class);
-        $rel->method('where')->with(['isActive' => true])->willReturn($builder);
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getRelation')->with($user, User::LINK_PORTALS)->willReturn($rel);
+        $portal->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
+            'url' => 'https://portal-upd.example.com/',
+            default => null,
+        });
 
         $portalRepo = $this->createMock(PortalRepository::class);
+        $portalRepo->expects($this->once())->method('loadUrlField')->with($portal);
 
         $this->metadata->method('get')->willReturnCallback(fn (mixed $key) => match ($key) {
             'scopes.Case.statusField' => 'status',
-            ['scopes', 'Case', 'stream'] => true,
-            ['entityDefs', 'Case', 'links'] => [
-                'contacts' => ['type' => 'hasMany', 'entity' => 'Contact'],
-                'account' => ['type' => 'belongsTo', 'entity' => 'Account'],
-            ],
             default => null,
         });
 
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             ['Case', 'c-upd', $case],
-            [User::ENTITY_TYPE, 'staff-1', $staffAuthor],
-            ['Contact', 'ct-ok', $allowedContact],
-            ['Contact', 'ct-no', $hiddenContact],
         ]);
-        $this->entityManager->method('getRDBRepository')->with(User::ENTITY_TYPE)->willReturn($userRepo);
         $this->entityManager->method('getRepository')->with(Portal::ENTITY_TYPE)->willReturn($portalRepo);
+
         $emailRepo = $this->createMock(RDBRepository::class);
         $emailRepo->method('getNew')->willReturnCallback(fn () => $this->makeEmailStub());
         $this->entityManager->method('getRDBRepositoryByClass')->with(Email::class)->willReturn($emailRepo);
 
-        $note = new Note(
-            Note::ENTITY_TYPE,
-            [
-                'attributes' => [
-                    'id' => ['type' => Entity::ID],
-                    'type' => ['type' => Entity::VARCHAR],
-                    'parentId' => ['type' => Entity::FOREIGN_ID],
-                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
-                    'parentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                    'data' => ['type' => Entity::JSON_OBJECT],
-                    'isInternal' => ['type' => Entity::BOOL],
-                    'createdById' => ['type' => Entity::FOREIGN_ID],
-                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                    'createdByGender' => ['type' => Entity::VARCHAR, 'notStorable' => true],
-                ],
-            ],
-            $this->entityManager,
-        );
-        $note->set([
+        $note = $this->makeNoteWithRelations([
             'id' => 'n-upd-portal',
             'type' => Note::TYPE_UPDATE,
             'parentId' => 'c-upd',
@@ -1703,55 +1421,43 @@ class ProcessorTest extends TestCase
             'createdByGender' => 'Male',
             'data' => (object) [
                 'value' => 'Closed',
-                'fields' => ['status', 'secretField', 'contacts', 'account'],
+                'fields' => ['status', 'secretField'],
                 'attributes' => (object) [
                     'was' => (object) [
                         'status' => 'New',
                         'secretField' => 'Old Secret',
-                        'accountId' => 'acc-1',
-                        'accountName' => 'Hidden Account',
-                        'contactsNames' => (object) [
-                            'ct-ok' => 'Visible Contact',
-                            'ct-no' => 'Hidden Contact',
-                        ],
                     ],
                     'became' => (object) [
                         'status' => 'Closed',
                         'secretField' => 'New Secret',
-                        'accountId' => 'acc-2',
-                        'accountName' => 'Hidden Account 2',
-                        'contactsNames' => (object) [
-                            'ct-ok' => 'Visible Contact',
-                            'ct-no' => 'Hidden Contact',
-                        ],
                     ],
                 ],
             ],
         ]);
 
         $portalAclManager = $this->createMock(PortalAclManager::class);
-        $portalAclManager->method('checkEntityRead')->willReturnCallback(
-            function (User $u, Entity $e) use ($note, $case, $allowedContact): bool {
-                return $e === $note || $e === $case || $e === $allowedContact;
-            }
-        );
-        $portalAclManager->method('checkEntityStream')->willReturn(true);
-        $portalAclManager->method('tryCheck')->willReturnCallback(
-            fn (User $u, string|Entity $subject, ?string $action = null): bool => $subject === 'Contact'
-        );
+        $portalAclManager->method('checkEntityStream')->with($user, $case)->willReturn(true);
+        $portalAclManager->method('checkEntityRead')->with($user, $case)->willReturn(true);
         $portalAclManager->method('checkField')->willReturnCallback(
-            fn (User $u, string $scope, string $field): bool => match ([$scope, $field]) {
-                ['Case', 'status'] => true,
-                ['Case', Field::NAME] => true,
-                ['Contact', Field::NAME] => true,
-                [User::ENTITY_TYPE, 'gender'] => false,
-                default => false,
-            }
+            static fn (User $u, string $scope, string $field): bool => $scope === 'Case' && $field === Field::NAME
         );
-        $portalAclManager->method('getScopeForbiddenFieldList')->with($user, 'Case')->willReturn(['secretField']);
-        $portalAclManager->method('getScopeForbiddenAttributeList')->with($user, 'Case')->willReturn(['secretField']);
 
-        $this->portalAclManagerContainer->method('get')->with($portal)->willReturn($portalAclManager);
+        $this->userAclManagerProvider->method('get')->with($user)->willReturn($portalAclManager);
+        $this->userAclManagerProvider->method('resolveActivePortal')->with($user)->willReturn($portal);
+
+        // Verify NoteAccessControl::apply runs before Processor reads createdByName & data.
+        $this->noteAccessControl->expects($this->once())
+            ->method('apply')
+            ->with($note, $user)
+            ->willReturnCallback(static function (Note $passedNote): void {
+                $passedNote->clear('createdById');
+                $passedNote->clear('createdByName');
+                $passedNote->clear('createdByGender');
+                $d = $passedNote->getData();
+                $d->fields = ['status'];
+                unset($d->attributes->was->secretField, $d->attributes->became->secretField);
+                $passedNote->setData($d);
+            });
 
         $renderedNote = null;
         $capturedData = [];
@@ -1765,7 +1471,7 @@ class ProcessorTest extends TestCase
 
         $this->htmlizerFactory->expects($this->once())
             ->method('createForUser')
-            ->with($user, null, $portalAclManager)
+            ->with($user)
             ->willReturn($htmlizer);
 
         $this->sender->expects($this->once())->method('send');
@@ -1776,24 +1482,92 @@ class ProcessorTest extends TestCase
         $this->assertNull($renderedNote->get('createdByName'));
         $this->assertNull($renderedNote->get('createdByGender'));
         $this->assertNull($capturedData['userName']);
+        $this->assertSame('https://portal-upd.example.com/#Case/view/c-upd', $capturedData['url']);
 
         $renderedData = $renderedNote->getData();
         $this->assertNotContains('secretField', $renderedData->fields);
         $this->assertContains('status', $renderedData->fields);
         $this->assertFalse(property_exists($renderedData->attributes->was, 'secretField'));
         $this->assertFalse(property_exists($renderedData->attributes->became, 'secretField'));
-        $this->assertFalse(property_exists($renderedData->attributes->was, 'accountName'));
-        $this->assertFalse(property_exists($renderedData->attributes->became, 'accountName'));
-        $this->assertSame('Visible Contact', $renderedData->attributes->was->contactsNames->{'ct-ok'} ?? null);
-        $this->assertFalse(property_exists($renderedData->attributes->was->contactsNames, 'ct-no'));
-        $this->assertSame('Visible Contact', $renderedData->attributes->became->contactsNames->{'ct-ok'} ?? null);
-        $this->assertFalse(property_exists($renderedData->attributes->became->contactsNames, 'ct-no'));
+    }
 
-        // Original Note entity must remain unmutated.
-        $this->assertSame('Internal Staff Name', $note->get('createdByName'));
-        $this->assertSame('Male', $note->get('createdByGender'));
-        $this->assertSame('New Secret', $note->getData()->attributes->became->secretField);
-        $this->assertSame('Hidden Contact', $note->getData()->attributes->became->contactsNames->{'ct-no'});
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function makeNoteWithRelations(
+        array $values,
+        ?OrmEntity $superParent = null,
+        ?OrmEntity $related = null,
+    ): Note {
+        $note = new class(
+            Note::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'type' => ['type' => Entity::VARCHAR],
+                    'targetType' => ['type' => Entity::VARCHAR],
+                    'parentId' => ['type' => Entity::FOREIGN_ID],
+                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
+                    'parentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                    'superParentId' => ['type' => Entity::FOREIGN_ID],
+                    'superParentType' => ['type' => Entity::FOREIGN_TYPE],
+                    'superParentName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                    'relatedId' => ['type' => Entity::FOREIGN_ID],
+                    'relatedType' => ['type' => Entity::FOREIGN_TYPE],
+                    'relatedName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                    'portalsIds' => [
+                        'type' => Entity::JSON_ARRAY,
+                        'isLinkMultipleIdList' => true,
+                        'relation' => Note::LINK_PORTALS,
+                    ],
+                    'post' => ['type' => Entity::TEXT],
+                    'data' => ['type' => Entity::JSON_OBJECT],
+                    'isInternal' => ['type' => Entity::BOOL],
+                    'createdById' => ['type' => Entity::FOREIGN_ID],
+                    'createdByName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                    'createdByGender' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                ],
+                'relations' => [
+                    Note::LINK_PORTALS => ['type' => Entity::MANY_MANY],
+                ],
+            ],
+            $this->entityManager,
+            $superParent,
+            $related,
+        ) extends Note {
+            /**
+             * @param array<string, mixed> $defs
+             */
+            public function __construct(
+                string $entityType,
+                array $defs,
+                EntityManager $entityManager,
+                private ?OrmEntity $stubSuperParent,
+                private ?OrmEntity $stubRelated,
+            ) {
+                parent::__construct($entityType, $defs, $entityManager);
+            }
+
+            public function getSuperParent(): ?OrmEntity
+            {
+                return $this->stubSuperParent;
+            }
+
+            public function getRelated(): ?OrmEntity
+            {
+                return $this->stubRelated;
+            }
+
+            public function loadParentNameField(string $field): void
+            {
+                if ($field === 'superParent' && $this->stubSuperParent !== null) {
+                    $this->set('superParentName', $this->stubSuperParent->get(Field::NAME));
+                }
+            }
+        };
+        $note->set($values);
+
+        return $note;
     }
 
     private function makeRealPortalUser(string $id, ?string $portalId = null): User

@@ -89,7 +89,7 @@ class Service
             return $this->schedule($params);
         }
 
-        $export = $this->factory->create();
+        $export = $this->factory->createForUser($this->user);
 
         $result = $export
             ->setParams($params)

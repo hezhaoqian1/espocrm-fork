@@ -29,8 +29,8 @@
 
 namespace tests\unit\Espo\Tools\EmailNotification;
 
-use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Htmlizer\Htmlizer;
 use Espo\Core\Htmlizer\HtmlizerFactory;
@@ -38,16 +38,22 @@ use Espo\Core\Mail\EmailSender;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity;
 use Espo\Core\ORM\Type\FieldType;
-use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\TemplateFileManager;
 use Espo\Entities\Email;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
+use Espo\ORM\Defs\Defs;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRelation;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\EmailNotification\AssignmentProcessor;
 use Espo\Tools\EmailNotification\AssignmentProcessorData;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -64,7 +70,8 @@ class AssignmentProcessorTest extends TestCase
     private Metadata&MockObject $metadata;
     private Language&MockObject $language;
     private Log&MockObject $log;
-    private UserAclManagerProvider&MockObject $userAclManagerProvider;
+    private AclManager&MockObject $aclManager;
+    private LanguageFactory&MockObject $languageFactory;
 
     protected function setUp(): void
     {
@@ -76,7 +83,8 @@ class AssignmentProcessorTest extends TestCase
         $this->metadata = $this->createMock(Metadata::class);
         $this->language = $this->createMock(Language::class);
         $this->log = $this->createMock(Log::class);
-        $this->userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $this->aclManager = $this->createMock(AclManager::class);
+        $this->languageFactory = $this->createMock(LanguageFactory::class);
 
         $this->config->method('get')->willReturnCallback(fn (string $key) => match ($key) {
             'siteUrl' => 'https://crm.example.com',
@@ -98,16 +106,29 @@ class AssignmentProcessorTest extends TestCase
             $this->metadata,
             $this->language,
             $this->log,
-            $this->userAclManagerProvider,
+            $this->aclManager,
+            $this->languageFactory,
         );
+    }
+
+    /**
+     * @param array<string, User> $usersById
+     */
+    private function mockUserRepository(array $usersById): void
+    {
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->willReturnCallback(
+            static fn (string $id): ?User => $usersById[$id] ?? null
+        );
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userRepo],
+        ]);
     }
 
     private function makeUser(
         string $id,
         bool $isActive = true,
         bool $isPortal = false,
-        bool $isSystem = false,
-        bool $isApi = false,
         ?string $email = 'user@example.com',
     ): User&MockObject {
         $user = $this->createMock(User::class);
@@ -115,8 +136,6 @@ class AssignmentProcessorTest extends TestCase
         $user->method('hasId')->willReturn(true);
         $user->method('isActive')->willReturn($isActive);
         $user->method('isPortal')->willReturn($isPortal);
-        $user->method('isSystem')->willReturn($isSystem);
-        $user->method('isApi')->willReturn($isApi);
         $user->method('get')->willReturnCallback(fn (string $attr) => match ($attr) {
             'emailAddress' => $email,
             Field::NAME => 'User ' . $id,
@@ -148,15 +167,13 @@ class AssignmentProcessorTest extends TestCase
     }
 
     /**
-     * @return array<string, array{bool, bool, bool, bool}>
+     * @return array<string, array{bool, bool}>
      */
     public static function ineligibleUsersProvider(): array
     {
         return [
-            'inactive' => [false, false, false, false],
-            'portal' => [true, true, false, false],
-            'system' => [true, false, true, false],
-            'api' => [true, false, false, true],
+            'inactive' => [false, false],
+            'portal' => [true, true],
         ];
     }
 
@@ -164,17 +181,12 @@ class AssignmentProcessorTest extends TestCase
     public function testBlocksIneligibleUsers(
         bool $isActive,
         bool $isPortal,
-        bool $isSystem,
-        bool $isApi,
     ): void {
-        $user = $this->makeUser('u1', $isActive, $isPortal, $isSystem, $isApi);
-
-        $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
-        ]);
+        $user = $this->makeUser('u1', $isActive, $isPortal);
+        $this->mockUserRepository(['u1' => $user]);
 
         $this->emailSender->expects($this->never())->method('send');
-        $this->userAclManagerProvider->expects($this->never())->method('get');
+        $this->aclManager->expects($this->never())->method('checkEntityRead');
 
         $this->createProcessor()->process($this->makeData());
     }
@@ -185,48 +197,30 @@ class AssignmentProcessorTest extends TestCase
         $assigner = $this->makeUser('assigner-1');
         $prefs = $this->makePreferences();
 
-        $entity = new Entity('Task', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
-        $entity->set('id', 'e1');
+        $entity = new Entity(
+            'Task',
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'assignedUserId' => ['type' => Entity::FOREIGN_ID],
+                ],
+            ],
+            $this->entityManager,
+        );
+        $entity->set(['id' => 'e1', 'assignedUserId' => 'u1']);
 
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
             ['Task', 'e1', $entity],
         ]);
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->expects($this->once())
+        $this->aclManager->expects($this->once())
             ->method('checkEntityRead')
             ->with($user, $entity)
             ->willReturn(false);
-
-        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
-        $this->emailSender->expects($this->never())->method('send');
-
-        $this->createProcessor()->process($this->makeData());
-    }
-
-    public function testCatchesNotAvailableCleanly(): void
-    {
-        $user = $this->makeUser('u1');
-        $assigner = $this->makeUser('assigner-1');
-        $prefs = $this->makePreferences();
-        $entity = new Entity('Task', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
-        $entity->set('id', 'e1');
-
-        $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
-        $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
-            [Preferences::ENTITY_TYPE, 'u1', $prefs],
-            [User::ENTITY_TYPE, 'assigner-1', $assigner],
-            ['Task', 'e1', $entity],
-        ]);
-
-        $this->userAclManagerProvider->method('get')
-            ->with($user)
-            ->willThrowException(new NotAvailable('No ACL'));
 
         $this->emailSender->expects($this->never())->method('send');
 
@@ -263,18 +257,21 @@ class AssignmentProcessorTest extends TestCase
         $entity->set('id', 'e1');
         $entity->set('assignedUsersIds', ['u2', 'u3']);
 
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())->method('isRelated')->with($user)->willReturn(false);
+
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->with('Document')->willReturn(true);
+        $this->entityManager->method('getRelation')
+            ->with($entity, Field::ASSIGNED_USERS)
+            ->willReturn($relation);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
             ['Document', 'e1', $entity],
         ]);
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->with($user, $entity)->willReturn(true);
-
-        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+        $this->aclManager->expects($this->never())->method('checkEntityRead');
         $this->emailSender->expects($this->never())->method('send');
 
         $this->createProcessor()->process($this->makeData('u1', 'e1', 'Document'));
@@ -340,6 +337,9 @@ class AssignmentProcessorTest extends TestCase
             'visibleParentType' => 'Case',
         ]);
 
+        $assignedUsersRel = $this->createMock(RDBRelation::class);
+        $assignedUsersRel->method('isRelated')->with($user)->willReturn(true);
+
         $this->metadata->method('get')
             ->with(['entityDefs', 'Task', 'fields'], [])
             ->willReturn([
@@ -348,9 +348,26 @@ class AssignmentProcessorTest extends TestCase
                 'visibleParent' => ['type' => FieldType::LINK_PARENT],
             ]);
 
+        $caseSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $caseSelectBuilder->method('where')->with([Attribute::ID => 'case-1'])->willReturnSelf();
+        $caseSelectBuilder->method('findOne')->willReturn($parentAllowed);
+
+        $caseRepo = $this->createMock(RDBRepository::class);
+        $caseRepo->method('select')->with([Attribute::ID, Field::NAME])->willReturn($caseSelectBuilder);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(static fn (string $type): bool => $type === 'Case');
+        $defs->method('getEntity')->with('Case')->willReturn(EntityDefs::fromRaw(['skipRebuild' => false], 'Case'));
+
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Case')->willReturn($caseRepo);
+        $this->entityManager->method('getRDBRepository')->with('Case')->willReturn($caseRepo);
+        $this->entityManager->method('getDefs')->willReturn($defs);
+        $this->entityManager->method('getRelation')
+            ->with($entity, Field::ASSIGNED_USERS)
+            ->willReturn($assignedUsersRel);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
             ['Task', 'e1', $entity],
@@ -362,22 +379,22 @@ class AssignmentProcessorTest extends TestCase
         $email = $this->createMock(Email::class);
         $this->entityManager->method('getNewEntity')->with(Email::ENTITY_TYPE)->willReturn($email);
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturnMap([
-            [$user, $entity, true],
-            [$user, $parentDenied, false],
-            [$user, $parentNameForbidden, true],
-            [$user, $parentAllowed, true],
+        $this->aclManager->method('checkEntityRead')->with($user, $entity)->willReturn(true);
+        $this->aclManager->method('tryCheck')->willReturnMap([
+            [$user, $parentDenied, Table::ACTION_READ, false],
+            [$user, $parentNameForbidden, Table::ACTION_READ, true],
+            [$user, $parentAllowed, Table::ACTION_READ, true],
         ]);
-        $aclManager->method('checkField')->willReturnMap([
-            [$user, 'Task', 'parent', 'read', true],
-            [$user, 'Task', 'otherParent', 'read', true],
-            [$user, 'Task', 'visibleParent', 'read', true],
-            [$user, 'Opportunity', Field::NAME, 'read', false],
-            [$user, 'Case', Field::NAME, 'read', true],
-        ]);
-
-        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+        $this->aclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool => match ([$scope, $field]) {
+                ['Task', 'parent'] => true,
+                ['Task', 'otherParent'] => true,
+                ['Task', 'visibleParent'] => true,
+                ['Opportunity', Field::NAME] => false,
+                ['Case', Field::NAME] => true,
+                default => false,
+            }
+        );
 
         $htmlizer = $this->createMock(Htmlizer::class);
         $htmlizer->method('render')->willReturn('rendered');
@@ -402,12 +419,12 @@ class AssignmentProcessorTest extends TestCase
         $user = $this->makeUser('u1');
         $prefs = $this->makePreferences();
 
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->with('RemovedCustomEntity')->willReturn(false);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
         ]);
-        $this->userAclManagerProvider->expects($this->never())->method('get');
+        $this->aclManager->expects($this->never())->method('checkEntityRead');
         $this->emailSender->expects($this->never())->method('send');
 
         $this->createProcessor()->process($this->makeData('u1', 'e1', 'RemovedCustomEntity'));
@@ -418,24 +435,31 @@ class AssignmentProcessorTest extends TestCase
         $user = $this->makeUser('u1');
         $assigner = $this->makeUser('assigner-1');
         $prefs = $this->makePreferences();
-        $entity = new Entity('Task', ['attributes' => ['id' => ['type' => Entity::ID]]], $this->entityManager);
-        $entity->set('id', 'e1');
+        $entity = new Entity(
+            'Task',
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'assignedUserId' => ['type' => Entity::FOREIGN_ID],
+                ],
+            ],
+            $this->entityManager,
+        );
+        $entity->set(['id' => 'e1', 'assignedUserId' => 'u1']);
 
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
             ['Task', 'e1', $entity],
         ]);
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->expects($this->once())
+        $this->aclManager->expects($this->once())
             ->method('checkEntityRead')
             ->with($user, $entity)
             ->willThrowException(new NotImplemented('Not implemented.'));
 
-        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
         $this->emailSender->expects($this->never())->method('send');
 
         $this->createProcessor()->process($this->makeData());
@@ -483,13 +507,13 @@ class AssignmentProcessorTest extends TestCase
                 'removedParent' => ['type' => FieldType::LINK_PARENT],
             ]);
 
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->willReturnMap([
             ['Task', true],
             ['Account', true],
             ['RemovedParentEntity', false],
         ]);
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
             ['Task', 'e1', $entity],
@@ -498,13 +522,14 @@ class AssignmentProcessorTest extends TestCase
         $email = $this->createMock(Email::class);
         $this->entityManager->method('getNewEntity')->with(Email::ENTITY_TYPE)->willReturn($email);
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->with($user, $entity)->willReturn(true);
-        $aclManager->method('checkField')->willReturnMap([
-            [$user, 'Task', 'parent', 'read', false],
-            [$user, 'Task', 'removedParent', 'read', true],
-        ]);
-        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+        $this->aclManager->method('checkEntityRead')->with($user, $entity)->willReturn(true);
+        $this->aclManager->method('checkField')->willReturnCallback(
+            static fn (User $u, string $scope, string $field): bool => match ([$scope, $field]) {
+                ['Task', 'parent'] => false,
+                ['Task', 'removedParent'] => true,
+                default => false,
+            }
+        );
 
         $htmlizer = $this->createMock(Htmlizer::class);
         $htmlizer->method('render')->willReturn('rendered');
@@ -563,10 +588,20 @@ class AssignmentProcessorTest extends TestCase
             'assignedUsersIds' => ['u3'],
         ]);
 
+        $relFalse = $this->createMock(RDBRelation::class);
+        $relFalse->method('isRelated')->with($user)->willReturn(false);
+
+        $relTrue = $this->createMock(RDBRelation::class);
+        $relTrue->method('isRelated')->with($user)->willReturn(true);
+
         $this->metadata->method('get')->with(['entityDefs', Email::ENTITY_TYPE, 'fields'], [])->willReturn([]);
+        $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->with(Email::ENTITY_TYPE)->willReturn(true);
+        $this->entityManager->method('getRelation')->willReturnCallback(
+            static fn (Entity $e, string $link): RDBRelation =>
+                $e === $multiMatchEntity ? $relTrue : $relFalse
+        );
         $this->entityManager->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'u1', $user],
             [Preferences::ENTITY_TYPE, 'u1', $prefs],
             [User::ENTITY_TYPE, 'assigner-1', $assigner],
             [Email::ENTITY_TYPE, 'e-direct-match', $directMatchWithOtherMulti],
@@ -577,9 +612,7 @@ class AssignmentProcessorTest extends TestCase
         $email = $this->createMock(Email::class);
         $this->entityManager->method('getNewEntity')->with(Email::ENTITY_TYPE)->willReturn($email);
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityRead')->willReturn(true);
-        $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);
+        $this->aclManager->method('checkEntityRead')->willReturn(true);
 
         /** @var list<string> $renderedEntityIds */
         $renderedEntityIds = [];

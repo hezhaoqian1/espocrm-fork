@@ -34,28 +34,30 @@ use Espo\Core\Acl;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
-use Espo\Core\Name\Field;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
-use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\CollectionFactory;
-use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
-use Espo\ORM\Name\Attribute;
 use Espo\ORM\QueryBuilder as OrmQueryBuilder;
 use Espo\ORM\QueryComposer\QueryComposerWrapper;
+use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
+use Espo\ORM\Query\Union;
 use Espo\ORM\Repository\RDBRepository;
-use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\SthCollection;
 use Espo\Tools\Stream\MassNotePreparator;
 use Espo\Tools\Stream\NoteAccessControl;
 use Espo\Tools\Stream\RecordService\Helper;
+use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 use Espo\Tools\Stream\UserRecordService;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -69,8 +71,6 @@ class UserRecordServiceTest extends TestCase
     private User $viewer;
     /** @var Acl&MockObject */
     private Acl $acl;
-    /** @var Metadata&MockObject */
-    private Metadata $metadata;
     /** @var UserAclManagerProvider&MockObject */
     private UserAclManagerProvider $userAclManagerProvider;
     /** @var NoteAccessControl&MockObject */
@@ -79,21 +79,27 @@ class UserRecordServiceTest extends TestCase
     private Helper $helper;
     /** @var QueryHelper&MockObject */
     private QueryHelper $queryHelper;
+    /** @var NoteHelper&MockObject */
+    private NoteHelper $noteHelper;
     /** @var MassNotePreparator&MockObject */
     private MassNotePreparator $massNotePreparator;
     private UserRecordService $service;
+
+    /** @var list<Union> */
+    private array $composedUnions = [];
 
     protected function setUp(): void
     {
         $this->entityManager = $this->createMock(EntityManager::class);
         $this->viewer = $this->createMock(User::class);
         $this->acl = $this->createMock(Acl::class);
-        $this->metadata = $this->createMock(Metadata::class);
         $this->userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
         $this->noteAccessControl = $this->createMock(NoteAccessControl::class);
         $this->helper = $this->createMock(Helper::class);
         $this->queryHelper = $this->createMock(QueryHelper::class);
+        $this->noteHelper = $this->createMock(NoteHelper::class);
         $this->massNotePreparator = $this->createMock(MassNotePreparator::class);
+        $this->composedUnions = [];
 
         $this->viewer->method('hasId')->willReturn(true);
         $this->viewer->method('getId')->willReturn('u-viewer');
@@ -105,13 +111,28 @@ class UserRecordServiceTest extends TestCase
             ->willReturnCallback(static fn (): OrmQueryBuilder => new OrmQueryBuilder());
 
         $queryComposer = $this->createMock(QueryComposerWrapper::class);
-        $queryComposer->method('compose')->willReturn('SELECT 1');
+        $queryComposer->method('compose')->willReturnCallback(
+            function (mixed $query): string {
+                if ($query instanceof Union) {
+                    $this->composedUnions[] = $query;
+                }
+
+                return 'SELECT 1';
+            }
+        );
         $this->entityManager->method('getQueryComposer')->willReturn($queryComposer);
 
         $collectionFactory = $this->createMock(CollectionFactory::class);
-        $collectionFactory->method('create')->willReturnCallback(
-            static fn (?string $entityType, array $list): EntityCollection =>
-                new EntityCollection($list, $entityType)
+        $collectionFactory->method('createFromSthCollection')->willReturnCallback(
+            static function (SthCollection $sth): EntityCollection {
+                $items = [];
+
+                foreach ($sth as $item) {
+                    $items[] = $item;
+                }
+
+                return new EntityCollection($items, Note::ENTITY_TYPE);
+            }
         );
         $this->entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
 
@@ -127,58 +148,33 @@ class UserRecordServiceTest extends TestCase
         );
         $this->queryHelper->method('buildPostedToGlobalQuery')->willReturn(null);
         $this->queryHelper->method('buildPostedToTeamsQuery')->willReturn(null);
+        $this->queryHelper->method('buildRestrictedEmailNoteGuard')->willReturn(
+            OrGroup::create(Cond::notEqual(Expr::column('type'), Expr::value(Note::TYPE_EMAIL_RECEIVED)))
+        );
 
         $this->service = new UserRecordService(
             $this->entityManager,
             $this->viewer,
             $this->acl,
-            $this->metadata,
             $this->userAclManagerProvider,
             $this->noteAccessControl,
             $this->helper,
             $this->queryHelper,
+            $this->noteHelper,
             $this->massNotePreparator,
         );
     }
 
-    public function testFilteredFindPrecomputesAccessListsOnceAcrossPaginationIterations(): void
+    public function testFilteredFindBuildsAccessQueriesOnceAcrossCursorPaginationIterations(): void
     {
         $targetUser = $this->createTargetUser('u-target', isPortal: false);
-
         $this->configureViewerTargetAccess($targetUser);
-
-        $this->metadata->method('get')->willReturnCallback(
-            static function (mixed $key): mixed {
-                if ($key === 'scopes') {
-                    return [
-                        'Account' => ['entity' => true, 'stream' => true],
-                    ];
-                }
-
-                if ($key === ['scopes', 'Account', 'stream']) {
-                    return true;
-                }
-
-                return null;
-            }
-        );
-
-        // Precomputation assertion: even across 3 pagination iterations (and 2 calls per iteration
-        // for subscription + super-parent queries = 6 buildAccessQueries calls), Helper scans ONCE!
-        $this->helper->expects($this->once())
-            ->method('getOnlyTeamEntityTypeList')
-            ->with($targetUser)
-            ->willReturn(['Account']);
-        $this->helper->expects($this->once())
-            ->method('getOnlyOwnEntityTypeList')
-            ->with($targetUser)
-            ->willReturn(['Opportunity']);
         $this->helper->method('getIgnoreScopeList')->willReturn([]);
 
-        $observedTeamLists = [];
-        $observedOwnLists = [];
-
-        $this->queryHelper->expects($this->exactly(6))
+        // Queries are built ONCE before the cursor pagination loop (1x subscription + 1x super-parent = 2 calls),
+        // even across 3 cursor pagination batches!
+        $superFlags = [];
+        $this->queryHelper->expects($this->exactly(2))
             ->method('buildAccessQueries')
             ->willReturnCallback(
                 static function (
@@ -186,29 +182,25 @@ class UserRecordServiceTest extends TestCase
                     OrmSelectBuilder $baseBuilder,
                     array &$queryList,
                     bool $super = false,
-                    ?array $onlyTeamEntityTypeList = null,
-                    ?array $onlyOwnEntityTypeList = null,
-                ) use (&$observedTeamLists, &$observedOwnLists): void {
-                    $observedTeamLists[] = $onlyTeamEntityTypeList;
-                    $observedOwnLists[] = $onlyOwnEntityTypeList;
+                ) use (&$superFlags): void {
+                    $superFlags[] = $super;
                     $queryList[] = (clone $baseBuilder)->build();
                 }
             );
+        $this->queryHelper->expects($this->once())->method('buildPostedToPortalQuery')->willReturn(null);
 
-        $this->queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
-
-        // 3 batches:
-        // Batch 0: 20 denied notes (batchSize = 20 -> continues to iteration 1)
-        // Batch 1: 20 denied notes (continues to iteration 2)
-        // Batch 2: 2 allowed notes (finishes)
+        // MIN_FILTER_BATCH_SIZE = 50 for offset=0:
+        // Batch 0: 50 denied notes (numbers 200..151 -> cursor advances to < 151)
+        // Batch 1: 50 denied notes (numbers 150..101 -> cursor advances to < 101)
+        // Batch 2: 2 allowed notes (numbers 50, 49 -> finishes)
         $batch0 = [];
-        for ($i = 0; $i < 20; $i++) {
-            $batch0[] = $this->createNoteMock("n-d0-$i", 100 - $i, 'Account', 'acc-denied');
+        for ($i = 0; $i < 50; $i++) {
+            $batch0[] = $this->createNoteMock("n-d0-$i", 200 - $i, 'Account', 'acc-denied');
         }
 
         $batch1 = [];
-        for ($i = 0; $i < 20; $i++) {
-            $batch1[] = $this->createNoteMock("n-d1-$i", 80 - $i, 'Account', 'acc-denied');
+        for ($i = 0; $i < 50; $i++) {
+            $batch1[] = $this->createNoteMock("n-d1-$i", 150 - $i, 'Account', 'acc-denied');
         }
 
         $allowedNote1 = $this->createNoteMock('n-ok-1', 50, 'Account', 'acc-allowed');
@@ -217,25 +209,24 @@ class UserRecordServiceTest extends TestCase
 
         $this->mockNoteBatches($targetUser, [$batch0, $batch1, $batch2]);
 
-        $allowedAccount = $this->createRecordEntity('acc-allowed', 'Allowed Account');
-        $deniedAccount = $this->createRecordEntity('acc-denied', 'Denied Account');
-
-        $this->mockEntityRepositories([
-            'Account' => [
-                'acc-allowed' => $allowedAccount,
-                'acc-denied' => $deniedAccount,
-            ],
-        ]);
-
         $this->acl->method('tryCheck')->willReturnCallback(
-            static function (mixed $subject, ?string $action = null) use ($allowedAccount): bool {
-                if (is_string($subject)) {
-                    return true;
-                }
-
-                return $subject === $allowedAccount;
-            }
+            static fn (mixed $subject, ?string $action = null): bool =>
+                $subject === $allowedNote1 || $subject === $allowedNote2
         );
+
+        $scrubbedNotes = [];
+        $this->noteAccessControl->expects($this->exactly(2))
+            ->method('apply')
+            ->willReturnCallback(
+                function (Note $note, User $user) use (&$scrubbedNotes): void {
+                    $this->assertSame($this->viewer, $user);
+                    $scrubbedNotes[] = $note->getId();
+                }
+            );
+        $this->noteHelper->expects($this->exactly(2))
+            ->method('prepare')
+            ->with($this->isInstanceOf(Note::class), $this->acl);
+        $this->massNotePreparator->expects($this->once())->method('prepare');
 
         $result = $this->service->find('u-target', SearchParams::create()->withMaxSize(2));
 
@@ -245,40 +236,20 @@ class UserRecordServiceTest extends TestCase
         }
 
         $this->assertSame(['n-ok-1', 'n-ok-2'], $ids);
-        $this->assertCount(6, $observedTeamLists);
-        foreach ($observedTeamLists as $list) {
-            $this->assertSame(['Account'], $list);
-        }
-        foreach ($observedOwnLists as $list) {
-            $this->assertSame(['Opportunity'], $list);
-        }
+        $this->assertSame(['n-ok-1', 'n-ok-2'], $scrubbedNotes);
+        $this->assertSame([false, true], $superFlags);
+        $this->assertCount(3, $this->composedUnions);
     }
 
-    public function testFilteredFindPrecomputesActivePortalsAndNotAllListOnceForPortalTarget(): void
+    public function testFilteredFindBuildsPortalQueriesAndNotAllListOnceAcrossPaginationIterations(): void
     {
         $portalTarget = $this->createTargetUser('u-portal-target', isPortal: true);
-
         $this->configureViewerTargetAccess($portalTarget);
-
-        $this->metadata->method('get')->willReturnCallback(
-            static function (mixed $key): mixed {
-                if ($key === 'scopes') {
-                    return [
-                        'Case' => ['entity' => true, 'stream' => true],
-                    ];
-                }
-
-                if ($key === ['scopes', 'Case', 'stream']) {
-                    return true;
-                }
-
-                return null;
-            }
-        );
+        $this->helper->method('getIgnoreScopeList')->willReturn([]);
 
         $portalAclManager = $this->createMock(AclManager::class);
         $portalAclManager->expects($this->once())
-            ->method('tryCheck')
+            ->method('check')
             ->with($portalTarget, Email::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
@@ -287,34 +258,21 @@ class UserRecordServiceTest extends TestCase
             ->with($portalTarget)
             ->willReturn($portalAclManager);
 
-        // Precomputation assertions across 2 pagination iterations:
-        // Active portal DB query & NotAll metadata/ACL scan MUST each run ONLY ONCE!
-        $this->queryHelper->expects($this->once())
-            ->method('getActivePortalIdList')
-            ->with($portalTarget)
-            ->willReturn(['portal-active-1']);
-
+        // Portal subscription & posted-to-portal query builders run ONLY ONCE across 2 pagination batches!
         $this->helper->expects($this->once())
             ->method('getNotAllEntityTypeList')
             ->with($portalTarget)
             ->willReturn(['Opportunity']);
-        $this->helper->expects($this->never())->method('getOnlyTeamEntityTypeList');
-        $this->helper->expects($this->never())->method('getOnlyOwnEntityTypeList');
-        $this->helper->method('getIgnoreScopeList')->willReturn([]);
-
-        $observedPortalLists = [];
-        $this->queryHelper->expects($this->exactly(2))
+        $this->queryHelper->expects($this->never())->method('buildAccessQueries');
+        $this->queryHelper->expects($this->once())
             ->method('buildPostedToPortalQuery')
+            ->with($portalTarget, $this->isInstanceOf(OrmSelectBuilder::class))
             ->willReturnCallback(
-                static function (User $user, OrmSelectBuilder $builder, ?array $activePortalIds = null) use (&$observedPortalLists): Select {
-                    $observedPortalLists[] = $activePortalIds;
-
-                    return (clone $builder)->build();
-                }
+                static fn (User $user, OrmSelectBuilder $builder): Select => (clone $builder)->build()
             );
 
         $batch0 = [];
-        for ($i = 0; $i < 20; $i++) {
+        for ($i = 0; $i < 50; $i++) {
             $batch0[] = $this->createNoteMock("n-p0-$i", 100 - $i, 'Case', 'case-denied');
         }
         $allowedNote = $this->createNoteMock('n-p-ok', 50, 'Case', 'case-allowed');
@@ -322,25 +280,13 @@ class UserRecordServiceTest extends TestCase
 
         $this->mockNoteBatches($portalTarget, [$batch0, $batch1]);
 
-        $allowedCase = $this->createRecordEntity('case-allowed', 'Allowed Case');
-        $deniedCase = $this->createRecordEntity('case-denied', 'Denied Case');
-
-        $this->mockEntityRepositories([
-            'Case' => [
-                'case-allowed' => $allowedCase,
-                'case-denied' => $deniedCase,
-            ],
-        ]);
-
         $this->acl->method('tryCheck')->willReturnCallback(
-            static function (mixed $subject, ?string $action = null) use ($allowedCase): bool {
-                if (is_string($subject)) {
-                    return true;
-                }
-
-                return $subject === $allowedCase;
-            }
+            static fn (mixed $subject, ?string $action = null): bool => $subject === $allowedNote
         );
+
+        $this->noteAccessControl->expects($this->once())->method('apply')->with($allowedNote, $this->viewer);
+        $this->noteHelper->expects($this->once())->method('prepare')->with($allowedNote, $this->acl);
+        $this->massNotePreparator->expects($this->once())->method('prepare');
 
         $result = $this->service->find('u-portal-target', SearchParams::create()->withMaxSize(2));
 
@@ -350,33 +296,32 @@ class UserRecordServiceTest extends TestCase
         }
 
         $this->assertSame(['n-p-ok'], $ids);
-        $this->assertSame([['portal-active-1'], ['portal-active-1']], $observedPortalLists);
+        $this->assertCount(2, $this->composedUnions);
     }
 
-    public function testHalfBrokenForeignKeysFailClosedWithoutEmptyIdPrefetch(): void
+    public function testCrossUserFindAndFindOwnEnforceCallerNoteAclAndPortalInternalGuard(): void
     {
-        $targetUser = $this->createTargetUser('u-target', isPortal: false);
+        // Configure portal caller viewing another user's stream / own notes.
+        $portalViewer = $this->createMock(User::class);
+        $portalViewer->method('hasId')->willReturn(true);
+        $portalViewer->method('getId')->willReturn('u-portal-viewer');
+        $portalViewer->method('isPortal')->willReturn(true);
+        $portalViewer->method('getTeamIdList')->willReturn([]);
 
-        $this->configureViewerTargetAccess($targetUser);
-
-        $this->metadata->method('get')->willReturnCallback(
-            static function (mixed $key): mixed {
-                if ($key === 'scopes') {
-                    return [
-                        'Account' => ['entity' => true, 'stream' => true],
-                    ];
-                }
-
-                if ($key === ['scopes', 'Account', 'stream']) {
-                    return true;
-                }
-
-                return null;
-            }
+        $service = new UserRecordService(
+            $this->entityManager,
+            $portalViewer,
+            $this->acl,
+            $this->userAclManagerProvider,
+            $this->noteAccessControl,
+            $this->helper,
+            $this->queryHelper,
+            $this->noteHelper,
+            $this->massNotePreparator,
         );
 
-        $this->helper->method('getOnlyTeamEntityTypeList')->willReturn([]);
-        $this->helper->method('getOnlyOwnEntityTypeList')->willReturn([]);
+        $targetUser = $this->createTargetUser('u-target', isPortal: false);
+        $this->configureViewerTargetAccess($targetUser);
         $this->helper->method('getIgnoreScopeList')->willReturn([]);
         $this->queryHelper->method('buildAccessQueries')->willReturnCallback(
             static function (User $user, OrmSelectBuilder $baseBuilder, array &$queryList): void {
@@ -385,61 +330,74 @@ class UserRecordServiceTest extends TestCase
         );
         $this->queryHelper->method('buildPostedToPortalQuery')->willReturn(null);
 
-        $notes = [
-            // Half-broken related FK: relatedType set, relatedId null / empty
-            $this->createNoteMock('n-rel-null', 100, 'Account', 'acc-ok', 'Opportunity', null),
-            $this->createNoteMock('n-rel-empty', 99, 'Account', 'acc-ok', 'Opportunity', ''),
-            // Half-broken related FK: relatedType null / empty, relatedId set
-            $this->createNoteMock('n-rel-notype', 98, 'Account', 'acc-ok', null, 'opp-orphan'),
-            $this->createNoteMock('n-rel-emptytype', 97, 'Account', 'acc-ok', '', 'opp-orphan'),
-            // Half-broken parent FK: parentType set, parentId null / empty
-            $this->createNoteMock('n-par-null', 96, 'Account', null),
-            $this->createNoteMock('n-par-empty', 95, 'Account', ''),
-            // Half-broken parent FK: parentType null / empty, parentId set
-            $this->createNoteMock('n-par-notype', 94, null, 'acc-orphan'),
-            $this->createNoteMock('n-par-emptytype', 93, '', 'acc-orphan'),
-            // Valid note (positive control)
-            $this->createNoteMock('n-valid', 92, 'Account', 'acc-ok', 'Opportunity', 'opp-ok'),
-        ];
+        $deniedBrokenRel = $this->createNoteMock('n-rel-null', 100, 'Account', 'acc-ok', 'Opportunity', null);
+        $deniedBrokenPar = $this->createNoteMock('n-par-null', 99, 'Account', null);
+        $internalNote = $this->createNoteMock('n-internal', 98, 'Account', 'acc-ok', isInternal: true);
+        $validNote = $this->createNoteMock('n-valid', 97, 'Account', 'acc-ok', 'Opportunity', 'opp-ok');
+
+        $notes = [$deniedBrokenRel, $deniedBrokenPar, $internalNote, $validNote];
 
         // Return the same batch once for find() and once for findOwn().
         $this->mockNoteBatches($targetUser, [$notes, $notes]);
 
-        $allowedAccount = $this->createRecordEntity('acc-ok', 'Readable Account');
-        $allowedOpp = $this->createRecordEntity('opp-ok', 'Readable Opportunity');
-
-        /** @var array<string, list<string[]>> $capturedPrefetchIds */
-        $capturedPrefetchIds = [];
-
-        $this->mockEntityRepositories(
-            [
-                'Account' => ['acc-ok' => $allowedAccount],
-                'Opportunity' => ['opp-ok' => $allowedOpp],
-            ],
-            $capturedPrefetchIds,
+        // Even if tryCheck() would return true for $internalNote, portal caller MUST still drop it!
+        $this->acl->method('tryCheck')->willReturnCallback(
+            static fn (mixed $subject, ?string $action = null): bool =>
+                $subject === $internalNote || $subject === $validNote
         );
 
-        $this->acl->method('tryCheck')->willReturn(true);
-        // Even if standalone checkEntityRead($note) would return true, half-broken parent FKs MUST NOT reach it!
-        $this->acl->method('checkEntityRead')->willReturn(true);
+        $this->noteAccessControl->expects($this->exactly(2))->method('apply')->with($validNote, $portalViewer);
+        $this->noteHelper->expects($this->exactly(2))->method('prepare')->with($validNote, $this->acl);
+        $this->massNotePreparator->expects($this->exactly(2))->method('prepare');
 
-        $findResult = $this->service->find('u-target', SearchParams::create()->withMaxSize(20));
+        $findResult = $service->find('u-target', SearchParams::create()->withMaxSize(20));
         $findIds = [];
         foreach ($findResult->getCollection() as $note) {
             $findIds[] = $note->getId();
         }
         $this->assertSame(['n-valid'], $findIds);
 
-        $findOwnResult = $this->service->findOwn('u-target', SearchParams::create()->withMaxSize(20));
+        $findOwnResult = $service->findOwn('u-target', SearchParams::create()->withMaxSize(20));
         $findOwnIds = [];
         foreach ($findOwnResult->getCollection() as $note) {
             $findOwnIds[] = $note->getId();
         }
         $this->assertSame(['n-valid'], $findOwnIds);
+    }
 
-        // Verify neither empty string '' nor orphan IDs were ever sent into WHERE id IN (...).
-        $this->assertSame([['acc-ok'], ['acc-ok']], $capturedPrefetchIds['Account'] ?? []);
-        $this->assertSame([['opp-ok'], ['opp-ok']], $capturedPrefetchIds['Opportunity'] ?? []);
+    public function testFindAndFindOwnRejectNoUserPermissionAndMissingTargetUser(): void
+    {
+        // 1. Permission::USER === LEVEL_NO throws Forbidden without loading target user.
+        $this->acl->method('getPermissionLevel')
+            ->with(Permission::USER)
+            ->willReturn(Table::LEVEL_NO);
+
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+
+        try {
+            $this->service->find('u-other', SearchParams::create());
+            $this->fail('Expected Forbidden when USER permission level is NO.');
+        } catch (Forbidden) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            $this->service->findOwn('u-other', SearchParams::create());
+            $this->fail('Expected Forbidden in findOwn when USER permission level is NO.');
+        } catch (Forbidden) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 2. Missing target user throws NotFound.
+        $this->setUp();
+        $this->acl->method('getPermissionLevel')->with(Permission::USER)->willReturn(Table::LEVEL_YES);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('u-missing')->willReturn(null);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $this->expectException(NotFound::class);
+        $this->service->find('u-missing', SearchParams::create());
     }
 
     private function createTargetUser(string $id, bool $isPortal): User
@@ -457,7 +415,6 @@ class UserRecordServiceTest extends TestCase
     private function configureViewerTargetAccess(User $targetUser): void
     {
         $this->acl->method('checkAdmin')->willReturn(false);
-        $this->acl->method('checkEntityRead')->willReturn(true);
         $this->acl->method('checkUserPermission')
             ->with($targetUser, Permission::USER)
             ->willReturn(true);
@@ -497,48 +454,6 @@ class UserRecordServiceTest extends TestCase
         );
     }
 
-    /**
-     * @param array<string, array<string, Entity>> $entitiesByType
-     * @param array<string, list<string[]>> $capturedPrefetchIds
-     */
-    private function mockEntityRepositories(array $entitiesByType, array &$capturedPrefetchIds = []): void
-    {
-        $this->entityManager->method('hasRepository')->willReturnCallback(
-            static fn (string $type): bool => array_key_exists($type, $entitiesByType)
-        );
-
-        $repos = [];
-        foreach ($entitiesByType as $entityType => $idMap) {
-            $repo = $this->createMock(RDBRepository::class);
-            $repo->method('where')->willReturnCallback(
-                function (mixed $where) use ($entityType, $idMap, &$capturedPrefetchIds): RDBSelectBuilder {
-                    /** @var string[] $ids */
-                    $ids = is_array($where) && is_array($where[Attribute::ID] ?? null) ?
-                        $where[Attribute::ID] :
-                        [];
-                    $capturedPrefetchIds[$entityType][] = $ids;
-
-                    $found = [];
-                    foreach ($ids as $id) {
-                        if (isset($idMap[$id])) {
-                            $found[] = $idMap[$id];
-                        }
-                    }
-
-                    $selectBuilder = $this->createMock(RDBSelectBuilder::class);
-                    $selectBuilder->method('find')->willReturn(new EntityCollection($found, $entityType));
-
-                    return $selectBuilder;
-                }
-            );
-            $repos[$entityType] = $repo;
-        }
-
-        $this->entityManager->method('getRepository')->willReturnCallback(
-            static fn (string $type): RDBRepository => $repos[$type]
-        );
-    }
-
     private function createNoteMock(
         string $id,
         int $number,
@@ -546,12 +461,16 @@ class UserRecordServiceTest extends TestCase
         ?string $parentId,
         ?string $relatedType = null,
         ?string $relatedId = null,
+        bool $isInternal = false,
     ): Note {
         $note = $this->createMock(Note::class);
         $note->method('getId')->willReturn($id);
         $note->method('getNumber')->willReturn($number);
+        $note->method('get')->willReturnCallback(
+            static fn (string $attr): mixed => $attr === 'number' ? $number : null
+        );
         $note->method('getType')->willReturn(Note::TYPE_POST);
-        $note->method('isInternal')->willReturn(false);
+        $note->method('isInternal')->willReturn($isInternal);
         $note->method('isGlobal')->willReturn(false);
         $note->method('getParentType')->willReturn($parentType);
         $note->method('getParentId')->willReturn($parentId);
@@ -560,15 +479,5 @@ class UserRecordServiceTest extends TestCase
         $note->method('has')->willReturn(true);
 
         return $note;
-    }
-
-    private function createRecordEntity(string $id, string $name): Entity
-    {
-        $entity = $this->createMock(Entity::class);
-        $entity->method('getId')->willReturn($id);
-        $entity->method('has')->with(Field::NAME)->willReturn(true);
-        $entity->method('get')->with(Field::NAME)->willReturn($name);
-
-        return $entity;
     }
 }

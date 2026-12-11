@@ -39,24 +39,19 @@ class UpdateInputFilter implements Filter
 {
     public function filter(Data $data): void
     {
-        $data->clear('name');
-        $data->clear('type');
-        $data->clear('size');
-        $data->clear('role');
-        $data->clear('field');
         $data->clear('parentId');
         $data->clear('parentType');
-        $data->clear('parentName');
         $data->clear('relatedId');
         $data->clear('relatedType');
-        $data->clear('relatedName');
-        $data->clear('sourceId');
-        $data->clear('sourceName');
+        $data->clear('field');
+        $data->clear('role');
+        $data->clear('type');
+        $data->clear('size');
+        $data->clear('global');
         $data->clear('isBeingUploaded');
         $data->clear('storage');
         $data->clear('storageFilePath');
-        $data->clear('global');
+        $data->clear('sourceId');
         $data->clear('contents');
-        $data->clear('file');
     }
 }

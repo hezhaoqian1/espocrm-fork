@@ -97,7 +97,12 @@ class ExistsType implements Func
             $key = $arguments[$i];
             $value = $arguments[$i + 1];
 
+            if (!is_string($key)) {
+                throw new NotAllowedUsage("Where key must be string.");
+            }
+
             $this->findQueryUtil->assertWhereClauseKeyValid($entityType, $key);
+            $this->findQueryUtil->assertWhereClauseValueValid($value);
 
             $whereClause[] = [$key => $value];
 

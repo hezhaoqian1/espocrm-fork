@@ -51,19 +51,21 @@ define('crm:views/notification/items/event-attendee', ['views/notification/items
 
             this.messageData['entityType'] = this.translateEntityType(data.entityType);
 
-            this.messageData['entity'] =
-                $('<a>')
-                    .attr('href', '#' + (data.entityType ?? '') + '/view/' + (data.entityId ?? ''))
-                    .attr('data-id', data.entityId ?? null)
-                    .attr('data-scope', data.entityType ?? null)
-                    .text(data.entityName ?? '');
+            this.messageData['entity'] = data.entityType && data.entityId
+                ? $('<a>')
+                    .attr('href', '#' + data.entityType + '/view/' + data.entityId)
+                    .attr('data-id', data.entityId)
+                    .attr('data-scope', data.entityType)
+                    .text(data.entityName ?? '')
+                : $('<span>').text(data.entityName ?? '');
 
-            this.messageData['user'] =
-                $('<a>')
-                    .attr('href', '#User/view/' + (data.userId ?? ''))
-                    .attr('data-id', data.userId ?? null)
+            this.messageData['user'] = data.userId
+                ? $('<a>')
+                    .attr('href', '#User/view/' + data.userId)
+                    .attr('data-id', data.userId)
                     .attr('data-scope', 'User')
-                    .text(data.userName ?? '');
+                    .text(data.userName ?? '')
+                : $('<span>').text(data.userName ?? '');
 
             this.createMessage();
         },

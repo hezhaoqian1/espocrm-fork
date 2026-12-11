@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Export;
 
+use Espo\Core\Binding\BindingContainer;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Metadata;
 
@@ -38,7 +39,8 @@ class ProcessorFactory
 {
     public function __construct(
         private InjectableFactory $injectableFactory,
-        private Metadata $metadata
+        private Metadata $metadata,
+        private ?BindingContainer $bindingContainer = null,
     ) {}
 
     public function create(string $format): Processor
@@ -52,6 +54,10 @@ class ProcessorFactory
 
         if (!$className) {
             throw new LogicException("No implementation for format '{$format}'.");
+        }
+
+        if ($this->bindingContainer !== null) {
+            return $this->injectableFactory->createWithBinding($className, $this->bindingContainer);
         }
 
         return $this->injectableFactory->create($className);

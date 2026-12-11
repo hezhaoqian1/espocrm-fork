@@ -29,9 +29,13 @@
 
 namespace Espo\Classes\Select\Email\Where\ItemConverters;
 
+use Espo\Classes\Select\Email\Helpers\EmailAddressHelper;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\ItemConverter;
-use Espo\Classes\Select\Email\Helpers\EmailAddressHelper;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\Email;
+use Espo\Entities\User;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
@@ -44,15 +48,62 @@ class ToEquals implements ItemConverter
 {
     protected string $addressType = 'to';
 
+    /** @var array<string, array{0: string, 1: string}> */
+    private const array ADDRESS_TYPE_FIELD_MAP = [
+        'to' => ['to', 'toEmailAddresses'],
+        'cc' => ['cc', 'ccEmailAddresses'],
+        'bcc' => ['bcc', 'bccEmailAddresses'],
+        'rto' => ['replyTo', 'replyToEmailAddresses'],
+    ];
+
     public function __construct(
         private EmailAddressHelper $emailAddressHelper,
+        private User $user,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function convert(QueryBuilder $queryBuilder, Item $item): WhereClauseItem
     {
         $value = $item->getValue();
 
-        if (!$value) {
+        if (!is_string($value) || $value === '') {
+            return WhereClause::fromRaw([Attribute::ID => null]);
+        }
+
+        try {
+            $acl = $this->userAclManagerProvider->get($this->user)->createUserAcl($this->user);
+        } catch (NotAvailable) {
+            return WhereClause::fromRaw([Attribute::ID => null]);
+        }
+
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE);
+
+        $mapping = self::ADDRESS_TYPE_FIELD_MAP[$this->addressType] ?? null;
+
+        if ($mapping === null) {
+            return WhereClause::fromRaw([Attribute::ID => null]);
+        }
+
+        [$field, $link] = $mapping;
+
+        if (
+            in_array($field, $forbiddenFields, true) ||
+            in_array($field, $forbiddenAttrs, true) ||
+            in_array($link, $forbiddenFields, true) ||
+            in_array($link, $forbiddenLinks, true) ||
+            in_array($link . 'Ids', $forbiddenAttrs, true) ||
+            (
+                $this->addressType === 'rto' &&
+                (
+                    in_array('replyToString', $forbiddenFields, true) ||
+                    in_array('replyToString', $forbiddenAttrs, true) ||
+                    in_array('replyToAddress', $forbiddenFields, true) ||
+                    in_array('replyToAddress', $forbiddenAttrs, true)
+                )
+            )
+        ) {
             return WhereClause::fromRaw([Attribute::ID => null]);
         }
 
@@ -62,17 +113,21 @@ class ToEquals implements ItemConverter
             return WhereClause::fromRaw([Attribute::ID => null]);
         }
 
+        $fromAlias = $queryBuilder->build()->getFromAlias();
+        $outerAlias = ($fromAlias !== null && $fromAlias !== '') ? $fromAlias : 'email';
+        $subAlias = $outerAlias === 'sq' ? 'sqEea' : 'sq';
+
         return Cond::exists(
             SelectBuilder::create()
-                ->from('EmailEmailAddress', 'sq')
+                ->from('EmailEmailAddress', $subAlias)
                 ->where([
                     'emailAddressId' => $emailAddressId,
                     'addressType' => $this->addressType,
                 ])
                 ->where(
                     Cond::equal(
-                        Expr::column('sq.emailId'),
-                        Expr::column('email.id')
+                        Expr::column($subAlias . '.emailId'),
+                        Expr::column($outerAlias . '.id')
                     )
                 )
                 ->build()

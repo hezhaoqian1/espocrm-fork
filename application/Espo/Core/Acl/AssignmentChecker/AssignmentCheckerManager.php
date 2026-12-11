@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Acl\AssignmentChecker;
 
+use Espo\Core\AclManager;
 use Espo\ORM\Entity;
 use Espo\Entities\User;
 use Espo\Core\Acl\AssignmentChecker;
@@ -38,14 +39,16 @@ class AssignmentCheckerManager
     /** @var array<string, AssignmentChecker<Entity>> */
     private $checkerCache = [];
 
-    public function __construct(private AssignmentCheckerFactory $factory)
-    {}
+    public function __construct(
+        private AssignmentCheckerFactory $factory,
+        private ?AclManager $aclManager = null,
+    ) {}
 
     public function check(User $user, Entity $entity): bool
     {
         $entityType = $entity->getEntityType();
 
-        $checker = $this->getChecker($entityType);
+        $checker = $this->getChecker($entityType, $user);
 
         return $checker->check($user, $entity);
     }
@@ -53,17 +56,18 @@ class AssignmentCheckerManager
     /**
      * @return AssignmentChecker<Entity>
      */
-    private function getChecker(string $entityType): AssignmentChecker
+    private function getChecker(string $entityType, User $user): AssignmentChecker
     {
-        if (!array_key_exists($entityType, $this->checkerCache)) {
-            $this->loadChecker($entityType);
+        if (!$this->factory->isCustom($entityType)) {
+            if (!array_key_exists($entityType, $this->checkerCache)) {
+                $this->checkerCache[$entityType] = $this->factory->create($entityType);
+            }
+
+            return $this->checkerCache[$entityType];
         }
 
-        return $this->checkerCache[$entityType];
-    }
+        $acl = $this->aclManager?->createUserAcl($user);
 
-    private function loadChecker(string $entityType): void
-    {
-        $this->checkerCache[$entityType] = $this->factory->create($entityType);
+        return $this->factory->create($entityType, $user, $acl);
     }
 }

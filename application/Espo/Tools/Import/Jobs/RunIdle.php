@@ -29,24 +29,36 @@
 
 namespace Espo\Tools\Import\Jobs;
 
-use Espo\Core\Exceptions\Error;
-use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
+use Espo\Entities\Import as ImportEntity;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Import\ImportFactory;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
 use RuntimeException;
+use Throwable;
 
-class RunIdle implements Job
+class RunIdle implements Job, InjectableFactoryAware
 {
     public const string PARAM_USER_SCOPES = 'userScopes';
+
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private ImportFactory $factory,
         private EntityManager $entityManager,
+        private ?AclManager $aclManager = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function run(Data $data): void
     {
@@ -58,23 +70,95 @@ class RunIdle implements Job
         $importAttributeList = $raw->importAttributeList ?? throw new RuntimeException();
         $userId = $raw->userId ?? throw new RuntimeException();
 
-        $params = ImportParams::fromRaw($raw->params);
+        $importEntity = $this->entityManager
+            ->getRDBRepositoryByClass(ImportEntity::class)
+            ->getById($importId);
 
-        $user = $this->getUser($userId, $data);
+        if (!$importEntity) {
+            throw new RuntimeException("Import '{$importId}' not found.");
+        }
 
-        $import = $this->factory
-            ->create()
-            ->setEntityType($entityType)
-            ->setAttributeList($importAttributeList)
-            ->setAttachmentId($attachmentId)
-            ->setParams($params)
-            ->setId($importId)
-            ->setUser($user);
+        if (
+            !$this->claimImport($importId)
+        ) {
+            return;
+        }
 
         try {
+            $storedEntityType = $importEntity->get('entityType');
+            $storedFileId = $importEntity->get('fileId');
+
+            if (is_string($storedEntityType) && $storedEntityType !== '' && $storedEntityType !== $entityType) {
+                throw new RuntimeException("Import: Entity type mismatch.");
+            }
+
+            if (is_string($storedFileId) && $storedFileId !== '' && $storedFileId !== $attachmentId) {
+                throw new RuntimeException("Import: Attachment mismatch.");
+            }
+
+            $params = ImportParams::fromRaw($raw->params);
+
+            $user = $this->getUser($userId, $data);
+
+            $aclManager = $this->aclManager ?? $this->injectableFactory?->create(AclManager::class);
+
+            if (!$aclManager || !$aclManager->checkScope($user, ImportEntity::ENTITY_TYPE)) {
+                throw new RuntimeException("Import: No access to 'Import' scope.");
+            }
+
+            $import = $this->factory
+                ->create()
+                ->setEntityType($entityType)
+                ->setAttributeList($importAttributeList)
+                ->setAttachmentId($attachmentId)
+                ->setParams($params)
+                ->setId($importId)
+                ->setUser($user);
+
             $import->run();
-        } catch (Error|Forbidden $e) {
+        } catch (Throwable $e) {
+            $this->markFailedIfInProcess($importId);
+
             throw new RuntimeException("Import error: " . $e->getMessage(), previous: $e);
+        }
+    }
+
+    private function claimImport(string $importId): bool
+    {
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(ImportEntity::ENTITY_TYPE)
+            ->set(['status' => ImportEntity::STATUS_IN_PROCESS])
+            ->where([
+                Attribute::ID => $importId,
+                'status' => ImportEntity::STATUS_PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        return $this->entityManager
+            ->getQueryExecutor()
+            ->execute($claimQuery)
+            ->rowCount() === 1;
+    }
+
+    private function markFailedIfInProcess(string $importId): void
+    {
+        $importEntity = $this->entityManager
+            ->getRDBRepositoryByClass(ImportEntity::class)
+            ->getById($importId);
+
+        if (!$importEntity) {
+            return;
+        }
+
+        $status = $importEntity->get('status');
+
+        if ($status === ImportEntity::STATUS_PENDING || $status === ImportEntity::STATUS_IN_PROCESS) {
+            $importEntity->set('status', ImportEntity::STATUS_FAILED);
+
+            $this->entityManager->saveEntity($importEntity);
         }
     }
 
@@ -88,6 +172,10 @@ class RunIdle implements Job
 
         if (!$user->isActive()) {
             throw new RuntimeException("Import: User is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("Import: Idle imports are not allowed for portal users.");
         }
 
         $userScopes = $data->get(self::PARAM_USER_SCOPES);

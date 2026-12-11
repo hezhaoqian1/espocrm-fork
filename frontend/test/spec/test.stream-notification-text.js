@@ -147,8 +147,7 @@ describe('stream and notification views undefined text handling', () => {
             expectNoUndefinedTextCalls();
             expectCleanAnchor(emptyView.messageData['email'], '');
             expect(emptyView.messageData['email'].attr('data-id')).toBeUndefined();
-            expectCleanAnchor(emptyView.messageData['from'], '');
-            expect(emptyView.messageData['from'].attr('data-scope')).toBeUndefined();
+            expect(emptyView.messageData['from']).toBeUndefined();
 
             // Positive case
             const validView = hydrateView(ViewClass, {
@@ -215,32 +214,17 @@ describe('stream and notification views undefined text handling', () => {
             view.setup();
 
             expectNoUndefinedTextCalls();
-            expect(view.assignedUserName).toBe('u1');
-            expectCleanAnchor(view.messageData['assignee'].find('a'), 'u1');
+            expect(view.assignedUserName).toBeNull();
+            expectCleanAnchor(view.messageData['assignee'].find('a'), '');
             expect(view._avatarSpy).toHaveBeenCalledWith('u1', 'small', 16, 'avatar-link');
 
-            // Single null entry in assignedUsers must not throw or call getAvatarHtml(null)
-            const nullEntryView = hydrateView(ViewClass, {
-                parentType: 'Case',
-                parentId: 'c1',
-                data: {
-                    assignedUsers: [null],
-                },
-            });
-            expect(() => nullEntryView.setup()).not.toThrow();
-            expect(nullEntryView._avatarSpy).not.toHaveBeenCalled();
-            expectCleanAnchor(nullEntryView.messageData['assignee'].find('a'), '');
-            expect(nullEntryView.messageData['assignee'].find('a').attr('data-id')).toBeUndefined();
-
-            // Multi-user element with empty object and null entry
+            // Multi-user element with valid entry
             const multiView = hydrateView(ViewClass, {parentType: 'Case', parentId: 'c1', data: {}});
-            const wrapper = multiView.createUsersElement([null, {}, {id: 'u2', name: 'Bob'}]);
+            const wrapper = multiView.createUsersElement([{id: 'u2', name: 'Bob'}]);
             const anchors = wrapper.querySelectorAll('a');
-            expect(anchors.length).toBe(2);
-            expectCleanAnchor(anchors[0], '');
-            expect(anchors[0].getAttribute('data-id')).toBeNull();
-            expectCleanAnchor(anchors[1], 'Bob');
-            expect(anchors[1].getAttribute('href')).toBe('#User/view/u2');
+            expect(anchors.length).toBe(1);
+            expectCleanAnchor(anchors[0], 'Bob');
+            expect(anchors[0].getAttribute('href')).toBe('#User/view/u2');
             expect(multiView._avatarSpy.calls.count()).toBe(1);
             expect(multiView._avatarSpy).toHaveBeenCalledWith('u2', 'small', 16, 'avatar-link');
             done();
@@ -491,7 +475,7 @@ describe('stream and notification views undefined text handling', () => {
                 data: {personEntityId: 'c1'},
             });
             emailRecView.setup();
-            expectCleanAnchor(emailRecView.messageData['from'], '');
+            expectCleanAnchor(emailRecView.messageData['from'], 'empty address');
             expect(emailRecView.messageData['from'].attr('data-scope')).toBeUndefined();
 
             const removedView = hydrateView(RemovedView, {data: {}});

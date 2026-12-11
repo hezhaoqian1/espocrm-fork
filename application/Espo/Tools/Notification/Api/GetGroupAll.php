@@ -61,14 +61,28 @@ class GetGroupAll implements Action
 
         $beforeNumber = $request->getQueryParam('beforeNumber');
 
-        if ($beforeNumber) {
+        if ($beforeNumber !== null && $beforeNumber !== '') {
+            if (!ctype_digit($beforeNumber)) {
+                throw new BadRequest("Invalid `beforeNumber`.");
+            }
+
+            $normalized = ltrim($beforeNumber, '0');
+            $normalized = $normalized === '' ? '0' : $normalized;
+
+            if (
+                strlen($normalized) > 19 ||
+                (strlen($normalized) === 19 && strcmp($normalized, '9223372036854775807') > 0)
+            ) {
+                throw new BadRequest("Invalid `beforeNumber`.");
+            }
+
             $searchParams = $searchParams
                 ->withWhereAdded(
                     WhereItem
                         ::createBuilder()
                         ->setAttribute(Notification::ATTR_NUMBER)
                         ->setType(WhereItem\Type::LESS_THAN)
-                        ->setValue($beforeNumber)
+                        ->setValue($normalized)
                         ->build()
                 );
         }

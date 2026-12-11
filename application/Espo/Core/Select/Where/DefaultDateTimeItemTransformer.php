@@ -35,10 +35,9 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Select\Where\Item\Type;
 
 use DateTime;
+use DateTimeImmutable;
 use DateTimeZone;
-use DateInterval;
 use Exception;
-use RuntimeException;
 
 class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 {
@@ -79,6 +78,7 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $type,
                 [
                     Type::ON,
+                    Type::NOT_ON,
                     Type::BEFORE,
                     Type::AFTER,
                 ]
@@ -92,7 +92,8 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
         ];
 
         try {
-            $dt = new DateTime('now', new DateTimeZone($timeZone));
+            $tz = new DateTimeZone($timeZone);
+            $dt = $this->createNow($tz);
         } catch (Exception) {
             throw new BadRequest("Bad timezone");
         }
@@ -101,14 +102,13 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::TODAY:
                 $where['type'] = Type::BETWEEN;
 
-                $dt->setTime(0, 0);
-
-                $dtTo = clone $dt;
-                $dtTo->modify('+1 day -1 second');
-                $dt->setTimezone(new DateTimeZone('UTC'));
+                $todayDay = $dt->format('Y-m-d');
+                $dtFrom = $this->toStartOfLocalDayByDate($todayDay, $tz);
+                $dtTo = $this->toEndOfLocalDayByDate($todayDay, $tz);
+                $dtFrom->setTimezone(new DateTimeZone('UTC'));
                 $dtTo->setTimezone(new DateTimeZone('UTC'));
 
-                $from = $dt->format($format);
+                $from = $dtFrom->format($format);
                 $to = $dtTo->format($format);
 
                 $where['value'] = [$from, $to];
@@ -136,15 +136,14 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_SEVEN_DAYS:
                 $where['type'] = Type::BETWEEN;
 
-                $dtFrom = clone $dt;
                 $dtTo = clone $dt;
 
                 $dtTo->setTimezone(new DateTimeZone('UTC'));
 
                 $to = $dtTo->format($format);
 
-                $dtFrom->modify('-7 day');
-                $dtFrom->setTime(0, 0);
+                $fromDay = $this->shiftLocalDate($dt, -7);
+                $dtFrom = $this->toStartOfLocalDayByDate($fromDay, $tz);
                 $dtFrom->setTimezone(new DateTimeZone('UTC'));
 
                 $from = $dtFrom->format($format);
@@ -156,17 +155,16 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_X_DAYS:
                 $where['type'] = Type::BETWEEN;
 
-                $dtFrom = clone $dt;
                 $dtTo = clone $dt;
 
                 $dtTo->setTimezone(new DateTimeZone('UTC'));
 
                 $to = $dtTo->format($format);
 
-                $number = strval(intval($value));
+                $number = intval($value);
 
-                $dtFrom->modify('-'.$number.' day');
-                $dtFrom->setTime(0, 0);
+                $fromDay = $this->shiftLocalDate($dt, -$number);
+                $dtFrom = $this->toStartOfLocalDayByDate($fromDay, $tz);
                 $dtFrom->setTimezone(new DateTimeZone('UTC'));
 
                 $from = $dtFrom->format($format);
@@ -178,16 +176,14 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::NEXT_X_DAYS:
                 $where['type'] = Type::BETWEEN;
 
-                $dtTo = clone $dt;
+                $number = intval($value);
+                $targetDay = $this->shiftLocalDate($dt, $number);
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $from = $dt->format($format);
 
-                $number = strval(intval($value));
-
-                $dtTo->modify('+'.$number.' day');
-                $dtTo->setTime(23, 59, 59);
+                $dtTo = $this->toEndOfLocalDayByDate($targetDay, $tz);
                 $dtTo->setTimezone(new DateTimeZone('UTC'));
 
                 $to = $dtTo->format($format);
@@ -199,10 +195,10 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::OLDER_THAN_X_DAYS:
                 $where['type'] = Type::BEFORE;
 
-                $number = strval(intval($value));
+                $number = intval($value);
 
-                $dt->modify("-$number day");
-                $dt->setTime(0, 0);
+                $targetDay = $this->shiftLocalDate($dt, -$number);
+                $dt = $this->toStartOfLocalDayByDate($targetDay, $tz);
                 $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $where['value'] = $dt->format($format);
@@ -212,10 +208,10 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::AFTER_X_DAYS:
                 $where['type'] = Type::GREATER_THAN;
 
-                $number = strval(intval($value));
+                $number = intval($value);
 
-                $dt->modify("+$number day");
-                $dt->setTime(0, 0);
+                $targetDay = $this->shiftLocalDate($dt, $number);
+                $dt = $this->toEndOfLocalDayByDate($targetDay, $tz);
                 $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $where['value'] = $dt->format($format);
@@ -226,15 +222,19 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $where['type'] = Type::BETWEEN;
 
                 try {
-                    $dt = new DateTime($value, new DateTimeZone($timeZone));
+                    $dt = new DateTime($value, $tz);
                 } catch (Exception) {
                     throw new BadRequest("Bad date value or timezone.");
                 }
 
-                $dtTo = clone $dt;
+                $trimmed = trim((string) $value);
 
-                if (strlen($value) <= 10) {
-                    $dtTo->modify('+1 day -1 second');
+                if (strlen($trimmed) <= 10) {
+                    $day = $this->extractCalendarDate($trimmed, $dt);
+                    $dt = $this->toStartOfLocalDayByDate($day, $tz);
+                    $dtTo = $this->toEndOfLocalDayByDate($day, $tz);
+                } else {
+                    $dtTo = clone $dt;
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -247,13 +247,65 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 
                 break;
 
+            case Type::NOT_ON:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item. Bad value.");
+                }
+
+                try {
+                    $dt = new DateTime($value, $tz);
+                } catch (Exception) {
+                    throw new BadRequest("Bad date value or timezone.");
+                }
+
+                $trimmed = trim($value);
+
+                if (strlen($trimmed) <= 10) {
+                    $day = $this->extractCalendarDate($trimmed, $dt);
+                    $dt = $this->toStartOfLocalDayByDate($day, $tz);
+                    $dtTo = $this->toEndOfLocalDayByDate($day, $tz);
+                } else {
+                    $dtTo = clone $dt;
+                }
+
+                $dt->setTimezone(new DateTimeZone('UTC'));
+                $dtTo->setTimezone(new DateTimeZone('UTC'));
+
+                $from = $dt->format($format);
+                $to = $dtTo->format($format);
+
+                $where = [
+                    'type' => Type::OR,
+                    'value' => [
+                        [
+                            'type' => Type::LESS_THAN,
+                            'attribute' => $attribute,
+                            'value' => $from,
+                        ],
+                        [
+                            'type' => Type::GREATER_THAN,
+                            'attribute' => $attribute,
+                            'value' => $to,
+                        ],
+                    ],
+                ];
+
+                break;
+
             case Type::BEFORE:
                 $where['type'] = Type::BEFORE;
 
                 try {
-                    $dt = new DateTime($value, new DateTimeZone($timeZone));
+                    $dt = new DateTime($value, $tz);
                 } catch (Exception) {
                     throw new BadRequest("Bad date value or timezone.");
+                }
+
+                $trimmed = trim((string) $value);
+
+                if (strlen($trimmed) <= 10) {
+                    $day = $this->extractCalendarDate($trimmed, $dt);
+                    $dt = $this->toStartOfLocalDayByDate($day, $tz);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -266,13 +318,16 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $where['type'] = Type::AFTER;
 
                 try {
-                    $dt = new DateTime($value, new DateTimeZone($timeZone));
+                    $dt = new DateTime($value, $tz);
                 } catch (Exception) {
                     throw new BadRequest("Bad date value or timezone.");
                 }
 
-                if (strlen($value) <= 10) {
-                    $dt->modify('+1 day -1 second');
+                $trimmed = trim((string) $value);
+
+                if (strlen($trimmed) <= 10) {
+                    $day = $this->extractCalendarDate($trimmed, $dt);
+                    $dt = $this->toEndOfLocalDayByDate($day, $tz);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -289,9 +344,16 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 }
 
                 try {
-                    $dt = new DateTime($value[0], new DateTimeZone($timeZone));
+                    $dt = new DateTime($value[0], $tz);
                 } catch (Exception) {
                     throw new BadRequest("Bad date value or timezone.");
+                }
+
+                $trimmed0 = trim((string) $value[0]);
+
+                if (strlen($trimmed0) <= 10) {
+                    $day0 = $this->extractCalendarDate($trimmed0, $dt);
+                    $dt = $this->toStartOfLocalDayByDate($day0, $tz);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -299,16 +361,19 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $from = $dt->format($format);
 
                 try {
-                    $dt = new DateTime($value[1], new DateTimeZone($timeZone));
+                    $dt = new DateTime($value[1], $tz);
                 } catch (Exception) {
                     throw new BadRequest("Bad date value or timezone.");
                 }
 
-                $dt->setTimezone(new DateTimeZone('UTC'));
+                $trimmed1 = trim((string) $value[1]);
 
-                if (strlen($value[1]) <= 10) {
-                    $dt->modify('+1 day -1 second');
+                if (strlen($trimmed1) <= 10) {
+                    $day1 = $this->extractCalendarDate($trimmed1, $dt);
+                    $dt = $this->toEndOfLocalDayByDate($day1, $tz);
                 }
+
+                $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $to = $dt->format($format);
 
@@ -321,22 +386,24 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::NEXT_MONTH:
                 $where['type'] = Type::BETWEEN;
 
-                $dtFrom = $dt->modify('first day of this month')->setTime(0, 0);
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, $month, 1)
+                    ->setTime(0, 0);
 
-                if ($type == Type::LAST_MONTH) {
-                    $dtFrom->modify('-1 month');
-                } else if ($type == Type::NEXT_MONTH) {
-                    $dtFrom->modify('+1 month');
+                if ($type === Type::LAST_MONTH) {
+                    $fromUtc = $fromUtc->modify('-1 month');
+                } elseif ($type === Type::NEXT_MONTH) {
+                    $fromUtc = $fromUtc->modify('+1 month');
                 }
 
-                $dtTo = clone $dtFrom;
-                $dtTo->modify('+1 month')->modify('-1 second');
-
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-
-                $where['value'] = [$dtFrom->format($format), $dtTo->format($format)];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+1 month'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -344,41 +411,29 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_QUARTER:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dt = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
-                }
-
-                $quarter = ceil($dt->format('m') / 3);
-
-                $dtFrom = clone $dt;
-                $dtFrom->modify('first day of January this year')->setTime(0, 0);
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $quarter = (int) ceil($month / 3);
 
                 if ($type === Type::LAST_QUARTER) {
                     $quarter--;
 
-                    if ($quarter == 0) {
+                    if ($quarter === 0) {
                         $quarter = 4;
-                        $dtFrom->modify('-1 year');
+                        $year--;
                     }
                 }
 
-                try {
-                    $dtFrom->add(new DateInterval('P' . (($quarter - 1) * 3) . 'M'));
-                } catch (Exception) {
-                    throw new RuntimeException();
-                }
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, ($quarter - 1) * 3 + 1, 1)
+                    ->setTime(0, 0);
 
-                $dtTo = clone $dtFrom;
-                    $dtTo->add(new DateInterval('P3M'))->modify('-1 second');
-                    $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                    $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                    $where['value'] = [
-                        $dtFrom->format($format),
-                        $dtTo->format($format),
-                    ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+3 months'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -386,27 +441,22 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_YEAR:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dtFrom = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
+                $year = (int) $dt->format('Y');
+
+                if ($type === Type::LAST_YEAR) {
+                    $year--;
                 }
 
-                $dtFrom->modify('first day of January this year')->setTime(0, 0);
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, 1, 1)
+                    ->setTime(0, 0);
 
-                if ($type == Type::LAST_YEAR) {
-                    $dtFrom->modify('-1 year');
-                }
-
-                $dtTo = clone $dtFrom;
-                $dtTo = $dtTo->modify('+1 year')->modify('-1 second');
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                $where['value'] = [
-                    $dtFrom->format($format),
-                    $dtTo->format($format),
-                ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+1 year'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -414,39 +464,29 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_FISCAL_YEAR:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dtToday = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
-                }
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $fiscalYearShift = (int) $this->config->get('fiscalYearShift', 0);
 
-                $dt = clone $dtToday;
-                $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
-
-                $dt
-                    ->modify('first day of January this year')
-                    ->modify('+' . $fiscalYearShift . ' months')
-                    ->setTime(0, 0);
-
-                if (intval($dtToday->format('m')) < $fiscalYearShift + 1) {
-                    $dt->modify('-1 year');
+                if ($month < $fiscalYearShift + 1) {
+                    $year--;
                 }
 
                 if ($type === Type::LAST_FISCAL_YEAR) {
-                    $dt->modify('-1 year');
+                    $year--;
                 }
 
-                $dtFrom = clone $dt;
-                $dtTo = clone $dt;
-                $dtTo = $dtTo->modify('+1 year')->modify('-1 second');
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, 1, 1)
+                    ->setTime(0, 0)
+                    ->modify(($fiscalYearShift >= 0 ? '+' : '') . $fiscalYearShift . ' months');
 
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                $where['value'] = [
-                    $dtFrom->format($format),
-                    $dtTo->format($format),
-                ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+1 year'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -454,58 +494,27 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_FISCAL_QUARTER:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dtToday = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
-                }
-
-                $dt = clone $dtToday;
-
-                $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
-
-                $dt
-                    ->modify('first day of January this year')
-                    ->modify('+' . $fiscalYearShift . ' months')
-                    ->setTime(0, 0);
-
-                $month = intval($dtToday->format('m'));
-
-                $quarterShift = floor(($month - $fiscalYearShift - 1) / 3);
-
-                if ($quarterShift) {
-                    if ($quarterShift >= 0) {
-                        try {
-                            $dt->add(new DateInterval('P' . ($quarterShift * 3) . 'M'));
-                        } catch (Exception) {
-                            throw new RuntimeException();
-                        }
-                    } else {
-                        $quarterShift *= -1;
-
-                        try {
-                            $dt->sub(new DateInterval('P' . ($quarterShift * 3) . 'M'));
-                        } catch (Exception) {
-                            throw new RuntimeException();
-                        }
-                    }
-                }
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $fiscalYearShift = (int) $this->config->get('fiscalYearShift', 0);
+                $quarterShift = (int) floor(($month - $fiscalYearShift - 1) / 3);
 
                 if ($type === Type::LAST_FISCAL_QUARTER) {
-                    $dt->modify('-3 months');
+                    $quarterShift--;
                 }
 
-                $dtFrom = clone $dt;
-                $dtTo = clone $dt;
-                $dtTo = $dtTo->modify('+3 months')->modify('-1 second');
+                $totalMonthShift = $fiscalYearShift + ($quarterShift * 3);
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, 1, 1)
+                    ->setTime(0, 0)
+                    ->modify(($totalMonthShift >= 0 ? '+' : '') . $totalMonthShift . ' months');
 
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                $where['value'] = [
-                    $dtFrom->format($format),
-                    $dtTo->format($format),
-                ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+3 months'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -515,5 +524,153 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
         }
 
         return Item::fromRaw($where);
+    }
+
+    protected function createNow(DateTimeZone $tz): DateTime
+    {
+        return new DateTime('now', $tz);
+    }
+
+    /**
+     * @return array{string, string}
+     */
+    private function buildCalendarRange(
+        DateTimeImmutable $fromDateUtc,
+        DateTimeImmutable $endExclusiveUtc,
+        DateTimeZone $tz,
+        string $format,
+    ): array {
+        $fromDay = $fromDateUtc->format('Y-m-d');
+        $toDay = $endExclusiveUtc->modify('-1 day')->format('Y-m-d');
+
+        $dtFrom = $this->toStartOfLocalDayByDate($fromDay, $tz);
+        $dtTo = $this->toEndOfLocalDayByDate($toDay, $tz);
+
+        $dtFrom->setTimezone(new DateTimeZone('UTC'));
+        $dtTo->setTimezone(new DateTimeZone('UTC'));
+
+        return [$dtFrom->format($format), $dtTo->format($format)];
+    }
+
+    private function shiftLocalDate(DateTime $dt, int $days): string
+    {
+        $sign = $days >= 0 ? '+' : '';
+
+        return (new DateTimeImmutable($dt->format('Y-m-d'), new DateTimeZone('UTC')))
+            ->modify($sign . $days . ' day')
+            ->format('Y-m-d');
+    }
+
+    private function extractCalendarDate(string $trimmedValue, DateTime $parsed): string
+    {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmedValue) === 1) {
+            return $trimmedValue;
+        }
+
+        return $parsed->format('Y-m-d');
+    }
+
+    private function toStartOfLocalDayByDate(string $day, DateTimeZone $tz): DateTime
+    {
+        $midnight = new DateTime($day . ' 00:00:00', $tz);
+        $anchor = $midnight->getTimestamp();
+        $winStart = $anchor - 14400;
+        $winEnd = $anchor + 14400;
+        $transitions = $tz->getTransitions($winStart, $winEnd);
+
+        if (!is_array($transitions) || count($transitions) <= 1) {
+            return $midnight;
+        }
+
+        $dayStartUtc = (new DateTimeImmutable($day . ' 00:00:00', new DateTimeZone('UTC')))->getTimestamp();
+        $bestExact = null;
+        $bestAfter = null;
+        $count = count($transitions);
+
+        for ($i = 0; $i < $count; $i++) {
+            $segStart = max($winStart, (int) $transitions[$i]['ts']);
+            $segEnd = $i + 1 < $count ? min($winEnd, (int) $transitions[$i + 1]['ts'] - 1) : $winEnd;
+
+            if ($segStart > $segEnd) {
+                continue;
+            }
+
+            $offset = (int) $transitions[$i]['offset'];
+            $cand = max($segStart, $dayStartUtc - $offset);
+
+            if ($cand > $segEnd) {
+                continue;
+            }
+
+            $candDate = gmdate('Y-m-d', $cand + $offset);
+
+            if ($candDate === $day) {
+                if ($bestExact === null || $cand < $bestExact) {
+                    $bestExact = $cand;
+                }
+            } elseif ($candDate > $day) {
+                if ($bestAfter === null || $cand < $bestAfter) {
+                    $bestAfter = $cand;
+                }
+            }
+        }
+
+        $resolvedTs = $bestExact ?? $bestAfter ?? $anchor;
+
+        return (new DateTime("@$resolvedTs"))->setTimezone($tz);
+    }
+
+    private function toEndOfLocalDayByDate(string $day, DateTimeZone $tz): DateTime
+    {
+        $nextDay = (new DateTimeImmutable($day, new DateTimeZone('UTC')))
+            ->modify('+1 day')
+            ->format('Y-m-d');
+
+        $nextMidnight = new DateTime($nextDay . ' 00:00:00', $tz);
+        $anchor = $nextMidnight->getTimestamp() - 1;
+        $winStart = $anchor - 14400;
+        $winEnd = $anchor + 14400;
+        $transitions = $tz->getTransitions($winStart, $winEnd);
+
+        if (!is_array($transitions) || count($transitions) <= 1) {
+            return (new DateTime("@$anchor"))->setTimezone($tz);
+        }
+
+        $dayEndUtc = (new DateTimeImmutable($day . ' 23:59:59', new DateTimeZone('UTC')))->getTimestamp();
+        $bestExact = null;
+        $bestBefore = null;
+        $count = count($transitions);
+
+        for ($i = 0; $i < $count; $i++) {
+            $segStart = max($winStart, (int) $transitions[$i]['ts']);
+            $segEnd = $i + 1 < $count ? min($winEnd, (int) $transitions[$i + 1]['ts'] - 1) : $winEnd;
+
+            if ($segStart > $segEnd) {
+                continue;
+            }
+
+            $offset = (int) $transitions[$i]['offset'];
+            $cand = min($segEnd, $dayEndUtc - $offset);
+
+            if ($cand < $segStart) {
+                continue;
+            }
+
+            $candDate = gmdate('Y-m-d', $cand + $offset);
+
+            if ($candDate === $day) {
+                if ($bestExact === null || $cand > $bestExact) {
+                    $bestExact = $cand;
+                }
+            } elseif ($candDate < $day) {
+                if ($bestBefore === null || $cand > $bestBefore) {
+                    $bestBefore = $cand;
+                }
+            }
+        }
+
+        $resolvedTs = $bestExact ?? $bestBefore ?? $anchor;
+
+        return (new DateTime("@$resolvedTs"))->setTimezone($tz);
     }
 }

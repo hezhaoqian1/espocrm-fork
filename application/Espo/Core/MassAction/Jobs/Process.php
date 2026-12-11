@@ -29,6 +29,7 @@
 
 namespace Espo\Core\MassAction\Jobs;
 
+use Espo\Core\AclManager;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\MassAction\MassActionFactory;
@@ -50,7 +51,8 @@ class Process implements Job
     public function __construct(
         private EntityManager $entityManager,
         private MassActionFactory $factory,
-        private Language $language
+        private Language $language,
+        private ?AclManager $aclManager = null,
     ) {}
 
     public function run(JobData $data): void
@@ -67,18 +69,60 @@ class Process implements Job
             throw new RuntimeException("MassAction '$id' not found.");
         }
 
+        if ($entity->getStatus() !== MassActionEntity::STATUS_PENDING) {
+            throw new RuntimeException(
+                "MassAction '$id' has status '{$entity->getStatus()}', expected '" .
+                MassActionEntity::STATUS_PENDING . "'."
+            );
+        }
+
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(MassActionEntity::ENTITY_TYPE)
+            ->set(['status' => MassActionEntity::STATUS_RUNNING])
+            ->where([
+                Attribute::ID => $id,
+                'status' => MassActionEntity::STATUS_PENDING,
+            ])
+            ->build();
+
+        $claimed = $this->entityManager->getQueryExecutor()->execute($claimQuery)->rowCount();
+
+        if ($claimed !== 1) {
+            throw new RuntimeException(
+                "MassAction '$id' could not be claimed from '" . MassActionEntity::STATUS_PENDING . "' status."
+            );
+        }
+
+        $entity->setStatus(MassActionEntity::STATUS_RUNNING);
+        $entity->setFetched('status', MassActionEntity::STATUS_RUNNING);
+
         try {
             $user = $this->getUser($entity, $data);
 
             $params = $entity->getParams();
 
-            if ($entity->getTargetEntityType() !== $params->getEntityType()) {
-                throw new RuntimeException("MassAction '{$entity->getId()}', entity type mismatch.");
+            $storedEntityType = $entity->get('entityType');
+
+            if (
+                is_string($storedEntityType) &&
+                $storedEntityType !== '' &&
+                $params->getEntityType() !== $storedEntityType
+            ) {
+                throw new RuntimeException(
+                    "MassAction '$id' entityType mismatch: '{$params->getEntityType()}' vs '{$storedEntityType}'."
+                );
+            }
+
+            if (
+                $this->aclManager !== null &&
+                !$this->aclManager->checkScope($user, $params->getEntityType())
+            ) {
+                throw new RuntimeException("No access to scope '{$params->getEntityType()}'.");
             }
 
             $massAction = $this->factory->createForUser($entity->getAction(), $params->getEntityType(), $user);
-
-            $this->setRunning($entity);
 
             $result = $massAction->process(
                 $params,
@@ -120,13 +164,6 @@ class Process implements Job
         $this->entityManager->saveEntity($entity);
     }
 
-    private function setRunning(MassActionEntity $entity): void
-    {
-        $entity->setStatus(MassActionEntity::STATUS_RUNNING);
-
-        $this->entityManager->saveEntity($entity);
-    }
-
     private function setSuccess(MassActionEntity $entity, Result $result): void
     {
         $entity
@@ -140,7 +177,7 @@ class Process implements Job
     {
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($entity->getCreatedBy()->getId());
 
-        if (!$user || (bool) $user->get(Attribute::DELETED)) {
+        if (!$user) {
             throw new RuntimeException("MassAction '{$entity->getId()}', user not found.");
         }
 
@@ -149,7 +186,7 @@ class Process implements Job
         }
 
         if ($user->isPortal()) {
-            throw new RuntimeException("MassAction '{$entity->getId()}', portal user is not allowed.");
+            throw new RuntimeException("MassAction '{$entity->getId()}', idle mass actions are not allowed for portal users.");
         }
 
         $userScopes = $data->get(self::PARAM_USER_SCOPES);
