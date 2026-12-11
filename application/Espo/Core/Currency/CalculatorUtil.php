@@ -140,9 +140,20 @@ class CalculatorUtil
     /**
      * @return numeric-string
      */
-    private static function floatToString(float $amount): string
+    public static function floatToString(float $amount): string
     {
-        /** @var numeric-string */
-        return rtrim(rtrim(sprintf('%.' . self::SCALE . 'f', $amount), '0'), '.');
+        if (!is_finite($amount)) {
+            throw new \InvalidArgumentException("Non-finite float value.");
+        }
+
+        $result = rtrim(rtrim(sprintf('%.' . self::SCALE . 'F', $amount), '0'), '.');
+
+        if ($result === '' || $result === '-0') {
+            return '0';
+        }
+
+        assert(is_numeric($result));
+
+        return $result;
     }
 }

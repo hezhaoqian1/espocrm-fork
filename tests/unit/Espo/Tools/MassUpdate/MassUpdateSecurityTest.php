@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FieldProcessing\LinkMultiple\ListLoader as LinkMultipleLoader;
 use Espo\Core\MassAction\Params;
 use Espo\Core\MassAction\QueryBuilder;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\Access\LinkCheck\WysiwygCheck;
@@ -94,6 +95,7 @@ class MassUpdateSecurityTest extends TestCase
                     'storage' => ['type' => AttributeType::VARCHAR],
                     'type' => ['type' => AttributeType::VARCHAR],
                     'size' => ['type' => AttributeType::INT],
+                    'createdById' => ['type' => AttributeType::FOREIGN_ID],
                 ],
             ],
         );
@@ -107,6 +109,31 @@ class MassUpdateSecurityTest extends TestCase
         $attachment->setAsFetched();
 
         return $attachment;
+    }
+
+    private function createNewAttachment(): Attachment
+    {
+        return new Attachment(
+            Attachment::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'role' => ['type' => AttributeType::VARCHAR],
+                    'parentType' => ['type' => AttributeType::VARCHAR],
+                    'parentId' => ['type' => AttributeType::FOREIGN_ID],
+                    'relatedType' => ['type' => AttributeType::VARCHAR],
+                    'relatedId' => ['type' => AttributeType::FOREIGN_ID],
+                    'field' => ['type' => AttributeType::VARCHAR],
+                    'isBeingUploaded' => ['type' => AttributeType::BOOL],
+                    'sourceId' => ['type' => AttributeType::FOREIGN_ID],
+                    'storage' => ['type' => AttributeType::VARCHAR],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                    'size' => ['type' => AttributeType::INT],
+                    'createdById' => ['type' => AttributeType::FOREIGN_ID],
+                ],
+            ],
+        );
     }
 
     /**
@@ -212,7 +239,13 @@ class MassUpdateSecurityTest extends TestCase
      *   copiedAttachments: Attachment[],
      *   removedAttachments: Attachment[],
      *   savedEntities: Entity[],
-     *   savedAttachments: list<array{attachment: Attachment, targetFieldAtSave: ?string}>,
+     *   savedAttachments: list<array{
+     *     attachment: Attachment,
+     *     targetFieldAtSave: ?string,
+     *     options: array<string, mixed>,
+     *     createdByIdAtSave: mixed,
+     *   }>,
+     *   attachmentSaveCounts: array<string, int>,
      * }
      */
     private function buildHarness(
@@ -232,6 +265,8 @@ class MassUpdateSecurityTest extends TestCase
         $removedAttachments = [];
         $savedEntities = [];
         $savedAttachments = [];
+        /** @var array<string, int> $attachmentSaveCounts */
+        $attachmentSaveCounts = [];
 
         $accountDefs = $this->createAccountEntityDefs();
 
@@ -261,12 +296,18 @@ class MassUpdateSecurityTest extends TestCase
                 return $attachmentMap[$id] ?? null;
             });
         $attachmentRepo
+            ->method('getNew')
+            ->willReturnCallback(fn (): Attachment => $this->createNewAttachment());
+        $attachmentRepo
             ->method('getCopiedAttachment')
-            ->willReturnCallback(function (Attachment $source) use (&$copySeq, &$attachmentMap, &$copiedAttachments): Attachment {
+            ->willReturnCallback(function (Attachment $source) use (&$copySeq, &$attachmentMap, &$copiedAttachments, &$attachmentSaveCounts): Attachment {
                 $copySeq++;
                 $copy = $this->createAttachment('att-copy-' . $copySeq, [
                     'sourceId' => $source->getSourceId(),
+                    'storage' => $source->getStorage(),
                     'name' => $source->getName(),
+                    'type' => $source->getType(),
+                    'size' => $source->getSize(),
                     'role' => $source->getRole(),
                     'parentType' => null,
                     'parentId' => null,
@@ -274,9 +315,12 @@ class MassUpdateSecurityTest extends TestCase
                     'relatedId' => null,
                     'field' => null,
                     'isBeingUploaded' => false,
+                    // Mirrors idle job execution where container user is 'system' and getCopiedAttachment() calls save($new) without CREATED_BY_ID.
+                    'createdById' => 'system',
                 ]);
                 $attachmentMap[$copy->getId()] = $copy;
                 $copiedAttachments[] = $copy;
+                $attachmentSaveCounts[$copy->getId()] = ($attachmentSaveCounts[$copy->getId()] ?? 0) + 1;
 
                 return $copy;
             });
@@ -309,7 +353,25 @@ class MassUpdateSecurityTest extends TestCase
 
         $entityManager
             ->method('saveEntity')
-            ->willReturnCallback(function (Entity $entity) use (&$savedEntities, &$savedAttachments, $onSave): void {
+            ->willReturnCallback(function (Entity $entity, array $options = []) use (
+                &$copySeq,
+                &$attachmentMap,
+                &$copiedAttachments,
+                &$savedEntities,
+                &$savedAttachments,
+                &$attachmentSaveCounts,
+                $onSave,
+            ): void {
+                if ($entity instanceof Attachment && !$entity->hasId()) {
+                    $copySeq++;
+                    $copyId = 'att-copy-' . $copySeq;
+                    $entity->set('id', $copyId);
+                    $entity->set('createdById', $options[SaveOption::CREATED_BY_ID] ?? 'system');
+                    $entity->setAsFetched();
+                    $attachmentMap[$copyId] = $entity;
+                    $copiedAttachments[] = $entity;
+                }
+
                 if ($onSave !== null) {
                     $onSave($entity);
                 }
@@ -317,9 +379,13 @@ class MassUpdateSecurityTest extends TestCase
                 $savedEntities[] = $entity;
 
                 if ($entity instanceof Attachment) {
+                    $attId = $entity->getId();
+                    $attachmentSaveCounts[$attId] = ($attachmentSaveCounts[$attId] ?? 0) + 1;
                     $savedAttachments[] = [
                         'attachment' => $entity,
                         'targetFieldAtSave' => $entity->getTargetField(),
+                        'options' => $options,
+                        'createdByIdAtSave' => $entity->get('createdById'),
                     ];
                 }
             });
@@ -457,6 +523,7 @@ class MassUpdateSecurityTest extends TestCase
             'removedAttachments' => &$removedAttachments,
             'savedEntities' => &$savedEntities,
             'savedAttachments' => &$savedAttachments,
+            'attachmentSaveCounts' => &$attachmentSaveCounts,
         ];
     }
 
@@ -1750,5 +1817,136 @@ class MassUpdateSecurityTest extends TestCase
 
         $this->assertSame(0, $result->getCount());
         $this->assertCount(0, $harness['copiedAttachments']);
+    }
+
+    public function testIdleNonAdminCopiedFileAttachmentSetsCreatedByIdAndPersistsOnce(): void
+    {
+        $attFresh = $this->createAttachment('att-fresh', [
+            'relatedType' => 'Account',
+            'relatedId' => null,
+            'field' => 'file',
+            'storage' => 'EspoUploadDir',
+            'type' => 'text/plain',
+            'size' => 42,
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'createdById' => 'user-1',
+        ]);
+        $attachmentMap = ['att-fresh' => $attFresh];
+
+        $records = [
+            $this->createTargetEntity('rec-0'),
+            $this->createTargetEntity('rec-1'),
+        ];
+
+        $harness = $this->buildHarness(
+            records: $records,
+            attachmentMap: $attachmentMap,
+            useRealLinkCheck: true,
+            // Mirrors Attachment\AccessChecker for non-admin users on unbound attachments: createdById must match $user->getId().
+            attachmentReadAcl: static fn (Attachment $a): bool =>
+                $a->getRelatedId() !== null ||
+                $a->getParentId() !== null ||
+                $a->get('createdById') === 'user-1',
+            onSave: function (Entity $entity) use (&$attachmentMap): void {
+                $fileId = $entity->get('fileId');
+                if (is_string($fileId) && isset($attachmentMap[$fileId])) {
+                    $attachmentMap[$fileId]->set([
+                        'relatedId' => $entity->getId(),
+                        'relatedType' => $entity->getEntityType(),
+                    ]);
+                }
+            },
+        );
+
+        $result = $harness['processor']->process(
+            Params::createWithIds('Account', ['rec-0', 'rec-1']),
+            Data::create()->with('fileId', 'att-fresh', Action::UPDATE),
+        );
+
+        $this->assertSame(2, $result->getCount());
+        $this->assertSame(['rec-0', 'rec-1'], $result->getIds());
+        $this->assertCount(1, $harness['copiedAttachments']);
+        $this->assertCount(1, $harness['savedAttachments']);
+        $this->assertSame(1, $harness['attachmentSaveCounts']['att-copy-1'] ?? 0);
+        $this->assertSame([SaveOption::CREATED_BY_ID => 'user-1'], $harness['savedAttachments'][0]['options']);
+        $this->assertSame('user-1', $harness['savedAttachments'][0]['createdByIdAtSave']);
+        $this->assertSame('file', $harness['savedAttachments'][0]['targetFieldAtSave']);
+
+        $copy = $harness['copiedAttachments'][0];
+        $this->assertSame('att-fresh', $copy->getSourceId());
+        $this->assertSame('EspoUploadDir', $copy->getStorage());
+        $this->assertSame('att-fresh.txt', $copy->getName());
+        $this->assertSame('text/plain', $copy->getType());
+        $this->assertSame(42, $copy->getSize());
+        $this->assertSame(Attachment::ROLE_ATTACHMENT, $copy->getRole());
+        $this->assertSame('file', $copy->getTargetField());
+        $this->assertSame('user-1', $copy->get('createdById'));
+    }
+
+    public function testIdleNonAdminCopiedAttachmentMultipleSetsCreatedByIdAndPersistsOnce(): void
+    {
+        $attFresh = $this->createAttachment('att-fresh', [
+            'parentType' => 'Account',
+            'parentId' => null,
+            'field' => 'attachments',
+            'storage' => 'EspoUploadDir',
+            'type' => 'application/pdf',
+            'size' => 1024,
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'createdById' => 'user-1',
+        ]);
+        $attachmentMap = ['att-fresh' => $attFresh];
+
+        $records = [
+            $this->createTargetEntity('rec-0', ['attachmentsIds' => []]),
+            $this->createTargetEntity('rec-1', ['attachmentsIds' => []]),
+        ];
+
+        $harness = $this->buildHarness(
+            records: $records,
+            attachmentMap: $attachmentMap,
+            useRealLinkCheck: true,
+            attachmentReadAcl: static fn (Attachment $a): bool =>
+                $a->getRelatedId() !== null ||
+                $a->getParentId() !== null ||
+                $a->get('createdById') === 'user-1',
+            onSave: function (Entity $entity) use (&$attachmentMap): void {
+                $ids = $entity->get('attachmentsIds');
+                if (is_array($ids)) {
+                    foreach ($ids as $id) {
+                        if (is_string($id) && isset($attachmentMap[$id])) {
+                            $attachmentMap[$id]->set([
+                                'parentId' => $entity->getId(),
+                                'parentType' => $entity->getEntityType(),
+                            ]);
+                        }
+                    }
+                }
+            },
+        );
+
+        $result = $harness['processor']->process(
+            Params::createWithIds('Account', ['rec-0', 'rec-1']),
+            Data::create()->with('attachmentsIds', ['att-fresh'], Action::UPDATE),
+        );
+
+        $this->assertSame(2, $result->getCount());
+        $this->assertSame(['rec-0', 'rec-1'], $result->getIds());
+        $this->assertCount(1, $harness['copiedAttachments']);
+        $this->assertCount(1, $harness['savedAttachments']);
+        $this->assertSame(1, $harness['attachmentSaveCounts']['att-copy-1'] ?? 0);
+        $this->assertSame([SaveOption::CREATED_BY_ID => 'user-1'], $harness['savedAttachments'][0]['options']);
+        $this->assertSame('user-1', $harness['savedAttachments'][0]['createdByIdAtSave']);
+        $this->assertSame('attachments', $harness['savedAttachments'][0]['targetFieldAtSave']);
+
+        $copy = $harness['copiedAttachments'][0];
+        $this->assertSame('att-fresh', $copy->getSourceId());
+        $this->assertSame('EspoUploadDir', $copy->getStorage());
+        $this->assertSame('att-fresh.txt', $copy->getName());
+        $this->assertSame('application/pdf', $copy->getType());
+        $this->assertSame(1024, $copy->getSize());
+        $this->assertSame(Attachment::ROLE_ATTACHMENT, $copy->getRole());
+        $this->assertSame('attachments', $copy->getTargetField());
+        $this->assertSame('user-1', $copy->get('createdById'));
     }
 }

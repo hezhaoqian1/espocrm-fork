@@ -36,13 +36,16 @@ use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Api\Request;
+use Espo\Core\Currency\CalculatorUtil;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfigDataProvider;
+use Espo\Core\Currency\Converter as CurrencyConverter;
 use Espo\Core\Currency\Rates as CurrencyRates;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\Currency as CurrencyField;
 use Espo\Core\Field\Link;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job\Data as JobData;
@@ -64,6 +67,8 @@ use Espo\Core\MassAction\ServiceParams;
 use Espo\Core\MassAction\ServiceResult;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager as CoreEntityManager;
+use Espo\Core\Portal\AclManager as PortalAclManager;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Language;
@@ -71,11 +76,14 @@ use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Notification;
+use Espo\Entities\Portal;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Repository\RDBRelation;
+use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Currency\Conversion\EntityConverter;
@@ -1511,10 +1519,11 @@ class MassActionSecurityTest extends TestCase
             'whitespace currency code key' => (object) ['targetCurrency' => 'USD', 'rates' => (object) [' EUR ' => 0.9]],
             'non-object rates (array)' => (object) ['targetCurrency' => 'EUR', 'rates' => ['EUR' => 0.9]],
             'non-object rates (string)' => (object) ['targetCurrency' => 'EUR', 'rates' => '0.9'],
-            'scientific notation tiny rate (1e-6)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-6]],
-            'scientific notation tiny rate (1e-5)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-5]],
+            'scientific notation out-of-range tiny rate (1e-15)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-15]],
+            'scientific notation out-of-range tiny rate (1e-13)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-13]],
             'scientific notation huge rate (1e20)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e20]],
             'scientific notation huge rate (1e14)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e14]],
+            'negative INF rate value' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => -INF]],
             'unknown target currency (3-char)' => (object) ['targetCurrency' => 'ZZZ'],
             'invalid target currency length (4-char)' => (object) ['targetCurrency' => 'EURO'],
             'invalid target currency length (2-char)' => (object) ['targetCurrency' => 'EU'],
@@ -1587,7 +1596,7 @@ class MassActionSecurityTest extends TestCase
             $user->method('isEffectiveAdmin')->willReturn(true);
             $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
 
-            $action = new MassFollow(
+            $action = $this->createMassFollow(
                 $queryBuilder,
                 $acl,
                 $streamService,
@@ -1617,7 +1626,7 @@ class MassActionSecurityTest extends TestCase
             $user->method('isEffectiveAdmin')->willReturn(false);
             $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
 
-            $action = new MassFollow(
+            $action = $this->createMassFollow(
                 $queryBuilder,
                 $acl,
                 $streamService,
@@ -1661,7 +1670,7 @@ class MassActionSecurityTest extends TestCase
 
         $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
 
-        $action = new MassFollow($queryBuilder, $acl, $streamService, $entityManager, $admin, $userAclManagerProvider);
+        $action = $this->createMassFollow($queryBuilder, $acl, $streamService, $entityManager, $admin, $userAclManagerProvider);
 
         try {
             $action->process(
@@ -1714,7 +1723,7 @@ class MassActionSecurityTest extends TestCase
                 $provider->method('get')->with($cfg['user'])->willThrowException(new NotAvailable('No portal'));
             }
 
-            $act = new MassFollow($qb, $acl, $streamService, $em, $admin, $provider);
+            $act = $this->createMassFollow($qb, $acl, $streamService, $em, $admin, $provider);
 
             try {
                 $act->process(
@@ -1798,7 +1807,7 @@ class MassActionSecurityTest extends TestCase
             ->with($allowedEntity, 'target-user', true)
             ->willReturn(true);
 
-        $action = new MassFollow(
+        $action = $this->createMassFollow(
             $queryBuilder,
             $adminAcl,
             $streamService,
@@ -1848,7 +1857,7 @@ class MassActionSecurityTest extends TestCase
             ->with($entity, 'user-1', true)
             ->willReturn(true);
 
-        $action = new MassFollow(
+        $action = $this->createMassFollow(
             $queryBuilder,
             $acl,
             $streamService,
@@ -1885,7 +1894,7 @@ class MassActionSecurityTest extends TestCase
         $queryBuilder = $this->createMock(QueryBuilder::class);
         $queryBuilder->expects($this->never())->method('build');
 
-        $action = new MassFollow(
+        $action = $this->createMassFollow(
             $queryBuilder,
             new Acl($scopeAclManager, $user),
             $this->createMock(StreamService::class),
@@ -1936,7 +1945,7 @@ class MassActionSecurityTest extends TestCase
             ->with($okEntity, 'user-1', true)
             ->willReturn(true);
 
-        $action2 = new MassFollow(
+        $action2 = $this->createMassFollow(
             $qb2,
             new Acl($entityAclManager, $user),
             $streamService2,
@@ -1987,7 +1996,7 @@ class MassActionSecurityTest extends TestCase
         $streamService = $this->createMock(StreamService::class);
         $streamService->expects($this->never())->method('followEntity');
 
-        $action = new MassFollow($qb, $acl, $streamService, $em, $regularAdmin, $provider);
+        $action = $this->createMassFollow($qb, $acl, $streamService, $em, $regularAdmin, $provider);
 
         try {
             $action->process(
@@ -2029,7 +2038,7 @@ class MassActionSecurityTest extends TestCase
             ->with($entity, 'super-1', true)
             ->willReturn(true);
 
-        $action2 = new MassFollow($qb2, $acl, $streamService2, $em2, $superAdminCaller, $provider2);
+        $action2 = $this->createMassFollow($qb2, $acl, $streamService2, $em2, $superAdminCaller, $provider2);
 
         $result = $action2->process(
             Params::createWithIds('Account', ['a1']),
@@ -2085,7 +2094,7 @@ class MassActionSecurityTest extends TestCase
             $provider = $this->createMock(UserAclManagerProvider::class);
             $provider->method('get')->with($targetUser)->willReturn($targetAclManager);
 
-            $action = new MassFollow($qb, $acl, $streamService, $em, $admin, $provider);
+            $action = $this->createMassFollow($qb, $acl, $streamService, $em, $admin, $provider);
 
             $result = $action->process(
                 Params::createWithIds('Account', ['a1']),
@@ -2111,7 +2120,7 @@ class MassActionSecurityTest extends TestCase
         $streamServiceSelf = $this->createMock(StreamService::class);
         $streamServiceSelf->expects($this->never())->method('followEntity');
 
-        $actionSelf = new MassFollow(
+        $actionSelf = $this->createMassFollow(
             $qbSelf,
             $acl,
             $streamServiceSelf,
@@ -2445,5 +2454,457 @@ class MassActionSecurityTest extends TestCase
 
         $this->assertSame(1, $result->getCount());
         $this->assertSame(['opp-1'], $result->getIds());
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Regression tests for audit fixes #29-#30 (Defects 2, 3, 4)
+    // -------------------------------------------------------------------------
+
+    private function createMassFollow(
+        QueryBuilder $queryBuilder,
+        Acl $acl,
+        StreamService $streamService,
+        CoreEntityManager $entityManager,
+        User $user,
+        UserAclManagerProvider $userAclManagerProvider,
+        ?PortalAclManagerContainer $portalAclManagerContainer = null
+    ): MassFollow {
+        return new MassFollow(
+            $queryBuilder,
+            $acl,
+            $streamService,
+            $entityManager,
+            $user,
+            $userAclManagerProvider,
+            $portalAclManagerContainer ?? $this->createMock(PortalAclManagerContainer::class)
+        );
+    }
+
+    public function testMassFollowDeniesPortalUserWithOnlyDeactivatedPortals(): void
+    {
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn('acc-1');
+
+        $admin = $this->createMock(User::class);
+        $admin->method('getId')->willReturn('admin-1');
+        $admin->method('isEffectiveAdmin')->willReturn(true);
+        $admin->method('isSuperAdmin')->willReturn(false);
+
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('getId')->willReturn('portal-deactivated-user');
+        $portalUser->method('isActive')->willReturn(true);
+        $portalUser->method('isSystem')->willReturn(false);
+        $portalUser->method('isSuperAdmin')->willReturn(false);
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $adminAcl = $this->createMock(Acl::class);
+        $adminAcl->method('tryCheck')->willReturn(true);
+
+        // Simulate real UserAclManagerProvider returning deactivated portal's allowing ACL manager (the vulnerability).
+        $deactivatedPortalAcl = $this->createMock(PortalAclManager::class);
+        $deactivatedPortalAcl->method('checkScope')->willReturn(true);
+        $deactivatedPortalAcl->method('checkEntityStream')->willReturn(true);
+        $deactivatedPortalAcl->method('checkEntityRead')->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->method('get')->with($portalUser)->willReturn($deactivatedPortalAcl);
+
+        // Case A: SQL where(['isActive' => true]) returns empty collection (all portals are deactivated).
+        /** @var RDBRelationSelectBuilder<Entity, EntityCollection<Entity>>&\PHPUnit\Framework\MockObject\MockObject $activePortalsBuilder */
+        $activePortalsBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $activePortalsBuilder->method('find')->willReturn(new EntityCollection([]));
+
+        /** @var RDBRelation<Entity>&\PHPUnit\Framework\MockObject\MockObject $portalsRelation */
+        $portalsRelation = $this->createMock(RDBRelation::class);
+        $portalsRelation->method('where')
+            ->with(['isActive' => true])
+            ->willReturn($activePortalsBuilder);
+
+        /** @var RDBRepository<User>&\PHPUnit\Framework\MockObject\MockObject $userRepo */
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('portal-deactivated-user')->willReturn($portalUser);
+        $userRepo->method('getRelation')->with($portalUser, User::LINK_PORTALS)->willReturn($portalsRelation);
+
+        $entityManager = $this->createMock(CoreEntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $this->createCollectionQueryMocks($entityManager, 'Account', [$entity]);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('build')->willReturn(Select::fromRaw(['from' => 'Account']));
+
+        $streamService = $this->createMock(StreamService::class);
+        $streamService->expects($this->never())->method('followEntity');
+
+        $portalAclManagerContainer = $this->createMock(PortalAclManagerContainer::class);
+        $portalAclManagerContainer->expects($this->never())->method('get');
+
+        $action = $this->createMassFollow(
+            $queryBuilder,
+            $adminAcl,
+            $streamService,
+            $entityManager,
+            $admin,
+            $userAclManagerProvider,
+            $portalAclManagerContainer
+        );
+
+        try {
+            $action->process(
+                Params::createWithIds('Account', ['acc-1']),
+                Data::fromRaw((object) ['userId' => 'portal-deactivated-user'])
+            );
+            $this->fail('Expected Forbidden for portal user with only deactivated portals.');
+        } catch (Forbidden) {
+            $this->addToAssertionCount(1);
+        }
+
+        // Case B (defense-in-depth): even if find() returned an inactive Portal object, PHP check skips it.
+        $inactivePortal = $this->createMock(Portal::class);
+        $inactivePortal->method('hasId')->willReturn(true);
+        $inactivePortal->method('getId')->willReturn('portal-inactive');
+        $inactivePortal->method('isActive')->willReturn(false);
+
+        /** @var RDBRelationSelectBuilder<Entity, EntityCollection<Entity>>&\PHPUnit\Framework\MockObject\MockObject $inactivePortalsBuilder */
+        $inactivePortalsBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $inactivePortalsBuilder->method('find')->willReturn(new EntityCollection([$inactivePortal]));
+
+        /** @var RDBRelation<Entity>&\PHPUnit\Framework\MockObject\MockObject $portalsRelationB */
+        $portalsRelationB = $this->createMock(RDBRelation::class);
+        $portalsRelationB->method('where')->with(['isActive' => true])->willReturn($inactivePortalsBuilder);
+
+        /** @var RDBRepository<User>&\PHPUnit\Framework\MockObject\MockObject $userRepoB */
+        $userRepoB = $this->createMock(RDBRepository::class);
+        $userRepoB->method('getById')->with('portal-deactivated-user')->willReturn($portalUser);
+        $userRepoB->method('getRelation')->with($portalUser, User::LINK_PORTALS)->willReturn($portalsRelationB);
+
+        $entityManagerB = $this->createMock(CoreEntityManager::class);
+        $entityManagerB->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepoB);
+        $this->createCollectionQueryMocks($entityManagerB, 'Account', [$entity]);
+
+        $streamServiceB = $this->createMock(StreamService::class);
+        $streamServiceB->expects($this->never())->method('followEntity');
+
+        $portalAclManagerContainerB = $this->createMock(PortalAclManagerContainer::class);
+        $portalAclManagerContainerB->expects($this->never())->method('get');
+
+        $actionB = $this->createMassFollow(
+            $queryBuilder,
+            $adminAcl,
+            $streamServiceB,
+            $entityManagerB,
+            $admin,
+            $userAclManagerProvider,
+            $portalAclManagerContainerB
+        );
+
+        try {
+            $actionB->process(
+                Params::createWithIds('Account', ['acc-1']),
+                Data::fromRaw((object) ['userId' => 'portal-deactivated-user'])
+            );
+            $this->fail('Expected Forbidden when only inactive portal objects are returned.');
+        } catch (Forbidden) {
+            $this->addToAssertionCount(1);
+        }
+    }
+
+    public function testMassFollowAllowsMultiPortalUserWhenSecondActivePortalGrantsAccess(): void
+    {
+        $entityAllowedByPortal2 = $this->createMock(Entity::class);
+        $entityAllowedByPortal2->method('getId')->willReturn('acc-portal2');
+
+        $entityDeniedByBoth = $this->createMock(Entity::class);
+        $entityDeniedByBoth->method('getId')->willReturn('acc-denied');
+
+        $admin = $this->createMock(User::class);
+        $admin->method('getId')->willReturn('admin-1');
+        $admin->method('isEffectiveAdmin')->willReturn(true);
+        $admin->method('isSuperAdmin')->willReturn(false);
+
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('getId')->willReturn('portal-multi');
+        $portalUser->method('isActive')->willReturn(true);
+        $portalUser->method('isSystem')->willReturn(false);
+        $portalUser->method('isSuperAdmin')->willReturn(false);
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $portal1 = $this->createMock(Portal::class);
+        $portal1->method('hasId')->willReturn(true);
+        $portal1->method('getId')->willReturn('portal-1');
+        $portal1->method('isActive')->willReturn(true);
+
+        $portal2 = $this->createMock(Portal::class);
+        $portal2->method('hasId')->willReturn(true);
+        $portal2->method('getId')->willReturn('portal-2');
+        $portal2->method('isActive')->willReturn(true);
+
+        // Portal 1 denies Account (simulates first portal returned by UserAclManagerProvider::findOne()).
+        $portal1Acl = $this->createMock(PortalAclManager::class);
+        $portal1Acl->method('checkScope')->willReturn(false);
+        $portal1Acl->method('checkEntityStream')->willReturn(false);
+        $portal1Acl->method('checkEntityRead')->willReturn(false);
+
+        // Portal 2 allows Account scope and allows $entityAllowedByPortal2 (denies $entityDeniedByBoth).
+        $portal2Acl = $this->createMock(PortalAclManager::class);
+        $portal2Acl->method('checkScope')
+            ->willReturnCallback(static fn (User $u, string $scope, ?string $action): bool =>
+                $scope === 'Account' && in_array($action, [Table::ACTION_STREAM, Table::ACTION_READ], true));
+        $portal2Acl->method('checkEntityStream')
+            ->willReturnCallback(static fn (User $u, Entity $e): bool => $e === $entityAllowedByPortal2);
+        $portal2Acl->method('checkEntityRead')
+            ->willReturnCallback(static fn (User $u, Entity $e): bool => $e === $entityAllowedByPortal2);
+
+        // UserAclManagerProvider returns portal 1 (legacy single-portal findOne() bug).
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->method('get')->with($portalUser)->willReturn($portal1Acl);
+
+        $portalAclManagerContainer = $this->createMock(PortalAclManagerContainer::class);
+        $portalAclManagerContainer->method('get')
+            ->willReturnCallback(static fn (Portal $p): PortalAclManager => match ($p) {
+                $portal1 => $portal1Acl,
+                $portal2 => $portal2Acl,
+                default => throw new RuntimeException('Unexpected portal.'),
+            });
+
+        /** @var RDBRelationSelectBuilder<Entity, EntityCollection<Entity>>&\PHPUnit\Framework\MockObject\MockObject $activePortalsBuilder */
+        $activePortalsBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $activePortalsBuilder->method('find')->willReturn(new EntityCollection([$portal1, $portal2]));
+
+        /** @var RDBRelation<Entity>&\PHPUnit\Framework\MockObject\MockObject $portalsRelation */
+        $portalsRelation = $this->createMock(RDBRelation::class);
+        $portalsRelation->method('where')
+            ->with(['isActive' => true])
+            ->willReturn($activePortalsBuilder);
+
+        /** @var RDBRepository<User>&\PHPUnit\Framework\MockObject\MockObject $userRepo */
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('portal-multi')->willReturn($portalUser);
+        $userRepo->method('getRelation')->with($portalUser, User::LINK_PORTALS)->willReturn($portalsRelation);
+
+        $entityManager = $this->createMock(CoreEntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $this->createCollectionQueryMocks(
+            $entityManager,
+            'Account',
+            [$entityAllowedByPortal2, $entityDeniedByBoth]
+        );
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('build')->willReturn(Select::fromRaw(['from' => 'Account']));
+
+        $adminAcl = $this->createMock(Acl::class);
+        $adminAcl->method('tryCheck')->willReturn(true);
+
+        $streamService = $this->createMock(StreamService::class);
+        $streamService->expects($this->once())
+            ->method('followEntity')
+            ->with($entityAllowedByPortal2, 'portal-multi', true)
+            ->willReturn(true);
+
+        $action = $this->createMassFollow(
+            $queryBuilder,
+            $adminAcl,
+            $streamService,
+            $entityManager,
+            $admin,
+            $userAclManagerProvider,
+            $portalAclManagerContainer
+        );
+
+        $result = $action->process(
+            Params::createWithIds('Account', ['acc-portal2', 'acc-denied']),
+            Data::fromRaw((object) ['userId' => 'portal-multi'])
+        );
+
+        $this->assertSame(1, $result->getCount());
+        $this->assertSame(['acc-portal2'], $result->getIds());
+    }
+
+    public function testMassConvertCurrencyAllowsLowUnitCurrenciesAndConvertsViaRealConverter(): void
+    {
+        $entity = $this->createMock(CoreEntity::class);
+        $entity->method('getId')->willReturn('opp-vnd');
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('build')->willReturn(Select::fromRaw(['from' => 'Opportunity']));
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getPermissionLevel')->with(Permission::MASS_UPDATE)->willReturn(Table::LEVEL_YES);
+        $acl->method('checkEntity')->willReturn(true);
+
+        $entityManager = $this->createMock(CoreEntityManager::class);
+        $this->createCollectionQueryMocks($entityManager, 'Opportunity', [$entity]);
+        $entityManager->expects($this->once())->method('saveEntity')->with($entity, $this->anything());
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn(null);
+
+        $configDataProvider = $this->createMock(CurrencyConfigDataProvider::class);
+        $configDataProvider->method('getBaseCurrency')->willReturn('USD');
+        $configDataProvider->method('hasCurrency')
+            ->willReturnCallback(static fn (string $code): bool => in_array($code, ['USD', 'VND', 'IDR', 'MIN', 'MAX'], true));
+        $configDataProvider->method('getCurrencyRates')
+            ->willReturn(CurrencyRates::fromAssoc([
+                'USD' => 1.0,
+                'VND' => 0.000039,
+                'IDR' => 0.000062,
+                'MIN' => 1e-12,
+                'MAX' => 1e12,
+            ], 'USD'));
+
+        $realConverter = new CurrencyConverter($configDataProvider);
+        $convertedValues = [];
+
+        /** @var EntityConverter<Entity>&\PHPUnit\Framework\MockObject\MockObject $entityConverter */
+        $entityConverter = $this->createMock(EntityConverter::class);
+        $entityConverter->expects($this->once())
+            ->method('convert')
+            ->willReturnCallback(static function (Entity $e, string $targetCurrency, CurrencyRates $rates) use ($realConverter, &$convertedValues): void {
+                // Run real Currency\Converter::convertWithRates() across low-unit & boundary scientific-notation rates!
+                $convertedValues['usdToVnd'] = $realConverter->convertWithRates(
+                    CurrencyField::create('100', 'USD'),
+                    $targetCurrency,
+                    $rates
+                );
+                $convertedValues['vndToUsd'] = $realConverter->convertWithRates(
+                    CurrencyField::create('3900000', 'VND'),
+                    'USD',
+                    $rates
+                );
+                $convertedValues['usdToIdr'] = $realConverter->convertWithRates(
+                    CurrencyField::create('100', 'USD'),
+                    'IDR',
+                    $rates
+                );
+                $convertedValues['usdToMin'] = $realConverter->convertWithRates(
+                    CurrencyField::create('1', 'USD'),
+                    'MIN',
+                    $rates
+                );
+                $convertedValues['usdToMax'] = $realConverter->convertWithRates(
+                    CurrencyField::create('1000000000000', 'USD'),
+                    'MAX',
+                    $rates
+                );
+            });
+
+        $converterFactory = $this->createMock(EntityConverterFactory::class);
+        $converterFactory->method('create')->with('Opportunity')->willReturn($entityConverter);
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('user-1');
+
+        $log = $this->createMock(Log::class);
+
+        $action = new MassConvertCurrency(
+            $queryBuilder,
+            $acl,
+            $entityManager,
+            $metadata,
+            $configDataProvider,
+            $converterFactory,
+            $user,
+            $log
+        );
+
+        $result = $action->process(
+            Params::createWithIds('Opportunity', ['opp-vnd']),
+            Data::fromRaw((object) [
+                'targetCurrency' => 'VND',
+                'rates' => (object) [
+                    'VND' => 0.000039,
+                    'IDR' => 0.000062,
+                    'MIN' => 1e-12,
+                    'MAX' => 1e12,
+                ],
+            ])
+        );
+
+        $this->assertSame(1, $result->getCount());
+        $this->assertSame(['opp-vnd'], $result->getIds());
+        $this->assertSame('VND', $convertedValues['usdToVnd']->getCode());
+        $this->assertEqualsWithDelta(2564102.564102564, $convertedValues['usdToVnd']->getAmount(), 0.0001);
+        $this->assertSame('USD', $convertedValues['vndToUsd']->getCode());
+        $this->assertEqualsWithDelta(152.1, $convertedValues['vndToUsd']->getAmount(), 0.0001);
+        $this->assertSame('IDR', $convertedValues['usdToIdr']->getCode());
+        $this->assertEqualsWithDelta(1612903.2258064516, $convertedValues['usdToIdr']->getAmount(), 0.0001);
+        $this->assertEqualsWithDelta(1e12, $convertedValues['usdToMin']->getAmount(), 0.0001);
+        $this->assertEqualsWithDelta(1.0, $convertedValues['usdToMax']->getAmount(), 0.0001);
+    }
+
+    public function testCalculatorUtilFloatToStringHandlesScientificNotationAndEdgeCases(): void
+    {
+        $this->assertSame('0', CalculatorUtil::floatToString(0.0));
+        $this->assertSame('0', CalculatorUtil::floatToString(-0.0));
+        $this->assertSame('1', CalculatorUtil::floatToString(1.0));
+        $this->assertSame('10', CalculatorUtil::floatToString(10.0));
+        $this->assertSame('0.000039', CalculatorUtil::floatToString(0.000039));
+        $this->assertSame('0.000062', CalculatorUtil::floatToString(0.000062));
+        $this->assertSame('0.000000000001', CalculatorUtil::floatToString(1e-12));
+        $this->assertSame('1000000000000', CalculatorUtil::floatToString(1e12));
+        $this->assertSame('-0.000039', CalculatorUtil::floatToString(-0.000039));
+    }
+
+    public function testParamsAndPostProcessRejectEmptyBoolInvalidNestedAndOverlyDeepWhere(): void
+    {
+        $buildDeepAnd = static function (int $depth): array {
+            $node = ['type' => 'equals', 'attribute' => 'name', 'value' => 'leaf'];
+
+            for ($i = 0; $i < $depth; $i++) {
+                $node = ['type' => 'and', 'value' => [$node]];
+            }
+
+            return [$node];
+        };
+
+        // 1. Params::fromRaw rejects empty bool, non-array nested items in and/or/not, and >20 nesting depth.
+        $badWhereCases = [
+            'empty bool value' => [['type' => 'bool', 'value' => []]],
+            'and with scalar nested item' => [['type' => 'and', 'value' => ['scalar']]],
+            'or with scalar nested item' => [['type' => 'or', 'value' => ['scalar']]],
+            'and with non-array value' => [['type' => 'and', 'value' => 'not-a-list']],
+            'and with associative value' => [['type' => 'and', 'value' => ['a' => ['type' => 'equals', 'attribute' => 'name', 'value' => 'x']]]],
+            'and with empty bool nested item' => [['type' => 'and', 'value' => [['type' => 'bool', 'value' => []]]]],
+            'not with scalar nested item' => [['type' => 'not', 'value' => ['scalar']]],
+            'deeply nested and (21 levels)' => $buildDeepAnd(21),
+            'deeply nested and (25 levels)' => $buildDeepAnd(25),
+        ];
+
+        foreach ($badWhereCases as $label => $where) {
+            $threw = false;
+
+            try {
+                Params::fromRaw(['where' => $where], 'Account');
+            } catch (RuntimeException) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, "Expected RuntimeException for Params::fromRaw where case: {$label}");
+
+            // PostProcess must translate every one of these into 400 BadRequest (never 500!).
+            $service = $this->createMock(Service::class);
+            $service->expects($this->never())->method('process');
+
+            $request = $this->createMock(Request::class);
+            $request->method('getParsedBody')->willReturn((object) [
+                'entityType' => 'Account',
+                'action' => 'update',
+                'params' => (object) ['where' => $where],
+            ]);
+
+            $postProcess = new PostProcess($service);
+
+            try {
+                $postProcess->process($request);
+                $this->fail("Expected BadRequest for PostProcess where case: {$label}");
+            } catch (BadRequest) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // 2. Valid nested where up to depth 20 is still accepted cleanly.
+        $validNested = Params::fromRaw(['where' => $buildDeepAnd(20)], 'Account');
+        $this->assertNotNull($validNested->getSearchParams()->getWhere());
     }
 }

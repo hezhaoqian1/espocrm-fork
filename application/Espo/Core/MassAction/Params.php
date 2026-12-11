@@ -40,6 +40,8 @@ use Throwable;
  */
 class Params
 {
+    private const int MAX_WHERE_DEPTH = 20;
+
     private string $entityType;
     /** @var ?string[] */
     private ?array $ids = null;
@@ -340,8 +342,12 @@ class Params
         return $validated;
     }
 
-    private static function assertValidWhere(mixed $where): void
+    private static function assertValidWhere(mixed $where, int $depth = 0): void
     {
+        if ($depth > self::MAX_WHERE_DEPTH) {
+            throw new RuntimeException("Bad 'where'.");
+        }
+
         if (!is_array($where) || !array_is_list($where)) {
             throw new RuntimeException("Bad 'where'.");
         }
@@ -364,7 +370,7 @@ class Params
                     throw new RuntimeException("Bad 'where'.");
                 }
             } else if ($type === 'bool') {
-                if (!is_array($value) || !array_is_list($value)) {
+                if (!is_array($value) || $value === [] || !array_is_list($value)) {
                     throw new RuntimeException("Bad 'where'.");
                 }
 
@@ -373,6 +379,8 @@ class Params
                         throw new RuntimeException("Bad 'where'.");
                     }
                 }
+            } else if (in_array($type, ['and', 'or', 'not', 'subQueryIn', 'subQueryNotIn'], true)) {
+                self::assertValidWhere($value, $depth + 1);
             }
         }
     }

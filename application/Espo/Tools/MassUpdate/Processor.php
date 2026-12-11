@@ -430,14 +430,8 @@ class Processor
             $boundOriginalAttachmentEntityIdMap,
         );
 
-        /** @var AttachmentRepository $attachmentRepository */
-        $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
-
-        $copiedAttachment = $attachmentRepository->getCopiedAttachment($attachment);
+        $copiedAttachment = $this->createCopiedAttachment($attachment, $field);
         $copiedAttachmentsByAttribute[$attribute][] = $copiedAttachment;
-
-        $copiedAttachment->setTargetField($field);
-        $this->entityManager->saveEntity($copiedAttachment);
 
         return $data->with($attribute, $copiedAttachment->getId());
     }
@@ -496,9 +490,6 @@ class Processor
             $uniqueIds[] = $id;
         }
 
-        /** @var AttachmentRepository $attachmentRepository */
-        $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
-
         $resultIds = [];
         $hasCopied = false;
 
@@ -521,11 +512,8 @@ class Processor
                 $boundOriginalAttachmentEntityIdMap,
             );
 
-            $copiedAttachment = $attachmentRepository->getCopiedAttachment($attachment);
+            $copiedAttachment = $this->createCopiedAttachment($attachment, $field);
             $copiedAttachmentsByAttribute[$attribute][] = $copiedAttachment;
-
-            $copiedAttachment->setTargetField($field);
-            $this->entityManager->saveEntity($copiedAttachment);
 
             $resultIds[] = $copiedAttachment->getId();
             $hasCopied = true;
@@ -536,6 +524,29 @@ class Processor
         }
 
         return $data->with($attribute, $resultIds);
+    }
+
+    private function createCopiedAttachment(Attachment $source, string $field): Attachment
+    {
+        /** @var AttachmentRepository $attachmentRepository */
+        $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
+
+        $copiedAttachment = $attachmentRepository->getNew();
+
+        $copiedAttachment
+            ->setSourceId($source->getSourceId())
+            ->setStorage($source->getStorage())
+            ->setName($source->getName())
+            ->setType($source->getType())
+            ->setSize($source->getSize())
+            ->setRole($source->getRole())
+            ->setTargetField($field);
+
+        $this->entityManager->saveEntity($copiedAttachment, [
+            SaveOption::CREATED_BY_ID => $this->user->getId(),
+        ]);
+
+        return $copiedAttachment;
     }
 
     /**

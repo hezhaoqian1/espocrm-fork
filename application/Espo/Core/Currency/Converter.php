@@ -107,8 +107,8 @@ class Converter
     private function convertAmount(string $amount, float $rate, float $targetRate): string
     {
         return CalculatorUtil::divide(
-            CalculatorUtil::multiply($amount, (string) $rate),
-            (string) $targetRate
+            CalculatorUtil::multiply($amount, CalculatorUtil::floatToString($rate)),
+            CalculatorUtil::floatToString($targetRate)
         );
     }
 }

@@ -33,6 +33,7 @@ use Espo\Tools\Stream\Service as StreamService;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\AclManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -42,33 +43,23 @@ use Espo\Core\MassAction\Params;
 use Espo\Core\MassAction\QueryBuilder;
 use Espo\Core\MassAction\Result;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\Portal;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 
 class MassFollow implements MassAction
 {
-    private QueryBuilder $queryBuilder;
-    private Acl $acl;
-    private StreamService $streamService;
-    private EntityManager $entityManager;
-    private User $user;
-    private UserAclManagerProvider $userAclManagerProvider;
-
     public function __construct(
-        QueryBuilder $queryBuilder,
-        Acl $acl,
-        StreamService $streamService,
-        EntityManager $entityManager,
-        User $user,
-        UserAclManagerProvider $userAclManagerProvider
-    ) {
-        $this->queryBuilder = $queryBuilder;
-        $this->acl = $acl;
-        $this->streamService = $streamService;
-        $this->entityManager = $entityManager;
-        $this->user = $user;
-        $this->userAclManagerProvider = $userAclManagerProvider;
-    }
+        private QueryBuilder $queryBuilder,
+        private Acl $acl,
+        private StreamService $streamService,
+        private EntityManager $entityManager,
+        private User $user,
+        private UserAclManagerProvider $userAclManagerProvider,
+        private PortalAclManagerContainer $portalAclManagerContainer,
+    ) {}
 
     public function process(Params $params, Data $data): Result
     {
@@ -93,7 +84,8 @@ class MassFollow implements MassAction
         }
 
         $targetUser = null;
-        $targetAclManager = null;
+        /** @var AclManager[] $eligibleTargetAclManagerList */
+        $eligibleTargetAclManagerList = [];
 
         if ($passedUserId !== null && $passedUserId !== $this->user->getId()) {
             $targetUser = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($passedUserId);
@@ -110,21 +102,14 @@ class MassFollow implements MassAction
                 throw new Forbidden("User '{$passedUserId}' cannot follow records.");
             }
 
-            try {
-                $targetAclManager = $this->userAclManagerProvider->get($targetUser);
-            } catch (NotAvailable) {
-                throw new Forbidden("Cannot resolve ACL for user '{$passedUserId}'.");
-            }
+            $targetAclManagerList = $this->resolveTargetAclManagerList($targetUser, $passedUserId);
+            $eligibleTargetAclManagerList = $this->filterScopeEligibleAclManagers(
+                $targetUser,
+                $entityType,
+                $targetAclManagerList
+            );
 
-            try {
-                $targetHasScopeAccess =
-                    $targetAclManager->checkScope($targetUser, $entityType, Acl\Table::ACTION_STREAM) &&
-                    $targetAclManager->checkScope($targetUser, $entityType, Acl\Table::ACTION_READ);
-            } catch (AclNotImplemented) {
-                $targetHasScopeAccess = false;
-            }
-
-            if (!$targetHasScopeAccess) {
+            if ($eligibleTargetAclManagerList === []) {
                 return new Result(0, []);
             }
         } else if (!$this->user->isActive() || $this->user->isSystem()) {
@@ -151,18 +136,11 @@ class MassFollow implements MassAction
                 continue;
             }
 
-            if ($targetUser !== null && $targetAclManager !== null) {
-                try {
-                    $targetHasAccess =
-                        $targetAclManager->checkEntityStream($targetUser, $entity) &&
-                        $targetAclManager->checkEntityRead($targetUser, $entity);
-                } catch (AclNotImplemented) {
-                    $targetHasAccess = false;
-                }
-
-                if (!$targetHasAccess) {
-                    continue;
-                }
+            if (
+                $targetUser !== null &&
+                !$this->canTargetUserFollowEntity($targetUser, $entity, $eligibleTargetAclManagerList)
+            ) {
+                continue;
             }
 
             $followResult = $this->streamService->followEntity($entity, $userId, true);
@@ -179,5 +157,98 @@ class MassFollow implements MassAction
         }
 
         return new Result($count, $ids);
+    }
+
+    /**
+     * @return AclManager[]
+     * @throws Forbidden
+     */
+    private function resolveTargetAclManagerList(User $targetUser, string $passedUserId): array
+    {
+        if (!$targetUser->isPortal()) {
+            try {
+                return [$this->userAclManagerProvider->get($targetUser)];
+            } catch (NotAvailable) {
+                throw new Forbidden("Cannot resolve ACL for user '{$passedUserId}'.");
+            }
+        }
+
+        $activePortals = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getRelation($targetUser, User::LINK_PORTALS)
+            ->where(['isActive' => true])
+            ->find();
+
+        $aclManagerList = [];
+
+        foreach ($activePortals as $portal) {
+            if (!$portal instanceof Portal || !$portal->hasId() || !$portal->isActive()) {
+                continue;
+            }
+
+            try {
+                $aclManagerList[] = $this->portalAclManagerContainer->get($portal);
+            } catch (NotAvailable) {
+                continue;
+            }
+        }
+
+        if ($aclManagerList === []) {
+            throw new Forbidden("Cannot resolve ACL for user '{$passedUserId}'.");
+        }
+
+        return $aclManagerList;
+    }
+
+    /**
+     * @param AclManager[] $aclManagerList
+     * @return AclManager[]
+     */
+    private function filterScopeEligibleAclManagers(
+        User $targetUser,
+        string $entityType,
+        array $aclManagerList
+    ): array {
+        $eligibleList = [];
+
+        foreach ($aclManagerList as $aclManager) {
+            try {
+                $hasScopeAccess =
+                    $aclManager->checkScope($targetUser, $entityType, Acl\Table::ACTION_STREAM) &&
+                    $aclManager->checkScope($targetUser, $entityType, Acl\Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $hasScopeAccess = false;
+            }
+
+            if ($hasScopeAccess) {
+                $eligibleList[] = $aclManager;
+            }
+        }
+
+        return $eligibleList;
+    }
+
+    /**
+     * @param AclManager[] $aclManagerList
+     */
+    private function canTargetUserFollowEntity(
+        User $targetUser,
+        Entity $entity,
+        array $aclManagerList
+    ): bool {
+        foreach ($aclManagerList as $aclManager) {
+            try {
+                if (
+                    $aclManager->checkEntityStream($targetUser, $entity) &&
+                    $aclManager->checkEntityRead($targetUser, $entity)
+                ) {
+                    return true;
+                }
+            } catch (AclNotImplemented) {
+                continue;
+            }
+        }
+
+        return false;
     }
 }

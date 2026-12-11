@@ -55,6 +55,9 @@ use RuntimeException;
  */
 class MassConvertCurrency implements MassAction
 {
+    private const float MIN_RATE = 1e-12;
+    private const float MAX_RATE = 1e12;
+
     public function __construct(
         private QueryBuilder $queryBuilder,
         private Acl $acl,
@@ -181,8 +184,8 @@ class MassConvertCurrency implements MassAction
 
             if (
                 !is_finite($floatRate) ||
-                $floatRate <= 0.0 ||
-                preg_match('/^\d+(?:\.\d+)?$/', (string) $floatRate) !== 1
+                $floatRate < self::MIN_RATE ||
+                $floatRate > self::MAX_RATE
             ) {
                 throw new BadRequest("Invalid currency rate for '{$code}'.");
             }
