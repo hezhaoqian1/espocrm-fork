@@ -480,12 +480,24 @@ Composer 依赖包、npm 缓存、MariaDB 临时表及 PHPUnit/构建中间文�
 ```pwsh
 $env:TEMP               = 'D:\learn-data\.tmp'
 $env:TMP                = 'D:\learn-data\.tmp'
+$env:TMPDIR             = 'D:\learn-data\.tmp'
 $env:COMPOSER_CACHE_DIR = 'D:\learn-data\.cache\composer'
 $env:COMPOSER_HOME      = 'D:\learn-data\.cache\composer-home'
 $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 ```
 
-> 实测提示：本机默认 Shell 中 `TEMP`/`TMP` 与 `npm_config_cache` 已指向 D 盘，但 `COMPOSER_CACHE_DIR` 与 `COMPOSER_HOME` 默认为空；手工执行 `composer install` 前务必先导出这两个变量，防止回落写入 `%LOCALAPPDATA%\Composer`。
+> 实测提示：本机默认 Shell 中 `TEMP`/`TMP` 与 `npm_config_cache` 已指向 D 盘，但 `COMPOSER_CACHE_DIR` 与 `COMPOSER_HOME` 默认为空；手工执行 `composer install` 前务必先导出这两个变量，防止回落写入 `%LOCALAPPDATA%\Composer`。QA 执行器也会在运行期为子进程同步注入每轮隔离的 `TEMP`/`TMP`/`TMPDIR`。
+
+#### 5.2.1 环境变量与 `--db-host` / `-DbHost` 主机护栏契约
+
+| 变量 / 参数 | 消费位置 | 说明与安全约束 |
+|---|---|---|
+| `ESPO_PHP_BIN`、`ESPO_COMPOSER_BIN`、`ESPO_MARIADB_BIN_DIR` | `scripts/qa/common.ps1`（`Resolve-QaToolchain`） | 显式覆写 PHP、Composer 与 MariaDB 二进制路径（优先级仅次于命令行参数 `-PhpBin`/`-ComposerBin`/`-MariaDbBinDir`） |
+| `ESPO_QA_DB_PASSWORD`、`ESPO_QA_ADMIN_PASSWORD` | `check-env.php`、`check-env.ps1`、`install-app.php`、`verify-live-bugs.php`、`common.ps1` | 数据库与安装管理员密码环境变量回退；显式传入 `--db-password=` / `-DbPassword ""` 覆盖为空密码，`ESPO_QA_ADMIN_PASSWORD` 为空或纯空白时闭失败抛 `InvalidArgumentException` |
+| `MYSQL_PWD` | `common.ps1` 与全部 MariaDB QA 执行器 | 仅在调用 MariaDB 客户端进程期间局部注入凭据（避免命令行暴露 `-p...`），`finally` 内严格恢复或清除 |
+| `TEST_DISABLE_CLEAN_SNAPSHOT` | `tests/integration/Core/Tester.php` | 设为 `'1'`/`'true'` 时禁用干净库快照缓存，用于排查集成测试 Schema 状态问题 |
+| `QA_CHECK_ENV_LIB_ONLY` | `scripts/qa/check-env.php`（PHP 常量 `define('QA_CHECK_ENV_LIB_ONLY', true)`） | 纯库模式加载守卫：导入辅助函数（如 `qaIsSafeDbHost()`、`qaValidatePemCaBundleDir()`）而不执行 CLI 自检，且在 `constant`/`get_included_files` 被禁用时仍可靠生效 |
+| `--db-host` / `-DbHost` | `check-env.php`、`check-env.ps1`、`common.ps1`、`install-app.php`、`verify-live-bugs.php` | 全 5 处严格对齐：仅接受合法 **RFC 1123** ASCII 主机名（总长 `<= 253`、每段 `1..63`、末段非纯数字）、严格四段 IPv4（`0..255`，拒前导零/八进制 `0177.0.0.1`、简写 `127.1`、整数 `2130706433` 与越界段）或 **RFC 4291** IPv6（裸值或 `[...]`，拒 `%zone` 与 `:port`） |
 
 ### 5.3 PHP 8.4 运行时、扩展与 `php.ini` 清单
 

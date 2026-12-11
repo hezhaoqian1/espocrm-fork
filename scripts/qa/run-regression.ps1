@@ -235,7 +235,7 @@ function Get-JunitSummary {
             $parts.Add("${cls}::${name}=${st}")
         }
 
-        $parts.Sort()
+        $parts.Sort([System.StringComparer]::Ordinal)
         return [PSCustomObject]@{
             Total             = $nodes.Count
             Passed            = $passed
@@ -1233,7 +1233,7 @@ try {
                     }
                 }
 
-                $combinedParts.Sort()
+                $combinedParts.Sort([System.StringComparer]::Ordinal)
                 $combinedSignature = if ($combParseError) { 'parse-error' } else { ($combinedParts -join ';') }
                 $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
                     Run        = $iter
@@ -1430,7 +1430,7 @@ try {
                 $baselineSig = $runs[0].Signature
                 $baselineExit = $runs[0].ExitCode
                 $inconsistent = @($runs | Where-Object {
-                    $_.Signature -cne $baselineSig -or
+                    (-not [string]::Equals([string]$_.Signature, [string]$baselineSig, [System.StringComparison]::Ordinal)) -or
                     $_.ExitCode -ne $baselineExit -or
                     $_.Total -ne $runs[0].Total -or
                     $_.Passed -ne $runs[0].Passed -or

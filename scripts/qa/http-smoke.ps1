@@ -247,19 +247,71 @@ function Protect-QaSecretText {
     }
 
     $sanitized = $Text
-    foreach ($secret in @($secretValues | Sort-Object -Property Length -Descending)) {
+    $escapeJsonInner = {
+        param([string]$Val)
+        return $Val.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
+    }
+    $longVariantsSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($secret in @($secretValues)) {
+        if ([string]::IsNullOrEmpty($secret)) { continue }
+        $null = $longVariantsSet.Add($secret)
+        $e1 = & $escapeJsonInner $secret
+        $e2 = & $escapeJsonInner $e1
+        $null = $longVariantsSet.Add($e1)
+        $null = $longVariantsSet.Add($e2)
+        if ($e1.Contains('/')) {
+            $e1Slash = $e1.Replace('/', '\/')
+            $null = $longVariantsSet.Add($e1Slash)
+            $null = $longVariantsSet.Add((& $escapeJsonInner $e1Slash))
+            $null = $longVariantsSet.Add((& $escapeJsonInner $e1Slash).Replace('/', '\/'))
+        }
+        try {
+            $cj = ($secret | ConvertTo-Json -Compress)
+            if ($cj.Length -ge 2 -and $cj.StartsWith('"') -and $cj.EndsWith('"')) {
+                $cjInner = $cj.Substring(1, $cj.Length - 2)
+                if (-not [string]::IsNullOrEmpty($cjInner)) {
+                    $null = $longVariantsSet.Add($cjInner)
+                    $null = $longVariantsSet.Add((& $escapeJsonInner $cjInner))
+                    if ($cjInner.Contains('/')) {
+                        $cjSlash = $cjInner.Replace('/', '\/')
+                        $null = $longVariantsSet.Add($cjSlash)
+                        $null = $longVariantsSet.Add((& $escapeJsonInner $cjSlash))
+                    }
+                }
+            }
+        }
+        catch {}
+    }
+    foreach ($secret in @($longVariantsSet | Sort-Object -Property Length -Descending)) {
         if (-not [string]::IsNullOrEmpty($secret) -and $sanitized.Contains($secret)) {
             $sanitized = $sanitized.Replace($secret, '[REDACTED]')
         }
     }
-    foreach ($shortSecret in @($shortSecretValues | Sort-Object -Property Length -Descending)) {
+    $shortVariantsSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($shortSecret in @($shortSecretValues)) {
+        if ([string]::IsNullOrEmpty($shortSecret)) { continue }
+        $null = $shortVariantsSet.Add($shortSecret)
+        $se1 = & $escapeJsonInner $shortSecret
+        $se2 = & $escapeJsonInner $se1
+        $null = $shortVariantsSet.Add($se1)
+        $null = $shortVariantsSet.Add($se2)
+        if ($se1.Contains('/')) {
+            $se1Slash = $se1.Replace('/', '\/')
+            $null = $shortVariantsSet.Add($se1Slash)
+            $null = $shortVariantsSet.Add((& $escapeJsonInner $se1Slash))
+            $null = $shortVariantsSet.Add((& $escapeJsonInner $se1Slash).Replace('/', '\/'))
+        }
+    }
+    $qWs = '(?:\s|\\{1,4}(?:[rnt]|u00(?:09|0[aAdD]|20)))*'
+    $qWsPlus = '(?:\s|\\{1,4}(?:[rnt]|u00(?:09|0[aAdD]|20)))+'
+    foreach ($shortSecret in @($shortVariantsSet | Sort-Object -Property Length -Descending)) {
         if ([string]::IsNullOrEmpty($shortSecret)) {
             continue
         }
         $esc = [regex]::Escape($shortSecret)
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<key>--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)(?:\\{0,3}["''])?)(?<sep>\s*[:=]\s*)(?:(?<q>\\{0,3}["''])(?<lead>\s*)' + $esc + '(?<trail>\s*)\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
+            '(?i)(?<key>--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)(?:\\{0,3}["''])?)(?<sep>\s*[:=]\s*)(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
@@ -271,7 +323,7 @@ function Protect-QaSecretText {
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<flag>(?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))\s+)(?:(?<q>\\{0,3}["''])(?<lead>\s*)' + $esc + '(?<trail>\s*)\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
+            '(?i)(?<flag>(?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))\s+)(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
@@ -283,11 +335,15 @@ function Protect-QaSecretText {
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?\s*[:=]\s*)(?:(?<q>\\{0,3}["''])(?<schemeQ>\s*(?:Bearer|Basic)\s+)' + $esc + '(?<trailQ>\s*)\k<q>|(?<schemeU>(?:Bearer|Basic)\s+)(?:(?<tq>\\{0,3}["''])(?<leadU>\s*)' + $esc + '(?<trailU>\s*)\k<tq>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\]))))',
+            '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?\s*[:=]\s*)(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic)\s+)(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\]))))',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
                     $q = $m.Groups['q'].Value
+                    if ($m.Groups['iq'].Success) {
+                        $iq = $m.Groups['iq'].Value
+                        return $m.Groups['prefix'].Value + $q + $m.Groups['schemeQ'].Value + $iq + $m.Groups['leadQ'].Value + '[REDACTED]' + $m.Groups['trailIQ'].Value + $iq + $m.Groups['trailQ'].Value + $q
+                    }
                     return $m.Groups['prefix'].Value + $q + $m.Groups['schemeQ'].Value + '[REDACTED]' + $m.Groups['trailQ'].Value + $q
                 }
                 $tq = $m.Groups['tq'].Value

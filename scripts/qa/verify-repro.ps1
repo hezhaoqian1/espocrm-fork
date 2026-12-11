@@ -236,62 +236,119 @@ function Sync-QaReproOverlayDir {
 
 function Test-QaFixedRunsDeterministic {
     param(
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$FixedRuns
+        [Parameter(Mandatory = $true)][AllowNull()][AllowEmptyCollection()][object[]]$FixedRuns
     )
 
-    if ($FixedRuns.Count -eq 0) {
+    if ($null -eq $FixedRuns -or $FixedRuns.Count -eq 0) {
         return $false
     }
+    $strictStructuredTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^\r\n]*"))?\z'
+    $isStrictInt = {
+        param($val)
+        return ($null -ne $val) -and (($val -is [int]) -or ($val -is [long]))
+    }
+    $isRunShapeValid = {
+        param($runObj)
+        if ($null -eq $runObj) { return $false }
+        foreach ($reqProp in @('parseError', 'signature', 'exitCode', 'total', 'passed', 'failed', 'errors', 'skipped')) {
+            if (-not $runObj.PSObject.Properties[$reqProp]) { return $false }
+        }
+        if (($runObj.parseError -isnot [bool]) -or $runObj.parseError) { return $false }
+        if ($null -eq $runObj.signature -or $runObj.signature -isnot [string]) { return $false }
+        $sig = $runObj.signature
+        if ([string]::IsNullOrWhiteSpace($sig) -or (-not [string]::Equals($sig, $sig.Trim(), [System.StringComparison]::Ordinal)) -or $sig -match '[\r\n]' -or $sig -ieq 'parse-error') {
+            return $false
+        }
+        if (-not (& $isStrictInt $runObj.exitCode)) { return $false }
+        if ((-not (& $isStrictInt $runObj.total)) -or ([long]$runObj.total -le 0)) { return $false }
+        foreach ($cntProp in @('passed', 'failed', 'errors', 'skipped')) {
+            $cv = $runObj.$cntProp
+            if ((-not (& $isStrictInt $cv)) -or ([long]$cv -lt 0)) { return $false }
+        }
+        return $true
+    }
+
     $base = $FixedRuns[0]
-    if ($base.parseError -or [string]::IsNullOrWhiteSpace([string]$base.signature)) {
+    if (-not (& $isRunShapeValid $base)) {
         return $false
     }
     $baselineSig = [string]$base.signature
-    $hasAnyOutcomes = @($FixedRuns | Where-Object { $null -ne $_ -and $_.PSObject.Properties['testOutcomes'] -and $null -ne $_.testOutcomes }).Count -gt 0
+    $hasAnyOutcomesProp = @($FixedRuns | Where-Object { $null -ne $_ -and $_.PSObject.Properties['testOutcomes'] }).Count -gt 0
     $buildOutcomesKey = {
         param($runObj)
         if ($null -eq $runObj -or -not $runObj.PSObject.Properties['testOutcomes'] -or $null -eq $runObj.testOutcomes) {
             return $null
         }
-        $arr = @($runObj.testOutcomes)
-        if ($arr.Count -ne [int]$runObj.total) {
+        if ($runObj.testOutcomes -isnot [System.Array]) {
             return $null
         }
-        $parts = [System.Collections.Generic.List[string]]::new()
+        $arr = $runObj.testOutcomes
+        if ($arr.Count -eq 0 -or $arr.Count -ne [int]$runObj.total) {
+            return $null
+        }
+        $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        $rebuiltSigParts = [System.Collections.Generic.List[string]]::new()
+        $canonParts = [System.Collections.Generic.List[string]]::new()
+        $cntP = 0; $cntF = 0; $cntE = 0; $cntS = 0
         foreach ($item in $arr) {
             if ($null -eq $item -or $item -isnot [PSCustomObject]) { return $null }
             if (-not ($item.PSObject.Properties['test'] -and ($item.test -is [string]))) { return $null }
             if (-not ($item.PSObject.Properties['status'] -and ($item.status -is [string]))) { return $null }
-            $parts.Add("$($item.test.Length):$($item.test)=$($item.status)")
+            $oTest = $item.test
+            $oStatus = $item.status
+            if ($oTest -cnotmatch $strictStructuredTestIdPat) { return $null }
+            if ($oStatus -cnotmatch '\A(?:P|F|E|FE|S)\z') { return $null }
+            if (-not $seenIds.Add($oTest)) { return $null }
+            switch -CaseSensitive ($oStatus) {
+                'P'  { $cntP++ }
+                'F'  { $cntF++ }
+                'E'  { $cntE++ }
+                'FE' { $cntF++; $cntE++ }
+                'S'  { $cntS++ }
+            }
+            $rebuiltSigParts.Add("${oTest}=${oStatus}")
+            $canonParts.Add("$($oTest.Length):${oTest}=${oStatus}")
         }
-        return ($parts -join '|')
+        if ($cntP -ne [int]$runObj.passed -or $cntF -ne [int]$runObj.failed -or $cntE -ne [int]$runObj.errors -or $cntS -ne [int]$runObj.skipped) {
+            return $null
+        }
+        if (-not [string]::Equals(($rebuiltSigParts -join ';'), [string]$runObj.signature, [System.StringComparison]::Ordinal)) {
+            return $null
+        }
+        return ($canonParts -join '|')
     }
     $baselineOutcomesKey = $null
-    if ($hasAnyOutcomes) {
+    if ($hasAnyOutcomesProp) {
         $baselineOutcomesKey = & $buildOutcomesKey $base
         if ($null -eq $baselineOutcomesKey) {
             return $false
         }
     }
-    return (@($FixedRuns | Where-Object {
-        $outcomesBad = $false
-        if ($hasAnyOutcomes) {
-            $curKey = & $buildOutcomesKey $_
-            if ($null -eq $curKey -or $curKey -cne $baselineOutcomesKey) {
-                $outcomesBad = $true
+    foreach ($runItem in $FixedRuns) {
+        if (-not (& $isRunShapeValid $runItem)) {
+            return $false
+        }
+        if (-not [string]::Equals([string]$runItem.signature, $baselineSig, [System.StringComparison]::Ordinal)) {
+            return $false
+        }
+        if (
+            ($runItem.exitCode -ne $base.exitCode) -or
+            ($runItem.total -ne $base.total) -or
+            ($runItem.passed -ne $base.passed) -or
+            ($runItem.failed -ne $base.failed) -or
+            ($runItem.errors -ne $base.errors) -or
+            ($runItem.skipped -ne $base.skipped)
+        ) {
+            return $false
+        }
+        if ($hasAnyOutcomesProp) {
+            $curKey = & $buildOutcomesKey $runItem
+            if ($null -eq $curKey -or (-not [string]::Equals($curKey, $baselineOutcomesKey, [System.StringComparison]::Ordinal))) {
+                return $false
             }
         }
-        $_.parseError -or
-        $outcomesBad -or
-        ([string]::IsNullOrWhiteSpace([string]$_.signature)) -or
-        ([string]$_.signature -cne $baselineSig) -or
-        ($_.exitCode -ne $base.exitCode) -or
-        ($_.total -ne $base.total) -or
-        ($_.passed -ne $base.passed) -or
-        ($_.failed -ne $base.failed) -or
-        ($_.errors -ne $base.errors) -or
-        ($_.skipped -ne $base.skipped)
-    }).Count -eq 0)
+    }
+    return $true
 }
 
 function Test-QaUnfixedFaultsCoveredByFixed {

@@ -1663,8 +1663,8 @@ function qaCompareVersionTuple(string $a, string $b): int
 if (
     function_exists('defined')
     && defined('QA_CHECK_ENV_LIB_ONLY')
-    && function_exists('constant')
-    && constant('QA_CHECK_ENV_LIB_ONLY') === true
+    /** @phpstan-ignore constant.notFound */
+    && QA_CHECK_ENV_LIB_ONLY === true
 ) {
     return;
 }
