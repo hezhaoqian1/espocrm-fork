@@ -41,6 +41,8 @@ use Espo\Core\ORM\EntityManager;
  */
 class Saver implements SaverInterface
 {
+    public const string SAVE_OPTION_SKIP_REMOVE_PREVIOUS = 'skipFileRemovePrevious';
+
     private EntityManager $entityManager;
 
     /** @var array<string, string[]>*/
@@ -53,12 +55,14 @@ class Saver implements SaverInterface
 
     public function process(Entity $entity, Params $params): void
     {
+        $skipRemovePrevious = (bool) $params->getOption(self::SAVE_OPTION_SKIP_REMOVE_PREVIOUS);
+
         foreach ($this->getFieldList($entity->getEntityType()) as $name) {
-            $this->processItem($entity, $name);
+            $this->processItem($entity, $name, $skipRemovePrevious);
         }
     }
 
-    private function processItem(Entity $entity, string $name): void
+    private function processItem(Entity $entity, string $name, bool $skipRemovePrevious = false): void
     {
         $attribute = $name . 'Id';
 
@@ -69,7 +73,9 @@ class Saver implements SaverInterface
         $id = $entity->get($attribute);
 
         if (!$id) {
-            $this->removePrevious($entity, $attribute);
+            if (!$skipRemovePrevious) {
+                $this->removePrevious($entity, $name, $attribute);
+            }
 
             return;
         }
@@ -91,10 +97,12 @@ class Saver implements SaverInterface
             return;
         }
 
-        $this->removePrevious($entity, $attribute);
+        if (!$skipRemovePrevious) {
+            $this->removePrevious($entity, $name, $attribute);
+        }
     }
 
-    private function removePrevious(Entity $entity, string $attribute): void
+    private function removePrevious(Entity $entity, string $name, string $attribute): void
     {
         $previousId = $entity->getFetched($attribute);
 
@@ -104,7 +112,46 @@ class Saver implements SaverInterface
 
         $previousAttachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $previousId);
 
-        if (!$previousAttachment) {
+        if (!$previousAttachment instanceof Attachment) {
+            return;
+        }
+
+        $role = $previousAttachment->getRole();
+
+        if ($role !== null && $role !== '' && $role !== Attachment::ROLE_ATTACHMENT) {
+            return;
+        }
+
+        $targetField = $previousAttachment->getTargetField();
+
+        if ($targetField !== null && $targetField !== '' && $targetField !== $name) {
+            return;
+        }
+
+        $relatedType = $previousAttachment->getRelatedType();
+        $relatedId = $previousAttachment->getRelatedId();
+        $parentType = $previousAttachment->getParentType();
+        $parentId = $previousAttachment->getParentId();
+
+        $hasParent =
+            ($parentType !== null && $parentType !== '') ||
+            ($parentId !== null && $parentId !== '');
+        $hasRelated =
+            ($relatedType !== null && $relatedType !== '') ||
+            ($relatedId !== null && $relatedId !== '');
+
+        if (!$hasParent && !$hasRelated) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+        $entityId = $entity->getId();
+
+        if ($hasParent && ($parentType !== $entityType || $parentId !== $entityId)) {
+            return;
+        }
+
+        if ($hasRelated && ($relatedType !== $entityType || $relatedId !== $entityId)) {
             return;
         }
 

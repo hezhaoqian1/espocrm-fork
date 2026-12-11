@@ -46,7 +46,7 @@ class DataPrivacy
      */
     public function __construct(private Erasor $erasor, private Acl $acl)
     {
-        if ($this->acl->getPermissionLevel(Acl\Permission::DATA_PRIVACY) === Acl\Table::LEVEL_NO) {
+        if ($this->acl->getPermissionLevel(Acl\Permission::DATA_PRIVACY) !== Acl\Table::LEVEL_YES) {
             throw new Forbidden();
         }
     }
@@ -60,16 +60,36 @@ class DataPrivacy
     {
         $data = $request->getParsedBody();
 
+        $entityType = $data->entityType ?? null;
+        $id = $data->id ?? null;
+        $fieldList = $data->fieldList ?? null;
+
         if (
-            empty($data->entityType) ||
-            empty($data->id) ||
-            empty($data->fieldList) ||
-            !is_array($data->fieldList)
+            !is_string($entityType) ||
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            !is_string($id) ||
+            $id === '' ||
+            trim($id) !== $id ||
+            !is_array($fieldList) ||
+            $fieldList === [] ||
+            !array_is_list($fieldList)
         ) {
             throw new BadRequest();
         }
 
-        $this->erasor->erase($data->entityType, $data->id, $data->fieldList);
+        /** @var string[] $validatedFieldList */
+        $validatedFieldList = [];
+
+        foreach ($fieldList as $field) {
+            if (!is_string($field) || $field === '' || trim($field) !== $field) {
+                throw new BadRequest();
+            }
+
+            $validatedFieldList[] = $field;
+        }
+
+        $this->erasor->erase($entityType, $id, $validatedFieldList);
 
         $response->writeBody('true');
     }
