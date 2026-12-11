@@ -48,11 +48,14 @@ class Sender
 {
     private const int CONNECT_TIMEOUT = 5;
     private const int TIMEOUT = 10;
+    private const int MAX_CONNECT_TIMEOUT = 30;
+    private const int MAX_TIMEOUT = 60;
 
     public function __construct(
         private Config $config,
         private UrlCheck $urlCheck,
         private HttpClient\ClientFactory $clientFactory,
+        private ?AddressUtil $addressUtil = null,
     ) {}
 
     /**
@@ -61,6 +64,17 @@ class Sender
      */
     public function send(Webhook $webhook, array $dataList): int
     {
+        if (!$webhook->isActive()) {
+            throw new Error("Webhook is not active.");
+        }
+
+        $url = $this->getUrl($webhook);
+        $matchedAllowed = $this->getAddressUtil()->matchAllowedAddress($url);
+
+        if ($matchedAllowed === null && !$this->urlCheck->isUrlAndNotInternal($url)) {
+            throw new Error("Webhook URL host is not allowed.");
+        }
+
         $payload = Json::encode($dataList);
 
         [$signature, $legacySignature] = $this->prepareSignatures($webhook, $payload);
@@ -68,19 +82,18 @@ class Sender
         $options = new HttpClient\Options(
             protocols: [HttpClient\Protocol::https, HttpClient\Protocol::http],
             redirect: new HttpClient\Options\Redirect(
-                allow: true,
-                protocols: [HttpClient\Protocol::https],
+                allow: false,
             ),
             timeout: $this->getTimeout(),
             connectTimeout: $this->getConnectTimeout(),
             internalHostRestriction: new HttpClient\Options\InternalHostRestriction(
                 restrict: true,
-                allowed: $this->getAllowedAddressList(),
+                allowed: $matchedAllowed !== null ? [$matchedAllowed] : [],
             ),
         );
 
         $request = $this->prepareRequest(
-            url: $this->getUrl($webhook),
+            url: $url,
             payload: $payload,
             signature: $signature,
             legacySignature: $legacySignature,
@@ -90,17 +103,29 @@ class Sender
 
         try {
             $response = $client->send($request);
-        } catch (HttpClient\Exceptions\ConnectException $e) {
-            if ($e->getReason() === HttpClient\ConnectErrorReason::Timeout) {
-                return 408;
+        } catch (HttpClient\Exceptions\SendException $e) {
+            if ($e instanceof HttpClient\Exceptions\ConnectException) {
+                if ($e->getReason() === HttpClient\ConnectErrorReason::Timeout) {
+                    return 408;
+                }
+
+                throw new Error("Connect error.", previous: $e);
             }
 
-            throw new Error("Connect error.", previous: $e);
-        } catch (HttpClient\Exceptions\TooManyRedirectsException $e) {
-            throw new Error("Too many redirects.", previous: $e);
+            if ($e instanceof HttpClient\Exceptions\NotAllowedInternalHost) {
+                throw new Error("Webhook URL host is not allowed.", previous: $e);
+            }
+
+            throw new Error("Webhook request failed.", previous: $e);
         }
 
-        return $response->getStatusCode();
+        $code = $response->getStatusCode();
+
+        if ($code >= 300 && $code < 400) {
+            throw new Error("Webhook URL returned a redirect response ($code), which is not allowed.");
+        }
+
+        return $code;
     }
 
     private function buildSignature(Webhook $webhook, string $payload, #[SensitiveParameter] string $secretKey): string
@@ -114,8 +139,11 @@ class Sender
     /**
      * @todo Remove in v11.0.
      */
-    private function buildSignatureLegacy(Webhook $webhook, string $payload, string $secretKey): string
-    {
+    private function buildSignatureLegacy(
+        Webhook $webhook,
+        string $payload,
+        #[SensitiveParameter] string $secretKey,
+    ): string {
         return base64_encode($webhook->getId() . ':' . hash_hmac('sha256', $payload, $secretKey, true));
     }
 
@@ -127,22 +155,16 @@ class Sender
     {
         $url = $webhook->getUrl() ?? throw new Error("Webhook does not have URL.");
 
-        if (!$this->urlCheck->isUrl($url)) {
-            throw new Error("'$url' is not valid URL.");
+        if (AddressUtil::parseValidUrl($url) === null || !$this->urlCheck->isUrl($url)) {
+            throw new Error("Webhook URL is not valid.");
         }
 
         return $url;
     }
 
-    /**
-     * @return string[]
-     */
-    private function getAllowedAddressList(): array
+    private function getAddressUtil(): AddressUtil
     {
-        /** @var string[] $allowedAddressList */
-        $allowedAddressList = $this->config->get('webhookAllowedAddressList') ?? [];
-
-        return $allowedAddressList;
+        return $this->addressUtil ??= new AddressUtil($this->config);
     }
 
     private function prepareRequest(
@@ -191,13 +213,25 @@ class Sender
         return [$signature, $legacySignature];
     }
 
-    private function getConnectTimeout(): ?int
+    private function getConnectTimeout(): int
     {
-        return $this->config->get('webhookConnectTimeout', self::CONNECT_TIMEOUT);
+        $timeout = $this->config->get('webhookConnectTimeout', self::CONNECT_TIMEOUT);
+
+        if (!is_int($timeout) || $timeout <= 0) {
+            return self::CONNECT_TIMEOUT;
+        }
+
+        return min($timeout, self::MAX_CONNECT_TIMEOUT);
     }
 
-    private function getTimeout(): ?int
+    private function getTimeout(): int
     {
-        return $this->config->get('webhookTimeout', self::TIMEOUT);
+        $timeout = $this->config->get('webhookTimeout', self::TIMEOUT);
+
+        if (!is_int($timeout) || $timeout <= 0) {
+            return self::TIMEOUT;
+        }
+
+        return min($timeout, self::MAX_TIMEOUT);
     }
 }

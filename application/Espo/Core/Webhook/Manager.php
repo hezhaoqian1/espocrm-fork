@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Webhook;
 
+use Espo\Core\AclManager;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity;
 use Espo\Core\ORM\EntityManager;
@@ -50,6 +51,8 @@ use stdClass;
 class Manager
 {
     private string $cacheKey = 'webhooks';
+
+    private ?RestrictedAttributeProvider $restrictedAttributeProvider = null;
 
     /** @var string[] */
     protected $skipAttributeList = [
@@ -73,6 +76,7 @@ class Manager
         private Log $log,
         private DataCacheAccess $dataCacheAccess,
         private EventDispatcher $eventDispatcher,
+        private ?AclManager $aclManager = null,
     ) {
 
         $this->dataCacheAccess->init(
@@ -165,6 +169,29 @@ class Manager
         return isset($data[$event]);
     }
 
+    private function hasUpdateEvent(string $entityType): bool
+    {
+        $data = $this->dataCacheAccess->get();
+
+        if ($data === []) {
+            return false;
+        }
+
+        if ($data["$entityType.update"] ?? false) {
+            return true;
+        }
+
+        $fieldUpdatePrefix = "$entityType.fieldUpdate.";
+
+        foreach ($data as $event => $exists) {
+            if ($exists && str_starts_with($event, $fieldUpdatePrefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function logDebugEvent(string $event, Entity $entity): void
     {
         $this->log->debug("Webhook: {event} on record {id}.", [
@@ -184,12 +211,18 @@ class Manager
             return;
         }
 
+        $data = clone $entity->getValueMap();
+
+        foreach ($this->getRestrictedAttributeMap($entity->getEntityType()) as $attribute => $_) {
+            unset($data->$attribute);
+        }
+
         $item = $this->entityManager->getRDBRepositoryByClass(WebhookEventQueueItem::class)->getNew();
 
         $item
             ->setEvent($event)
             ->setTarget($entity)
-            ->setData($entity->getValueMap())
+            ->setData($data)
             ->setUserId($options->userId);
 
         $this->entityManager->saveEntity($item);
@@ -226,18 +259,35 @@ class Manager
      */
     public function processUpdate(Entity $entity, Options $options): void
     {
-        $event = "{$entity->getEntityType()}.update";
+        $entityType = $entity->getEntityType();
+
+        if (!$this->hasUpdateEvent($entityType)) {
+            return;
+        }
+
+        $event = "$entityType.update";
+
+        $skipAttributeMap = array_fill_keys($this->skipAttributeList, true);
+        $restrictedAttributeMap = null;
 
         $data = (object) [];
 
         foreach ($entity->getAttributeList() as $attribute) {
-            if (in_array($attribute, $this->skipAttributeList)) {
+            if (!$entity->isAttributeChanged($attribute)) {
                 continue;
             }
 
-            if ($entity->isAttributeChanged($attribute)) {
-                $data->$attribute = $entity->get($attribute);
+            if (isset($skipAttributeMap[$attribute])) {
+                continue;
             }
+
+            $restrictedAttributeMap ??= $this->getRestrictedAttributeMap($entityType);
+
+            if (isset($restrictedAttributeMap[$attribute])) {
+                continue;
+            }
+
+            $data->$attribute = $entity->get($attribute);
         }
 
         if (!count(get_object_vars($data))) {
@@ -260,33 +310,53 @@ class Manager
             $this->logDebugEvent($event, $entity);
         }
 
-        $this->processUpdateFields($entity, $data, $options);
+        $this->processUpdateFields(
+            $entity,
+            $data,
+            $options,
+            $skipAttributeMap,
+            $restrictedAttributeMap ?? $this->getRestrictedAttributeMap($entityType),
+        );
     }
 
-    private function processUpdateFields(Entity $entity, stdClass $data, Options $options): void
-    {
-        foreach ($this->fieldUtil->getEntityTypeFieldList($entity->getEntityType()) as $field) {
-            $itemEvent = "{$entity->getEntityType()}.fieldUpdate.$field";
+    /**
+     * @param array<string, true> $skipAttributeMap
+     * @param array<string, true> $restrictedAttributeMap
+     */
+    private function processUpdateFields(
+        Entity $entity,
+        stdClass $data,
+        Options $options,
+        array $skipAttributeMap,
+        array $restrictedAttributeMap,
+    ): void {
+        $entityType = $entity->getEntityType();
+
+        foreach ($this->fieldUtil->getEntityTypeFieldList($entityType) as $field) {
+            $itemEvent = "$entityType.fieldUpdate.$field";
 
             if (
                 !$this->eventExists($itemEvent) ||
-                !$this->isFieldChanged($entity, $field, $data)
+                !$this->isFieldChanged($entity, $field, $data, $skipAttributeMap)
             ) {
                 continue;
             }
 
-            $this->processUpdateField($entity, $field, $itemEvent, $options);
+            $this->processUpdateField($entity, $field, $itemEvent, $options, $skipAttributeMap, $restrictedAttributeMap);
         }
     }
 
-    private function isFieldChanged(Entity $entity, string $field, stdClass $data): bool
+    /**
+     * @param array<string, true> $skipAttributeMap
+     */
+    private function isFieldChanged(Entity $entity, string $field, stdClass $data, array $skipAttributeMap): bool
     {
         $attributes = $this->fieldUtil->getActualAttributeList($entity->getEntityType(), $field);
 
         $isChanged = false;
 
         foreach ($attributes as $attribute) {
-            if (in_array($attribute, $this->skipAttributeList)) {
+            if (isset($skipAttributeMap[$attribute])) {
                 continue;
             }
 
@@ -300,20 +370,39 @@ class Manager
         return $isChanged;
     }
 
-    private function processUpdateField(Entity $entity, string $field, string $itemEvent, Options $options): void
-    {
+    /**
+     * @param array<string, true> $skipAttributeMap
+     * @param array<string, true> $restrictedAttributeMap
+     */
+    private function processUpdateField(
+        Entity $entity,
+        string $field,
+        string $itemEvent,
+        Options $options,
+        array $skipAttributeMap,
+        array $restrictedAttributeMap,
+    ): void {
         $itemData = (object) [];
 
         $itemData->id = $entity->getId();
 
         $attributeList = $this->fieldUtil->getAttributeList($entity->getEntityType(), $field);
+        $hasNonIdAttribute = false;
 
         foreach ($attributeList as $attribute) {
-            if (in_array($attribute, $this->skipAttributeList)) {
+            if (
+                isset($skipAttributeMap[$attribute]) ||
+                isset($restrictedAttributeMap[$attribute])
+            ) {
                 continue;
             }
 
             $itemData->$attribute = $entity->get($attribute);
+            $hasNonIdAttribute = true;
+        }
+
+        if (!$hasNonIdAttribute) {
+            return;
         }
 
         $item = $this->entityManager->getRDBRepositoryByClass(WebhookEventQueueItem::class)->getNew();
@@ -327,5 +416,22 @@ class Manager
         $this->entityManager->saveEntity($item);
 
         $this->logDebugEvent($itemEvent, $entity);
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function getRestrictedAttributeMap(string $entityType): array
+    {
+        return $this->getRestrictedAttributeProvider()->getRestrictedAttributeMap($entityType);
+    }
+
+    private function getRestrictedAttributeProvider(): RestrictedAttributeProvider
+    {
+        return $this->restrictedAttributeProvider ??= new RestrictedAttributeProvider(
+            $this->entityManager,
+            $this->aclManager,
+            $this->fieldUtil,
+        );
     }
 }

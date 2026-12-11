@@ -36,6 +36,7 @@ use Espo\Entities\User;
 use Espo\Entities\Webhook;
 use Espo\Entities\WebhookEventQueueItem;
 use Espo\Entities\WebhookQueueItem;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
@@ -58,6 +59,8 @@ class Queue
     private const BATCH_SIZE = 50;
     private const MAX_ATTEMPT_NUMBER = 4;
     private const FAIL_ATTEMPT_PERIOD = '10 minutes';
+
+    private ?RestrictedAttributeProvider $restrictedAttributeProvider = null;
 
     public function __construct(
         private Sender $sender,
@@ -172,30 +175,72 @@ class Queue
         $webhook = $this->entityManager->getRDBRepositoryByClass(Webhook::class)->getById($webhookId);
 
         if (!$webhook || !$webhook->isActive()) {
-            foreach ($items as $item) {
-                $this->deleteQueueItem($item);
-            }
+            $this->deleteQueueItems($items);
 
             return;
         }
 
-        $forbiddenAttributeList = [];
+        $targetEntityType = $this->getTargetEntityType($webhook);
+
+        if ($targetEntityType === '') {
+            $this->deleteQueueItems($items);
+
+            return;
+        }
+
+        $webhookField = $this->getWebhookField($webhook);
+        $restrictedProvider = $this->getRestrictedAttributeProvider();
 
         $user = null;
 
         if ($webhook->getUserId()) {
             $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($webhook->getUserId());
 
-            if (!$user) {
-                foreach ($items as $item) {
-                    $this->deleteQueueItem($item);
-                }
+            if (!$user || !$user->isActive() || (bool) $user->get(Attribute::DELETED)) {
+                $this->deleteQueueItems($items);
 
                 return;
             }
 
-            $forbiddenAttributeList = $this->aclManager
-                ->getScopeForbiddenAttributeList($user, $webhook->getTargetEntityType());
+            if (!$this->aclManager->tryCheck($user, Webhook::ENTITY_TYPE)) {
+                $this->deleteQueueItems($items);
+
+                return;
+            }
+
+            if (!$this->aclManager->tryCheck($user, $targetEntityType, Table::ACTION_READ)) {
+                $this->deleteQueueItems($items);
+
+                return;
+            }
+
+            if (
+                $webhookField !== null &&
+                (
+                    !$this->aclManager->checkField($user, $targetEntityType, $webhookField) ||
+                    $restrictedProvider->isSensitiveField($targetEntityType, $webhookField)
+                )
+            ) {
+                $this->deleteQueueItems($items);
+
+                return;
+            }
+
+            $forbiddenAttributeList = array_values(array_unique(array_merge(
+                $this->aclManager->getScopeForbiddenAttributeList($user, $targetEntityType),
+                $restrictedProvider->getSensitiveAttributeList($targetEntityType),
+            )));
+        } else {
+            if (
+                $webhookField !== null &&
+                $restrictedProvider->isGloballyRestrictedField($targetEntityType, $webhookField)
+            ) {
+                $this->deleteQueueItems($items);
+
+                return;
+            }
+
+            $forbiddenAttributeList = $restrictedProvider->getRestrictedAttributeList($targetEntityType);
         }
 
         $actualItemList = [];
@@ -203,7 +248,7 @@ class Queue
         $dataList = [];
 
         foreach ($items as $item) {
-            $data = $this->prepareItemData($item, $user, $forbiddenAttributeList);
+            $data = $this->prepareItemData($item, $user, $forbiddenAttributeList, $targetEntityType);
 
             if ($data === null) {
                 continue;
@@ -224,11 +269,15 @@ class Queue
     /**
      * @param string[] $forbiddenAttributeList
      */
-    private function prepareItemData(WebhookQueueItem $item, ?User $user, array $forbiddenAttributeList): ?stdClass
-    {
+    private function prepareItemData(
+        WebhookQueueItem $item,
+        ?User $user,
+        array $forbiddenAttributeList,
+        string $expectedTargetType = '',
+    ): ?stdClass {
         $targetType = $item->getTargetType();
 
-        if (!$targetType) {
+        if (!$targetType || ($expectedTargetType !== '' && $targetType !== $expectedTargetType)) {
             $this->deleteQueueItem($item);
 
             return null;
@@ -255,21 +304,83 @@ class Queue
             return null;
         }
 
-        if ($user) {
-            if (!$this->aclManager->check($user, $target)) {
-                $this->deleteQueueItem($item);
+        if ($user && !$this->aclManager->tryCheck($user, $target)) {
+            $this->deleteQueueItem($item);
 
-                return null;
-            }
+            return null;
         }
 
-        $data = $item->getData();
+        $data = clone $item->getData();
+
+        $hadNonIdAttributes = count(array_diff(array_keys(get_object_vars($data)), [Attribute::ID])) > 0;
 
         foreach ($forbiddenAttributeList as $attribute) {
             unset($data->$attribute);
         }
 
+        if (
+            $hadNonIdAttributes &&
+            count(array_diff(array_keys(get_object_vars($data)), [Attribute::ID])) === 0
+        ) {
+            $this->deleteQueueItem($item);
+
+            return null;
+        }
+
         return $data;
+    }
+
+    /**
+     * @param iterable<WebhookQueueItem> $items
+     */
+    private function deleteQueueItems(iterable $items): void
+    {
+        foreach ($items as $item) {
+            $this->deleteQueueItem($item);
+        }
+    }
+
+    private function getTargetEntityType(Webhook $webhook): string
+    {
+        $entityType = $webhook->get('entityType');
+
+        if (is_string($entityType) && $entityType !== '') {
+            return $entityType;
+        }
+
+        $parts = explode('.', $webhook->getEvent());
+
+        if (count($parts) >= 2 && $parts[0] !== '') {
+            return $parts[0];
+        }
+
+        return '';
+    }
+
+    private function getWebhookField(Webhook $webhook): ?string
+    {
+        $type = $webhook->get('type');
+        $field = $webhook->get('field');
+
+        if ($type === 'fieldUpdate' && is_string($field) && $field !== '') {
+            return $field;
+        }
+
+        $parts = explode('.', $webhook->getEvent());
+
+        if (count($parts) === 3 && $parts[1] === 'fieldUpdate' && $parts[2] !== '') {
+            return $parts[2];
+        }
+
+        return null;
+    }
+
+    private function getRestrictedAttributeProvider(): RestrictedAttributeProvider
+    {
+        return $this->restrictedAttributeProvider ??= new RestrictedAttributeProvider(
+            $this->entityManager,
+            $this->aclManager,
+        );
     }
 
     /**
@@ -291,7 +402,7 @@ class Queue
             return;
         }
 
-        if ($code >= 200 && $code < 400) {
+        if ($code >= 200 && $code < 300) {
             $this->succeedQueueItemList($itemList);
         } else if ($code === 410) {
             $this->dropWebhook($webhook);
