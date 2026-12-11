@@ -196,16 +196,23 @@ class Service
             return null;
         }
 
-        $forbiddenAttributeList = $params->applyAcl() ?
-            $this->acl->getScopeForbiddenAttributeList($entity->getEntityType()) :
-            $this->acl->getScopeRestrictedAttributeList(
-                $entity->getEntityType(),
-                [
-                    GlobalRestriction::TYPE_FORBIDDEN,
-                    GlobalRestriction::TYPE_INTERNAL,
-                    GlobalRestriction::TYPE_ONLY_ADMIN,
-                ]
+        $entityType = $entity->getEntityType();
+
+        $forbiddenAttributeList = $this->acl->getScopeRestrictedAttributeList(
+            $entityType,
+            [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+                GlobalRestriction::TYPE_ONLY_ADMIN,
+            ]
+        );
+
+        if ($params->applyAcl()) {
+            $forbiddenAttributeList = array_merge(
+                $forbiddenAttributeList,
+                $this->acl->getScopeForbiddenAttributeList($entityType)
             );
+        }
 
         /** @var array<string, string> $replacements */
         $replacements = [];

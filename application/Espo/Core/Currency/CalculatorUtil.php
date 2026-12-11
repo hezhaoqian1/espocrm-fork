@@ -30,6 +30,7 @@
 namespace Espo\Core\Currency;
 
 use DivisionByZeroError;
+use InvalidArgumentException;
 
 class CalculatorUtil
 {
@@ -70,13 +71,19 @@ class CalculatorUtil
      *
      * @todo For the result, trim right zeros. Then, trim dot.
      */
-    public static function multiply(string $arg1, string $arg2): string
+    public static function multiply(string $arg1, string $arg2, ?int $scale = null): string
     {
         if (!function_exists('bcmul')) {
             return self::floatToString((float) $arg1 * (float) $arg2);
         }
 
-        return bcmul($arg1, $arg2, self::SCALE);
+        $actualScale = $scale ?? self::SCALE;
+
+        if ($actualScale < 0) {
+            throw new InvalidArgumentException("Scale must be non-negative.");
+        }
+
+        return bcmul($arg1, $arg2, $actualScale);
     }
 
     /**
@@ -86,13 +93,19 @@ class CalculatorUtil
      *
      * @todo For the result, trim right zeros. Then, trim dot.
      */
-    public static function divide(string $arg1, string $arg2): string
+    public static function divide(string $arg1, string $arg2, ?int $scale = null): string
     {
         if (!function_exists('bcdiv')) {
             return self::floatToString((float) $arg1 / (float) $arg2);
         }
 
-        $result = bcdiv($arg1, $arg2, self::SCALE);
+        $actualScale = $scale ?? self::SCALE;
+
+        if ($actualScale < 0) {
+            throw new InvalidArgumentException("Scale must be non-negative.");
+        }
+
+        $result = bcdiv($arg1, $arg2, $actualScale);
 
         if ($result === null) { /** @phpstan-ignore-line  */
             throw new DivisionByZeroError();
@@ -143,13 +156,35 @@ class CalculatorUtil
     public static function floatToString(float $amount): string
     {
         if (!is_finite($amount)) {
-            throw new \InvalidArgumentException("Non-finite float value.");
+            throw new InvalidArgumentException("Non-finite float value.");
         }
 
-        $result = rtrim(rtrim(sprintf('%.' . self::SCALE . 'F', $amount), '0'), '.');
-
-        if ($result === '' || $result === '-0') {
+        if ($amount == 0.0) {
             return '0';
+        }
+
+        $formatted = sprintf('%.14E', $amount);
+
+        if (preg_match('/\A(-?)(\d)(?:\.(\d+))?E([+-]?\d+)\z/', $formatted, $matches) !== 1) {
+            throw new InvalidArgumentException("Unable to format float value.");
+        }
+
+        $sign = $matches[1];
+        $digits = rtrim($matches[2] . $matches[3], '0');
+
+        if ($digits === '') {
+            return '0';
+        }
+
+        $exponent = (int) $matches[4];
+        $pointPos = 1 + $exponent;
+
+        if ($pointPos <= 0) {
+            $result = $sign . '0.' . str_repeat('0', -$pointPos) . $digits;
+        } else if ($pointPos >= strlen($digits)) {
+            $result = $sign . $digits . str_repeat('0', $pointPos - strlen($digits));
+        } else {
+            $result = $sign . substr($digits, 0, $pointPos) . '.' . substr($digits, $pointPos);
         }
 
         assert(is_numeric($result));

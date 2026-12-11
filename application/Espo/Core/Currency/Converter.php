@@ -106,9 +106,40 @@ class Converter
      */
     private function convertAmount(string $amount, float $rate, float $targetRate): string
     {
-        return CalculatorUtil::divide(
-            CalculatorUtil::multiply($amount, CalculatorUtil::floatToString($rate)),
-            CalculatorUtil::floatToString($targetRate)
+        if (!is_finite($rate) || $rate <= 0.0) {
+            throw new RuntimeException("Invalid currency rate.");
+        }
+
+        if (!is_finite($targetRate) || $targetRate <= 0.0) {
+            throw new RuntimeException("Invalid target currency rate.");
+        }
+
+        $rateString = CalculatorUtil::floatToString($rate);
+        $targetRateString = CalculatorUtil::floatToString($targetRate);
+
+        if (trim($targetRateString, '+-0.') === '') {
+            throw new RuntimeException("Invalid target currency rate.");
+        }
+
+        $intermediateScale = max(
+            28,
+            14 + self::countFractionalDigits($amount) + self::countFractionalDigits($rateString),
+            14 + self::countFractionalDigits($targetRateString)
         );
+
+        $baseAmount = CalculatorUtil::multiply($amount, $rateString, $intermediateScale);
+
+        return CalculatorUtil::divide($baseAmount, $targetRateString);
+    }
+
+    private static function countFractionalDigits(string $value): int
+    {
+        $dotPos = strpos($value, '.');
+
+        if ($dotPos === false) {
+            return 0;
+        }
+
+        return strlen($value) - $dotPos - 1;
     }
 }

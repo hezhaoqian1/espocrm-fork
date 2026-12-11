@@ -29,7 +29,9 @@
 
 namespace Espo\Tools\Stream;
 
+use Closure;
 use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentHelper;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Field\LinkMultiple;
 use Espo\Core\Field\LinkParent;
@@ -45,6 +47,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 
@@ -80,6 +83,7 @@ use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Tools\Object\MetadataProvider as ObjectMetadataProvider;
 use PDO;
 use stdClass;
+use Throwable;
 
 class Service
 {
@@ -174,11 +178,19 @@ class Service
 
     /**
      * @param string[] $sourceUserIdList
+     * @param ?list<string> $addedUserIdList
+     * @param-out ?list<string> $addedUserIdList
      *
      * @internal Must be left for bc.
      */
-    public function followEntityMass(Entity $entity, array $sourceUserIdList, bool $skipAclCheck = false): void
-    {
+    public function followEntityMass(
+        Entity $entity,
+        array $sourceUserIdList,
+        bool $skipAclCheck = false,
+        ?array &$addedUserIdList = null,
+    ): void {
+        $addedUserIdList = [];
+
         if (!$this->checkIsEnabled($entity->getEntityType())) {
             return;
         }
@@ -217,55 +229,113 @@ class Service
         }
 
         foreach (array_chunk($userIdList, self::CHUNK_SIZE) as $chunk) {
-            $existingQuery = $this->entityManager->getQueryBuilder()
-                ->select()
-                ->from(StreamSubscription::ENTITY_TYPE)
-                ->select('userId')
-                ->where([
-                    'entityType' => $entity->getEntityType(),
-                    'entityId' => $entity->getId(),
-                    'userId' => $chunk,
-                ])
-                ->build();
+            /** @var list<string> $chunkAdded */
+            $chunkAdded = [];
 
-            $sth = $this->entityManager->getQueryExecutor()->execute($existingQuery);
+            $this->runInChunkTransaction(function () use ($entity, $chunk, &$chunkAdded): void {
+                $chunkAdded = [];
 
-            /** @var array<int, array<string, mixed>> $rows */
-            $rows = $sth->fetchAll(PDO::FETCH_ASSOC);
-            $sth->closeCursor();
+                $existingQuery = $this->entityManager->getQueryBuilder()
+                    ->select()
+                    ->from(StreamSubscription::ENTITY_TYPE)
+                    ->select('userId')
+                    ->where([
+                        'entityType' => $entity->getEntityType(),
+                        'entityId' => $entity->getId(),
+                        'userId' => $chunk,
+                    ])
+                    ->forUpdate()
+                    ->build();
 
-            /** @var string[] $existingUserIdList */
-            $existingUserIdList = [];
+                $sth = $this->entityManager->getQueryExecutor()->execute($existingQuery);
 
-            foreach ($rows as $row) {
-                $existingUserId = $row['userId'] ?? null;
+                /** @var array<int, array<string, mixed>> $rows */
+                $rows = $sth->fetchAll(PDO::FETCH_ASSOC);
+                $sth->closeCursor();
 
-                if (is_string($existingUserId) && $existingUserId !== '') {
-                    $existingUserIdList[] = $existingUserId;
+                /** @var string[] $existingUserIdList */
+                $existingUserIdList = [];
+
+                foreach ($rows as $row) {
+                    $existingUserId = $row['userId'] ?? null;
+
+                    if (is_string($existingUserId) && $existingUserId !== '') {
+                        $existingUserIdList[] = $existingUserId;
+                    }
                 }
+
+                $missingUserIdList = array_values(array_diff($chunk, $existingUserIdList));
+
+                if ($missingUserIdList === []) {
+                    return;
+                }
+
+                $collection = new EntityCollection();
+
+                foreach ($missingUserIdList as $userId) {
+                    $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
+
+                    $subscription->set([
+                        'userId' => $userId,
+                        'entityId' => $entity->getId(),
+                        'entityType' => $entity->getEntityType(),
+                    ]);
+
+                    $collection[] = $subscription;
+                }
+
+                $this->entityManager->getMapper()->massInsert($collection);
+
+                $chunkAdded = $missingUserIdList;
+            });
+
+            foreach ($chunkAdded as $addedUserId) {
+                $addedUserIdList[] = $addedUserId;
             }
+        }
+    }
 
-            $missingUserIdList = array_values(array_diff($chunk, $existingUserIdList));
+    private function runInChunkTransaction(Closure $function): void
+    {
+        $txManager = $this->entityManager->getTransactionManager();
 
-            if ($missingUserIdList === []) {
-                continue;
+        if ($txManager->isStarted()) {
+            $function();
+
+            return;
+        }
+
+        $attempts = 4;
+
+        while (true) {
+            $txManager->start();
+
+            try {
+                $function();
+                $txManager->commit();
+
+                return;
+            } catch (DeadlockException $e) {
+                try {
+                    $txManager->rollback();
+                } catch (Throwable) {
+                }
+
+                $attempts--;
+
+                if ($attempts <= 0) {
+                    throw $e;
+                }
+            } catch (Throwable $e) {
+                if ($txManager->isStarted()) {
+                    try {
+                        $txManager->rollback();
+                    } catch (Throwable) {
+                    }
+                }
+
+                throw $e;
             }
-
-            $collection = new EntityCollection();
-
-            foreach ($missingUserIdList as $userId) {
-                $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
-
-                $subscription->set([
-                    'userId' => $userId,
-                    'entityId' => $entity->getId(),
-                    'entityType' => $entity->getEntityType(),
-                ]);
-
-                $collection[] = $subscription;
-            }
-
-            $this->entityManager->getMapper()->massInsert($collection);
         }
     }
 
@@ -1033,19 +1103,15 @@ class Service
      */
     public function getEntityFollowerIdList(Entity $entity): array
     {
+        $subQuery = $this->buildFollowerSubscriptionSubQuery($entity);
+
         $userList = $this->entityManager
             ->getRDBRepository(User::ENTITY_TYPE)
             ->select([Attribute::ID])
-            ->join(
-                StreamSubscription::ENTITY_TYPE,
-                'subscription',
-                [
-                    'subscription.userId=:' => 'user.id',
-                    'subscription.entityId' => $entity->getId(),
-                    'subscription.entityType' => $entity->getEntityType(),
-                ]
-            )
-            ->where(['isActive' => true])
+            ->where([
+                'id=s' => $subQuery,
+                'isActive' => true,
+            ])
             ->find();
 
         $idList = [];
@@ -1079,15 +1145,9 @@ class Service
             $builder->order('name');
         }
 
-        $builder->join(
-            StreamSubscription::ENTITY_TYPE,
-            'subscription',
-            [
-                'subscription.userId=:' => 'user.id',
-                'subscription.entityId' => $entity->getId(),
-                'subscription.entityType' => $entity->getEntityType(),
-            ]
-        );
+        $builder->where([
+            'id=s' => $this->buildFollowerSubscriptionSubQuery($entity),
+        ]);
 
         $query = $builder->build();
 
@@ -1124,20 +1184,14 @@ class Service
             $limit = 200;
         }
 
+        $subQuery = $this->buildFollowerSubscriptionSubQuery($entity);
+
         $userList = $this->entityManager
             ->getRDBRepository(User::ENTITY_TYPE)
             ->select([Attribute::ID, 'name'])
-            ->join(
-                StreamSubscription::ENTITY_TYPE,
-                'subscription',
-                [
-                    'subscription.userId=:' => 'user.id',
-                    'subscription.entityId' => $entity->getId(),
-                    'subscription.entityType' => $entity->getEntityType()
-                ]
-            )
             ->limit($offset, $limit)
             ->where([
+                'id=s' => $subQuery,
                 'isActive' => true,
             ])
             ->order(
@@ -1159,6 +1213,20 @@ class Service
         }
 
         return $data;
+    }
+
+    private function buildFollowerSubscriptionSubQuery(Entity $entity): Select
+    {
+        return $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(StreamSubscription::ENTITY_TYPE)
+            ->select('userId')
+            ->where([
+                'entityId' => $entity->getId(),
+                'entityType' => $entity->getEntityType(),
+            ])
+            ->build();
     }
 
     /**

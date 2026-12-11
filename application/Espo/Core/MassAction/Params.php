@@ -30,10 +30,12 @@
 namespace Espo\Core\MassAction;
 
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\Where\Item as WhereItem;
 
 use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
+use TypeError;
 
 /**
  * Immutable.
@@ -366,11 +368,15 @@ class Params
             $value = $item['value'] ?? null;
 
             if ($type === 'textFilter' || $type === 'primary') {
-                if (!is_string($value) || $value === '') {
+                if ($depth > 0 || !is_string($value) || $value === '') {
                     throw new RuntimeException("Bad 'where'.");
                 }
-            } else if ($type === 'bool') {
-                if (!is_array($value) || $value === [] || !array_is_list($value)) {
+
+                continue;
+            }
+
+            if ($type === 'bool') {
+                if ($depth > 0 || !is_array($value) || $value === [] || !array_is_list($value)) {
                     throw new RuntimeException("Bad 'where'.");
                 }
 
@@ -379,9 +385,46 @@ class Params
                         throw new RuntimeException("Bad 'where'.");
                     }
                 }
-            } else if (in_array($type, ['and', 'or', 'not', 'subQueryIn', 'subQueryNotIn'], true)) {
+
+                continue;
+            }
+
+            self::assertValidWhereItem($item);
+
+            if (in_array($type, ['and', 'or', 'not', 'subQueryIn', 'subQueryNotIn'], true)) {
                 self::assertValidWhere($value, $depth + 1);
             }
+        }
+    }
+
+    /**
+     * @param array<int|string, mixed> $item
+     */
+    private static function assertValidWhereItem(array $item): void
+    {
+        foreach (array_keys($item) as $key) {
+            if (!is_string($key)) {
+                throw new RuntimeException("Bad 'where'.");
+            }
+        }
+
+        foreach (['attribute', 'field', 'timeZone'] as $stringKey) {
+            if (array_key_exists($stringKey, $item) && $item[$stringKey] !== null && !is_string($item[$stringKey])) {
+                throw new RuntimeException("Bad 'where'.");
+            }
+        }
+
+        foreach (['dateTime', 'date'] as $boolKey) {
+            if (array_key_exists($boolKey, $item) && $item[$boolKey] !== null && !is_bool($item[$boolKey])) {
+                throw new RuntimeException("Bad 'where'.");
+            }
+        }
+
+        /** @var array<string, mixed> $item */
+        try {
+            WhereItem::fromRaw($item);
+        } catch (InvalidArgumentException | TypeError $e) {
+            throw new RuntimeException("Bad 'where'.", previous: $e);
         }
     }
 }

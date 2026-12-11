@@ -352,13 +352,13 @@ class HtmlComposer
         }
 
         if ($type === 'PHARMA') {
-            if (preg_match('/^[1-9]\d*$/', $value) !== 1 || (int) $value < 3 || (int) $value > 131070) {
+            if (preg_match('/\A[1-9]\d*\z/', $value) !== 1 || (int) $value < 3 || (int) $value > 131070) {
                 $this->log->warning("Invalid barcode value for type $codeType.");
 
                 return '';
             }
         } elseif (in_array($type, self::NUMERIC_BARCODE_TYPES, true)) {
-            if (preg_match('/^\d+$/', $value) !== 1) {
+            if (preg_match('/\A\d+\z/', $value) !== 1) {
                 $this->log->warning("Invalid barcode value for type $codeType.");
 
                 return '';
@@ -455,12 +455,6 @@ class HtmlComposer
 
     private function canReadPlaceholderAttribute(string $entityType, string $attribute, bool $applyAcl): bool
     {
-        if ($applyAcl) {
-            return
-                $this->acl->checkField($entityType, $attribute, Table::ACTION_READ) &&
-                !in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType), true);
-        }
-
         $restrictedAttributeList = $this->acl->getScopeRestrictedAttributeList(
             $entityType,
             [
@@ -470,6 +464,16 @@ class HtmlComposer
             ]
         );
 
-        return !in_array($attribute, $restrictedAttributeList, true);
+        if (in_array($attribute, $restrictedAttributeList, true)) {
+            return false;
+        }
+
+        if (!$applyAcl) {
+            return true;
+        }
+
+        return
+            $this->acl->checkField($entityType, $attribute, Table::ACTION_READ) &&
+            !in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType), true);
     }
 }

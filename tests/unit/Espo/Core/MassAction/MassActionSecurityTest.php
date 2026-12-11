@@ -2846,6 +2846,173 @@ class MassActionSecurityTest extends TestCase
         $this->assertSame('-0.000039', CalculatorUtil::floatToString(-0.000039));
     }
 
+    public function testCurrencyFloatToStringAndConverterPreservePrecisionAtExtremeSmallRatesAndGuardDivisionByZero(): void
+    {
+        // 1. CalculatorUtil::floatToString must preserve full float precision without truncating or underflowing to '0'.
+        $this->assertSame('0.00000000000123456789', CalculatorUtil::floatToString(1.23456789e-12));
+        $this->assertSame('-0.00000000000123456789', CalculatorUtil::floatToString(-1.23456789e-12));
+        $this->assertSame('0.000000000000001', CalculatorUtil::floatToString(1e-15));
+        $this->assertSame('-0.000000000000001', CalculatorUtil::floatToString(-1e-15));
+        $this->assertSame('0.07', CalculatorUtil::floatToString(0.07));
+        $this->assertStringNotContainsString('E', CalculatorUtil::floatToString(1e-15));
+        $this->assertStringNotContainsString('e', CalculatorUtil::floatToString(1e-15));
+
+        // 2. Converter::convertWithRates must preserve exact precision across tiny scientific-notation rates.
+        $configDataProvider = $this->createMock(CurrencyConfigDataProvider::class);
+        $converter = new CurrencyConverter($configDataProvider);
+
+        $rates = CurrencyRates::fromAssoc([
+            'USD' => 1.0,
+            'MIN' => 1e-12,
+            'FRC' => 1.23456789e-12,
+            'TNY' => 1e-15,
+        ], 'USD');
+
+        $minSmall = $converter->convertWithRates(CurrencyField::create('0.005', 'MIN'), 'MIN', $rates);
+        $this->assertSame('0.00500000000000', $minSmall->getAmountAsString());
+
+        $minDecimal = $converter->convertWithRates(CurrencyField::create('1.2345', 'MIN'), 'MIN', $rates);
+        $this->assertSame('1.23450000000000', $minDecimal->getAmountAsString());
+
+        $fracSame = $converter->convertWithRates(CurrencyField::create('1.2345', 'FRC'), 'FRC', $rates);
+        $this->assertSame('1.23450000000000', $fracSame->getAmountAsString());
+
+        $tinySame = $converter->convertWithRates(CurrencyField::create('0.005', 'TNY'), 'TNY', $rates);
+        $this->assertSame('0.00500000000000', $tinySame->getAmountAsString());
+
+        // 3. Invalid rates (<= 0, NAN, INF) must throw RuntimeException and never leak DivisionByZeroError.
+        $invalidRateCases = [
+            'zero target rate' => ['USD', 'BAD', ['USD' => 1.0, 'BAD' => 0.0]],
+            'negative target rate' => ['USD', 'BAD', ['USD' => 1.0, 'BAD' => -1.0]],
+            'NAN target rate' => ['USD', 'BAD', ['USD' => 1.0, 'BAD' => NAN]],
+            'INF target rate' => ['USD', 'BAD', ['USD' => 1.0, 'BAD' => INF]],
+            'zero source rate' => ['BAD', 'USD', ['USD' => 1.0, 'BAD' => 0.0]],
+        ];
+
+        foreach ($invalidRateCases as $label => [$from, $to, $assoc]) {
+            $threwRuntime = false;
+
+            try {
+                $converter->convertWithRates(
+                    CurrencyField::create('10', $from),
+                    $to,
+                    CurrencyRates::fromAssoc($assoc, 'USD')
+                );
+            } catch (RuntimeException) {
+                $threwRuntime = true;
+            }
+
+            $this->assertTrue($threwRuntime, "Expected RuntimeException (not DivisionByZeroError) for: {$label}");
+        }
+    }
+
+    public function testParamsRejectsNestedLegacyFiltersAndMalformedLeafWhereItems(): void
+    {
+        /** @var array<string, array<int, array<string, mixed>>> $badWhereCases */
+        $badWhereCases = [
+            'nested bool inside and' => [
+                ['type' => 'and', 'value' => [['type' => 'bool', 'value' => ['onlyMy']]]],
+            ],
+            'nested primary inside or' => [
+                ['type' => 'or', 'value' => [['type' => 'primary', 'value' => 'active']]],
+            ],
+            'nested textFilter inside not' => [
+                ['type' => 'not', 'value' => [['type' => 'textFilter', 'value' => 'acme']]],
+            ],
+            'nested bool inside subQueryIn' => [
+                ['type' => 'subQueryIn', 'value' => [['type' => 'bool', 'value' => ['onlyMy']]]],
+            ],
+            'equals missing attribute' => [
+                ['type' => 'equals', 'value' => 'foo'],
+            ],
+            'equals empty attribute' => [
+                ['type' => 'equals', 'attribute' => '', 'value' => 'foo'],
+            ],
+            'equals non-string attribute (int)' => [
+                ['type' => 'equals', 'attribute' => 123, 'value' => 'foo'],
+            ],
+            'equals non-string attribute (array)' => [
+                ['type' => 'equals', 'attribute' => ['name'], 'value' => 'foo'],
+            ],
+            'equals non-string field' => [
+                ['type' => 'equals', 'field' => 456, 'value' => 'foo'],
+            ],
+            'on non-string timeZone (int)' => [
+                ['type' => 'on', 'attribute' => 'createdAt', 'value' => '2026-01-01', 'dateTime' => true, 'timeZone' => 123],
+            ],
+            'on non-string timeZone without dateTime' => [
+                ['type' => 'equals', 'attribute' => 'name', 'value' => 'foo', 'timeZone' => ['UTC']],
+            ],
+            'on non-bool dateTime' => [
+                ['type' => 'on', 'attribute' => 'createdAt', 'value' => '2026-01-01', 'dateTime' => 'true'],
+            ],
+            'unknown extra key evil' => [
+                ['type' => 'equals', 'attribute' => 'name', 'value' => 'foo', 'evil' => 'payload'],
+            ],
+            'nested equals missing attribute inside and' => [
+                ['type' => 'and', 'value' => [['type' => 'equals', 'value' => 'foo']]],
+            ],
+            'nested unknown key inside or' => [
+                ['type' => 'or', 'value' => [['type' => 'equals', 'attribute' => 'name', 'value' => 'foo', 'evil' => 1]]],
+            ],
+        ];
+
+        foreach ($badWhereCases as $label => $where) {
+            $threw = false;
+
+            try {
+                Params::fromRaw(['where' => $where], 'Account');
+            } catch (RuntimeException) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, "Expected RuntimeException for Params::fromRaw case: {$label}");
+        }
+
+        // Valid complex nested & legacy/UI where items must still pass cleanly.
+        $validWhere = [
+            ['type' => 'primary', 'value' => 'active'],
+            ['type' => 'textFilter', 'value' => 'acme'],
+            ['type' => 'bool', 'value' => ['onlyMy', 'followed']],
+            ['type' => 'equals', 'attribute' => 'name', 'value' => 'Acme'],
+            ['type' => 'equals', 'field' => 'type', 'value' => 'Customer'],
+            ['type' => 'in', 'attribute' => 'industry', 'value' => ['Tech', 'Finance']],
+            ['type' => 'on', 'attribute' => 'createdAt', 'value' => '2026-01-01', 'dateTime' => true, 'timeZone' => 'UTC'],
+            ['type' => 'linkedWith', 'attribute' => 'teams', 'value' => ['team-1']],
+            ['type' => 'isTrue', 'attribute' => 'isActive'],
+            [
+                'type' => 'and',
+                'value' => [
+                    [
+                        'type' => 'or',
+                        'value' => [
+                            ['type' => 'equals', 'attribute' => 'name', 'value' => 'A'],
+                            ['type' => 'not', 'value' => [['type' => 'equals', 'attribute' => 'name', 'value' => 'B']]],
+                        ],
+                    ],
+                    [
+                        'type' => 'subQueryIn',
+                        'value' => [
+                            ['type' => 'equals', 'attribute' => 'assignedUserId', 'value' => 'u1'],
+                        ],
+                    ],
+                    [
+                        'type' => 'subQueryNotIn',
+                        'value' => [
+                            ['type' => 'equals', 'attribute' => 'assignedUserId', 'value' => 'u2'],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $validParams = Params::fromRaw(['where' => $validWhere], 'Account');
+        $this->assertSame('active', $validParams->getSearchParams()->getPrimaryFilter());
+        $this->assertSame('acme', $validParams->getSearchParams()->getTextFilter());
+        $this->assertSame(['onlyMy', 'followed'], $validParams->getSearchParams()->getBoolFilterList());
+        $this->assertNotNull($validParams->getSearchParams()->getWhere());
+    }
+
     public function testParamsAndPostProcessRejectEmptyBoolInvalidNestedAndOverlyDeepWhere(): void
     {
         $buildDeepAnd = static function (int $depth): array {

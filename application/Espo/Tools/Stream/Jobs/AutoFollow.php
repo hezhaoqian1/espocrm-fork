@@ -104,10 +104,6 @@ class AutoFollow implements Job
                 continue;
             }
 
-            if ($this->service->checkIsFollowed($entity, $userId)) {
-                continue;
-            }
-
             $authorizedUserIdList[] = $userId;
         }
 
@@ -115,7 +111,16 @@ class AutoFollow implements Job
             return;
         }
 
-        $this->service->followEntityMass($entity, $authorizedUserIdList, true);
+        /** @var ?list<string> $newlyFollowedUserIdList */
+        $newlyFollowedUserIdList = null;
+
+        $this->service->followEntityMass($entity, $authorizedUserIdList, true, $newlyFollowedUserIdList);
+
+        $notifyUserIdList = $newlyFollowedUserIdList ?? $authorizedUserIdList;
+
+        if ($notifyUserIdList === []) {
+            return;
+        }
 
         $notes = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
@@ -130,7 +135,7 @@ class AutoFollow implements Job
         $params = new Params(Util::generateId());
 
         foreach ($notes as $note) {
-            $this->notificationService->notifyAboutNote($authorizedUserIdList, $note, $params);
+            $this->notificationService->notifyAboutNote($notifyUserIdList, $note, $params);
         }
     }
 

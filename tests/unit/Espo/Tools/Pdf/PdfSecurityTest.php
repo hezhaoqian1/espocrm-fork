@@ -503,9 +503,22 @@ class PdfSecurityTest extends TestCase
         $resultNoAcl = $serviceNoAcl->generate(User::ENTITY_TYPE, 'u-1', 'tpl-user', Params::create()->withAcl(false));
         $this->assertSame('Alice-__apiKey__-__secretKey__-__customSecret__.pdf', $resultNoAcl->getFilename());
 
-        // Case 2: applyAcl === true must ALSO skip Entity::PASSWORD attributes even if not in forbidden list.
+        // Case 2: applyAcl === true (even for Admin where getScopeForbiddenAttributeList returns [])
+        // MUST STILL strip GlobalRestriction::TYPE_FORBIDDEN/INTERNAL/ONLY_ADMIN (e.g. User.apiKey, User.secretKey)
+        // to match Htmlizer::getForbiddenAttributes(), AND skip Entity::PASSWORD attributes.
         $aclWithAcl = $this->createMock(Acl::class);
         $aclWithAcl->method('tryCheck')->willReturn(true);
+        $aclWithAcl->expects($this->once())
+            ->method('getScopeRestrictedAttributeList')
+            ->with(
+                User::ENTITY_TYPE,
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
+            )
+            ->willReturn(['apiKey', 'secretKey']);
         $aclWithAcl->expects($this->once())
             ->method('getScopeForbiddenAttributeList')
             ->with(User::ENTITY_TYPE)
@@ -519,7 +532,7 @@ class PdfSecurityTest extends TestCase
         );
 
         $resultWithAcl = $serviceWithAcl->generate(User::ENTITY_TYPE, 'u-1', 'tpl-user', Params::create()->withAcl(true));
-        $this->assertSame('Alice-API-KEY-SECRET-HMAC-SECRET-VALUE-__customSecret__.pdf', $resultWithAcl->getFilename());
+        $this->assertSame('Alice-__apiKey__-__secretKey__-__customSecret__.pdf', $resultWithAcl->getFilename());
     }
 
     public function testServicePrepareFilenameStripsForbiddenAttributesWhenApplyAclIsTrue(): void
@@ -548,10 +561,20 @@ class PdfSecurityTest extends TestCase
         $acl = $this->createMock(Acl::class);
         $acl->method('tryCheck')->willReturn(true);
         $acl->expects($this->once())
+            ->method('getScopeRestrictedAttributeList')
+            ->with(
+                'Account',
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
+            )
+            ->willReturn([]);
+        $acl->expects($this->once())
             ->method('getScopeForbiddenAttributeList')
             ->with('Account')
             ->willReturn(['secretField']);
-        $acl->expects($this->never())->method('getScopeRestrictedAttributeList');
 
         $service = $this->createGeneratingPdfService($em, $acl, $this->createMetadataForValidEntity('Account'));
 
@@ -1458,6 +1481,86 @@ class PdfSecurityTest extends TestCase
 
         $validHtml = $this->composeMainHtml('<barcodeimage data="' . $validPharma . '"/>', $validLog);
         $this->assertMatchesRegularExpression('/data:image\/svg\+xml;base64,[A-Za-z0-9+\/=]+/', $validHtml);
+    }
+
+    public function testHtmlComposerRejectsTrailingNewlineInNumericAndPharmacodeBarcodes(): void
+    {
+        $trailingNewlinePayloads = [
+            ['type' => 'EAN2', 'value' => "1\n"],
+            ['type' => 'EAN5', 'value' => "1234\n"],
+            ['type' => 'pharmacode', 'value' => "123\n"],
+        ];
+
+        $rendered = '';
+
+        foreach ($trailingNewlinePayloads as $payload) {
+            $rendered .= '<barcodeimage data="' . urlencode(json_encode($payload, JSON_THROW_ON_ERROR)) . '"/>';
+        }
+
+        $log = $this->createMock(Log::class);
+        $log->expects($this->exactly(count($trailingNewlinePayloads)))->method('warning');
+
+        $phpWarnings = [];
+        set_error_handler(static function (int $errno, string $errstr) use (&$phpWarnings): bool {
+            $phpWarnings[] = "{$errno}: {$errstr}";
+
+            return true;
+        });
+
+        try {
+            $html = $this->composeMainHtml($rendered, $log);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $phpWarnings, 'Trailing newline barcode values must not trigger PHP warnings.');
+        $this->assertSame('<main></main>', $html);
+    }
+
+    public function testHtmlComposerComposeHeadEnforcesGlobalRestrictedAttributesEvenWhenApplyAclIsTrueForAdmin(): void
+    {
+        $template = $this->createMock(Template::class);
+        $template->method('getTopMargin')->willReturn(10.0);
+        $template->method('getRightMargin')->willReturn(10.0);
+        $template->method('getBottomMargin')->willReturn(10.0);
+        $template->method('getLeftMargin')->willReturn(10.0);
+        $template->method('getHeaderPosition')->willReturn(10.0);
+        $template->method('getFooterPosition')->willReturn(10.0);
+        $template->method('hasTitle')->willReturn(true);
+        $template->method('getTitle')->willReturn('{$name}');
+        $template->method('getStyle')->willReturn('');
+
+        // Even for Admin (checkField === true and getScopeForbiddenAttributeList === []),
+        // GlobalRestriction (FORBIDDEN / INTERNAL / ONLY_ADMIN) must block reading the attribute.
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getEntityType')->willReturn(User::ENTITY_TYPE);
+        $entity->expects($this->never())->method('get');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkField')->with(User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->with(User::ENTITY_TYPE)->willReturn([]);
+        $acl->expects($this->once())
+            ->method('getScopeRestrictedAttributeList')
+            ->with(
+                User::ENTITY_TYPE,
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
+            )
+            ->willReturn([Field::NAME]);
+
+        $composer = new HtmlComposer(
+            $this->createMock(Config::class),
+            $this->createMock(TemplateRendererFactory::class),
+            $this->createMock(ImageSourceProvider::class),
+            $this->createMock(Log::class),
+            $acl,
+        );
+
+        $head = $composer->composeHead($template, $entity, Params::create()->withAcl(true));
+        $this->assertStringNotContainsString('<title>', $head);
     }
 
     public function testHtmlComposerComposeHeadEnforcesFieldAclAndRestrictionsOnTitleNamePlaceholder(): void
