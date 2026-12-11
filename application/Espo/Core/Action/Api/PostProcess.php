@@ -35,6 +35,7 @@ use Espo\Core\Api\Response;
 use Espo\Core\Action\Service;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
+use stdClass;
 
 /**
  * Processes actions.
@@ -53,7 +54,18 @@ class PostProcess implements Action
         $action = $body->action ?? null;
         $data = $body->data ?? (object) [];
 
-        if (!$entityType || !$action || !$id) {
+        if (
+            !is_string($entityType) ||
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            !is_string($action) ||
+            $action === '' ||
+            trim($action) !== $action ||
+            !is_string($id) ||
+            $id === '' ||
+            trim($id) !== $id ||
+            !$data instanceof stdClass
+        ) {
             throw new BadRequest();
         }
 

@@ -61,12 +61,19 @@ class Service
      */
     public function process(string $entityType, string $action, string $id, stdClass $data): ReadResult
     {
-        if (!$this->acl->checkScope($entityType)) {
-            throw new ForbiddenSilent();
+        if (
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            $action === '' ||
+            trim($action) !== $action ||
+            $id === '' ||
+            trim($id) !== $id
+        ) {
+            throw new BadRequest();
         }
 
-        if (!$action || !$id) {
-            throw new BadRequest();
+        if (!$this->acl->tryCheck($entityType)) {
+            throw new ForbiddenSilent();
         }
 
         $actionParams = new Params($entityType, $id);

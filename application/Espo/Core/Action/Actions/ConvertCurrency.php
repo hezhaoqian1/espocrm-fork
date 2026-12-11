@@ -44,8 +44,10 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use RuntimeException;
+use stdClass;
 
 /**
  * @noinspection PhpUnused
@@ -66,8 +68,28 @@ class ConvertCurrency implements Action
         $entityType = $params->getEntityType();
         $id = $params->getId();
 
-        if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
+        if (
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            $id === '' ||
+            trim($id) !== $id
+        ) {
+            throw new BadRequest();
+        }
+
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_EDIT)
+        ) {
             throw new Forbidden();
+        }
+
+        if (
+            !$this->entityManager->hasRepository($entityType) ||
+            !$this->entityManager->getRepository($entityType) instanceof RDBRepository ||
+            $this->metadata->get(['entityDefs', $entityType, 'skipRebuild'])
+        ) {
+            throw new Forbidden("Entity type '{$entityType}' is not supported.");
         }
 
         $this->checkFieldAccess($entityType);
@@ -75,8 +97,16 @@ class ConvertCurrency implements Action
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
         $targetCurrency = $data->get('targetCurrency');
 
-        if (!$targetCurrency) {
+        if (
+            !is_string($targetCurrency) ||
+            $targetCurrency === '' ||
+            trim($targetCurrency) !== $targetCurrency
+        ) {
             throw new BadRequest("No target currency.");
+        }
+
+        if (strlen($targetCurrency) !== 3 || !$this->configDataProvider->hasCurrency($targetCurrency)) {
+            throw new BadRequest("Unknown target currency '{$targetCurrency}'.");
         }
 
         $rates = $this->getRatesFromData($data) ??
@@ -92,8 +122,11 @@ class ConvertCurrency implements Action
             throw new NotFound();
         }
 
-        if (!$this->acl->checkEntityEdit($entity)) {
-            throw new Forbidden("No 'edit' access.");
+        if (
+            !$this->acl->tryCheck($entity, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entity, Table::ACTION_EDIT)
+        ) {
+            throw new Forbidden("No read or edit access.");
         }
 
         if (!$entity instanceof CoreEntity) {
@@ -107,15 +140,56 @@ class ConvertCurrency implements Action
         $this->entityManager->saveEntity($entity, [SaveOption::MODIFIED_BY_ID => $this->user->getId()]);
     }
 
+    /**
+     * @throws BadRequest
+     */
     private function getRatesFromData(Data $data): ?CurrencyRates
     {
-        if ($data->get('rates') === null) {
+        $ratesRaw = $data->get('rates');
+
+        if ($ratesRaw === null) {
             return null;
+        }
+
+        if (!$ratesRaw instanceof stdClass) {
+            throw new BadRequest("Invalid 'rates'.");
         }
 
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
 
-        $ratesArray = get_object_vars($data->get('rates'));
+        $ratesArray = $this->configDataProvider->getCurrencyRates()->toAssoc();
+
+        /** @var array<int|string, mixed> $ratesVars */
+        $ratesVars = get_object_vars($ratesRaw);
+
+        foreach ($ratesVars as $code => $rate) {
+            if (
+                !is_string($code) ||
+                $code === '' ||
+                trim($code) !== $code ||
+                strlen($code) !== 3 ||
+                !$this->configDataProvider->hasCurrency($code)
+            ) {
+                throw new BadRequest("Unknown currency code '{$code}'.");
+            }
+
+            if (!is_int($rate) && !is_float($rate)) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $floatRate = (float) $rate;
+
+            if (
+                !is_finite($floatRate) ||
+                $floatRate <= 0.0 ||
+                preg_match('/^\d+(?:\.\d+)?$/', (string) $floatRate) !== 1
+            ) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $ratesArray[$code] = $floatRate;
+        }
+
         $ratesArray[$baseCurrency] = 1.0;
 
         return CurrencyRates::fromAssoc($ratesArray, $baseCurrency);
@@ -134,8 +208,11 @@ class ConvertCurrency implements Action
         }
 
         foreach ($requiredFieldList as $field) {
-            if (!$this->acl->checkField($entityType, $field, Table::ACTION_EDIT)) {
-                throw new Forbidden("No edit access to field `$field`.");
+            if (
+                !$this->acl->checkField($entityType, $field, Table::ACTION_READ) ||
+                !$this->acl->checkField($entityType, $field, Table::ACTION_EDIT)
+            ) {
+                throw new Forbidden("No read or edit access to field `$field`.");
             }
         }
     }

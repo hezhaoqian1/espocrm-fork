@@ -30,6 +30,7 @@
 namespace Espo\Core\Action\Actions\Merge;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Action\Params;
 use Espo\Core\Exceptions\BadRequest;
@@ -46,11 +47,14 @@ use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\ObjectUtil;
 use Espo\Entities\Attachment;
-use Espo\Entities\Note;
-use Espo\ORM\Entity;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\Note;
 use Espo\Entities\PhoneNumber;
+use Espo\Entities\Portal;
+use Espo\Entities\User;
+use Espo\ORM\Entity;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\RelationType;
 use stdClass;
 
@@ -92,19 +96,84 @@ class Merger
         $entityType = $params->getEntityType();
         $id = $params->getId();
 
+        if (
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            $id === '' ||
+            trim($id) !== $id
+        ) {
+            throw new BadRequest("Invalid target entity type or ID.");
+        }
+
+        $uniqueSourceIdList = $this->validateAndDeduplicateSourceIds($sourceIdList, $id);
+
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_DELETE)
+        ) {
+            throw new Forbidden("No read, edit or delete access.");
+        }
+
+        if (
+            !$this->entityManager->hasRepository($entityType) ||
+            !$this->entityManager->getRepository($entityType) instanceof RDBRepository ||
+            $this->metadata->get(['entityDefs', $entityType, 'skipRebuild'])
+        ) {
+            throw new Forbidden("Entity type '{$entityType}' is not supported.");
+        }
+
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity) {
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->check($entity, Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access.");
+        if (
+            !$this->acl->tryCheck($entity, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entity, Table::ACTION_EDIT)
+        ) {
+            throw new Forbidden("No read or edit access.");
         }
 
         $service = $this->serviceContainer->get($entityType);
 
         $service->filterUpdateInput($clonedData);
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        $forbiddenReadFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenEditFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+
+        $hasPhoneNumber =
+            $entityDefs->hasField(Field::PHONE_NUMBER) &&
+            $entityDefs->getField(Field::PHONE_NUMBER)->getType() === FieldType::PHONE &&
+            !in_array(Field::PHONE_NUMBER, $forbiddenReadFieldList, true) &&
+            !in_array(Field::PHONE_NUMBER, $forbiddenEditFieldList, true);
+
+        $hasEmailAddress =
+            $entityDefs->hasField(Field::EMAIL_ADDRESS) &&
+            $entityDefs->getField(Field::EMAIL_ADDRESS)->getType() === FieldType::EMAIL &&
+            !in_array(Field::EMAIL_ADDRESS, $forbiddenReadFieldList, true) &&
+            !in_array(Field::EMAIL_ADDRESS, $forbiddenEditFieldList, true);
+
+        if (
+            $hasPhoneNumber &&
+            property_exists($clonedData, Field::PHONE_NUMBER) &&
+            $clonedData->{Field::PHONE_NUMBER} !== null &&
+            !is_string($clonedData->{Field::PHONE_NUMBER})
+        ) {
+            throw new BadRequest("Invalid 'phoneNumber'.");
+        }
+
+        if (
+            $hasEmailAddress &&
+            property_exists($clonedData, Field::EMAIL_ADDRESS) &&
+            $clonedData->{Field::EMAIL_ADDRESS} !== null &&
+            !is_string($clonedData->{Field::EMAIL_ADDRESS})
+        ) {
+            throw new BadRequest("Invalid 'emailAddress'.");
+        }
 
         $entity->setMultiple($clonedData);
 
@@ -114,17 +183,7 @@ class Merger
             throw new Forbidden("Assignment permission failure.");
         }
 
-        $sourceEntityList = $this->fetchSourceEntityList($entityType, $sourceIdList);
-
-        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
-
-        $hasPhoneNumber =
-            $entityDefs->hasField(Field::PHONE_NUMBER) &&
-            $entityDefs->getField(Field::PHONE_NUMBER)->getType() === FieldType::PHONE;
-
-        $hasEmailAddress =
-            $entityDefs->hasField(Field::EMAIL_ADDRESS) &&
-            $entityDefs->getField(Field::EMAIL_ADDRESS)->getType() === FieldType::EMAIL;
+        $sourceEntityList = $this->fetchSourceEntityList($entityType, $uniqueSourceIdList);
 
         if ($hasPhoneNumber) {
             $phoneNumberToRelateList = $this->fetchEntityPhoneNumberList($entity);
@@ -152,7 +211,7 @@ class Merger
             $this->updateNotes($sourceEntity, $entity);
         }
 
-        $this->mergeLinks($entity, $sourceEntityList);
+        $this->mergeLinks($entity, $sourceEntityList, $forbiddenReadFieldList, $forbiddenEditFieldList);
 
         foreach ($sourceEntityList as $sourceEntity) {
             $service->delete($sourceEntity->getId(), DeleteParams::create());
@@ -167,6 +226,35 @@ class Merger
         }
 
         $service->update($id, $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
+    }
+
+    /**
+     * @param string[] $sourceIdList
+     * @return string[]
+     * @throws BadRequest
+     */
+    private function validateAndDeduplicateSourceIds(array $sourceIdList, string $targetId): array
+    {
+        if ($sourceIdList === [] || !array_is_list($sourceIdList)) {
+            throw new BadRequest("No 'sourceIdList'.");
+        }
+
+        /** @var string[] $validated */
+        $validated = [];
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!is_string($sourceId) || $sourceId === '' || trim($sourceId) !== $sourceId) {
+                throw new BadRequest("Invalid 'sourceIdList'.");
+            }
+
+            if ($sourceId === $targetId) {
+                throw new BadRequest("Target record cannot be included in 'sourceIdList'.");
+            }
+
+            $validated[] = $sourceId;
+        }
+
+        return array_values(array_unique($validated, SORT_STRING));
     }
 
     /**
@@ -189,9 +277,9 @@ class Merger
             $list[] = $sourceEntity;
 
             if (
-                !$this->acl->check($sourceEntity, Table::ACTION_READ) ||
-                !$this->acl->check($sourceEntity, Table::ACTION_EDIT) ||
-                !$this->acl->check($sourceEntity, Table::ACTION_DELETE)
+                !$this->acl->tryCheck($sourceEntity, Table::ACTION_READ) ||
+                !$this->acl->tryCheck($sourceEntity, Table::ACTION_EDIT) ||
+                !$this->acl->tryCheck($sourceEntity, Table::ACTION_DELETE)
             ) {
                 throw new Forbidden("No read, edit or delete access for one of source entities.");
             }
@@ -242,6 +330,28 @@ class Merger
 
     private function updateNotes(Entity $sourceEntity, Entity $targetEntity): void
     {
+        if (
+            $this->acl->tryCheck($targetEntity, Table::ACTION_STREAM) &&
+            !$this->acl->tryCheck($sourceEntity, Table::ACTION_STREAM)
+        ) {
+            return;
+        }
+
+        $where = [
+            'type' => [
+                Note::TYPE_POST,
+                Note::TYPE_EMAIL_SENT,
+                Note::TYPE_EMAIL_RECEIVED,
+            ],
+            'parentId' => $sourceEntity->getId(),
+            'parentType' => $sourceEntity->getEntityType(),
+            'deleted' => false,
+        ];
+
+        if (!$this->acl->checkField(Note::ENTITY_TYPE, 'isInternal', Table::ACTION_READ)) {
+            $where['isInternal'] = false;
+        }
+
         $updateQuery = $this->entityManager
             ->getQueryBuilder()
             ->update()
@@ -250,15 +360,7 @@ class Merger
                 'parentId' => $targetEntity->getId(),
                 'parentType' => $targetEntity->getEntityType(),
             ])
-            ->where([
-                'type' => [
-                    Note::TYPE_POST,
-                    Note::TYPE_EMAIL_SENT,
-                    Note::TYPE_EMAIL_RECEIVED,
-                ],
-                'parentId' => $sourceEntity->getId(),
-                'parentType' => $sourceEntity->getEntityType(),
-            ])
+            ->where($where)
             ->build();
 
         $this->entityManager
@@ -270,6 +372,25 @@ class Merger
     {
         $entityType = $sourceEntity->getEntityType();
 
+        $relationDefs = $this->entityManager
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link);
+
+        $relationType = $relationDefs?->getType();
+        $foreignEntityType = $relationDefs?->tryGetForeignEntityType();
+        $foreignCheckDisabled = (bool) $this->metadata->get([
+            'recordDefs',
+            $entityType,
+            'relationships',
+            $link,
+            'linkForeignAccessCheckDisabled',
+        ]);
+        $explicitForeignAction = $this->getExplicitLinkRequiredForeignAction($entityType, $link);
+        $requiredForeignAction = $explicitForeignAction ?? Table::ACTION_EDIT;
+        $hasForeignScopeRead = $foreignEntityType !== null &&
+            $this->acl->tryCheck($foreignEntityType, Table::ACTION_READ);
+
         $columnAttributeMap = $this->getLinkColumnAttributeMap($entityType, $link);
 
         $collection = $this->entityManager
@@ -277,6 +398,20 @@ class Merger
             ->find();
 
         foreach ($collection as $relatedEntity) {
+            if (
+                !$this->canRelateEntity(
+                    $relatedEntity,
+                    $link,
+                    $relationType,
+                    $foreignCheckDisabled,
+                    $requiredForeignAction,
+                    $explicitForeignAction,
+                    $hasForeignScopeRead
+                )
+            ) {
+                continue;
+            }
+
             $map = null;
 
             if ($columnAttributeMap) {
@@ -290,10 +425,110 @@ class Merger
     }
 
     /**
+     * @param Table::ACTION_* $requiredForeignAction
+     * @param Table::ACTION_*|null $explicitForeignAction
+     */
+    private function canRelateEntity(
+        Entity $relatedEntity,
+        string $link,
+        ?string $relationType,
+        bool $foreignCheckDisabled,
+        string $requiredForeignAction,
+        ?string $explicitForeignAction,
+        bool $hasForeignScopeRead
+    ): bool {
+        if ($link === Field::TEAMS) {
+            $assignmentPermission = $this->acl->getPermissionLevel(Permission::ASSIGNMENT);
+
+            if ($assignmentPermission === Table::LEVEL_ALL) {
+                return true;
+            }
+
+            if (in_array($assignmentPermission, [Table::LEVEL_TEAM, Table::LEVEL_NO], true)) {
+                return $this->acl->checkOwnershipOwn($relatedEntity);
+            }
+
+            return false;
+        }
+
+        if ($link === Field::ASSIGNED_USERS || $link === Field::COLLABORATORS) {
+            if (
+                !$relatedEntity instanceof User ||
+                !in_array($relatedEntity->getType(), [User::TYPE_REGULAR, User::TYPE_ADMIN], true)
+            ) {
+                return false;
+            }
+
+            return $this->acl->checkAssignmentPermission($relatedEntity);
+        }
+
+        if ($foreignCheckDisabled) {
+            return true;
+        }
+
+        if ($relationType === Entity::HAS_MANY || $relationType === Entity::HAS_CHILDREN) {
+            if (!$this->acl->tryCheck($relatedEntity, Table::ACTION_READ)) {
+                return false;
+            }
+
+            if ($requiredForeignAction !== Table::ACTION_READ) {
+                return $this->acl->tryCheck($relatedEntity, $requiredForeignAction);
+            }
+
+            return true;
+        }
+
+        if ($relationType === Entity::MANY_MANY && $hasForeignScopeRead) {
+            if (!$this->acl->tryCheck($relatedEntity, Table::ACTION_READ)) {
+                return false;
+            }
+
+            if ($explicitForeignAction !== null && $explicitForeignAction !== Table::ACTION_READ) {
+                return $this->acl->tryCheck($relatedEntity, $explicitForeignAction);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @return Table::ACTION_*|null
+     */
+    private function getExplicitLinkRequiredForeignAction(string $entityType, string $link): ?string
+    {
+        $action = $this->metadata->get([
+            'recordDefs',
+            $entityType,
+            'relationships',
+            $link,
+            'linkRequiredForeignAccess',
+        ]);
+
+        if (
+            in_array($action, [
+                Table::ACTION_READ,
+                Table::ACTION_EDIT,
+                Table::ACTION_DELETE,
+                Table::ACTION_CREATE,
+                Table::ACTION_STREAM,
+            ], true)
+        ) {
+            return $action;
+        }
+
+        return null;
+    }
+
+    /**
+     * @param string[] $forbiddenReadFieldList
+     * @param string[] $forbiddenEditFieldList
      * @return string[]
      */
-    private function getMergeLinkList(string $entityType): array
-    {
+    private function getMergeLinkList(
+        string $entityType,
+        array $forbiddenReadFieldList,
+        array $forbiddenEditFieldList
+    ): array {
         $list = [];
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
@@ -303,11 +538,43 @@ class Merger
             'phoneNumbers',
         ];
 
+        $forbiddenEditLinkList = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_EDIT);
+
         foreach ($entityDefs->getRelationList() as $relationDefs) {
             $name = $relationDefs->getName();
             $type = $relationDefs->getType();
 
-            if (in_array($name, $ignoreList)) {
+            if (in_array($name, $ignoreList, true)) {
+                continue;
+            }
+
+            if (
+                !$this->acl->checkLink($entityType, $name) ||
+                in_array($name, $forbiddenEditLinkList, true)
+            ) {
+                continue;
+            }
+
+            if (
+                $entityDefs->hasField($name) &&
+                (
+                    in_array($name, $forbiddenReadFieldList, true) ||
+                    in_array($name, $forbiddenEditFieldList, true)
+                )
+            ) {
+                continue;
+            }
+
+            $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+
+            if (
+                ($name === 'portalUsers' || $foreignEntityType === Portal::ENTITY_TYPE) &&
+                $this->acl->getPermissionLevel(Permission::PORTAL) !== Table::LEVEL_YES
+            ) {
+                continue;
+            }
+
+            if (in_array($name, ['roles', 'portalRoles'], true) && !$this->acl->checkAdmin()) {
                 continue;
             }
 
@@ -319,7 +586,7 @@ class Merger
             }
 
             if (
-                $relationDefs->tryGetForeignEntityType() === Attachment::ENTITY_TYPE &&
+                $foreignEntityType === Attachment::ENTITY_TYPE &&
                 $type === RelationType::HAS_CHILDREN
             ) {
                 continue;
@@ -331,6 +598,29 @@ class Merger
                 $type !== Entity::MANY_MANY
             ) {
                 continue;
+            }
+
+            $foreignCheckDisabled = (bool) $this->metadata->get([
+                'recordDefs',
+                $entityType,
+                'relationships',
+                $name,
+                'linkForeignAccessCheckDisabled',
+            ]);
+
+            if (
+                ($type === Entity::HAS_MANY || $type === Entity::HAS_CHILDREN) &&
+                !$foreignCheckDisabled &&
+                $foreignEntityType !== null
+            ) {
+                $requiredAction = $this->getExplicitLinkRequiredForeignAction($entityType, $name) ?? Table::ACTION_EDIT;
+
+                if (
+                    !$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ) ||
+                    ($requiredAction !== Table::ACTION_READ && !$this->acl->tryCheck($foreignEntityType, $requiredAction))
+                ) {
+                    continue;
+                }
             }
 
             $list[] = $name;
@@ -345,19 +635,33 @@ class Merger
     private function preparePhoneNumberData(array $phoneNumberList, stdClass $data): void
     {
         $phoneNumberData = [];
+        /** @var array<string, true> $seenNumbers */
+        $seenNumbers = [];
 
-        foreach ($phoneNumberList as $i => $phoneNumber) {
+        $targetPhone = is_string($data->phoneNumber ?? null) && trim($data->phoneNumber) !== ''
+            ? trim($data->phoneNumber)
+            : null;
+
+        foreach ($phoneNumberList as $phoneNumber) {
+            $number = $phoneNumber->getNumber();
+
+            if (isset($seenNumbers[$number])) {
+                continue;
+            }
+
+            $seenNumbers[$number] = true;
+
             $o = (object) [];
 
-            $o->phoneNumber = $phoneNumber->getNumber();
+            $o->phoneNumber = $number;
             $o->primary = false;
 
-            if (empty($data->phoneNumber) && $i === 0) {
+            if ($targetPhone === null && $phoneNumberData === []) {
                 $o->primary = true;
             }
 
-            if (!empty($data->phoneNumber)) {
-                $o->primary = $o->phoneNumber === $data->phoneNumber;
+            if ($targetPhone !== null) {
+                $o->primary = $o->phoneNumber === $targetPhone;
             }
 
             $o->optOut = $phoneNumber->isOptedOut();
@@ -376,19 +680,34 @@ class Merger
     private function prepareEmailAddressData(array $emailAddressList, stdClass $data): void
     {
         $emailAddressData = [];
+        /** @var array<string, true> $seenAddresses */
+        $seenAddresses = [];
 
-        foreach ($emailAddressList as $i => $emailAddress) {
+        $targetEmail = is_string($data->emailAddress ?? null) && trim($data->emailAddress) !== ''
+            ? strtolower(trim($data->emailAddress))
+            : null;
+
+        foreach ($emailAddressList as $emailAddress) {
+            $address = $emailAddress->getAddress();
+            $normalized = strtolower($address);
+
+            if (isset($seenAddresses[$normalized])) {
+                continue;
+            }
+
+            $seenAddresses[$normalized] = true;
+
             $o = (object) [];
 
-            $o->emailAddress = $emailAddress->getAddress();
+            $o->emailAddress = $address;
             $o->primary = false;
 
-            if (empty($data->emailAddress) && $i === 0) {
+            if ($targetEmail === null && $emailAddressData === []) {
                 $o->primary = true;
             }
 
-            if (!empty($data->emailAddress)) {
-                $o->primary = $o->emailAddress === $data->emailAddress;
+            if ($targetEmail !== null) {
+                $o->primary = $normalized === $targetEmail;
             }
 
             $o->optOut = $emailAddress->isOptedOut();
@@ -437,11 +756,13 @@ class Merger
         ) {
             $foreignRelationDefs = $this->entityManager
                 ->getDefs()
-                ->getEntity($relationDefs->getForeignEntityType())
-                ->getRelation($relationDefs->getForeignRelationName());
+                ->tryGetEntity($relationDefs->getForeignEntityType())
+                ?->tryGetRelation($relationDefs->getForeignRelationName());
 
-            /** ?@var array<string, string> $columnAttributeMap */
-            $columnAttributeMap = $foreignRelationDefs->getParam('columnAttributeMap');
+            if ($foreignRelationDefs) {
+                /** @var ?array<string, string> $columnAttributeMap */
+                $columnAttributeMap = $foreignRelationDefs->getParam('columnAttributeMap');
+            }
         }
 
         return $columnAttributeMap;
@@ -449,10 +770,20 @@ class Merger
 
     /**
      * @param Entity[] $sourceEntityList
+     * @param string[] $forbiddenReadFieldList
+     * @param string[] $forbiddenEditFieldList
      */
-    private function mergeLinks(Entity $entity, array $sourceEntityList): void
-    {
-        $mergeLinkList = $this->getMergeLinkList($entity->getEntityType());
+    private function mergeLinks(
+        Entity $entity,
+        array $sourceEntityList,
+        array $forbiddenReadFieldList,
+        array $forbiddenEditFieldList
+    ): void {
+        $mergeLinkList = $this->getMergeLinkList(
+            $entity->getEntityType(),
+            $forbiddenReadFieldList,
+            $forbiddenEditFieldList
+        );
 
         foreach ($sourceEntityList as $sourceEntity) {
             foreach ($mergeLinkList as $link) {

@@ -48,22 +48,47 @@ class Merge implements Action
     public function process(Params $params, Data $data): void
     {
         $entityType = $params->getEntityType();
+        $id = $params->getId();
 
-        if (!$this->acl->checkScope($entityType, Table::ACTION_EDIT)) {
+        if (
+            $entityType === '' ||
+            trim($entityType) !== $entityType ||
+            $id === '' ||
+            trim($id) !== $id
+        ) {
+            throw new BadRequest();
+        }
+
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_DELETE)
+        ) {
             throw new Forbidden();
         }
 
         $sourceIdList = $data->get('sourceIdList');
         $attributes = $data->get('attributes');
 
-        if (!is_array($sourceIdList)) {
+        if (!is_array($sourceIdList) || $sourceIdList === [] || !array_is_list($sourceIdList)) {
             throw new BadRequest("No 'sourceIdList'.");
+        }
+
+        /** @var string[] $validatedSourceIdList */
+        $validatedSourceIdList = [];
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!is_string($sourceId) || $sourceId === '' || trim($sourceId) !== $sourceId) {
+                throw new BadRequest("Invalid 'sourceIdList'.");
+            }
+
+            $validatedSourceIdList[] = $sourceId;
         }
 
         if (!$attributes instanceof stdClass) {
             throw new BadRequest("No 'attributes'.");
         }
 
-        $this->merger->process($params, $sourceIdList, $attributes);
+        $this->merger->process($params, $validatedSourceIdList, $attributes);
     }
 }
