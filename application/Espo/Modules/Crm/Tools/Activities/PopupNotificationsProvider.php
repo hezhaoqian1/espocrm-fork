@@ -39,15 +39,29 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Reminder;
 use Espo\Modules\Crm\Entities\Task;
+use Espo\ORM\Defs\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\PopupNotification\Item;
 use Espo\Tools\PopupNotification\Provider;
 use Exception;
+use PDO;
 
 class PopupNotificationsProvider implements Provider
 {
     private const REMINDER_PAST_HOURS = 24;
+    private const int ENTITY_BATCH_SIZE = 200;
+    private const int REMINDER_DELETE_BATCH_SIZE = 500;
+    private const string FIELD_USERS = 'users';
+    private const string COLUMN_STATUS = 'status';
+    private const string ATTR_USERS_COLUMNS = 'usersColumns';
 
     private Config $config;
     private EntityManager $entityManager;
@@ -94,34 +108,90 @@ class PopupNotificationsProvider implements Provider
             ])
             ->find();
 
-        $resultList = [];
+        /** @var list<array{reminderId: string, entityType: string, entityId: string}> $entries */
+        $entries = [];
+        /** @var array<string, array<string, string>> $targetIdsByType */
+        $targetIdsByType = [];
 
         foreach ($reminderCollection as $reminder) {
             $reminderId = $reminder->getId();
             $entityType = $reminder->getTargetEntityType();
             $entityId = $reminder->getTargetEntityId();
 
-            if (!$entityId || !$entityType) {
+            if (
+                $entityId === null ||
+                $entityId === '' ||
+                $entityType === null ||
+                $entityType === ''
+            ) {
                 continue;
             }
 
-            $entity = $this->entityManager->getEntityById($entityType, $entityId);
+            $entries[] = [
+                'reminderId' => $reminderId,
+                'entityType' => $entityType,
+                'entityId' => $entityId,
+            ];
 
-            if (!$entity) {
+            $targetIdsByType[$entityType]["\0" . $entityId] = $entityId;
+        }
+
+        if ($entries === []) {
+            return [];
+        }
+
+        $entitiesByType = $this->loadTargetEntities($targetIdsByType);
+
+        /** @var array<string, array<string, string>> $statusTargetIdsByType */
+        $statusTargetIdsByType = [];
+
+        foreach ($entitiesByType as $entityType => $entityMap) {
+            foreach ($entityMap as $entityKey => $entity) {
+                if (
+                    $entity instanceof CoreEntity &&
+                    $entity->hasLinkMultipleField(self::FIELD_USERS) &&
+                    $entity->hasAttribute(self::ATTR_USERS_COLUMNS) &&
+                    !$entity->has(self::ATTR_USERS_COLUMNS) &&
+                    !$entity->isNew()
+                ) {
+                    $statusTargetIdsByType[$entityType][$entityKey] = $entity->getId();
+                }
+            }
+        }
+
+        $statusMapsByType = $this->loadUsersStatusMaps($statusTargetIdsByType, $userId);
+
+        $resultList = [];
+        /** @var array<string, string> $reminderIdsToDelete */
+        $reminderIdsToDelete = [];
+
+        foreach ($entries as $entry) {
+            $reminderId = $entry['reminderId'];
+            $entityType = $entry['entityType'];
+            $entityKey = "\0" . $entry['entityId'];
+            $entity = $entitiesByType[$entityType][$entityKey] ?? null;
+
+            if ($entity === null) {
                 continue;
             }
-
-            $data = null;
 
             if (
                 $entity instanceof CoreEntity &&
-                $entity->hasLinkMultipleField('users') &&
-                $entity->hasAttribute('usersColumns')
+                $entity->hasLinkMultipleField(self::FIELD_USERS) &&
+                $entity->hasAttribute(self::ATTR_USERS_COLUMNS)
             ) {
-                $status = $entity->getLinkMultipleColumn('users', 'status', $userId);
+                if (
+                    !$entity->has(self::ATTR_USERS_COLUMNS) &&
+                    !$entity->isNew() &&
+                    array_key_exists($entityType, $statusMapsByType)
+                ) {
+                    $status = $statusMapsByType[$entityType][$entityKey] ?? null;
+                } else {
+                    $status = $entity->getLinkMultipleColumn(self::FIELD_USERS, self::COLUMN_STATUS, $userId);
+                }
 
                 if ($status === Meeting::ATTENDEE_STATUS_DECLINED) {
-                    $this->removeReminder($reminderId);
+                    $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
 
                     continue;
                 }
@@ -145,18 +215,340 @@ class PopupNotificationsProvider implements Provider
             $resultList[] = new Item($reminderId, $data);
         }
 
+        if ($reminderIdsToDelete !== []) {
+            $this->removeReminders(array_values($reminderIdsToDelete));
+        }
+
         return $resultList;
     }
 
-    private function removeReminder(string $id): void
+    /**
+     * @param array<string, array<string, string>> $targetIdsByType
+     * @return array<string, array<string, Entity>>
+     */
+    private function loadTargetEntities(array $targetIdsByType): array
     {
-        $deleteQuery = $this->entityManager
-            ->getQueryBuilder()
-            ->delete()
-            ->from(Reminder::ENTITY_TYPE)
-            ->where([Attribute::ID => $id])
-            ->build();
+        $entitiesByType = [];
 
-        $this->entityManager->getQueryExecutor()->execute($deleteQuery);
+        foreach ($targetIdsByType as $entityType => $idMap) {
+            if (!$this->entityManager->hasRepository($entityType)) {
+                continue;
+            }
+
+            $repository = $this->entityManager->getRepository($entityType);
+            $idList = array_values($idMap);
+
+            if (!$repository instanceof RDBRepository) {
+                foreach ($idList as $entityId) {
+                    $entity = $this->entityManager->getEntityById($entityType, $entityId);
+
+                    if ($entity !== null) {
+                        $entitiesByType[$entityType]["\0" . $entityId] = $entity;
+                    }
+                }
+
+                continue;
+            }
+
+            foreach (array_chunk($idList, self::ENTITY_BATCH_SIZE) as $chunk) {
+                $collection = $repository
+                    ->where([Attribute::ID => $chunk])
+                    ->sth()
+                    ->find();
+
+                foreach ($collection as $entity) {
+                    $entitiesByType[$entityType]["\0" . $entity->getId()] = $entity;
+                }
+            }
+        }
+
+        return $entitiesByType;
+    }
+
+    /**
+     * @param array<string, array<string, string>> $targetIdsByType
+     * @return array<string, array<string, mixed>>
+     */
+    private function loadUsersStatusMaps(array $targetIdsByType, string $userId): array
+    {
+        $statusMapsByType = [];
+
+        if ($targetIdsByType === []) {
+            return $statusMapsByType;
+        }
+
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        foreach ($targetIdsByType as $entityType => $idMap) {
+            $relation = $this->resolveUsersStatusRelation($entityType);
+
+            if ($relation === null) {
+                continue;
+            }
+
+            /** @var array<string, mixed> $statusMap */
+            $statusMap = [];
+
+            foreach (array_chunk(array_values($idMap), self::ENTITY_BATCH_SIZE) as $chunk) {
+                $where = [
+                    $relation['distantKey'] => $userId,
+                    $relation['nearKey'] => $chunk,
+                    Attribute::DELETED => false,
+                ];
+
+                foreach ($relation['conditions'] as $k => $v) {
+                    $where[$k] = $v;
+                }
+
+                $query = $queryBuilder
+                    ->select()
+                    ->from($relation['middleEntityType'])
+                    ->select([
+                        Selection::create(Expression::column($relation['nearKey']), 'entityId'),
+                        Selection::create(Expression::column($relation['statusColumn']), 'status'),
+                    ])
+                    ->where($where)
+                    ->build();
+
+                $sth = $queryExecutor->execute($query);
+
+                while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                    $rawEntityId = $row['entityId'] ?? null;
+
+                    if (!is_string($rawEntityId) && !is_int($rawEntityId)) {
+                        continue;
+                    }
+
+                    $statusMap["\0" . (string) $rawEntityId] = $row['status'] ?? null;
+                }
+            }
+
+            $statusMapsByType[$entityType] = $statusMap;
+        }
+
+        return $statusMapsByType;
+    }
+
+    /**
+     * @return ?array{
+     *     middleEntityType: string,
+     *     nearKey: string,
+     *     distantKey: string,
+     *     statusColumn: string,
+     *     conditions: array<string, scalar|null>,
+     * }
+     */
+    private function resolveUsersStatusRelation(string $entityType): ?array
+    {
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return null;
+        }
+
+        if (!$this->entityManager->getRepository($entityType) instanceof RDBRepository) {
+            return null;
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if (!$defs->hasEntity($entityType)) {
+            return null;
+        }
+
+        $entityDefs = $defs->getEntity($entityType);
+
+        if (!$entityDefs->hasRelation(self::FIELD_USERS)) {
+            return null;
+        }
+
+        $relationDefs = $entityDefs->getRelation(self::FIELD_USERS);
+
+        if (
+            !$relationDefs->hasParam(RelationParam::TYPE) ||
+            !$relationDefs->isManyToMany() ||
+            !$relationDefs->hasRelationshipName()
+        ) {
+            return null;
+        }
+
+        $relationName = $relationDefs->getRelationshipName();
+
+        if (
+            $relationName === '' ||
+            ($relationDefs->hasKey() && $relationDefs->getKey() !== Attribute::ID) ||
+            ($relationDefs->hasForeignKey() && $relationDefs->getForeignKey() !== Attribute::ID)
+        ) {
+            return null;
+        }
+
+        $middleEntityType = ucfirst($relationName);
+
+        if (!$defs->hasEntity($middleEntityType)) {
+            return null;
+        }
+
+        $middleEntityDefs = $defs->getEntity($middleEntityType);
+
+        $nearKey = $relationDefs->hasMidKey()
+            ? $relationDefs->getMidKey()
+            : lcfirst($entityType) . 'Id';
+
+        $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+
+        if ($relationDefs->hasForeignMidKey()) {
+            $distantKey = $relationDefs->getForeignMidKey();
+        } elseif ($foreignEntityType !== null && $foreignEntityType !== '') {
+            $distantKey = lcfirst($foreignEntityType) . 'Id';
+        } else {
+            return null;
+        }
+
+        $statusColumn = $this->resolveStatusColumn($entityDefs, $relationDefs, $middleEntityDefs, $defs);
+
+        if (
+            $statusColumn === null ||
+            !$middleEntityDefs->hasAttribute($nearKey) ||
+            !$middleEntityDefs->hasAttribute($distantKey) ||
+            !$middleEntityDefs->hasAttribute($statusColumn) ||
+            !$middleEntityDefs->hasAttribute(Attribute::DELETED) ||
+            $middleEntityDefs->getAttribute($nearKey)->isNotStorable() ||
+            $middleEntityDefs->getAttribute($distantKey)->isNotStorable() ||
+            $middleEntityDefs->getAttribute($statusColumn)->isNotStorable() ||
+            $middleEntityDefs->getAttribute(Attribute::DELETED)->isNotStorable()
+        ) {
+            return null;
+        }
+
+        /** @var array<string, scalar|null> $conditions */
+        $conditions = [];
+        $rawConditions = $relationDefs->getParam(RelationParam::CONDITIONS);
+
+        if ($rawConditions !== null) {
+            if (!is_array($rawConditions)) {
+                return null;
+            }
+
+            foreach ($rawConditions as $key => $value) {
+                if (
+                    !is_string($key) ||
+                    $key === '' ||
+                    (!is_scalar($value) && $value !== null) ||
+                    str_contains($key, '@relation.') ||
+                    preg_match('/[^a-zA-Z0-9_]/', $key) === 1 ||
+                    $key === $nearKey ||
+                    $key === $distantKey ||
+                    $key === Attribute::DELETED ||
+                    !$middleEntityDefs->hasAttribute($key) ||
+                    $middleEntityDefs->getAttribute($key)->isNotStorable()
+                ) {
+                    return null;
+                }
+
+                $conditions[$key] = $value;
+            }
+        }
+
+        return [
+            'middleEntityType' => $middleEntityType,
+            'nearKey' => $nearKey,
+            'distantKey' => $distantKey,
+            'statusColumn' => $statusColumn,
+            'conditions' => $conditions,
+        ];
+    }
+
+    private function resolveStatusColumn(
+        EntityDefs $entityDefs,
+        RelationDefs $relationDefs,
+        EntityDefs $middleEntityDefs,
+        Defs $defs,
+    ): ?string {
+        $fieldColumns =
+            $entityDefs->tryGetField(self::FIELD_USERS)?->getParam('columns') ??
+            $entityDefs->tryGetAttribute(self::ATTR_USERS_COLUMNS)?->getParam('columns');
+
+        if (!is_array($fieldColumns)) {
+            return null;
+        }
+
+        $foreignAttribute = $fieldColumns[self::COLUMN_STATUS] ?? null;
+
+        if (!is_string($foreignAttribute) || $foreignAttribute === '') {
+            return null;
+        }
+
+        $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+        $foreignRelationName = $relationDefs->tryGetForeignRelationName();
+        $foreignEntityDefs = null;
+
+        if (
+            $foreignEntityType !== null &&
+            $defs->hasEntity($foreignEntityType)
+        ) {
+            $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+
+            if (!$foreignEntityDefs->hasAttribute($foreignAttribute)) {
+                return null;
+            }
+
+            if ($foreignRelationName !== null && $foreignEntityDefs->hasRelation($foreignRelationName)) {
+                $foreignColMap = $foreignEntityDefs->getRelation($foreignRelationName)->getParam('columnAttributeMap');
+
+                if (is_array($foreignColMap)) {
+                    $column = array_search($foreignAttribute, $foreignColMap, true);
+
+                    if (is_string($column) && $column !== '') {
+                        return $column;
+                    }
+                }
+            }
+        }
+
+        $nearColMap = $relationDefs->getParam('columnAttributeMap');
+
+        if (is_array($nearColMap)) {
+            $column = array_search($foreignAttribute, $nearColMap, true);
+
+            if (is_string($column) && $column !== '') {
+                return $column;
+            }
+        }
+
+        $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
+
+        if (
+            $foreignAttribute === self::COLUMN_STATUS &&
+            $foreignEntityDefs !== null &&
+            $foreignEntityDefs->getAttribute($foreignAttribute)->isNotStorable() &&
+            is_array($additionalColumns) &&
+            array_key_exists(self::COLUMN_STATUS, $additionalColumns) &&
+            $middleEntityDefs->hasAttribute(self::COLUMN_STATUS)
+        ) {
+            return self::COLUMN_STATUS;
+        }
+
+        return null;
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private function removeReminders(array $idList): void
+    {
+        if ($idList === []) {
+            return;
+        }
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        foreach (array_chunk($idList, self::REMINDER_DELETE_BATCH_SIZE) as $chunk) {
+            $deleteQuery = $queryBuilder
+                ->delete()
+                ->from(Reminder::ENTITY_TYPE)
+                ->where([Attribute::ID => $chunk])
+                ->build();
+
+            $queryExecutor->execute($deleteQuery);
+        }
     }
 }
