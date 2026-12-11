@@ -29,6 +29,7 @@
 
 namespace tests\integration\Espo\EntryPoints;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\Method;
 use Espo\Core\Api\ResponseWrapper;
@@ -453,6 +454,131 @@ class AvatarAccessTest extends BaseTestCase
                 "Internal User.read=all must receive homomorphic blank avatar for {$label}.",
             );
         }
+    }
+
+    /**
+     * Internal user viewing own custom avatar when User scope is disabled (User: false)
+     * or User.avatar field is forbidden (User.avatar: no):
+     * - Self custom avatar must still return 200 with real attachment disposition & opaque Etag (plus 304 support);
+     * - Colleague access remains strictly governed by User scope / User.avatar field ACL.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testInternalUserSelfCustomAvatarAllowedWhenUserScopeOrAvatarFieldRestricted(): void
+    {
+        $colleagueWithAvatar = $this->createUser([
+            User::FIELD_USER_NAME => 'avatar-int-self-restrict-colleague',
+            'firstName' => 'Colleague',
+            'lastName' => 'Avatar',
+            User::FIELD_TYPE => User::TYPE_REGULAR,
+            User::FIELD_IS_ACTIVE => true,
+        ]);
+        $this->attachRealAvatar($colleagueWithAvatar, 'colleague-self-restrict.png');
+
+        $userNoUserScope = $this->createUser([
+            User::FIELD_USER_NAME => 'avatar-int-self-no-user-scope',
+            'firstName' => 'NoScope',
+            'lastName' => 'Self',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => false,
+            ],
+        ]);
+        $noScopeAvatar = $this->attachRealAvatar($userNoUserScope, 'self-no-user-scope.png');
+
+        $userNoAvatarField = $this->createUser([
+            User::FIELD_USER_NAME => 'avatar-int-self-no-avatar-field',
+            'firstName' => 'NoAvatarField',
+            'lastName' => 'Self',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    'avatar' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+        $noAvatarFieldAvatar = $this->attachRealAvatar($userNoAvatarField, 'self-no-avatar-field.png');
+
+        // 1. Role with User: false -> checkEntity($avatar) is false, but self custom avatar must still be served.
+        $this->auth(userName: $userNoUserScope->getUserName());
+        $this->reCreateApplication(reuse: true);
+
+        $aclNoScope = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse($aclNoScope->checkScope(User::ENTITY_TYPE, Table::ACTION_READ));
+        $this->assertFalse($aclNoScope->checkEntity($noScopeAvatar));
+
+        $selfNoScopeResponse = $this->requestAvatar($userNoUserScope->getId());
+        $selfNoScopeEtag = $this->assertNonBlankAvatarResponse(
+            $selfNoScopeResponse,
+            forbiddenRawAvatarId: $noScopeAvatar->getId(),
+            expectAttachmentDisposition: true,
+            message: 'Internal user with User=false must still receive own custom avatar.',
+        );
+        $this->assertSame(
+            'inline;filename="small-self-no-user-scope.png"',
+            $selfNoScopeResponse->getHeader('Content-Disposition'),
+        );
+
+        $selfNoScope304Response = $this->requestAvatar(
+            $userNoUserScope->getId(),
+            headers: ['If-None-Match' => $selfNoScopeEtag],
+        );
+        $this->assertSame(304, $selfNoScope304Response->getStatusCode());
+        $this->assertSame($selfNoScopeEtag, $selfNoScope304Response->getHeader('Etag'));
+        $this->assertSame(
+            'private, max-age=600, stale-while-revalidate=864000',
+            $selfNoScope304Response->getHeader('Cache-Control'),
+        );
+        $this->assertNull($selfNoScope304Response->getHeader('Vary'));
+
+        // Negative control: User=false still cannot view colleague avatar.
+        $missingNoScopeResponse = $this->requestAvatar('nonexistent-no-user-scope-id');
+        $noScopeBlankBody = $this->assertBlankAvatarResponse($missingNoScopeResponse);
+        $colleagueNoScopeResponse = $this->requestAvatar($colleagueWithAvatar->getId());
+        $this->assertBlankAvatarResponse(
+            $colleagueNoScopeResponse,
+            $noScopeBlankBody,
+            'Internal user with User=false must receive homomorphic blank avatar for colleague.',
+        );
+
+        // 2. Role with User.read=all and User.avatar=no -> checkEntity($avatar) is false, self custom avatar allowed.
+        $this->auth(userName: $userNoAvatarField->getUserName());
+        $this->reCreateApplication(reuse: true);
+
+        $aclNoField = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse($aclNoField->checkField(User::ENTITY_TYPE, 'avatar'));
+        $this->assertFalse($aclNoField->checkEntity($noAvatarFieldAvatar));
+
+        $selfNoFieldResponse = $this->requestAvatar($userNoAvatarField->getId());
+        $this->assertNonBlankAvatarResponse(
+            $selfNoFieldResponse,
+            forbiddenRawAvatarId: $noAvatarFieldAvatar->getId(),
+            expectAttachmentDisposition: true,
+            message: 'Internal user with User.avatar=no must still receive own custom avatar.',
+        );
+        $this->assertSame(
+            'inline;filename="small-self-no-avatar-field.png"',
+            $selfNoFieldResponse->getHeader('Content-Disposition'),
+        );
+
+        // Negative control: User.avatar=no still blocks colleague's custom avatar (falls back to colleague initials).
+        $colleagueNoAvatarFieldResponse = $this->requestAvatar($colleagueWithAvatar->getId());
+        $this->assertNonBlankAvatarResponse(
+            $colleagueNoAvatarFieldResponse,
+            expectAttachmentDisposition: false,
+            message: 'Internal user with User.avatar=no should fall back to colleague initials.',
+        );
+        $this->assertNull(
+            $colleagueNoAvatarFieldResponse->getHeader('Content-Disposition'),
+            'Colleague custom avatar attachment must not be served when User.avatar=no.',
+        );
     }
 
     /**

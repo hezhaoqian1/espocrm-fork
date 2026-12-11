@@ -231,18 +231,26 @@ class AvatarTest extends TestCase
         array $usersById = [],
         array $attachmentsById = [],
         bool $forbidAttachmentRepoAccess = false,
+        ?int $expectedUserGetByIdCount = null,
+        ?int $expectedAttachmentGetByIdCount = null,
     ): EntityManager {
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('getById')
-            ->willReturnCallback(static fn (string $id): ?User => $usersById[$id] ?? null);
+        $userGetById = $expectedUserGetByIdCount !== null ?
+            $userRepo->expects($this->exactly($expectedUserGetByIdCount))->method('getById') :
+            $userRepo->method('getById');
+        $userGetById->willReturnCallback(static fn (string $id): ?User => $usersById[$id] ?? null);
 
         $attachmentRepo = $this->createMock(RDBRepository::class);
 
         if ($forbidAttachmentRepoAccess) {
             $attachmentRepo->expects($this->never())->method('getById');
         } else {
-            $attachmentRepo->method('getById')
-                ->willReturnCallback(static fn (string $id): ?Attachment => $attachmentsById[$id] ?? null);
+            $attachmentGetById = $expectedAttachmentGetByIdCount !== null ?
+                $attachmentRepo->expects($this->exactly($expectedAttachmentGetByIdCount))->method('getById') :
+                $attachmentRepo->method('getById');
+            $attachmentGetById->willReturnCallback(
+                static fn (string $id): ?Attachment => $attachmentsById[$id] ?? null
+            );
         }
 
         $entityManager = $this->createMock(EntityManager::class);
@@ -559,7 +567,11 @@ class AvatarTest extends TestCase
         $acl->expects($this->never())->method('checkEntityRead');
         $acl->expects($this->never())->method('getScopeForbiddenAttributeList');
         $acl->expects($this->never())->method('checkField');
-        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+        $acl->expects($this->never())->method('checkEntity');
+        $acl->expects($this->once())
+            ->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
 
         $rawBytes = self::PNG_SIGNATURE . 'custom-avatar-thumb-bytes';
 
@@ -577,6 +589,8 @@ class AvatarTest extends TestCase
             entityManager: $this->createEntityManager(
                 usersById: [$self->getId() => $self],
                 attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
             ),
             fileManager: $fileManager,
         );
@@ -1405,6 +1419,8 @@ class AvatarTest extends TestCase
             entityManager: $this->createEntityManager(
                 usersById: [$agent->getId() => $agent],
                 attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
             ),
             fileStorageManager: $fileStorageManager,
         );
@@ -1532,7 +1548,10 @@ class AvatarTest extends TestCase
         );
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+        $acl->expects($this->never())->method('checkEntity');
+        $acl->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
 
         $firstStorage = $this->createMock(FileStorageManager::class);
         $firstStorage->expects($this->once())
@@ -1546,6 +1565,8 @@ class AvatarTest extends TestCase
             entityManager: $this->createEntityManager(
                 usersById: [$self->getId() => $self],
                 attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
             ),
             fileStorageManager: $firstStorage,
         );
@@ -1749,7 +1770,10 @@ class AvatarTest extends TestCase
         );
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+        $acl->expects($this->never())->method('checkEntity');
+        $acl->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
 
         $makeEntryPoint = function (bool $expectStreamRead) use ($self, $acl, $avatarId, $attachment): \Espo\EntryPoints\Avatar {
             if ($expectStreamRead) {
@@ -1847,7 +1871,10 @@ class AvatarTest extends TestCase
         );
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkEntity')->willReturn(true);
+        $acl->expects($this->never())->method('checkEntity');
+        $acl->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
 
         $storage = $this->createMock(FileStorageManager::class);
         $storage->method('getStream')->willReturn(Utils::streamFor('png-bytes'));
@@ -1935,5 +1962,259 @@ class AvatarTest extends TestCase
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame('blank', $response->getHeader('Etag'));
+    }
+
+    public function testSelfCustomAvatarServedWhenUserScopeOrAvatarFieldRestricted(): void
+    {
+        $avatarId = 'att-self-restricted-1';
+
+        $self = $this->createUser(
+            id: 'user-self-restricted',
+            type: User::TYPE_REGULAR,
+            name: 'Restricted Self',
+            userName: 'restricted.self',
+            firstName: 'Restricted',
+            lastName: 'Self',
+            avatarId: $avatarId,
+        );
+
+        $attachment = $this->createAttachment(
+            id: $avatarId,
+            name: 'self-restricted.avif',
+            type: 'image/avif',
+            isBeingUploaded: false,
+            relatedType: User::ENTITY_TYPE,
+            relatedId: $self->getId(),
+            targetField: 'avatar',
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->never())->method('checkEntityRead');
+        $acl->expects($this->never())->method('getScopeForbiddenAttributeList');
+        $acl->expects($this->never())->method('checkField');
+        // Simulate Attachment\AccessChecker returning false because User scope or User.avatar is restricted.
+        $acl->method('checkEntity')->with($attachment)->willReturn(false);
+        $acl->expects($this->once())
+            ->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('self-restricted-avif-bytes'));
+
+        $entryPoint = $this->createEntryPoint(
+            currentUser: $self,
+            acl: $acl,
+            entityManager: $this->createEntityManager(
+                usersById: [$self->getId() => $self],
+                attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
+            ),
+            fileStorageManager: $fileStorageManager,
+            fileManager: $this->createStrictNoTouchFileManager(),
+        );
+
+        $response = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => $self->getId()]), $response);
+
+        $etag = $response->getHeader('Etag');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame('image/avif', $response->getHeader('Content-Type'));
+        $this->assertSame('inline;filename="self-restricted.avif"', $response->getHeader('Content-Disposition'));
+        $this->assertPrivateSecurityHeaders($response);
+        $this->assertNotNull($etag);
+        $this->assertNotSame('blank', $etag);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{32}$/', $etag);
+        $this->assertStringNotContainsString($avatarId, $etag);
+        $this->assertSame('self-restricted-avif-bytes', (string) $response->getBody());
+    }
+
+    public function testSelfCustomAvatarFallsBackToInitialsWhenAttachmentScopeReadDenied(): void
+    {
+        $avatarId = 'att-self-no-att-scope';
+
+        $self = $this->createUser(
+            id: 'user-self-no-att-scope',
+            type: User::TYPE_REGULAR,
+            name: 'No Attachment Scope',
+            userName: 'no.att.scope',
+            firstName: 'No',
+            lastName: 'Scope',
+            avatarId: $avatarId,
+        );
+
+        $attachment = $this->createAttachment(
+            id: $avatarId,
+            name: 'self.avif',
+            type: 'image/avif',
+            isBeingUploaded: false,
+            relatedType: User::ENTITY_TYPE,
+            relatedId: $self->getId(),
+            targetField: 'avatar',
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->never())->method('checkEntity');
+        $acl->expects($this->once())
+            ->method('checkScope')
+            ->with(Attachment::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(false);
+
+        $entryPoint = $this->createEntryPoint(
+            currentUser: $self,
+            acl: $acl,
+            entityManager: $this->createEntityManager(
+                usersById: [$self->getId() => $self],
+                attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
+            ),
+            fileStorageManager: $this->createStrictNoTouchStorageManager(),
+            fileManager: $this->createStrictNoTouchFileManager(),
+        );
+
+        $response = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => $self->getId()]), $response);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame('image/png', $response->getHeader('Content-Type'));
+        $this->assertNull($response->getHeader('Content-Disposition'));
+        $this->assertNotSame('blank', $response->getHeader('Etag'));
+        $this->assertPrivateSecurityHeaders($response);
+        $this->assertValidPngBody($response);
+    }
+
+    public function testPortalSelfCustomAvatarChecksAttachmentScopeReadAndQueriesOnce(): void
+    {
+        $avatarId = 'att-portal-self-1';
+
+        $portalSelf = $this->createUser(
+            id: 'portal-self-1',
+            type: User::TYPE_PORTAL,
+            name: 'Portal Self',
+            userName: 'portal.self',
+            firstName: 'Portal',
+            lastName: 'Self',
+            avatarId: $avatarId,
+            portalId: 'portal-1',
+        );
+
+        $attachment = $this->createAttachment(
+            id: $avatarId,
+            name: 'portal-self.avif',
+            type: 'image/avif',
+            isBeingUploaded: false,
+            relatedType: User::ENTITY_TYPE,
+            relatedId: $portalSelf->getId(),
+            targetField: 'avatar',
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(false);
+        $acl->method('checkScope')->willReturnCallback(
+            static fn (string $scope, ?string $action = null): bool =>
+                ($scope === User::ENTITY_TYPE || $scope === Attachment::ENTITY_TYPE) &&
+                $action === Table::ACTION_READ
+        );
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('portal-self-avif-bytes'));
+
+        $entryPoint = $this->createEntryPoint(
+            currentUser: $portalSelf,
+            acl: $acl,
+            entityManager: $this->createEntityManager(
+                usersById: [$portalSelf->getId() => $portalSelf],
+                attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
+            ),
+            fileStorageManager: $fileStorageManager,
+            fileManager: $this->createStrictNoTouchFileManager(),
+        );
+
+        $response = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => $portalSelf->getId()]), $response);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame('image/avif', $response->getHeader('Content-Type'));
+        $this->assertSame('inline;filename="portal-self.avif"', $response->getHeader('Content-Disposition'));
+        $this->assertPrivateSecurityHeaders($response);
+        $this->assertSame('portal-self-avif-bytes', (string) $response->getBody());
+    }
+
+    public function testCustomAvatar200PathQueriesAttachmentOnceAndChecksEntityOnceForNonSelfInternal(): void
+    {
+        $avatarId = 'att-colleague-once-1';
+
+        $viewer = $this->createUser('viewer-internal-1', User::TYPE_REGULAR);
+        $target = $this->createUser(
+            id: 'colleague-once-1',
+            type: User::TYPE_REGULAR,
+            name: 'Colleague Once',
+            userName: 'colleague.once',
+            firstName: 'Colleague',
+            lastName: 'Once',
+            avatarId: $avatarId,
+        );
+
+        $attachment = $this->createAttachment(
+            id: $avatarId,
+            name: 'colleague.avif',
+            type: 'image/avif',
+            isBeingUploaded: false,
+            relatedType: User::ENTITY_TYPE,
+            relatedId: $target->getId(),
+            targetField: 'avatar',
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->once())->method('checkEntityRead')->with($target)->willReturn(true);
+        $acl->expects($this->once())->method('getScopeForbiddenAttributeList')->with(User::ENTITY_TYPE)->willReturn([]);
+        $acl->expects($this->once())->method('checkField')->with(User::ENTITY_TYPE, 'avatar')->willReturn(true);
+        $acl->expects($this->once())->method('checkEntity')->with($attachment)->willReturn(true);
+        $acl->expects($this->never())->method('checkScope');
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->once())
+            ->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('colleague-avif-bytes'));
+
+        $entryPoint = $this->createEntryPoint(
+            currentUser: $viewer,
+            acl: $acl,
+            entityManager: $this->createEntityManager(
+                usersById: [$target->getId() => $target],
+                attachmentsById: [$avatarId => $attachment],
+                expectedUserGetByIdCount: 1,
+                expectedAttachmentGetByIdCount: 1,
+            ),
+            fileStorageManager: $fileStorageManager,
+            fileManager: $this->createStrictNoTouchFileManager(),
+        );
+
+        $response = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => $target->getId()]), $response);
+
+        $etag = $response->getHeader('Etag');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame('image/avif', $response->getHeader('Content-Type'));
+        $this->assertSame('inline;filename="colleague.avif"', $response->getHeader('Content-Disposition'));
+        $this->assertPrivateSecurityHeaders($response);
+        $this->assertNotNull($etag);
+        $this->assertNotSame('blank', $etag);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{32}$/', $etag);
+        $this->assertStringNotContainsString($avatarId, $etag);
+        $this->assertSame('colleague-avif-bytes', (string) $response->getBody());
     }
 }

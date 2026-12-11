@@ -101,13 +101,36 @@ class Image implements EntryPoint
         bool $disableAccessCheck = false,
         bool $noCacheHeaders = false,
     ): void {
-
         $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
         if (!$attachment) {
             throw new NotFoundSilent("Attachment not found.");
         }
 
+        $this->showAttachment(
+            request: $request,
+            response: $response,
+            attachment: $attachment,
+            size: $size,
+            disableAccessCheck: $disableAccessCheck,
+            noCacheHeaders: $noCacheHeaders,
+        );
+    }
+
+    /**
+     * @throws Error
+     * @throws NotFoundSilent
+     * @throws NotFound
+     * @throws ForbiddenSilent
+     */
+    protected function showAttachment(
+        Request $request,
+        Response $response,
+        Attachment $attachment,
+        ?string $size,
+        bool $disableAccessCheck = false,
+        bool $noCacheHeaders = false,
+    ): void {
         if (!$disableAccessCheck && !$this->acl->checkEntity($attachment)) {
             throw new ForbiddenSilent("No access to attachment.");
         }

@@ -210,9 +210,7 @@ class Avatar extends Image
                 ->getById($avatarId);
 
             if ($this->isValidAvatarAttachment($avatarAttachment, $targetUser)) {
-                $disableAccessCheck = $this->user->isPortal() && !$isSelf;
-
-                $hasAttachmentAccess = $disableAccessCheck ?
+                $hasAttachmentAccess = ($isSelf || $this->user->isPortal()) ?
                     $this->acl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_READ) :
                     $this->acl->checkEntity($avatarAttachment);
 
@@ -238,12 +236,12 @@ class Avatar extends Image
                         return;
                     }
 
-                    $this->show(
+                    $this->showAttachment(
                         request: $request,
                         response: $response,
-                        id: $avatarId,
+                        attachment: $avatarAttachment,
                         size: $size,
-                        disableAccessCheck: $disableAccessCheck,
+                        disableAccessCheck: true,
                         noCacheHeaders: true,
                     );
 
