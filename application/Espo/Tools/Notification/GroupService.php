@@ -48,7 +48,6 @@ class GroupService
         private EntityManager $entityManager,
         private User $user,
         private RecordService $recordService,
-        private AccessChecker $accessChecker,
     ) {}
 
     /**
@@ -56,30 +55,22 @@ class GroupService
      */
     public function get(Notification $notification): RecordCollection
     {
-        try {
-            return $this->getInternal($notification);
-        } finally {
-            $this->accessChecker->clearCache();
-        }
-    }
-
-    /**
-     * @return RecordCollection<Notification>
-     */
-    private function getInternal(Notification $notification): RecordCollection
-    {
         $actionId = $notification->getActionId();
 
         if (
             $actionId === null ||
             $actionId === '' ||
-            $notification->getUserId() !== $this->user->getId() ||
-            !$this->accessChecker->check($this->user, $notification)
+            $notification->getUserId() !== $this->user->getId()
         ) {
-            /** @var Collection<Notification> $collection */
-            $collection = $this->entityManager->getCollectionFactory()->create(Notification::ENTITY_TYPE);
+            return $this->createEmptyCollection();
+        }
 
-            return RecordCollection::create($collection, 0);
+        /** @var EntityCollection<Notification> $rootCollection */
+        $rootCollection = new EntityCollection([clone $notification], Notification::ENTITY_TYPE);
+        $preparedRoot = $this->recordService->prepareCollection($rootCollection, $this->user);
+
+        if (count($preparedRoot) === 0) {
+            return $this->createEmptyCollection();
         }
 
         /** @var Notification[] $list */
@@ -115,15 +106,15 @@ class GroupService
             $rawNumber = $last->get(Notification::ATTR_NUMBER);
             $cursorNumber = ($rawNumber !== null && $rawNumber !== '') ? (string) $rawNumber : null;
 
-            $this->accessChecker->prefetchForNotifications($this->user, $subList);
+            /** @var EntityCollection<Notification> $batchCollection */
+            $batchCollection = new EntityCollection($subList, Notification::ENTITY_TYPE);
+            $preparedBatch = $this->recordService->prepareCollection($batchCollection, $this->user);
 
-            foreach ($subList as $entity) {
-                if ($this->accessChecker->check($this->user, $entity)) {
-                    $list[] = $entity;
+            foreach ($preparedBatch as $entity) {
+                $list[] = $entity;
 
-                    if (count($list) >= self::LIMIT) {
-                        break 2;
-                    }
+                if (count($list) >= self::LIMIT) {
+                    break 2;
                 }
             }
 
@@ -135,8 +126,17 @@ class GroupService
         /** @var EntityCollection<Notification> $collection */
         $collection = new EntityCollection($list, Notification::ENTITY_TYPE);
 
-        $collection = $this->recordService->prepareCollection($collection, $this->user);
-
         return RecordCollection::create($collection, count($collection));
+    }
+
+    /**
+     * @return RecordCollection<Notification>
+     */
+    private function createEmptyCollection(): RecordCollection
+    {
+        /** @var Collection<Notification> $collection */
+        $collection = $this->entityManager->getCollectionFactory()->create(Notification::ENTITY_TYPE);
+
+        return RecordCollection::create($collection, 0);
     }
 }
