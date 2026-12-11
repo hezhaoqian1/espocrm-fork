@@ -122,18 +122,21 @@ class HookProcessor
             return;
         }
 
-        $followersData = $this->streamService->getEntityFollowers($entity);
+        $userIdList = $this->streamService->getEntityFollowerIdList($entity);
 
-        $userIdList = $followersData['idList'];
+        $removedById = is_string($options['modifiedById'] ?? null) && $options['modifiedById'] !== ''
+            ? $options['modifiedById']
+            : $this->user->getId();
 
-        $removedById = $options['modifiedById'] ?? $this->user->getId();
+        $targetUserIdList = $this->normalizeIdList($userIdList, $removedById);
+
+        if ($targetUserIdList === []) {
+            return;
+        }
+
         $removedByName = $this->getUserNameById($removedById);
 
-        foreach ($userIdList as $userId) {
-            if ($userId === $removedById) {
-                continue;
-            }
-
+        foreach ($targetUserIdList as $userId) {
             $this->entityManager->createEntity(Notification::ENTITY_TYPE, [
                 'userId' => $userId,
                 'type' => Notification::TYPE_ENTITY_REMOVED,
@@ -150,25 +153,64 @@ class HookProcessor
 
     public function afterRemove(Entity $entity): void
     {
-        $query = $this->entityManager
-            ->getQueryBuilder()
+        $entityId = $entity->getId();
+        $entityType = $entity->getEntityType();
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        $relatedQuery = $queryBuilder
             ->delete()
             ->from(Notification::ENTITY_TYPE)
             ->where([
-                'OR' => [
-                    [
-                        'relatedId' => $entity->getId(),
-                        'relatedType' => $entity->getEntityType(),
-                    ],
-                    [
-                        'relatedParentId' => $entity->getId(),
-                        'relatedParentType' => $entity->getEntityType(),
-                    ],
-                ],
+                'relatedId' => $entityId,
+                'relatedType' => $entityType,
             ])
             ->build();
 
-        $this->entityManager->getQueryExecutor()->execute($query);
+        $queryExecutor->execute($relatedQuery);
+
+        $relatedParentQuery = $queryBuilder
+            ->delete()
+            ->from(Notification::ENTITY_TYPE)
+            ->where([
+                'relatedParentId' => $entityId,
+                'relatedParentType' => $entityType,
+            ])
+            ->build();
+
+        $queryExecutor->execute($relatedParentQuery);
+    }
+
+    /**
+     * @param array<mixed> $idList
+     * @return list<string>
+     */
+    private function normalizeIdList(array $idList, ?string $excludeId = null): array
+    {
+        $seenIds = [];
+        /** @var list<string> $uniqueIdList */
+        $uniqueIdList = [];
+
+        foreach ($idList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            if ($excludeId !== null && $id === $excludeId) {
+                continue;
+            }
+
+            $key = "\0" . $id;
+
+            if (isset($seenIds[$key])) {
+                continue;
+            }
+
+            $seenIds[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        return $uniqueIdList;
     }
 
     private function checkHasStream(string $entityType): bool
@@ -198,16 +240,16 @@ class HookProcessor
     private function getUserNameById(string $id): string
     {
         if ($id === $this->user->getId()) {
-            return $this->user->get(Field::NAME);
+            $name = $this->user->get(Field::NAME);
+
+            return is_string($name) ? $name : $id;
         }
 
         if (!array_key_exists($id, $this->userNameHash)) {
             /** @var ?User $user */
             $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $id);
 
-            if ($user) {
-                $this->userNameHash[$id] = $user->getName() ?? $id;
-            }
+            $this->userNameHash[$id] = $user?->getName() ?? $id;
         }
 
         return $this->userNameHash[$id];

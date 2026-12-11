@@ -46,6 +46,7 @@ use Espo\Entities\User;
  */
 class ControlFollowers implements Job
 {
+    private const int BATCH_SIZE = 500;
 
     public function __construct(
         private Service $service,
@@ -58,7 +59,7 @@ class ControlFollowers implements Job
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!$entityId || !$entityType) {
+        if (!is_string($entityId) || $entityId === '' || !is_string($entityType) || $entityType === '') {
             return;
         }
 
@@ -68,38 +69,78 @@ class ControlFollowers implements Job
             return;
         }
 
-        $idList = $this->service->getEntityFollowerIdList($entity);
+        $idList = $this->normalizeIdList($this->service->getEntityFollowerIdList($entity));
 
-        $userList = $this->entityManager
-            ->getRDBRepository(User::ENTITY_TYPE)
-            ->where([Attribute::ID => $idList])
-            ->find();
-
-        foreach ($userList as $user) {
-            /** @var string $userId */
-            $userId = $user->getId();
-
-            if (!$user->isActive()) {
-                $this->service->unfollowEntity($entity, $userId);
-
-                continue;
-            }
-
-            if ($user->isPortal()) {
-                continue;
-            }
-
-            try {
-                $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-            } catch (AclNotImplemented) {
-                $hasAccess = false;
-            }
-
-            if ($hasAccess) {
-                continue;
-            }
-
-            $this->service->unfollowEntity($entity, $userId);
+        if ($idList === []) {
+            return;
         }
+
+        $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
+        /** @var list<string> $toUnfollowUserIdList */
+        $toUnfollowUserIdList = [];
+
+        foreach (array_chunk($idList, self::BATCH_SIZE) as $idChunk) {
+            $userList = $userRepository
+                ->where([Attribute::ID => $idChunk])
+                ->find();
+
+            foreach ($userList as $user) {
+                $userId = $user->getId();
+
+                if (!$user->isActive()) {
+                    $toUnfollowUserIdList[] = $userId;
+
+                    continue;
+                }
+
+                if ($user->isPortal()) {
+                    continue;
+                }
+
+                try {
+                    $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
+                } catch (AclNotImplemented) {
+                    $hasAccess = false;
+                }
+
+                if ($hasAccess) {
+                    continue;
+                }
+
+                $toUnfollowUserIdList[] = $userId;
+            }
+        }
+
+        if ($toUnfollowUserIdList !== []) {
+            $this->service->unfollowEntityMass($entity, $toUnfollowUserIdList);
+        }
+    }
+
+    /**
+     * @param array<mixed> $idList
+     * @return list<string>
+     */
+    private function normalizeIdList(array $idList): array
+    {
+        $seenIds = [];
+        /** @var list<string> $uniqueIdList */
+        $uniqueIdList = [];
+
+        foreach ($idList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $key = "\0" . $id;
+
+            if (isset($seenIds[$key])) {
+                continue;
+            }
+
+            $seenIds[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        return $uniqueIdList;
     }
 }

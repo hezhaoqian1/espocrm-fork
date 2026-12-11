@@ -35,7 +35,9 @@ use Espo\Core\AclManager;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Note;
+use Espo\Entities\StreamSubscription;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Notification\HookProcessor\Params;
 use Espo\Tools\Stream\Service as Service;
 use Espo\Tools\Notification\Service as NotificationService;
@@ -46,6 +48,8 @@ use Espo\Entities\User;
  */
 class AutoFollow implements Job
 {
+    private const int BATCH_SIZE = 500;
+
     public function __construct(
         private Service $service,
         private NotificationService $notificationService,
@@ -55,12 +59,22 @@ class AutoFollow implements Job
 
     public function run(Data $data): void
     {
-        /** @var string[] $userIdList */
-        $userIdList = $data->get('userIdList') ?? [];
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!$entityId || !$entityType) {
+        if (!is_string($entityId) || $entityId === '' || !is_string($entityType) || $entityType === '') {
+            return;
+        }
+
+        $rawUserIdList = $data->get('userIdList');
+
+        if (!is_array($rawUserIdList)) {
+            return;
+        }
+
+        $userIdList = $this->normalizeIdList($rawUserIdList);
+
+        if ($userIdList === []) {
             return;
         }
 
@@ -70,41 +84,82 @@ class AutoFollow implements Job
             return;
         }
 
-        foreach ($userIdList as $i => $userId) {
-            $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+        $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
+        /** @var list<string> $eligibleUserIdList */
+        $eligibleUserIdList = [];
 
-            if (!$user) {
-                unset($userIdList[$i]);
+        foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
+            $userCollection = $userRepository
+                ->where([Attribute::ID => $userIdChunk])
+                ->find();
 
-                continue;
+            $usersById = [];
+
+            foreach ($userCollection as $user) {
+                $usersById["\0" . $user->getId()] = $user;
             }
 
-            try {
-                $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-            } catch (AclNotImplemented) {
-                $hasAccess = false;
-            }
+            foreach ($userIdChunk as $userId) {
+                $user = $usersById["\0" . $userId] ?? null;
 
-            if (!$hasAccess) {
-                unset($userIdList[$i]);
+                if (!$user) {
+                    continue;
+                }
+
+                try {
+                    $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
+                } catch (AclNotImplemented) {
+                    $hasAccess = false;
+                }
+
+                if ($hasAccess) {
+                    $eligibleUserIdList[] = $userId;
+                }
             }
         }
 
-        $userIdList = array_values($userIdList);
-
-        foreach ($userIdList as $i => $userId) {
-            if ($this->service->checkIsFollowed($entity, $userId)) {
-                unset($userIdList[$i]);
-            }
-        }
-
-        $userIdList = array_values($userIdList);
-
-        if (!count($userIdList)) {
+        if ($eligibleUserIdList === []) {
             return;
         }
 
-        $this->service->followEntityMass($entity, $userIdList);
+        $subscriptionRepository = $this->entityManager->getRDBRepository(StreamSubscription::ENTITY_TYPE);
+        /** @var list<string> $toFollowUserIdList */
+        $toFollowUserIdList = [];
+
+        foreach (array_chunk($eligibleUserIdList, self::BATCH_SIZE) as $userIdChunk) {
+            $existingCollection = $subscriptionRepository
+                ->select(['userId'])
+                ->where([
+                    'entityType' => $entityType,
+                    'entityId' => $entityId,
+                    'userId' => $userIdChunk,
+                ])
+                ->find();
+
+            $existingSet = [];
+
+            foreach ($existingCollection as $existing) {
+                $existingUserId = $existing->get('userId');
+
+                if (is_string($existingUserId) || is_int($existingUserId)) {
+                    $existingSet["\0" . $existingUserId] = true;
+                }
+            }
+
+            foreach ($userIdChunk as $userId) {
+                if (isset($existingSet["\0" . $userId])) {
+                    continue;
+                }
+
+                $toFollowUserIdList[] = $userId;
+            }
+        }
+
+        if ($toFollowUserIdList === []) {
+            return;
+        }
+
+        $this->service->followEntityMass($entity, $toFollowUserIdList);
 
         $notes = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
@@ -119,7 +174,35 @@ class AutoFollow implements Job
         $params = new Params(Util::generateId());
 
         foreach ($notes as $note) {
-            $this->notificationService->notifyAboutNote($userIdList, $note, $params);
+            $this->notificationService->notifyAboutNote($toFollowUserIdList, $note, $params);
         }
+    }
+
+    /**
+     * @param array<mixed> $idList
+     * @return list<string>
+     */
+    private function normalizeIdList(array $idList): array
+    {
+        $seenIds = [];
+        /** @var list<string> $uniqueIdList */
+        $uniqueIdList = [];
+
+        foreach ($idList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $key = "\0" . $id;
+
+            if (isset($seenIds[$key])) {
+                continue;
+            }
+
+            $seenIds[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        return $uniqueIdList;
     }
 }

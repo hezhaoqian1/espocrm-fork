@@ -828,6 +828,268 @@ class ServiceTest extends TestCase
         $this->assertStringContainsString("('123', 'Account', '45678')", $pgInsertSql);
     }
 
+    public function testUnfollowEntityMassReturnsFalseWhenStreamDisabled(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-1');
+
+        $this->metadata
+            ->expects($this->once())
+            ->method('get')
+            ->with('scopes.Account.stream')
+            ->willReturn(false);
+
+        $this->entityManager->expects($this->never())->method('getQueryExecutor');
+
+        $this->assertFalse($this->createService()->unfollowEntityMass($entity, ['u-1', 'u-2']));
+    }
+
+    public function testUnfollowEntityMassReturnsTrueAndSkipsDbWhenEmptyOrOnlyInvalidIds(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-1');
+
+        $this->metadata
+            ->method('get')
+            ->with('scopes.Account.stream')
+            ->willReturn(true);
+
+        $this->entityManager->expects($this->never())->method('getQueryExecutor');
+
+        $service = $this->createService();
+
+        $this->assertTrue($service->unfollowEntityMass($entity, []));
+
+        /** @var array<int, mixed> $invalidIds */
+        $invalidIds = ['', null, 0, false, 1.5, [], new \stdClass()];
+        /** @phpstan-ignore argument.type */
+        $this->assertTrue($service->unfollowEntityMass($entity, $invalidIds));
+    }
+
+    public function testUnfollowEntityMassDeduplicatesPreservesZeroAndNumericStringsChunksBy500AndSqlParity(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-1');
+
+        $this->metadata
+            ->method('get')
+            ->with('scopes.Account.stream')
+            ->willReturn(true);
+
+        /** @var array<int, mixed> $ids */
+        $ids = ['', null, 0, false, 1.5, [], new \stdClass(), '0', '00123', '123', '45678', '45678', '0'];
+
+        for ($i = 5; $i <= 1005; $i++) {
+            $ids[] = 'u-' . $i;
+        }
+
+        $ids[] = '00123';
+        $ids[] = 'u-1005';
+
+        $this->entityManager
+            ->method('getQueryBuilder')
+            ->willReturn(new QueryBuilder());
+
+        /** @var list<Delete> $executedDeletes */
+        $executedDeletes = [];
+
+        $executor = $this->createMock(QueryExecutor::class);
+        $executor
+            ->expects($this->exactly(3))
+            ->method('execute')
+            ->willReturnCallback(function (Delete $delete) use (&$executedDeletes): PDOStatement {
+                $executedDeletes[] = $delete;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->entityManager
+            ->method('getQueryExecutor')
+            ->willReturn($executor);
+
+        /** @phpstan-ignore argument.type */
+        $result = $this->createService()->unfollowEntityMass($entity, $ids);
+
+        $this->assertTrue($result);
+        $this->assertCount(3, $executedDeletes);
+
+        $chunk0Where = $executedDeletes[0]->getRaw()['whereClause'] ?? [];
+        $chunk1Where = $executedDeletes[1]->getRaw()['whereClause'] ?? [];
+        $chunk2Where = $executedDeletes[2]->getRaw()['whereClause'] ?? [];
+
+        $this->assertIsArray($chunk0Where);
+        $this->assertIsArray($chunk1Where);
+        $this->assertIsArray($chunk2Where);
+
+        $this->assertSame('acc-1', $chunk0Where['entityId']);
+        $this->assertSame('Account', $chunk0Where['entityType']);
+        $this->assertIsArray($chunk0Where['userId']);
+        $this->assertCount(500, $chunk0Where['userId']);
+        $this->assertSame('0', $chunk0Where['userId'][0]);
+        $this->assertSame('00123', $chunk0Where['userId'][1]);
+        $this->assertSame('123', $chunk0Where['userId'][2]);
+        $this->assertSame('45678', $chunk0Where['userId'][3]);
+        $this->assertSame('u-5', $chunk0Where['userId'][4]);
+
+        $this->assertIsArray($chunk1Where['userId']);
+        $this->assertCount(500, $chunk1Where['userId']);
+
+        $this->assertIsArray($chunk2Where['userId']);
+        $this->assertCount(5, $chunk2Where['userId']);
+        $this->assertSame('u-1005', $chunk2Where['userId'][4]);
+
+        $ormMetadata = new OrmMetadata(new class () implements MetadataDataProvider {
+            /**
+             * @return array<string, mixed>
+             */
+            public function get(): array
+            {
+                return [
+                    StreamSubscription::ENTITY_TYPE => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID, 'dbType' => 'bigint', 'autoincrement' => true],
+                            'entityId' => ['type' => Entity::FOREIGN_ID],
+                            'entityType' => ['type' => Entity::FOREIGN_TYPE],
+                            'userId' => ['type' => Entity::FOREIGN_ID],
+                        ],
+                    ],
+                ];
+            }
+        });
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('quote')->willReturnCallback(fn (string $v): string => "'" . str_replace("'", "''", $v) . "'");
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturnCallback(fn (): StreamSubscription => $this->createEmptySubscription());
+
+        $mysqlComposer = new MysqlQueryComposer($pdo, $entityFactory, $ormMetadata);
+        $pgComposer = new PostgresqlQueryComposer($pdo, $entityFactory, $ormMetadata);
+
+        $mysqlDeleteSql = $mysqlComposer->composeDelete($executedDeletes[0]);
+        $pgDeleteSql = $pgComposer->composeDelete($executedDeletes[0]);
+
+        $this->assertStringContainsString("IN ('0','00123','123','45678'", $mysqlDeleteSql);
+        $this->assertStringContainsString("IN ('0','00123','123','45678'", $pgDeleteSql);
+        $this->assertStringContainsString('DELETE FROM `stream_subscription`', $mysqlDeleteSql);
+        $this->assertStringContainsString('DELETE FROM "stream_subscription"', $pgDeleteSql);
+    }
+
+    public function testFollowEntityMassFiltersNonStringAndEmptyIdsWhilePreservingZeroId(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-1');
+
+        $this->metadata
+            ->method('get')
+            ->with('scopes.Account.stream')
+            ->willReturn(true);
+
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with([
+                'entityType' => 'Account',
+                'entityId' => 'acc-1',
+                'userId' => ['0', '00123', '123'],
+            ])
+            ->willReturnSelf();
+        $selectBuilder
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([]));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->expects($this->once())->method('select')->with(['userId'])->willReturn($selectBuilder);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturnCallback(fn (): StreamSubscription => $this->createEmptySubscription());
+
+        /** @var list<string> $insertedUserIds */
+        $insertedUserIds = [];
+        $mapper = $this->createMock(Mapper::class);
+        $mapper
+            ->expects($this->once())
+            ->method('massInsert')
+            ->willReturnCallback(function (Collection $collection) use (&$insertedUserIds): void {
+                foreach ($collection as $sub) {
+                    $uid = $sub->get('userId');
+                    $this->assertIsString($uid);
+                    $insertedUserIds[] = $uid;
+                }
+            });
+
+        $this->entityManager->method('getMapper')->willReturn($mapper);
+
+        $service = $this->createService();
+
+        /** @var array<int, mixed> $onlyInvalid */
+        $onlyInvalid = ['', null, 0, false, 1.5, [], new \stdClass(), 'system'];
+        /** @phpstan-ignore argument.type */
+        $service->followEntityMass($entity, $onlyInvalid, skipAclCheck: true);
+
+        /** @var array<int, mixed> $mixed */
+        $mixed = ['', null, 0, false, 'system', '0', '00123', '123', '0'];
+        /** @phpstan-ignore argument.type */
+        $service->followEntityMass($entity, $mixed, skipAclCheck: true);
+
+        $this->assertSame(['0', '00123', '123'], $insertedUserIds);
+    }
+
+    public function testUnfollowEntityIdListFiltersNonStringAndEmptyIdsWhilePreservingZeroId(): void
+    {
+        $this->metadata
+            ->method('get')
+            ->with('scopes.Account.stream')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->method('getQueryBuilder')
+            ->willReturn(new QueryBuilder());
+
+        /** @var list<Delete> $executedDeletes */
+        $executedDeletes = [];
+        $executor = $this->createMock(QueryExecutor::class);
+        $executor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Delete $delete) use (&$executedDeletes): PDOStatement {
+                $executedDeletes[] = $delete;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->entityManager
+            ->method('getQueryExecutor')
+            ->willReturn($executor);
+
+        $service = $this->createService();
+
+        /** @var array<int, mixed> $onlyInvalid */
+        $onlyInvalid = ['', null, 0, false, 1.5, [], new \stdClass()];
+        /** @phpstan-ignore argument.type */
+        $this->assertTrue($service->unfollowEntityIdList('Account', $onlyInvalid, 'u-1'));
+
+        /** @var array<int, mixed> $mixed */
+        $mixed = ['', null, 0, false, '0', '00123', '0'];
+        /** @phpstan-ignore argument.type */
+        $this->assertTrue($service->unfollowEntityIdList('Account', $mixed, 'u-1'));
+
+        $this->assertCount(1, $executedDeletes);
+        $where = $executedDeletes[0]->getRaw()['whereClause'] ?? [];
+        $this->assertIsArray($where);
+        $this->assertSame(['0', '00123'], $where['entityId']);
+    }
+
     private function createTargetEntity(string $entityType, string $id): BaseEntity
     {
         $defs = [

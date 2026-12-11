@@ -152,25 +152,7 @@ class Service
             return;
         }
 
-        $systemUserId = $this->systemUser->getId();
-        $seenUserIds = [];
-        /** @var list<string> $userIdList */
-        $userIdList = [];
-
-        foreach ($sourceUserIdList as $id) {
-            if ($id === $systemUserId) {
-                continue;
-            }
-
-            $key = "\0" . $id;
-
-            if (isset($seenUserIds[$key])) {
-                continue;
-            }
-
-            $seenUserIds[$key] = true;
-            $userIdList[] = $id;
-        }
+        $userIdList = $this->normalizeIdList($sourceUserIdList, $this->systemUser->getId());
 
         if ($userIdList === []) {
             return;
@@ -425,23 +407,10 @@ class Service
             return false;
         }
 
-        if ($entityIdList === []) {
+        $uniqueIdList = $this->normalizeIdList($entityIdList);
+
+        if ($uniqueIdList === []) {
             return true;
-        }
-
-        $seenIds = [];
-        /** @var list<string> $uniqueIdList */
-        $uniqueIdList = [];
-
-        foreach ($entityIdList as $id) {
-            $key = "\0" . $id;
-
-            if (isset($seenIds[$key])) {
-                continue;
-            }
-
-            $seenIds[$key] = true;
-            $uniqueIdList[] = $id;
         }
 
         $queryBuilder = $this->entityManager->getQueryBuilder();
@@ -462,6 +431,75 @@ class Service
         }
 
         return true;
+    }
+
+    /**
+     * No stream check access intentionally.
+     *
+     * @param string[] $userIdList
+     */
+    public function unfollowEntityMass(Entity $entity, array $userIdList): bool
+    {
+        if (!$this->checkIsEnabled($entity->getEntityType())) {
+            return false;
+        }
+
+        $uniqueUserIdList = $this->normalizeIdList($userIdList);
+
+        if ($uniqueUserIdList === []) {
+            return true;
+        }
+
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        foreach (array_chunk($uniqueUserIdList, self::BATCH_SIZE) as $userIdChunk) {
+            $delete = $queryBuilder
+                ->delete()
+                ->from(StreamSubscription::ENTITY_TYPE)
+                ->where([
+                    'userId' => $userIdChunk,
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                ])
+                ->build();
+
+            $queryExecutor->execute($delete);
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<mixed> $idList
+     * @return list<string>
+     */
+    private function normalizeIdList(array $idList, ?string $excludeId = null): array
+    {
+        $seenIds = [];
+        /** @var list<string> $uniqueIdList */
+        $uniqueIdList = [];
+
+        foreach ($idList as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            if ($excludeId !== null && $id === $excludeId) {
+                continue;
+            }
+
+            $key = "\0" . $id;
+
+            if (isset($seenIds[$key])) {
+                continue;
+            }
+
+            $seenIds[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        return $uniqueIdList;
     }
 
     public function followEntity(Entity $entity, string $userId, bool $skipAclCheck = false): bool
