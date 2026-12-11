@@ -35,6 +35,7 @@ use Espo\Tools\Export\Factory;
 use Espo\Tools\Export\Result;
 use Espo\Core\Utils\Language;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Entities\Export;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
@@ -66,20 +67,25 @@ class Process implements Job
             throw new RuntimeException("Export '$id' not found.");
         }
 
-        $user = $this->getUser($entity, $data);
-
         try {
+            $user = $this->getUser($entity, $data);
+            $params = $entity->getParams();
+
+            if (!$params->applyAccessControl()) {
+                throw new RuntimeException("Export entity '{$entity->getId()}', access control must be enabled.");
+            }
+
             $export = $this->factory->createForUser($user);
 
             $this->setRunning($entity);
 
             $result = $export
-                ->setParams($entity->getParams())
+                ->setParams($params)
                 ->run();
         } catch (Throwable $e) {
             $this->setFailed($entity);
 
-            throw new RuntimeException("Export job error: " . $e->getMessage());
+            throw new RuntimeException("Export job error: " . $e->getMessage(), previous: $e);
         }
 
         $this->setSuccess($entity, $result);
@@ -138,8 +144,16 @@ class Process implements Job
     {
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($entity->getCreatedBy()->getId());
 
-        if (!$user) {
+        if (!$user || (bool) $user->get(Attribute::DELETED)) {
             throw new RuntimeException("Export entity '{$entity->getId()}', user not found.");
+        }
+
+        if (!$user->isActive()) {
+            throw new RuntimeException("Export entity '{$entity->getId()}', user is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("Export entity '{$entity->getId()}', portal user is not allowed.");
         }
 
         $userScopes = $data->get(self::PARAM_USER_SCOPES);

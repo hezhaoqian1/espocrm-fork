@@ -36,6 +36,8 @@ use Espo\Core\AclManager;
 use Espo\Core\Acl;
 
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\ORM\Name\Attribute;
 
 class Factory
 {
@@ -54,8 +56,19 @@ class Factory
         return $this->injectableFactory->create(Export::class);
     }
 
+    /**
+     * @throws Forbidden
+     */
     public function createForUser(User $user): Export
     {
+        if ((bool) $user->get(Attribute::DELETED)) {
+            throw new Forbidden("User is deleted.");
+        }
+
+        if (!$user->isActive()) {
+            throw new Forbidden("User is not active.");
+        }
+
         $bindingContainer = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
             ->bindInstance(Acl::class, $this->aclManager->createUserAcl($user))
