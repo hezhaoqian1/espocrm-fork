@@ -112,7 +112,42 @@ class MysqlQueryComposerTest extends TestCase
             'attributes' => [
                 'id' => ['type' => Entity::ID],
                 'name' => ['type' => Entity::VARCHAR],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'accountName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'account',
+                    'foreign' => 'name',
+                ],
                 'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+            ],
+            'relations' => [
+                'account' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Account',
+                    'key' => 'accountId',
+                    'foreignKey' => 'id',
+                ],
+            ],
+        ];
+        $ormMetadata['Opportunity'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'accountName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'account',
+                    'foreign' => 'name',
+                ],
+                'deleted' => ['type' => Entity::BOOL, 'default' => 0],
+            ],
+            'relations' => [
+                'account' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Account',
+                    'key' => 'accountId',
+                    'foreignKey' => 'id',
+                ],
             ],
         ];
         $ormMetadata['DeferredAccount'] = [
@@ -5570,5 +5605,180 @@ class MysqlQueryComposerTest extends TestCase
                 'Deferred join must fall back for untrimmed outer WHERE case #' . $idx,
             );
         }
+    }
+
+    public function testDeferredJoinSelectHashAliasExpressionFallback(): void
+    {
+        // Bug #1: unqualified `#`-prefixed alias expression in SELECT causes ambiguous column error
+        // when deferred join projects `_espo_lrl.id` alongside `JOIN account AS account`.
+        foreach ([
+            ['id', ['#id', 'rawId']],
+            ['id', ['LOWER:(#id)', 'lowerId']],
+        ] as $idx => $select) {
+            $sql = $this->query->composeSelect(
+                SelectBuilder::create()
+                    ->from('Account')
+                    ->select($select)
+                    ->order('name', 'ASC')
+                    ->limit(2000, 50)
+                    ->build()
+            );
+
+            $this->assertStringNotContainsString(
+                '_espo_lrl',
+                $sql,
+                'Deferred join must fall back for #-prefixed SELECT expression case #' . $idx,
+            );
+        }
+
+        $aliasObjSql = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Account')
+                ->select('id')
+                ->select(Expression::alias('id'), 'rawId')
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+
+        $this->assertStringNotContainsString('_espo_lrl', $aliasObjSql);
+    }
+
+    public function testDeferredJoinNestedRawSubqueryEntityTypeFallback(): void
+    {
+        // Bug #2a: nested raw `=s` with `entityType` + `selectParams` referencing foreign `accountName`
+        // correlates to outer `Case`'s implicit `LEFT JOIN account` -> must fall back.
+        $subExistsIn = SelectBuilder::create()
+            ->from('Contact')
+            ->select(['id'])
+            ->where([
+                'id=s' => [
+                    'entityType' => 'Opportunity',
+                    'selectParams' => [
+                        'select' => ['id'],
+                        'whereClause' => ['accountName' => 'Acme'],
+                    ],
+                ],
+            ])
+            ->withDeleted()
+            ->build();
+
+        $sqlIn = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Case')
+                ->select(['id', 'name', 'accountName'])
+                ->where(Cond::exists($subExistsIn))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $sqlIn);
+
+        // Bug #2b: `!=s` variant with `entityType` + `selectParams` referencing foreign `accountName`.
+        $subExistsNotIn = SelectBuilder::create()
+            ->from('Contact')
+            ->select(['id'])
+            ->where([
+                'id!=s' => [
+                    'entityType' => 'Opportunity',
+                    'selectParams' => [
+                        'select' => ['id'],
+                        'whereClause' => ['accountName' => 'Acme'],
+                    ],
+                ],
+            ])
+            ->withDeleted()
+            ->build();
+
+        $sqlNotIn = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Case')
+                ->select(['id', 'name', 'accountName'])
+                ->where(Cond::exists($subExistsNotIn))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $sqlNotIn);
+
+        // Bug #2c: nested raw `=s` omitting both `from` and `entityType` inherits enclosing subquery entity.
+        $subInheritEntity = SelectBuilder::create()
+            ->from('Opportunity', 'opp')
+            ->select(['id'])
+            ->where([
+                'opp.id=s' => [
+                    'selectParams' => [
+                        'select' => ['id'],
+                        'whereClause' => ['accountName' => 'Acme'],
+                    ],
+                ],
+            ])
+            ->withDeleted()
+            ->build();
+
+        $sqlInherit = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Case')
+                ->select(['id', 'name', 'accountName'])
+                ->where(Cond::exists($subInheritEntity))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $sqlInherit);
+
+        // Bug #2d: nested raw `=s` with `entityType` targeting custom `where` attribute (`Contact.name`).
+        $subCustomWhere = SelectBuilder::create()
+            ->from('Note', 'n')
+            ->select(['id'])
+            ->where([
+                'n.parentId=s' => [
+                    'entityType' => 'Contact',
+                    'selectParams' => [
+                        'select' => ['id'],
+                        'whereClause' => ['name*' => '%Acme%'],
+                    ],
+                ],
+            ])
+            ->withDeleted()
+            ->build();
+
+        $sqlCustomWhere = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Case')
+                ->select(['id', 'name', 'accountName'])
+                ->where(Cond::exists($subCustomWhere))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringNotContainsString('_espo_lrl', $sqlCustomWhere);
+
+        // Positive control: safe nested raw `=s` without outer-alias or custom-where references stays eligible.
+        $subSafe = SelectBuilder::create()
+            ->from('Contact')
+            ->select(['id'])
+            ->where([
+                'id=s' => [
+                    'entityType' => 'Opportunity',
+                    'selectParams' => [
+                        'select' => ['id'],
+                        'whereClause' => ['name' => 'Acme'],
+                    ],
+                ],
+            ])
+            ->withDeleted()
+            ->build();
+
+        $sqlSafe = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Case')
+                ->select(['id', 'name', 'accountName'])
+                ->where(Cond::exists($subSafe))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringContainsString('AS `_espo_lrl`', $sqlSafe);
     }
 }

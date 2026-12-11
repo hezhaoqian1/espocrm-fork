@@ -4437,7 +4437,7 @@ abstract class BaseQueryComposer implements QueryComposer
         }
 
         if (str_starts_with($expression, '#')) {
-            return true;
+            return false;
         }
 
         if (str_contains($expression, '.')) {
@@ -5334,6 +5334,16 @@ abstract class BaseQueryComposer implements QueryComposer
                     $nestedParams = !empty($right['selectParams']) && is_array($right['selectParams']) ?
                         $right['selectParams'] :
                         $right;
+
+                    if (!isset($nestedParams['from']) && !isset($nestedParams['fromQuery'])) {
+                        $nestedFrom = $right['entityType'] ?? $subEntity?->getEntityType();
+
+                        if (!is_string($nestedFrom) || $nestedFrom === '') {
+                            return false;
+                        }
+
+                        $nestedParams['from'] = $nestedFrom;
+                    }
                 } else {
                     return false;
                 }
