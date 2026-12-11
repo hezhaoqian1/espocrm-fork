@@ -49,6 +49,8 @@ use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Selection;
+use Espo\ORM\Query\Part\Where\Exists;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem;
@@ -539,6 +541,7 @@ class FinderTest extends TestCase
         );
 
         // WhereClause with OR plus an AND sibling must NOT split and drop the sibling.
+        /** @var array<int, array<string|int, mixed>> $capturedWhere */
         $capturedWhere = [];
         $mixed = WhereClause::fromRaw([
             'OR' => [
@@ -588,6 +591,7 @@ class FinderTest extends TestCase
         $this->assertSame($withEmptyGroup->getRaw(), $capturedWhere[0]);
 
         // Raw SQL expression string at numeric index inside OR must fall back safely.
+        /** @var array<int, array<string|int, mixed>> $capturedWhere */
         $capturedWhere = [];
         $withRawString = OrGroup::fromRaw([
             "LOWER:(name) = 'acme'",
@@ -599,6 +603,7 @@ class FinderTest extends TestCase
         $this->assertSame($withRawString->getRaw(), $capturedWhere[0]);
 
         // Whitespace-only numeric-keyed string inside nested AND must also fall back (never emit empty WHERE).
+        /** @var array<int, array<string|int, mixed>> $capturedWhere */
         $capturedWhere = [];
         $withWhitespaceNested = OrGroup::fromRaw([
             ['AND' => ['   ']],
@@ -659,6 +664,7 @@ class FinderTest extends TestCase
         $branchSelects = [];
         $finalClonedQuery = null;
         $finalWhere = null;
+        /** @var int $callIndex */
         $callIndex = 0;
 
         $repository = $this->createMock(RDBRepository::class);
@@ -1485,6 +1491,7 @@ class FinderTest extends TestCase
         );
 
         // Nested [0 => [0 => 'raw expr']] falls back cleanly.
+        /** @var array<int, array<string|int, mixed>> $capturedWhere */
         $capturedWhere = [];
         $nestedRaw = OrGroup::fromRaw([
             [0 => [0 => "LOWER:(name) = 'acme'"]],
@@ -1497,6 +1504,7 @@ class FinderTest extends TestCase
 
         // Top-level string-keyed empty 'AND' / 'OR' / 'NOT' inside OrGroup fall back cleanly.
         foreach (['AND', 'OR', 'NOT'] as $logicalOp) {
+            /** @var array<int, array<string|int, mixed>> $capturedWhere */
             $capturedWhere = [];
             $emptyTop = OrGroup::fromRaw([
                 $logicalOp => [],
@@ -3262,5 +3270,967 @@ class FinderTest extends TestCase
         $this->assertStringContainsString('LEFT JOIN "account" AS "accJoin"', $pgSJ->composeSelect($capturedSyntax[3]));
         $this->assertSame([Attribute::ID], $capturedSyntax[5]->getRaw()['select'] ?? [], 'VALUE:accountName must keep select(id)');
         $this->assertSame([Attribute::ID], $capturedSyntax[6]->getRaw()['select'] ?? [], 'LOWER:firstName must keep select(id)');
+    }
+
+    public function testImplicitJoinGuardHandlesIsNotValueArrayExpressionLists(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        $captured = [];
+        $repo = $this->createCheckRecordingRepository('Contact', $captured, [
+            0 => $this->createStubEntity('Contact', 'c-arr-1'),
+            1 => $this->createStubEntity('Contact', 'c-arr-2'),
+            2 => $this->createStubEntity('Contact', 'c-arr-3'),
+            3 => $this->createStubEntity('Contact', 'c-arr-4'),
+            4 => $this->createStubEntity('Contact', 'c-arr-5'),
+            5 => $this->createStubEntity('Contact', 'c-arr-6'),
+            6 => $this->createStubEntity('Contact', 'c-arr-7'),
+            7 => $this->createStubEntity('Contact', 'c-arr-8'),
+            8 => $this->createStubEntity('Contact', 'c-arr-9'),
+        ]);
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // 0. Outer key: array RHS with dot alias referencing outer implicit BELONGS_TO account.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['id=:' => ['account.id', 'assignedUserId']])
+            )
+        );
+
+        // 1. Outer key: array RHS with non-dot FOREIGN attribute accountName.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['firstName=:' => ['lastName', 'accountName']])
+            )
+        );
+
+        // 2. Outer key: array RHS with Expression object referencing account.id.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['id=:' => [Expression::column('account.id')]])
+            )
+        );
+
+        // 3. Outer key: array RHS with unexpected non-string/non-Expression item -> fail closed.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['id=:' => [123]])
+            )
+        );
+
+        // 4. Subquery key: array RHS referencing outer implicit account.id.
+        $subArrDot = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['accountId=:' => ['account.id', 'contactId']])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subArrDot))
+        );
+
+        // 5. Subquery key: array RHS with Expression item referencing account.id.
+        $subArrExpr = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['accountId=:' => [Expression::column('account.id')]])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subArrExpr))
+        );
+
+        // 6. Subquery key: array RHS with unexpected non-string/non-Expression item -> fail closed.
+        $subArrInvalid = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['accountId=:' => [456]])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subArrInvalid))
+        );
+
+        // 7. Negative control: outer key: array RHS with storable columns MUST keep select(['id']).
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['firstName=:' => ['lastName', 'code']])
+            )
+        );
+
+        // 8. Negative control: subquery key: array RHS with inner storable columns MUST keep select(['id']).
+        $subArrSafe = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['accountId=:' => ['contactId', 'id']])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subArrSafe))
+        );
+
+        $this->assertCount(9, $captured);
+        for ($i = 0; $i <= 6; $i++) {
+            $this->assertSame([], $captured[$i]->getRaw()['select'] ?? [], "Array RHS case #$i must keep wildcard select");
+        }
+        $this->assertSame([Attribute::ID], $captured[7]->getRaw()['select'] ?? [], 'Safe outer array RHS must keep select(id)');
+        $this->assertSame([Attribute::ID], $captured[8]->getRaw()['select'] ?? [], 'Safe subquery array RHS must keep select(id)');
+
+        // findByWhere() OR-branch with key: array RHS must skip splitting!
+        $capturedFind = [];
+        $repoFind = $this->createRecordingRepository($capturedFind, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'c-arr-find')]),
+        ]);
+        $emFind = $this->createMock(EntityManager::class);
+        $emFind->method('getDefs')->willReturn($metadata->getDefs());
+        $emFind->method('getRDBRepository')->with('Contact')->willReturn($repoFind);
+
+        $finderFind = new Finder(
+            $emFind,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $orWhere = OrGroup::fromRaw([
+            ['id=:' => ['account.id', 'assignedUserId']],
+            ['emailAddress=' => 'jane@example.com'],
+        ]);
+        $this->assertNotNull($finderFind->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedFind);
+    }
+
+    public function testImplicitJoinGuardUnwrapsNestedWhereItemsAndFailsClosedOnNonArrayClauses(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        $captured = [];
+        $repo = $this->createCheckRecordingRepository('Contact', $captured, [
+            0 => $this->createStubEntity('Contact', 'c-wi-0'),
+            1 => $this->createStubEntity('Contact', 'c-wi-1'),
+            2 => $this->createStubEntity('Contact', 'c-wi-2'),
+            3 => $this->createStubEntity('Contact', 'c-wi-3'),
+            4 => $this->createStubEntity('Contact', 'c-wi-4'),
+            5 => $this->createStubEntity('Contact', 'c-wi-5'),
+            6 => $this->createStubEntity('Contact', 'c-wi-6'),
+            7 => $this->createStubEntity('Contact', 'c-wi-7'),
+            8 => $this->createStubEntity('Contact', 'c-wi-8'),
+            9 => $this->createStubEntity('Contact', 'c-wi-9'),
+            10 => $this->createStubEntity('Contact', 'c-wi-10'),
+            11 => $this->createStubEntity('Contact', 'c-wi-11'),
+        ]);
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // 0. Nested WhereItem inside integer-keyed AND list.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['AND' => [WhereClause::fromRaw(['accountName' => 'Acme'])]])
+            )
+        );
+
+        // 1. WhereItem directly under NOT.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['NOT' => WhereClause::fromRaw(['account.id' => '1'])])
+            )
+        );
+
+        // 2. Subquery whereClause is a WhereItem object.
+        $subWhereItem = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'whereClause' => WhereClause::fromRaw(['accountId:' => 'account.id']),
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subWhereItem))
+        );
+
+        // 3. Subquery havingClause is a WhereItem object.
+        $subHavingItem = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'havingClause' => WhereClause::fromRaw(['account.id' => '1']),
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subHavingItem))
+        );
+
+        // 4. Subquery joinConditions entry is a WhereItem object.
+        $subJoinCondItem = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'leftJoins' => [['User', 'u']],
+            'joinConditions' => ['u' => WhereClause::fromRaw(['u.id:' => 'account.assignedUserId'])],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subJoinCondItem))
+        );
+
+        // 5. Subquery inline leftJoin ON condition ($joinItem[2]) is a WhereItem object.
+        $subInlineJoinItem = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'leftJoins' => [['User', 'u', WhereClause::fromRaw(['u.id:' => 'account.assignedUserId'])]],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subInlineJoinItem))
+        );
+
+        // 6. Nested WhereItem under NOT inside subquery whereClause.
+        $subNestedNot = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'whereClause' => ['NOT' => WhereClause::fromRaw(['accountId:' => 'account.id'])],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subNestedNot))
+        );
+
+        // 7. Nested WhereItem inside integer-keyed AND list in subquery whereClause.
+        $subNestedAnd = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'whereClause' => ['AND' => [WhereClause::fromRaw(['accountId:' => 'account.id'])]],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subNestedAnd))
+        );
+
+        // 8. Unexpected non-array value under NOT -> fail closed.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['NOT' => 123])
+            )
+        );
+
+        // 9. Unexpected non-array subquery whereClause -> fail closed.
+        $subInvalidWhere = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'whereClause' => 123,
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subInvalidWhere))
+        );
+
+        // 10. Negative control: nested WhereItem referencing only storable column -> MUST keep select(['id']).
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['AND' => [WhereClause::fromRaw(['firstName' => 'Jane'])]])
+            )
+        );
+
+        // 11. Negative control: subquery WhereItem referencing only inner storable column -> MUST keep select(['id']).
+        $subSafeItem = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'whereClause' => WhereClause::fromRaw(['name' => 'Deal']),
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSafeItem))
+        );
+
+        $this->assertCount(12, $captured);
+        for ($i = 0; $i <= 9; $i++) {
+            $this->assertSame([], $captured[$i]->getRaw()['select'] ?? [], "WhereItem case #$i must keep wildcard select");
+        }
+        $this->assertSame([Attribute::ID], $captured[10]->getRaw()['select'] ?? [], 'Safe nested WhereItem must keep select(id)');
+        $this->assertSame([Attribute::ID], $captured[11]->getRaw()['select'] ?? [], 'Safe subquery WhereItem must keep select(id)');
+
+        // findByWhere() OR-branch with subquery WhereItem must skip splitting!
+        $capturedFind = [];
+        $repoFind = $this->createRecordingRepository($capturedFind, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'c-wi-find')]),
+        ]);
+        $emFind = $this->createMock(EntityManager::class);
+        $emFind->method('getDefs')->willReturn($metadata->getDefs());
+        $emFind->method('getRDBRepository')->with('Contact')->willReturn($repoFind);
+
+        $finderFind = new Finder(
+            $emFind,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $orWhere = OrGroup::createBuilder()
+            ->add(Cond::exists($subWhereItem))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+        $this->assertNotNull($finderFind->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedFind);
+    }
+
+    public function testImplicitJoinGuardHandlesSubquerySelectExistsForeignAndCustomWhereAttributes(): void
+    {
+        $rawMeta = $this->createOrmMetadataRaw();
+        $rawMeta['Opportunity'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                'name' => ['type' => Entity::VARCHAR],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'contactId' => ['type' => Entity::FOREIGN_ID],
+                'accountName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'account',
+                    'foreign' => 'name',
+                ],
+                'contactName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'contact',
+                    'foreign' => 'firstName',
+                ],
+                'customAccountFilter' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'where' => [
+                        '=' => [
+                            'whereClause' => [
+                                'account.name=' => '{value}',
+                            ],
+                        ],
+                    ],
+                ],
+                'safeCustomFilter' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'where' => [
+                        '=' => [
+                            'whereClause' => [
+                                'name=' => '{value}',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            'relations' => [
+                'account' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Account',
+                    'key' => 'accountId',
+                    'foreignKey' => 'id',
+                ],
+                'contact' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Contact',
+                    'key' => 'contactId',
+                    'foreignKey' => 'id',
+                ],
+            ],
+        ];
+
+        $provider = $this->createMock(MetadataDataProvider::class);
+        $provider->method('get')->willReturn($rawMeta);
+        $metadata = new Metadata($provider);
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        $innerCorrelated = OrmSelectBuilder::create()
+            ->from('Account', 'a2')
+            ->select('id')
+            ->where(['a2.parentId:' => 'account.id'])
+            ->build();
+
+        $innerNonCorrelated = OrmSelectBuilder::create()
+            ->from('Team')
+            ->select('id')
+            ->where(['name' => 'Alpha'])
+            ->build();
+
+        $captured = [];
+        $repo = $this->createCheckRecordingRepository('Contact', $captured, [
+            0 => $this->createStubEntity('Contact', 'c-sq-0'),
+            1 => $this->createStubEntity('Contact', 'c-sq-1'),
+            2 => $this->createStubEntity('Contact', 'c-sq-2'),
+            3 => $this->createStubEntity('Contact', 'c-sq-3'),
+            4 => $this->createStubEntity('Contact', 'c-sq-4'),
+            5 => $this->createStubEntity('Contact', 'c-sq-5'),
+            6 => $this->createStubEntity('Contact', 'c-sq-6'),
+            7 => $this->createStubEntity('Contact', 'c-sq-7'),
+            8 => $this->createStubEntity('Contact', 'c-sq-8'),
+            9 => $this->createStubEntity('Contact', 'c-sq-9'),
+            10 => $this->createStubEntity('Contact', 'c-sq-10'),
+        ]);
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // 0. Subquery select contains Exists via OrmSelectBuilder::select(Exists, alias).
+        $subSelectExists = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select(Exists::create($innerCorrelated), 'hasParent')
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSelectExists))
+        );
+
+        // 1. Subquery raw select contains Selection::fromExists(...).
+        $subSelectionExists = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => [Selection::fromExists($innerCorrelated, 'hasParent')],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSelectionExists))
+        );
+
+        // 2. Subquery raw select contains Selection wrapping Expression referencing outer account.name.
+        $subSelectionExpr = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => [Selection::create(Expression::column('account.name'), 'acctName')],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSelectionExpr))
+        );
+
+        // 3. Subquery whereClause references non-dot FOREIGN attribute Opportunity.accountName (unjoined in subquery!).
+        $subForeignWhere = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['accountName' => 'Acme'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subForeignWhere))
+        );
+
+        // 4. Subquery whereClause references custom 'where' attribute Opportunity.customAccountFilter.
+        $subCustomWhere = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['customAccountFilter' => 'Acme'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subCustomWhere))
+        );
+
+        // 5. Nested raw '=s' subquery omitting 'from' propagates parent $subEntityType ('Opportunity').
+        $subNestedInheritedFrom = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'whereClause' => [
+                'id=s' => [
+                    'select' => ['id'],
+                    'whereClause' => ['accountName' => 'Acme'],
+                ],
+            ],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subNestedInheritedFrom))
+        );
+
+        // 6. Nested raw '=s' subquery with legacy 'entityType' + 'selectParams' propagates 'Opportunity'.
+        $subNestedLegacyEntityType = Select::fromRaw([
+            'from' => 'Team',
+            'select' => ['id'],
+            'whereClause' => [
+                'id=s' => [
+                    'entityType' => 'Opportunity',
+                    'selectParams' => [
+                        'select' => ['id'],
+                        'whereClause' => ['accountName' => 'Acme'],
+                    ],
+                ],
+            ],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subNestedLegacyEntityType))
+        );
+
+        // 7. Negative control: subquery select with non-correlated Exists MUST keep select(['id']).
+        $subSelectNonCorrelated = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select(Exists::create($innerNonCorrelated), 'hasTeam')
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSelectNonCorrelated))
+        );
+
+        // 8. Negative control: Opportunity subquery explicitly left-joining 'account' shadows outer account -> keep select(['id']).
+        $subShadowedAccount = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->leftJoin('account')
+            ->where(['accountName' => 'Acme'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subShadowedAccount))
+        );
+
+        // 9. Negative control: Opportunity subquery with safe custom 'where' (only references Opportunity.name) -> keep select(['id']).
+        $subSafeCustom = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['safeCustomFilter' => 'Big Deal'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSafeCustom))
+        );
+
+        // 10. Negative control: Opportunity subquery with FOREIGN contactName on Contact (contact is base table, already known) -> keep select(['id']).
+        $subKnownContactForeign = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['contactName' => 'Jane'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subKnownContactForeign))
+        );
+
+        $this->assertCount(11, $captured);
+        for ($i = 0; $i <= 6; $i++) {
+            $this->assertSame([], $captured[$i]->getRaw()['select'] ?? [], "Subquery case #$i must keep wildcard select");
+        }
+        // Verify real MySQL and PG SQL emit outer LEFT JOIN account for both select-Exists (#0) and FOREIGN where (#3).
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($captured[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($captured[0]));
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($captured[3]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($captured[3]));
+
+        for ($i = 7; $i <= 10; $i++) {
+            $this->assertSame([Attribute::ID], $captured[$i]->getRaw()['select'] ?? [], "Negative control #$i must keep select(id)");
+        }
+
+        // findByWhere() OR-branch with subquery FOREIGN accountName AND select-Exists must BOTH skip splitting!
+        foreach ([$subSelectExists, $subForeignWhere] as $idx => $subQuery) {
+            $capturedFind = [];
+            $repoFind = $this->createRecordingRepository($capturedFind, [
+                0 => new EntityCollection([$this->createStubEntity('Contact', "c-sq-find-$idx")]),
+            ]);
+            $emFind = $this->createMock(EntityManager::class);
+            $emFind->method('getDefs')->willReturn($metadata->getDefs());
+            $emFind->method('getRDBRepository')->with('Contact')->willReturn($repoFind);
+
+            $finderFind = new Finder(
+                $emFind,
+                $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+                $this->createMock(WhereBuilderFactory::class),
+            );
+
+            $orWhere = OrGroup::createBuilder()
+                ->add(Cond::exists($subQuery))
+                ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+                ->build();
+
+            $this->assertNotNull($finderFind->findByWhere($this->createStubEntity('Contact'), $orWhere));
+            $this->assertCount(1, $capturedFind);
+            $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedFind[0]));
+            $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedFind[0]));
+        }
+    }
+
+    public function testImplicitJoinGuardHandlesRedTeamR1Bypasses(): void
+    {
+        $rawMeta = $this->createOrmMetadataRaw();
+
+        // Outer Contact custom attributes for R1 findings #1 (outer '{value}' delegation) & #3 (outer select['sql']).
+        $rawMeta['Contact']['attributes']['customA'] = [
+            'type' => Entity::VARCHAR,
+            'notStorable' => true,
+            'where' => [
+                'IN' => [
+                    'whereClause' => [
+                        'customB=' => '{value}',
+                    ],
+                ],
+            ],
+        ];
+        $rawMeta['Contact']['attributes']['customB'] = [
+            'type' => Entity::VARCHAR,
+            'notStorable' => true,
+            'where' => [
+                '=' => [
+                    'whereClause' => [
+                        'firstName=' => '{value}',
+                    ],
+                ],
+                'IN' => [
+                    'whereClause' => [
+                        'account.name=' => '{value}',
+                    ],
+                ],
+            ],
+        ];
+        $rawMeta['Contact']['attributes']['legacyAccountName'] = [
+            'type' => Entity::VARCHAR,
+            'notStorable' => true,
+            'select' => [
+                'sql' => 'account.name',
+            ],
+        ];
+
+        $rawMeta['Opportunity'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                'name' => ['type' => Entity::VARCHAR],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                // R1 Finding #1 (subquery): FOREIGN attribute with partial custom where ('= NULL' only).
+                'accountNamePartialWhere' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'account',
+                    'foreign' => 'name',
+                    'where' => [
+                        '= NULL' => [
+                            'whereClause' => [
+                                'accountId' => null,
+                            ],
+                        ],
+                    ],
+                ],
+                'filterByAccountPartial' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'where' => [
+                        '=' => [
+                            'whereClause' => [
+                                'accountNamePartialWhere=' => '{value}',
+                            ],
+                        ],
+                    ],
+                ],
+                // R1 Finding #2 (subquery groupBy): select-backed attr declaring select['leftJoins'] (discarded in GROUP BY).
+                'acctLabel' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'select' => [
+                        'select' => 'account.name',
+                        'leftJoins' => [['Account', 'account']],
+                    ],
+                ],
+                // R1 Finding #4 (subquery orderBy): FOREIGN attribute referenced via LIST:<attr>:<vals>.
+                'accountName' => [
+                    'type' => Entity::FOREIGN,
+                    'relation' => 'account',
+                    'foreign' => 'name',
+                ],
+            ],
+            'relations' => [
+                'account' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Account',
+                    'key' => 'accountId',
+                    'foreignKey' => 'id',
+                ],
+            ],
+        ];
+
+        $provider = $this->createMock(MetadataDataProvider::class);
+        $provider->method('get')->willReturn($rawMeta);
+        $metadata = new Metadata($provider);
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        $captured = [];
+        $repo = $this->createCheckRecordingRepository('Contact', $captured, [
+            0 => $this->createStubEntity('Contact', 'c-r1-0'),
+            1 => $this->createStubEntity('Contact', 'c-r1-1'),
+            2 => $this->createStubEntity('Contact', 'c-r1-2'),
+            3 => $this->createStubEntity('Contact', 'c-r1-3'),
+            4 => $this->createStubEntity('Contact', 'c-r1-4'),
+            5 => $this->createStubEntity('Contact', 'c-r1-5'),
+        ]);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // 0. R1 #1 (subquery): filterByAccountPartial -> accountNamePartialWhere= '{value}' must still inspect FOREIGN fallback.
+        $subPartialCustomWhere = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['filterByAccountPartial' => 'Acme'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subPartialCustomWhere))
+        );
+
+        // 1. R1 #1 (outer): customA IN -> customB= '{value}' must inspect all customB branches including 'IN' (account.name=).
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['customA=' => ['Acme', 'Beta']])
+            )
+        );
+
+        // 2. R1 #2: subquery groupBy referencing select-backed attr with select['leftJoins'] (join NOT emitted for GROUP BY).
+        $subGroupBySelectAttr = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->groupBy('acctLabel')
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subGroupBySelectAttr))
+        );
+
+        // 3. R1 #3: outer attribute using select['sql'] => 'account.name' inside function expression.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['LOWER:(legacyAccountName)=' => 'acme'])
+            )
+        );
+
+        // 4. R1 #4: subquery orderBy LIST:accountName:Acme,Beta referencing FOREIGN attribute.
+        $subListOrderBy = Select::fromRaw([
+            'from' => 'Opportunity',
+            'select' => ['id'],
+            'orderBy' => [['LIST:accountName:Acme,Beta', 'ASC']],
+        ]);
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subListOrderBy))
+        );
+
+        // 5. Negative control: subquery SELECT (not groupBy) with select-backed acctLabel DOES emit its own leftJoin -> keep select(['id']).
+        $subSelectAttrOwnJoin = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('acctLabel')
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subSelectAttrOwnJoin))
+        );
+
+        $this->assertCount(6, $captured);
+
+        for ($i = 0; $i <= 4; $i++) {
+            $this->assertSame([], $captured[$i]->getRaw()['select'] ?? [], "R1 bypass case #$i must keep wildcard select");
+            $this->assertStringContainsString(
+                'LEFT JOIN `account` AS `account`',
+                $mysqlComposer->composeSelect($captured[$i]),
+                "R1 bypass case #$i must emit MySQL outer LEFT JOIN account"
+            );
+            $this->assertStringContainsString(
+                'LEFT JOIN "account" AS "account"',
+                $pgComposer->composeSelect($captured[$i]),
+                "R1 bypass case #$i must emit PostgreSQL outer LEFT JOIN account"
+            );
+        }
+
+        $this->assertSame([Attribute::ID], $captured[5]->getRaw()['select'] ?? [], 'Negative control #5 must keep select(id)');
+        $neg5Mysql = $mysqlComposer->composeSelect($captured[5]);
+        $neg5Pg = $pgComposer->composeSelect($captured[5]);
+        $this->assertSame(1, substr_count($neg5Mysql, 'LEFT JOIN `account` AS `account`'), 'Negative control #5 must only join account inside subquery (MySQL)');
+        $this->assertSame(1, substr_count($neg5Pg, 'LEFT JOIN "account" AS "account"'), 'Negative control #5 must only join account inside subquery (PostgreSQL)');
+    }
+
+    public function testImplicitJoinGuardHandlesJoinOnConditionDiscardedDynamicJoinsAndSubqueryTemplateDelegation(): void
+    {
+        $rawMeta = $this->createOrmMetadataRaw();
+
+        // Repro C (outer): outerLeftJoinTrigger leftJoin ON references innerCustomWhere whose leftJoins are discarded by getJoinsPart().
+        $rawMeta['Contact']['attributes']['outerLeftJoinTrigger'] = [
+            'type' => Entity::VARCHAR,
+            'notStorable' => true,
+            'where' => [
+                '=' => [
+                    'leftJoins' => [
+                        ['Account', 'a2', ['innerCustomWhere=' => 'Acme']],
+                    ],
+                    'whereClause' => ['a2.name=' => '{value}'],
+                ],
+            ],
+        ];
+        $rawMeta['Contact']['attributes']['innerCustomWhere'] = [
+            'type' => Entity::VARCHAR,
+            'notStorable' => true,
+            'where' => [
+                '=' => [
+                    'leftJoins' => [['Account', 'account']],
+                    'whereClause' => ['account.name=' => '{value}'],
+                ],
+            ],
+        ];
+
+        $rawMeta['Opportunity'] = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                'name' => ['type' => Entity::VARCHAR],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'acctLabel' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'select' => [
+                        'select' => 'account.name',
+                        'leftJoins' => [['Account', 'account']],
+                    ],
+                ],
+                // Repro A: subquery whereDef['leftJoins'] ON condition references acctLabel (select['leftJoins'] discarded).
+                'joinWithAcctLabel' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'where' => [
+                        '=' => [
+                            'leftJoins' => [
+                                ['Account', 'a2', ['acctLabel=' => 'Acme']],
+                            ],
+                            'whereClause' => ['a2.name=' => '{value}'],
+                        ],
+                    ],
+                ],
+                // Repro B: subquery select['leftJoins'] ON condition references acctLabel (select['leftJoins'] discarded).
+                'selectWithJoinCond' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'select' => [
+                        'select' => 'a2.name',
+                        'leftJoins' => [
+                            ['Account', 'a2', ['acctLabel=' => 'Acme']],
+                        ],
+                    ],
+                ],
+                // Subquery '{value}' custom-where delegation (subCustomA -> subCustomB 'IN' referencing account.name=).
+                'subCustomA' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'where' => [
+                        'IN' => [
+                            'whereClause' => [
+                                'subCustomB=' => '{value}',
+                            ],
+                        ],
+                    ],
+                ],
+                'subCustomB' => [
+                    'type' => Entity::VARCHAR,
+                    'notStorable' => true,
+                    'where' => [
+                        '=' => [
+                            'whereClause' => [
+                                'name=' => '{value}',
+                            ],
+                        ],
+                        'IN' => [
+                            'whereClause' => [
+                                'account.name=' => '{value}',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            'relations' => [
+                'account' => [
+                    'type' => Entity::BELONGS_TO,
+                    'entity' => 'Account',
+                    'key' => 'accountId',
+                    'foreignKey' => 'id',
+                ],
+            ],
+        ];
+
+        $provider = $this->createMock(MetadataDataProvider::class);
+        $provider->method('get')->willReturn($rawMeta);
+        $metadata = new Metadata($provider);
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        $captured = [];
+        $repo = $this->createCheckRecordingRepository('Contact', $captured, [
+            0 => $this->createStubEntity('Contact', 'c-r2-0'),
+            1 => $this->createStubEntity('Contact', 'c-r2-1'),
+            2 => $this->createStubEntity('Contact', 'c-r2-2'),
+            3 => $this->createStubEntity('Contact', 'c-r2-3'),
+            4 => $this->createStubEntity('Contact', 'c-r2-4'),
+        ]);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // 0. Repro A: subquery whereDef['leftJoins'] ON condition references acctLabel.
+        $subReproA = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['joinWithAcctLabel' => 'Acme'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subReproA))
+        );
+
+        // 1. Repro B: subquery select['leftJoins'] ON condition references acctLabel.
+        $subReproB = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('selectWithJoinCond')
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subReproB))
+        );
+
+        // 2. Repro C: outer whereDef['leftJoins'] ON condition references nested custom where with leftJoins.
+        $this->assertTrue(
+            $finder->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['outerLeftJoinTrigger=' => 'Acme'])
+            )
+        );
+
+        // 3. Top-level subquery leftJoin ON condition referencing acctLabel.
+        $subTopJoinOn = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->leftJoin('Account', 'a2', ['acctLabel=' => 'Acme'])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subTopJoinOn))
+        );
+
+        // 4. Subquery '{value}' delegation (subCustomA -> subCustomB 'IN' referencing account.name=).
+        $subTemplateDelegation = OrmSelectBuilder::create()
+            ->from('Opportunity')
+            ->select('id')
+            ->where(['subCustomA=' => ['Acme', 'Beta']])
+            ->build();
+        $this->assertTrue(
+            $finder->checkByWhere($this->createStubEntity('Contact'), Cond::exists($subTemplateDelegation))
+        );
+
+        $this->assertCount(5, $captured);
+
+        for ($i = 0; $i <= 4; $i++) {
+            $this->assertSame([], $captured[$i]->getRaw()['select'] ?? [], "R2 case #$i must keep wildcard select");
+            $this->assertStringContainsString(
+                'LEFT JOIN `account` AS `account`',
+                $mysqlComposer->composeSelect($captured[$i]),
+                "R2 case #$i must emit MySQL outer LEFT JOIN account"
+            );
+            $this->assertStringContainsString(
+                'LEFT JOIN "account" AS "account"',
+                $pgComposer->composeSelect($captured[$i]),
+                "R2 case #$i must emit PostgreSQL outer LEFT JOIN account"
+            );
+        }
     }
 }
