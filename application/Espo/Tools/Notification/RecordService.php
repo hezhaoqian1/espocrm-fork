@@ -31,15 +31,21 @@ namespace Espo\Tools\Notification;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\Portal\Acl as PortalAcl;
+use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Record\Collection as RecordCollection;
+use Espo\Core\Select\AccessControl\FilterFactory as AccessControlFilterFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Config;
@@ -74,7 +80,7 @@ use Espo\Tools\User\PreferencesProvider;
 use PDO;
 use stdClass;
 
-class RecordService implements Di\UserAware, Di\AclManagerAware
+class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFactoryAware
 {
     private const string COLUMN_GROUP_TYPE = 'groupType';
     private const string COLUMN_GROUP_UNREAD_COUNT = 'groupedUnreadCount';
@@ -84,6 +90,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
 
     private ?User $currentUser = null;
     private ?AclManager $aclManager = null;
+    private ?InjectableFactory $injectableFactory = null;
     private ?Acl $activeAcl = null;
     private ?string $activeAclUserId = null;
 
@@ -119,6 +126,11 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
         $this->aclManager = $aclManager;
     }
 
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
+
     /**
      * @throws Forbidden
      */
@@ -146,7 +158,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
             return $this->aclManager->createUserAcl($user);
         }
 
-        return $this->acl;
+        throw new Forbidden("Cannot evaluate another user's notifications without AclManager.");
     }
 
     /**
@@ -199,6 +211,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
      */
     private function getInternal(User $user, SearchParams $searchParams, ?string $beforeNumber = null): RecordCollection
     {
+        if ($beforeNumber !== null && $beforeNumber !== '' && !ctype_digit($beforeNumber)) {
+            throw new BadRequest("Invalid beforeNumber cursor.");
+        }
+
         $offset = $searchParams->getOffset();
         $limit = $searchParams->getMaxSize();
 
@@ -442,7 +458,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
 
             if (
                 $relatedParentId !== null &&
-                !$this->canReadRecord($relatedParentType, $relatedParentId, $user)
+                !$this->canReadRecord(
+                    $relatedParentType,
+                    $relatedParentId,
+                    $user,
+                    includeDeleted: $type === Notification::TYPE_ENTITY_REMOVED
+                )
             ) {
                 $this->dropFromCollection($collection, $index, $count);
 
@@ -573,6 +594,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
                 }
             }
 
+            if (
+                $emailIdsToCheck === [] &&
+                $this->getAcl()->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL
+            ) {
+                $this->dropFromCollection($collection, $index, $count);
+
+                return;
+            }
+
             foreach (array_map('strval', array_keys($emailIdsToCheck)) as $emId) {
                 if (!$this->canReadRecord(Email::ENTITY_TYPE, $emId, $user)) {
                     $this->dropFromCollection($collection, $index, $count);
@@ -641,7 +671,13 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
 
             if (
                 $relatedParentId !== null &&
-                !$this->canReadRecordCached($relatedParentType, $relatedParentId, $user, false, $recordAccessCache)
+                !$this->canReadRecordCached(
+                    $relatedParentType,
+                    $relatedParentId,
+                    $user,
+                    $type === Notification::TYPE_ENTITY_REMOVED,
+                    $recordAccessCache
+                )
             ) {
                 return false;
             }
@@ -704,6 +740,13 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
 
             if (is_string($rawEmailId) && $rawEmailId !== '') {
                 $emailIdsToCheck[$rawEmailId] = true;
+            }
+
+            if (
+                $emailIdsToCheck === [] &&
+                $this->getAcl()->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL
+            ) {
+                return false;
             }
 
             foreach (array_map('strval', array_keys($emailIdsToCheck)) as $emId) {
@@ -847,12 +890,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
 
         $scopes = $this->metadata->get('scopes', []);
 
-        foreach ($scopes as $scope => $item) {
-            if (empty($item['entity'])) {
-                continue;
-            }
+        if (!is_array($scopes)) {
+            return [];
+        }
 
-            if (empty($item['object'])) {
+        foreach ($scopes as $scope => $item) {
+            if (!is_string($scope) || !is_array($item) || empty($item['entity']) || !empty($item['skipRebuild'])) {
                 continue;
             }
 
@@ -1493,7 +1536,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
     /**
      * @return string[]
      */
-    private function getRestrictedRelatedScopes(): array
+    private function getRestrictedRelatedScopes(?User $user = null): array
     {
         $restricted = [];
         $acl = $this->getAcl();
@@ -1503,20 +1546,21 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
             return [];
         }
 
+        $isAdmin = $acl->checkAdmin();
+        $isSuperAdmin = $user !== null && $user->isSuperAdmin() && $isAdmin;
+
         foreach ($scopes as $scope => $item) {
-            if (!is_string($scope) || empty($item['entity']) || empty($item['object'])) {
+            if (
+                !is_string($scope) ||
+                !is_array($item) ||
+                empty($item['entity']) ||
+                !empty($item['skipRebuild']) ||
+                $scope === Note::ENTITY_TYPE
+            ) {
                 continue;
             }
 
             if (!$this->canReadScope($scope)) {
-                continue;
-            }
-
-            try {
-                if ($acl->getLevel($scope, Table::ACTION_READ) === Table::LEVEL_ALL) {
-                    continue;
-                }
-            } catch (AclNotImplemented) {
                 continue;
             }
 
@@ -1527,6 +1571,35 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
                 continue;
             }
 
+            try {
+                $level = $acl->getLevel($scope, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            $hasSelectFilterMap = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']));
+            $hasSelectMandatory = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap', 'mandatory']));
+            $hasSelectResolver = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterResolverClassName']));
+
+            if ($level === Table::LEVEL_ALL) {
+                if (
+                    ($scope === User::ENTITY_TYPE && !$isSuperAdmin) ||
+                    (!$isAdmin && $hasSelectMandatory)
+                ) {
+                    $restricted[] = $scope;
+                }
+
+                continue;
+            }
+
+            if ($level === Table::LEVEL_NO) {
+                if (!$isAdmin && ($hasSelectResolver || $hasSelectFilterMap)) {
+                    $restricted[] = $scope;
+                }
+
+                continue;
+            }
+
             $restricted[] = $scope;
         }
 
@@ -1534,24 +1607,341 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
     }
 
     /**
+     * Non-object / boolean RDB scopes that pass checkScope(READ) for non-admins
+     * and define a custom PHP AccessChecker without an SQL Select AccessControlFilterResolver.
+     *
+     * @return string[]
+     */
+    private function getPhpOnlyRestrictedScopes(): array
+    {
+        $acl = $this->getAcl();
+
+        if ($acl->checkAdmin()) {
+            return [];
+        }
+
+        $scopes = $this->metadata->get('scopes', []);
+
+        if (!is_array($scopes)) {
+            return [];
+        }
+
+        $phpOnly = [];
+
+        foreach ($scopes as $scope => $item) {
+            if (
+                !is_string($scope) ||
+                !is_array($item) ||
+                empty($item['entity']) ||
+                !empty($item['skipRebuild']) ||
+                $scope === Note::ENTITY_TYPE
+            ) {
+                continue;
+            }
+
+            if (!$this->canReadScope($scope)) {
+                continue;
+            }
+
+            try {
+                $level = $acl->getLevel($scope, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            if ($level !== Table::LEVEL_NO) {
+                continue;
+            }
+
+            if (
+                !$this->metadata->get(['selectDefs', $scope, 'accessControlFilterResolverClassName']) &&
+                !$this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']) &&
+                $this->metadata->get(['aclDefs', $scope, 'accessCheckerClassName'])
+            ) {
+                $phpOnly[] = $scope;
+            }
+        }
+
+        return $phpOnly;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getIgnoreStreamParentScopeList(): array
+    {
+        $ignore = [];
+        $scopes = $this->metadata->get('scopes', []);
+
+        if (!is_array($scopes)) {
+            return [];
+        }
+
+        foreach ($scopes as $scope => $item) {
+            if (!is_string($scope) || !is_array($item) || empty($item['entity']) || !empty($item['skipRebuild'])) {
+                continue;
+            }
+
+            if (!$this->canReadScope($scope) || !$this->canStreamScope($scope)) {
+                $ignore[] = $scope;
+            }
+        }
+
+        return $ignore;
+    }
+
+    /**
      * @param string[] $restrictedScopes
      */
-    private function buildRestrictedRelatedTypeGuard(array $restrictedScopes, User $user): OrGroup
-    {
+    private function buildRestrictedRelatedTypeGuard(
+        array $restrictedScopes,
+        User $user,
+        string $typeColumn = 'relatedType',
+        string $idColumn = 'relatedId',
+    ): OrGroup {
         $orBranches = [
-            Expr::isNull(Expr::column('relatedId')),
-            Expr::isNull(Expr::column('relatedType')),
-            Cond::notIn(Expr::column('relatedType'), $restrictedScopes),
+            Expr::isNull(Expr::column($idColumn)),
+            Expr::isNull(Expr::column($typeColumn)),
+            Cond::notIn(Expr::column($typeColumn), $restrictedScopes),
         ];
 
         foreach ($restrictedScopes as $scope) {
             $orBranches[] = AndGroup::create(
-                Cond::equal(Expr::column('relatedType'), Expr::value($scope)),
-                Cond::in(Expr::column('relatedId'), $this->buildReadableEntityIdSubQuery($scope, $user))
+                Cond::equal(Expr::column($typeColumn), Expr::value($scope)),
+                Cond::in(Expr::column($idColumn), $this->buildReadableEntityIdSubQuery($scope, $user))
             );
         }
 
         return OrGroup::create(...$orBranches);
+    }
+
+    private function buildStreamableEntityIdSubQuery(string $entityType, User $user, string $streamLevel): ?Select
+    {
+        $streamFilterName = $user->isPortal()
+            ? match ($streamLevel) {
+                Table::LEVEL_OWN => 'portalOnlyOwn',
+                PortalTable::LEVEL_ACCOUNT => 'portalOnlyAccount',
+                PortalTable::LEVEL_CONTACT => 'portalOnlyContact',
+                Table::LEVEL_ALL => 'portalAll',
+                default => null,
+            }
+            : match ($streamLevel) {
+                Table::LEVEL_OWN => 'onlyOwn',
+                Table::LEVEL_TEAM => 'onlyTeam',
+                default => null,
+            };
+
+        if ($streamFilterName === null || $this->injectableFactory === null) {
+            return null;
+        }
+
+        $activeAcl = $this->getAcl();
+        $bindingsBuilder = BindingContainerBuilder::create()
+            ->bindInstance(Acl::class, $activeAcl);
+
+        if ($this->aclManager !== null) {
+            $bindingsBuilder->bindInstance(AclManager::class, $this->aclManager);
+        }
+
+        if ($user->isPortal()) {
+            if (
+                !$activeAcl instanceof PortalAcl ||
+                ($this->aclManager !== null && !$this->aclManager instanceof PortalAclManager)
+            ) {
+                return null;
+            }
+
+            $bindingsBuilder->bindInstance(PortalAcl::class, $activeAcl);
+
+            if ($this->aclManager instanceof PortalAclManager) {
+                $bindingsBuilder->bindInstance(PortalAclManager::class, $this->aclManager);
+            }
+        }
+
+        $filterFactory = $this->injectableFactory->createWithBinding(
+            AccessControlFilterFactory::class,
+            $bindingsBuilder->build()
+        );
+
+        if (!$filterFactory->has($entityType, $streamFilterName)) {
+            return null;
+        }
+
+        $streamBuilder = SelectBuilder::create()
+            ->from($entityType)
+            ->select([Attribute::ID])
+            ->where([Attribute::DELETED => false]);
+
+        if ($filterFactory->has($entityType, 'mandatory')) {
+            $filterFactory->create($entityType, $user, 'mandatory')->apply($streamBuilder);
+        }
+
+        $filterFactory->create($entityType, $user, $streamFilterName)->apply($streamBuilder);
+
+        return $streamBuilder
+            ->select([Attribute::ID])
+            ->order([])
+            ->limit(null, null)
+            ->build();
+    }
+
+    private function buildNoteParentAclGuard(User $user): WhereItem
+    {
+        $acl = $this->getAcl();
+        $parentOrBranches = [];
+
+        // Branch 1: parentless Note::TYPE_POST matching Note\AccessChecker / AclPortal\Note\AccessChecker.
+        $parentlessTargetOr = [
+            Cond::equal(Expr::column('createdById'), Expr::value($user->getId())),
+        ];
+
+        if ($user->isPortal()) {
+            $portalId = $user->getPortalId();
+
+            if (is_string($portalId) && $portalId !== '') {
+                $parentlessTargetOr[] = AndGroup::create(
+                    Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_PORTALS)),
+                    Cond::in(
+                        Expr::column(Attribute::ID),
+                        SelectBuilder::create()
+                            ->from('NotePortal')
+                            ->select(['noteId'])
+                            ->where([
+                                'portalId' => $portalId,
+                                Attribute::DELETED => false,
+                            ])
+                            ->build()
+                    )
+                );
+            }
+        } else {
+            $parentlessTargetOr[] = Cond::equal(
+                Expr::column('targetType'),
+                Expr::value(Note::TARGET_ALL)
+            );
+
+            $teamIdList = $user->getTeamIdList();
+
+            if ($teamIdList !== []) {
+                $parentlessTargetOr[] = AndGroup::create(
+                    Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_TEAMS)),
+                    Cond::in(
+                        Expr::column(Attribute::ID),
+                        SelectBuilder::create()
+                            ->from('NoteTeam')
+                            ->select(['noteId'])
+                            ->where([
+                                'teamId' => $teamIdList,
+                                Attribute::DELETED => false,
+                            ])
+                            ->build()
+                    )
+                );
+            }
+
+            $parentlessTargetOr[] = AndGroup::create(
+                Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_USERS)),
+                Cond::in(
+                    Expr::column(Attribute::ID),
+                    SelectBuilder::create()
+                        ->from('NoteUser')
+                        ->select(['noteId'])
+                        ->where([
+                            'userId' => $user->getId(),
+                            Attribute::DELETED => false,
+                        ])
+                        ->build()
+                )
+            );
+
+            if ($acl->getPermissionLevel(Permission::PORTAL) === Table::LEVEL_YES) {
+                $parentlessTargetOr[] = Cond::equal(
+                    Expr::column('targetType'),
+                    Expr::value(Note::TARGET_PORTALS)
+                );
+            }
+        }
+
+        $parentOrBranches[] = AndGroup::create(
+            Expr::isNull(Expr::column('parentType')),
+            Expr::isNull(Expr::column('parentId')),
+            Cond::equal(Expr::column(Note::FIELD_TYPE), Expr::value(Note::TYPE_POST)),
+            count($parentlessTargetOr) === 1
+                ? $parentlessTargetOr[0]
+                : OrGroup::create(...$parentlessTargetOr)
+        );
+
+        // Branch 2: parented Note requiring live parent existence + ACTION_READ + ACTION_STREAM.
+        $scopes = $this->metadata->get('scopes', []);
+
+        if (is_array($scopes)) {
+            foreach ($scopes as $scope => $item) {
+                if (
+                    !is_string($scope) ||
+                    !is_array($item) ||
+                    empty($item['entity']) ||
+                    !empty($item['skipRebuild']) ||
+                    $scope === Note::ENTITY_TYPE
+                ) {
+                    continue;
+                }
+
+                if (
+                    empty($item['stream']) &&
+                    empty($item['object']) &&
+                    ($item['acl'] ?? null) !== true
+                ) {
+                    continue;
+                }
+
+                if (
+                    !$this->entityManager->hasRepository($scope) ||
+                    !$this->entityManager->getRepository($scope) instanceof RDBRepository
+                ) {
+                    continue;
+                }
+
+                if (!$this->canReadScope($scope) || !$this->canStreamScope($scope)) {
+                    continue;
+                }
+
+                try {
+                    $readLevel = $acl->getLevel($scope, Table::ACTION_READ);
+                    $streamLevel = $acl->getLevel($scope, Table::ACTION_STREAM);
+                } catch (AclNotImplemented) {
+                    continue;
+                }
+
+                if ($readLevel === Table::LEVEL_NO || $streamLevel === Table::LEVEL_NO) {
+                    continue;
+                }
+
+                $scopeBranch = [
+                    Cond::equal(Expr::column('parentType'), Expr::value($scope)),
+                    Expr::isNotNull(Expr::column('parentId')),
+                    Cond::in(
+                        Expr::column('parentId'),
+                        $this->buildReadableEntityIdSubQuery($scope, $user)
+                    ),
+                ];
+
+                if ($streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
+                    $streamSubQuery = $this->buildStreamableEntityIdSubQuery($scope, $user, $streamLevel);
+
+                    if ($streamSubQuery === null) {
+                        continue;
+                    }
+
+                    $scopeBranch[] = Cond::in(Expr::column('parentId'), $streamSubQuery);
+                }
+
+                $parentOrBranches[] = AndGroup::create(...$scopeBranch);
+            }
+        }
+
+        return count($parentOrBranches) === 1
+            ? $parentOrBranches[0]
+            : OrGroup::create(...$parentOrBranches);
     }
 
     /**
@@ -1682,7 +2072,18 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
                 )
             );
 
-            $restrictedRelatedScopes = $this->getRestrictedRelatedScopes();
+            $restrictedRelatedScopes = $this->getRestrictedRelatedScopes($user);
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $builder->where(
+                    OrGroup::create(
+                        Cond::in(Expr::column(Notification::FIELD_TYPE), $noteBackedGroupTypes),
+                        Expr::isNull(Expr::column(Notification::ATTR_RELATED_TYPE)),
+                        Cond::notIn(Expr::column(Notification::ATTR_RELATED_TYPE), $phpOnlyRestrictedScopes)
+                    )
+                );
+            }
 
             if ($restrictedRelatedScopes !== []) {
                 $builder->where(
@@ -1713,20 +2114,37 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
                 }
 
                 $ignoreScopeList = $this->getIgnoreScopeList();
+                $ignoreStreamParentScopeList = $this->getIgnoreStreamParentScopeList();
 
-                if ($ignoreScopeList !== []) {
+                if ($ignoreStreamParentScopeList !== []) {
                     $noteSubBuilder->where([
                         'OR' => [
                             'parentType' => null,
-                            'parentType!=' => $ignoreScopeList,
+                            'parentType!=' => $ignoreStreamParentScopeList,
                         ],
                     ]);
+                }
+
+                if ($ignoreScopeList !== []) {
                     $noteSubBuilder->where([
                         'OR' => [
                             'relatedType' => null,
                             'relatedType!=' => $ignoreScopeList,
                         ],
                     ]);
+                }
+
+                if ($phpOnlyRestrictedScopes !== []) {
+                    $noteSubBuilder->where([
+                        'OR' => [
+                            'relatedType' => null,
+                            'relatedType!=' => $phpOnlyRestrictedScopes,
+                        ],
+                    ]);
+                }
+
+                if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+                    $noteSubBuilder->where($this->buildNoteParentAclGuard($user));
                 }
 
                 if (!$this->canReadScope(Email::ENTITY_TYPE)) {
@@ -1742,7 +2160,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
                             'relatedType!=' => Email::ENTITY_TYPE,
                         ],
                     ]);
-                } elseif ($this->getAcl()->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+                } elseif (
+                    $this->entityManager->hasRepository(Email::ENTITY_TYPE) &&
+                    $this->entityManager->getRepository(Email::ENTITY_TYPE) instanceof RDBRepository
+                ) {
                     $readableEmailSub = $this->buildReadableEmailIdSubQuery($user);
 
                     $noteSubBuilder->where(
@@ -1899,6 +2320,46 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
 
             $this->applyRelatedAccess($builder);
 
+            // Partition rows with divergent data->emailId (or phpOnly relatedParentType) into Rest for exact PHP ACL.
+            $builder->where(
+                OrGroup::create(
+                    Expr::isNull(Expr::column(Notification::FIELD_DATA)),
+                    Cond::notLike(Expr::column(Notification::FIELD_DATA), Expr::value('%"emailId"%')),
+                    Cond::like(
+                        Expr::column(Notification::FIELD_DATA),
+                        Expr::concat(
+                            Expr::value('%"emailId":"'),
+                            Expr::column(Notification::ATTR_RELATED_ID),
+                            Expr::value('"%')
+                        )
+                    )
+                )
+            );
+
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $builder->where(
+                    OrGroup::create(
+                        Expr::isNull(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE)),
+                        Cond::notIn(Expr::column(Notification::ATTR_RELATED_PARENT_TYPE), $phpOnlyRestrictedScopes)
+                    )
+                );
+            }
+
+            $restrictedRelatedScopes = $this->getRestrictedRelatedScopes($user);
+
+            if ($restrictedRelatedScopes !== []) {
+                $builder->where(
+                    $this->buildRestrictedRelatedTypeGuard(
+                        $restrictedRelatedScopes,
+                        $user,
+                        Notification::ATTR_RELATED_PARENT_TYPE,
+                        Notification::ATTR_RELATED_PARENT_ID
+                    )
+                );
+            }
+
             if (!$this->canReadScope(Email::ENTITY_TYPE)) {
                 $builder->where(Cond::equal(Expr::value(1), Expr::value(0)));
             } else {
@@ -1926,6 +2387,58 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
     ): SelectBuilder {
         return $this->withUserAcl($user, function () use ($searchParams, $user, $notRead, $beforeNumber): SelectBuilder {
             $searchParams = $this->prepareUnionBranchSearchParams($searchParams);
+            $noteBackedGroupTypes = [
+                Notification::TYPE_NOTE,
+                Notification::TYPE_USER_REACTION,
+            ];
+            $phpOnlyRestrictedScopes = $this->getPhpOnlyRestrictedScopes();
+
+            $noteGroupComplementOr = [
+                Notification::FIELD_TYPE => null,
+                Notification::FIELD_TYPE . '!=' => $this->getRecordGroupNoteTypes(),
+                Notification::ATTR_RELATED_PARENT_ID => null,
+                Notification::ATTR_RELATED_PARENT_TYPE => null,
+                Notification::ATTR_RELATED_ID => null,
+                [
+                    Notification::FIELD_TYPE => $noteBackedGroupTypes,
+                    'OR' => [
+                        Notification::ATTR_RELATED_TYPE => null,
+                        Notification::ATTR_RELATED_TYPE . '!=' => Note::ENTITY_TYPE,
+                    ],
+                ],
+            ];
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $noteGroupComplementOr[] = [
+                    Notification::FIELD_TYPE . '!=' => $noteBackedGroupTypes,
+                    Notification::ATTR_RELATED_TYPE => $phpOnlyRestrictedScopes,
+                ];
+            }
+
+            $emailGroupComplementBranches = [
+                Expr::isNull(Expr::column(Notification::FIELD_TYPE)),
+                Cond::notEqual(Expr::column(Notification::FIELD_TYPE), Expr::value(Notification::TYPE_EMAIL_RECEIVED)),
+                Expr::isNull(Expr::column(Notification::ATTR_RELATED_ID)),
+                AndGroup::create(
+                    Expr::isNotNull(Expr::column(Notification::FIELD_DATA)),
+                    Cond::like(Expr::column(Notification::FIELD_DATA), Expr::value('%"emailId"%')),
+                    Cond::notLike(
+                        Expr::column(Notification::FIELD_DATA),
+                        Expr::concat(
+                            Expr::value('%"emailId":"'),
+                            Expr::column(Notification::ATTR_RELATED_ID),
+                            Expr::value('"%')
+                        )
+                    )
+                ),
+            ];
+
+            if ($phpOnlyRestrictedScopes !== []) {
+                $emailGroupComplementBranches[] = Cond::in(
+                    Expr::column(Notification::ATTR_RELATED_PARENT_TYPE),
+                    $phpOnlyRestrictedScopes
+                );
+            }
 
             $builder = $this->selectBuilderFactory
                 ->create()
@@ -1960,32 +2473,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
                 ])
                 ->where([
                     [
-                        'OR' => [
-                            Notification::FIELD_TYPE => null,
-                            Notification::FIELD_TYPE . '!=' => $this->getRecordGroupNoteTypes(),
-                            Notification::ATTR_RELATED_PARENT_ID => null,
-                            Notification::ATTR_RELATED_PARENT_TYPE => null,
-                            Notification::ATTR_RELATED_ID => null,
-                            [
-                                Notification::FIELD_TYPE => [
-                                    Notification::TYPE_NOTE,
-                                    Notification::TYPE_USER_REACTION,
-                                ],
-                                'OR' => [
-                                    Notification::ATTR_RELATED_TYPE => null,
-                                    Notification::ATTR_RELATED_TYPE . '!=' => Note::ENTITY_TYPE,
-                                ],
-                            ],
-                        ],
-                    ],
-                    [
-                        'OR' => [
-                            Notification::FIELD_TYPE => null,
-                            Notification::FIELD_TYPE . '!=' => Notification::TYPE_EMAIL_RECEIVED,
-                            Notification::ATTR_RELATED_ID => null,
-                        ],
+                        'OR' => $noteGroupComplementOr,
                     ],
                 ])
+                ->where(OrGroup::create(...$emailGroupComplementBranches))
                 ->where([Notification::ATTR_USER_ID => $user->getId()])
                 ->order([])
                 ->order(Notification::ATTR_NUMBER, Order::DESC);
@@ -2020,6 +2511,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware
     {
         try {
             return $this->getAcl()->checkScope($scope, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            return false;
+        }
+    }
+
+    private function canStreamScope(string $scope): bool
+    {
+        try {
+            return $this->getAcl()->checkScope($scope, Table::ACTION_STREAM);
         } catch (AclNotImplemented) {
             return false;
         }

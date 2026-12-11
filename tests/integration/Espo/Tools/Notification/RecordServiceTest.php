@@ -405,4 +405,227 @@ class RecordServiceTest extends BaseTestCase
         $this->assertNotNull($emailGroup, 'Readable EmailReceived group must be returned across grouped pages.');
         $this->assertSame(1, (int) $emailGroup->get('groupedUnreadCount'), 'Audit #6: Unreadable EmailReceived notification must be excluded from Email group count.');
     }
+
+    public function testWave167GroupedNoteStreamAclEmailParentAclEntityRemovedAndBeforeNumberValidation(): void
+    {
+        $em = $this->getEntityManager();
+        $otherUser = $this->createUser('wave167_other');
+
+        // Viewer has:
+        // - Account: READ=all, STREAM=own (can read otherUser's Account, CANNOT stream it!)
+        // - Lead: READ=all, STREAM=no (can read Lead, CANNOT stream any Lead!)
+        // - Case: READ=own, STREAM=own
+        // - Email: READ=own
+        // - Team: READ=no (non-object RDB entity!)
+        $viewer = $this->createUser('wave167_viewer', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                \Espo\Entities\Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+                \Espo\Entities\Team::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $prefs = $em->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $viewer->getId());
+        if ($prefs) {
+            $prefs->set('notificationGrouping', true);
+            $em->saveEntity($prefs);
+        }
+
+        // 1. Account owned by viewer (streamable) vs Account owned by otherUser (READ=all, STREAM=own -> NOT streamable!)
+        $ownAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W167 Own Acc',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+        $otherAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W167 Other Acc',
+            'assignedUserId' => $otherUser->getId(),
+        ]);
+        $lead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'lastName' => 'W167 NoStream Lead',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+
+        $noteOwnAcc = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $ownAcc->getId(),
+            'post' => 'Streamable own account post',
+        ], [SaveOption::SILENT => true]);
+        $noteOtherAcc = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $otherAcc->getId(),
+            'post' => 'Non-streamable other account post',
+        ], [SaveOption::SILENT => true]);
+        $noteNoStreamLead = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE,
+            'parentId' => $lead->getId(),
+            'post' => 'No-stream lead post',
+        ], [SaveOption::SILENT => true]);
+
+        // Notification on streamable own Account -> MUST appear (1)
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $noteOwnAcc->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $ownAcc->getId(),
+            'data' => (object) ['noteId' => $noteOwnAcc->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect #1: Notification on READ-ok / STREAM-denied other Account -> MUST be excluded!
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $noteOtherAcc->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $otherAcc->getId(),
+            'data' => (object) ['noteId' => $noteOtherAcc->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect #1: Notification on READ=all / STREAM=no Lead -> MUST be excluded!
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $viewer->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $noteNoStreamLead->getId(),
+            'relatedParentType' => \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE,
+            'relatedParentId' => $lead->getId(),
+            'data' => (object) ['noteId' => $noteNoStreamLead->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 2. Defect #2 & #3: EmailReceived with readable ownEmail, unreadable Case relatedParent, divergent data->emailId, and missing IDs
+        $ownEmail = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'W167 Own Email',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+        $secretEmail = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'W167 Secret Email',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+        $ownCase = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'W167 Own Case',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+        $secretCase = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'W167 Secret Case',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Readable EmailReceived on own Case -> MUST appear (groupedUnreadCount = 1) (2)
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $ownEmail->getId(),
+            'relatedParentType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedParentId' => $ownCase->getId(),
+            'data' => (object) ['emailId' => $ownEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect #2: Readable ownEmail but unreadable secretCase relatedParent -> MUST NOT appear or inflate email group!
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $ownEmail->getId(),
+            'relatedParentType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedParentId' => $secretCase->getId(),
+            'data' => (object) ['emailId' => $ownEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect #2 (divergent data->emailId): relatedId=ownEmail, data->emailId=secretEmail -> MUST route to Rest and be dropped!
+        $divergentNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => $ownEmail->getId(),
+            'data' => (object) ['emailId' => $secretEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // Defect #3: EmailReceived with missing relatedId AND missing data->emailId under Email READ=own -> MUST be dropped!
+        $emptyEmailNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'userId' => $viewer->getId(),
+            'relatedType' => \Espo\Entities\Email::ENTITY_TYPE,
+            'relatedId' => null,
+            'data' => (object) ['emailName' => 'No ID Leak'],
+        ], [SaveOption::SILENT => true]);
+
+        // 3. Defect #6: TYPE_ENTITY_REMOVED whose own Case relatedParent is soft-deleted -> MUST be preserved! (3)
+        $deletedOwnCase = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'W167 Own Soft-Deleted Case',
+            'assignedUserId' => $viewer->getId(),
+        ], [SaveOption::SILENT => true]);
+        $em->removeEntity($deletedOwnCase);
+
+        $remOwnParent = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_ENTITY_REMOVED,
+            'userId' => $viewer->getId(),
+            'relatedParentType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedParentId' => $deletedOwnCase->getId(),
+            'relatedType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedId' => $deletedOwnCase->getId(),
+            'data' => (object) ['entityType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, 'entityId' => $deletedOwnCase->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        $this->authenticate('wave167_viewer');
+        $service = $this->getInjectableFactory()->create(RecordService::class);
+        $currentViewer = $this->getContainer()->getByClass(User::class);
+
+        // Defect #7: Invalid non-digit beforeNumber MUST throw BadRequest!
+        $threwBadBefore = false;
+        try {
+            $service->get($currentViewer, SearchParams::fromRaw(['maxSize' => 10]), beforeNumber: 'abc');
+        } catch (\Espo\Core\Exceptions\BadRequest) {
+            $threwBadBefore = true;
+        }
+        $this->assertTrue($threwBadBefore, 'Defect #7: Non-digit beforeNumber must throw BadRequest.');
+
+        // Exactly 3 visible items: (1) ownAcc RecordGroup, (2) EmailReceived group (count=1), (3) remOwnParent!
+        $this->assertSame(
+            3,
+            $service->getNotReadCount($currentViewer),
+            'Wave 167: Grouped unread count must equal 3 (ownAcc RecordGroup + 1 valid EmailReceived + own soft-deleted TYPE_ENTITY_REMOVED).'
+        );
+
+        $res = $service->get($currentViewer, SearchParams::fromRaw(['maxSize' => 20]));
+        $items = [...$res->getCollection()];
+        $ids = array_map(static fn (Notification $n): string => $n->getId(), $items);
+
+        $this->assertCount(3, $items, 'Wave 167: Grouped get() must return exactly 3 items matching getNotReadCount().');
+        $this->assertContains('Record_Account_' . $ownAcc->getId(), $ids, 'Own streamable Account group must appear.');
+        $this->assertNotContains('Record_Account_' . $otherAcc->getId(), $ids, 'Defect #1: Other Account with READ=all/STREAM=own must NOT appear.');
+        $this->assertNotContains('Record_Lead_' . $lead->getId(), $ids, 'Defect #1: Lead with STREAM=no must NOT appear.');
+        $this->assertNotContains($divergentNotif->getId(), $ids, 'Defect #2: Divergent data->emailId notification must be routed to Rest and dropped.');
+        $this->assertNotContains($emptyEmailNotif->getId(), $ids, 'Defect #3: Missing-ID EmailReceived must be dropped under Email READ=own.');
+        $this->assertContains($remOwnParent->getId(), $ids, 'Defect #6: Own soft-deleted Case TYPE_ENTITY_REMOVED must NOT be silently dropped.');
+
+        $emailGroup = null;
+        foreach ($items as $it) {
+            if ($it->getGroupType() === Notification::GROUP_TYPE_EMAIL_RECEIVED) {
+                $emailGroup = $it;
+            }
+        }
+        $this->assertNotNull($emailGroup, 'Valid EmailReceived group must appear.');
+        $this->assertSame(1, (int) $emailGroup->get('groupedUnreadCount'), 'Defect #2: EmailReceived with unreadable Case relatedParent must NOT inflate groupedUnreadCount.');
+    }
 }

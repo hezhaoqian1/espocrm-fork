@@ -578,7 +578,10 @@ class Wave159RetroAudit154To157HardeningTest extends TestCase
             $cfg,
             $this->createMock(PreferencesProvider::class),
         );
+        $aclMgrSuper = $this->createMock(AclManager::class);
+        $aclMgrSuper->method('createUserAcl')->willReturn($aclSuper);
         $svcWithSuperDi->setUser($superAdminUser);
+        $svcWithSuperDi->setAclManager($aclMgrSuper);
         $notifForRegular = $this->makeNotification('n-abs-reg', Notification::TYPE_ASSIGN, [
             'relatedType' => 'Account',
             'relatedId' => 'acc-1',
