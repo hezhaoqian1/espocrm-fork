@@ -30,22 +30,27 @@
 namespace Espo\Modules\Crm\Tools\MassEmail;
 
 use Espo\Core\Name\Field;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
+use Espo\Core\Utils\Id\DefaultRecordIdGenerator;
+use Espo\Core\Utils\Id\RecordIdGenerator;
 use Espo\Core\Utils\Log;
 use Espo\Modules\Crm\Entities\Campaign;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\Name\Attribute;
-use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use Espo\Entities\EmailAddress;
 use Espo\Modules\Crm\Entities\MassEmail;
 use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Core\Exceptions\Error;
 use Espo\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
+use PDO;
 use stdClass;
 
 class QueueCreator
 {
     private const ERASED_PREFIX = 'ERASED:';
+    private const int BATCH_SIZE = 500;
 
     /** @var string[] */
     protected array $targetLinkList;
@@ -54,6 +59,7 @@ class QueueCreator
         protected EntityManager $entityManager,
         private Metadata $metadata,
         private Log $log,
+        private ?RecordIdGenerator $idGenerator = null,
     ) {
         $this->targetLinkList = $this->metadata->get(['scopes', 'TargetList', 'targetLinkList']) ?? [];
     }
@@ -86,7 +92,9 @@ class QueueCreator
             throw new Error("Mass Email {$massEmail->getId()} should has status 'Pending'.");
         }
 
-        if ($this->toSkipAsInactive($massEmail, $isTest)) {
+        $campaign = $massEmail->getCampaign();
+
+        if ($this->toSkipAsInactive($campaign, $isTest)) {
             $this->log->notice("Skipping mass email {id} queue creation for inactive campaign.", [
                 'id' => $massEmail->getId(),
             ]);
@@ -94,7 +102,7 @@ class QueueCreator
             return;
         }
 
-        $withOptedOut = $massEmail->getCampaign()?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
+        $withOptedOut = $campaign?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
 
         if (!$isTest) {
             $this->cleanupQueueItems($massEmail);
@@ -114,10 +122,15 @@ class QueueCreator
             $itemList[] = $item;
         }
 
+        /** @var list<array{item: stdClass, emailLower: string}> $candidateList */
+        $candidateList = [];
+        /** @var array<string, string> $uniqueLowerMap */
+        $uniqueLowerMap = [];
+
         foreach ($itemList as $item) {
             $emailAddress = $item->emailAddress ?? null;
 
-            if (!$emailAddress) {
+            if (!is_string($emailAddress) || !$emailAddress) {
                 continue;
             }
 
@@ -125,27 +138,84 @@ class QueueCreator
                 continue;
             }
 
-            $emailAddressRecord = $this->getEmailAddressRepository()->getByAddress($emailAddress);
+            $emailLower = strtolower($emailAddress);
 
-            if ($emailAddressRecord && !$withOptedOut && $emailAddressRecord->isOptedOut()) {
-                continue;
+            $candidateList[] = [
+                'item' => $item,
+                'emailLower' => $emailLower,
+            ];
+
+            $uniqueLowerMap["\0" . $emailLower] = $emailLower;
+        }
+
+        if ($candidateList !== []) {
+            $emailAddressStatusMap = $this->loadEmailAddressStatusMap(array_values($uniqueLowerMap));
+
+            $massEmailId = $massEmail->getId();
+            $now = DateTimeUtil::getSystemNowString();
+            $idGenerator = null;
+            $mapper = null;
+            /** @var EntityCollection<EmailQueueItem> $batch */
+            $batch = new EntityCollection([], EmailQueueItem::ENTITY_TYPE);
+
+            foreach ($candidateList as $candidate) {
+                $status = $emailAddressStatusMap["\0" . $candidate['emailLower']] ?? null;
+
+                if ($status !== null && !$withOptedOut && $status['optOut']) {
+                    continue;
+                }
+
+                if ($status !== null && $status['invalid']) {
+                    continue;
+                }
+
+                $item = $candidate['item'];
+
+                /** @var EmailQueueItem $queueItem */
+                $queueItem = $this->entityManager->getNewEntity(EmailQueueItem::ENTITY_TYPE);
+
+                $data = [
+                    'massEmailId' => $massEmailId,
+                    'status' => EmailQueueItem::STATUS_PENDING,
+                    'targetId' => $item->id,
+                    'targetType' => $item->entityType,
+                    'isTest' => $isTest,
+                ];
+
+                if (!$queueItem->has(Attribute::ID)) {
+                    $idGenerator ??= $this->getIdGenerator();
+                    $data[Attribute::ID] = $idGenerator->generate();
+                }
+
+                if ($queueItem->hasAttribute(Field::CREATED_AT)) {
+                    $data[Field::CREATED_AT] = $now;
+                }
+
+                if ($queueItem->hasAttribute(Attribute::DELETED)) {
+                    $data[Attribute::DELETED] = false;
+                }
+
+                if ($queueItem->hasAttribute('attemptCount') && !$queueItem->has('attemptCount')) {
+                    $data['attemptCount'] = 0;
+                }
+
+                $queueItem->setMultiple($data);
+
+                $batch->append($queueItem);
+
+                if (count($batch) >= self::BATCH_SIZE) {
+                    $mapper ??= $this->entityManager->getMapper();
+                    $mapper->massInsert($batch);
+
+                    /** @var EntityCollection<EmailQueueItem> $batch */
+                    $batch = new EntityCollection([], EmailQueueItem::ENTITY_TYPE);
+                }
             }
 
-            if ($emailAddressRecord && $emailAddressRecord->isInvalid()) {
-                continue;
+            if (count($batch) > 0) {
+                $mapper ??= $this->entityManager->getMapper();
+                $mapper->massInsert($batch);
             }
-
-            $queueItem = $this->entityManager->getNewEntity(EmailQueueItem::ENTITY_TYPE);
-
-            $queueItem->set([
-                'massEmailId' => $massEmail->getId(),
-                'status' => EmailQueueItem::STATUS_PENDING,
-                'targetId' => $item->id,
-                'targetType' => $item->entityType,
-                'isTest' => $isTest,
-            ]);
-
-            $this->entityManager->saveEntity($queueItem);
         }
 
         if ($isTest) {
@@ -161,17 +231,89 @@ class QueueCreator
         $this->entityManager->saveEntity($massEmail);
     }
 
-    private function getEmailAddressRepository(): EmailAddressRepository
+    private function getIdGenerator(): RecordIdGenerator
     {
-        /** @var EmailAddressRepository */
-        return $this->entityManager->getRepository(EmailAddress::ENTITY_TYPE);
+        return $this->idGenerator ??= new DefaultRecordIdGenerator($this->metadata);
     }
 
-    private function toSkipAsInactive(MassEmail $massEmail, bool $isTest): bool
+    /**
+     * @param list<string> $lowerAddressList
+     * @return array<string, array{optOut: bool, invalid: bool}>
+     */
+    private function loadEmailAddressStatusMap(array $lowerAddressList): array
+    {
+        if ($lowerAddressList === []) {
+            return [];
+        }
+
+        /** @var array<string, array{optOut: bool, invalid: bool}> $statusMap */
+        $statusMap = [];
+
+        foreach (array_chunk($lowerAddressList, self::BATCH_SIZE) as $chunk) {
+            $query = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(EmailAddress::ENTITY_TYPE)
+                ->select(['lower', 'optOut', 'invalid'])
+                ->where([
+                    'lower' => $chunk,
+                    Attribute::DELETED => false,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                $rowLower = $row['lower'] ?? null;
+
+                if (!is_scalar($rowLower)) {
+                    continue;
+                }
+
+                $lower = strtolower((string) $rowLower);
+
+                if ($lower === '') {
+                    continue;
+                }
+
+                $key = "\0" . $lower;
+
+                if (array_key_exists($key, $statusMap)) {
+                    continue;
+                }
+
+                $statusMap[$key] = [
+                    'optOut' => self::normalizeBool($row['optOut'] ?? false),
+                    'invalid' => self::normalizeBool($row['invalid'] ?? false),
+                ];
+            }
+        }
+
+        return $statusMap;
+    }
+
+    private static function normalizeBool(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return $value !== 0;
+        }
+
+        if (is_string($value)) {
+            return in_array(strtolower($value), ['1', 'true', 't'], true);
+        }
+
+        return (bool) $value;
+    }
+
+    private function toSkipAsInactive(?Campaign $campaign, bool $isTest): bool
     {
         return !$isTest &&
-            $massEmail->getCampaign() &&
-            $massEmail->getCampaign()->getStatus() === Campaign::STATUS_INACTIVE;
+            $campaign &&
+            $campaign->getStatus() === Campaign::STATUS_INACTIVE;
     }
 
     /**
@@ -193,14 +335,14 @@ class QueueCreator
                     ->find();
 
                 foreach ($targets as $target) {
-                    $hashId = $target->getEntityType() . '-' . $target->getId();
+                    $hashId = "\0" . $target->getEntityType() . "\0" . $target->getId();
 
                     $metTargetHash[$hashId] = true;
 
                     $emailAddress = $target->get(Field::EMAIL_ADDRESS);
 
-                    if ($emailAddress) {
-                        $metEmailAddressHash[$emailAddress] = true;
+                    if (is_string($emailAddress) && $emailAddress) {
+                        $metEmailAddressHash["\0" . strtolower($emailAddress)] = true;
                     }
                 }
             }
@@ -222,19 +364,21 @@ class QueueCreator
                     ->find();
 
                 foreach ($records as $record) {
-                    $hashId = $record->getEntityType() . '-' . $record->getId();
+                    $hashId = "\0" . $record->getEntityType() . "\0" . $record->getId();
 
                     $emailAddress = $record->get(Field::EMAIL_ADDRESS);
 
-                    if (!$emailAddress) {
+                    if (!is_string($emailAddress) || !$emailAddress) {
                         continue;
                     }
 
-                    if (!empty($metEmailAddressHash[$emailAddress])) {
+                    $emailKey = "\0" . strtolower($emailAddress);
+
+                    if (isset($metEmailAddressHash[$emailKey])) {
                         continue;
                     }
 
-                    if (!empty($metTargetHash[$hashId])) {
+                    if (isset($metTargetHash[$hashId])) {
                         continue;
                     }
 
@@ -245,7 +389,7 @@ class QueueCreator
                     $itemList[] = $item;
 
                     $metTargetHash[$hashId] = true;
-                    $metEmailAddressHash[$emailAddress] = true;
+                    $metEmailAddressHash[$emailKey] = true;
                 }
             }
         }

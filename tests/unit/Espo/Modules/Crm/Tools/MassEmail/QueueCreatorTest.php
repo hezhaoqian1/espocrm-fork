@@ -1,0 +1,1133 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\Modules\Crm\Tools\MassEmail;
+
+use Espo\Core\Exceptions\Error;
+use Espo\Core\Utils\Id\RecordIdGenerator;
+use Espo\Core\Utils\Log;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\EmailAddress;
+use Espo\Modules\Crm\Entities\Campaign;
+use Espo\Modules\Crm\Entities\EmailQueueItem;
+use Espo\Modules\Crm\Entities\MassEmail;
+use Espo\Modules\Crm\Entities\TargetList;
+use Espo\Modules\Crm\Tools\MassEmail\QueueCreator;
+use Espo\ORM\BaseEntity;
+use Espo\ORM\Collection;
+use Espo\ORM\CollectionFactory;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\EntityFactory;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Mapper\BaseMapper;
+use Espo\ORM\Metadata as OrmMetadata;
+use Espo\ORM\MetadataDataProvider;
+use Espo\ORM\Query\Delete;
+use Espo\ORM\Query\Insert;
+use Espo\ORM\Query\Query;
+use Espo\ORM\Query\Select;
+use Espo\ORM\QueryBuilder;
+use Espo\ORM\QueryComposer\MysqlQueryComposer;
+use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
+use Espo\ORM\Repository\RDBRelation;
+use Espo\ORM\Repository\RDBRelationSelectBuilder;
+use Espo\ORM\SthCollection;
+use Espo\ORM\Type\AttributeType;
+use Espo\Repositories\EmailAddress as EmailAddressRepository;
+use PDO;
+use PDOStatement;
+use PHPUnit\Framework\TestCase;
+
+class QueueCreatorTest extends TestCase
+{
+    private OrmMetadata $ormMetadata;
+
+    protected function setUp(): void
+    {
+        $rawDefsMap = [
+            EmailAddress::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'lower' => ['type' => AttributeType::VARCHAR],
+                    'invalid' => ['type' => AttributeType::BOOL, 'default' => false],
+                    'optOut' => ['type' => AttributeType::BOOL, 'default' => false],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
+                ],
+                'relations' => [],
+            ],
+            EmailQueueItem::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
+                    'massEmailId' => ['type' => AttributeType::FOREIGN_ID],
+                    'massEmailName' => ['type' => AttributeType::FOREIGN, 'relation' => 'massEmail', 'foreign' => 'name'],
+                    'status' => ['type' => AttributeType::VARCHAR],
+                    'attemptCount' => ['type' => AttributeType::INT, 'default' => 0],
+                    'targetId' => ['type' => AttributeType::FOREIGN_ID],
+                    'targetType' => ['type' => AttributeType::VARCHAR],
+                    'targetName' => ['type' => AttributeType::VARCHAR, 'notStorable' => true],
+                    'createdAt' => ['type' => AttributeType::DATETIME],
+                    'sentAt' => ['type' => AttributeType::DATETIME],
+                    'emailAddress' => ['type' => AttributeType::VARCHAR],
+                    'isTest' => ['type' => AttributeType::BOOL, 'default' => false],
+                ],
+                'relations' => [],
+            ],
+            MassEmail::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'status' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
+                ],
+                'relations' => [],
+            ],
+            Campaign::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                    'status' => ['type' => AttributeType::VARCHAR],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
+                ],
+                'relations' => [],
+            ],
+            TargetList::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
+                ],
+                'relations' => [],
+            ],
+        ];
+
+        $metadataDataProvider = $this->createMock(MetadataDataProvider::class);
+        $metadataDataProvider->method('get')->willReturn($rawDefsMap);
+        $this->ormMetadata = new OrmMetadata($metadataDataProvider);
+    }
+
+    public function testBatchesEmailAddressLookupAndQueueItemInsertForSmallBatch(): void
+    {
+        $targetList = $this->createTargetList('tl-1');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-1', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [
+            $this->createTargetEntity('Contact', 'c-1', 'Alice@Example.com'),
+            $this->createTargetEntity('Contact', 'c-2', 'bob@example.com'),
+            $this->createTargetEntity('Contact', 'c-3', 'optedout@example.com'),
+            $this->createTargetEntity('Contact', 'c-4', 'invalid@example.com'),
+            $this->createTargetEntity('Contact', 'c-5', 'ERASED:abc123'),
+            $this->createTargetEntity('Contact', 'c-6', ''),
+            $this->createTargetEntity('Contact', 'c-7', null),
+            $this->createTargetEntity('Contact', 'c-8', 'missing@example.com'),
+        ];
+
+        $emailAddressRows = [
+            'alice@example.com' => ['lower' => 'alice@example.com', 'optOut' => 0, 'invalid' => 0],
+            'bob@example.com' => ['lower' => 'bob@example.com', 'optOut' => '0', 'invalid' => '0'],
+            'optedout@example.com' => ['lower' => 'optedout@example.com', 'optOut' => 1, 'invalid' => 0],
+            'invalid@example.com' => ['lower' => 'invalid@example.com', 'optOut' => 0, 'invalid' => 1],
+        ];
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-1:contacts' => $targets],
+            emailAddressRows: $emailAddressRows,
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        // Must NEVER call EmailAddressRepository::getByAddress() (N+1).
+        $this->assertSame(0, $env['getByAddressCalls']);
+
+        // Exactly 1 cleanup DELETE query + 1 batched EmailAddress SELECT query.
+        $this->assertCount(1, $env['deleteQueries']);
+        $this->assertCount(1, $env['selectQueries']);
+
+        $selectRaw = $env['selectQueries'][0]->getRaw();
+        $queriedLowers = $selectRaw['whereClause']['lower'] ?? null;
+        $this->assertIsArray($queriedLowers);
+        // Empty, null, and ERASED: addresses must be filtered BEFORE querying EmailAddress.
+        $this->assertSame(
+            [
+                'alice@example.com',
+                'bob@example.com',
+                'optedout@example.com',
+                'invalid@example.com',
+                'missing@example.com',
+            ],
+            $queriedLowers
+        );
+        $this->assertSame(false, $selectRaw['whereClause']['deleted'] ?? null);
+
+        // Must NOT call saveEntity for EmailQueueItem (only for MassEmail).
+        $this->assertCount(1, $env['savedEntities']);
+        $this->assertSame($massEmail, $env['savedEntities'][0]);
+        $this->assertSame(MassEmail::STATUS_IN_PROCESS, $massEmail->getStatus());
+
+        // Exactly 1 massInsert call with the 3 eligible items (c-1, c-2, c-8).
+        $this->assertCount(1, $env['massInsertBatches']);
+        $inserted = $env['massInsertBatches'][0];
+        $this->assertCount(3, $inserted);
+
+        $expectedTargets = [
+            ['id' => 'gen-id-1', 'targetId' => 'c-1', 'targetType' => 'Contact'],
+            ['id' => 'gen-id-2', 'targetId' => 'c-2', 'targetType' => 'Contact'],
+            ['id' => 'gen-id-3', 'targetId' => 'c-8', 'targetType' => 'Contact'],
+        ];
+
+        foreach ($expectedTargets as $idx => $expected) {
+            $item = $inserted[$idx];
+            $this->assertInstanceOf(EmailQueueItem::class, $item);
+            $this->assertSame($expected['id'], $item->getId());
+            $this->assertSame('me-1', $item->getMassEmailId());
+            $this->assertSame(EmailQueueItem::STATUS_PENDING, $item->getStatus());
+            $this->assertSame($expected['targetId'], $item->getTargetId());
+            $this->assertSame($expected['targetType'], $item->getTargetType());
+            $this->assertFalse($item->isTest());
+            $this->assertFalse((bool) $item->get('deleted'));
+            $this->assertSame(0, $item->getAttemptCount());
+            $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', (string) $item->get('createdAt'));
+        }
+
+        // Standard campaign must filter @relation.optedOut => false on targetList relations.
+        $this->assertSame([['@relation.optedOut' => false]], $env['relationWheres']['tl-1:contacts']);
+    }
+
+    public function testChunksEmailAddressLookupAndMassInsertAt500Boundary(): void
+    {
+        $targetList = $this->createTargetList('tl-big');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-big', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [];
+        $emailAddressRows = [];
+
+        for ($i = 1; $i <= 505; $i++) {
+            $email = "User{$i}@Example.com";
+            $lower = strtolower($email);
+            $targets[] = $this->createTargetEntity('Contact', "c-{$i}", $email);
+            $emailAddressRows[$lower] = ['lower' => $lower, 'optOut' => 0, 'invalid' => 0];
+        }
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-big:contacts' => $targets],
+            emailAddressRows: $emailAddressRows,
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertSame(0, $env['getByAddressCalls']);
+
+        // 505 unique addresses -> 2 EmailAddress SELECT chunks of sizes [500, 5].
+        $this->assertCount(2, $env['selectQueries']);
+        $chunkSizes = array_map(
+            static function (Select $q): int {
+                $val = $q->getRaw()['whereClause']['lower'] ?? [];
+
+                return is_array($val) ? count($val) : 0;
+            },
+            $env['selectQueries']
+        );
+        $this->assertSame([500, 5], $chunkSizes);
+
+        // 505 eligible queue items -> 2 massInsert chunks of sizes [500, 5].
+        $this->assertCount(2, $env['massInsertBatches']);
+        $this->assertSame([500, 5], array_map('count', $env['massInsertBatches']));
+
+        // Verify all 505 unique IDs were assigned and zero EmailQueueItem saveEntity calls.
+        $seenIds = [];
+
+        foreach ($env['massInsertBatches'] as $batch) {
+            foreach ($batch as $entity) {
+                $seenIds[$entity->getId()] = true;
+            }
+        }
+
+        $this->assertCount(505, $seenIds);
+        $this->assertCount(1, $env['savedEntities']);
+        $this->assertSame($massEmail, $env['savedEntities'][0]);
+    }
+
+    public function testInformationalEmailIncludesOptedOutButStillExcludesInvalid(): void
+    {
+        $targetList = $this->createTargetList('tl-info');
+        $campaign = $this->createCampaign(Campaign::TYPE_INFORMATIONAL_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-info', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [
+            $this->createTargetEntity('Contact', 'c-1', 'normal@example.com'),
+            $this->createTargetEntity('Contact', 'c-2', 'OptedOut@Example.com'),
+            $this->createTargetEntity('Contact', 'c-3', 'invalid@example.com'),
+            $this->createTargetEntity('Contact', 'c-4', 'both@example.com'),
+        ];
+
+        $emailAddressRows = [
+            'normal@example.com' => ['lower' => 'normal@example.com', 'optOut' => false, 'invalid' => false],
+            'optedout@example.com' => ['lower' => 'optedout@example.com', 'optOut' => true, 'invalid' => false],
+            'invalid@example.com' => ['lower' => 'invalid@example.com', 'optOut' => false, 'invalid' => true],
+            'both@example.com' => ['lower' => 'both@example.com', 'optOut' => true, 'invalid' => true],
+        ];
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-info:contacts' => $targets],
+            emailAddressRows: $emailAddressRows,
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        // Informational email passes empty where (does not filter @relation.optedOut => false).
+        $this->assertSame([[]], $env['relationWheres']['tl-info:contacts']);
+
+        $this->assertCount(1, $env['massInsertBatches']);
+        $targetIds = array_map(
+            static fn (Entity $e): string => (string) $e->get('targetId'),
+            $env['massInsertBatches'][0]
+        );
+        // c-1 (normal) and c-2 (optOut) included; c-3 (invalid) and c-4 (optOut + invalid) excluded.
+        $this->assertSame(['c-1', 'c-2'], $targetIds);
+    }
+
+    public function testNormalizesPostgresqlBooleanStringsCorrectly(): void
+    {
+        $targetList = $this->createTargetList('tl-pg');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-pg', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [
+            $this->createTargetEntity('Contact', 'pg-ok-1', 'pgfalse@example.com'),
+            $this->createTargetEntity('Contact', 'pg-ok-2', 'pgstrfalse@example.com'),
+            $this->createTargetEntity('Contact', 'pg-ok-3', 'pgnull@example.com'),
+            $this->createTargetEntity('Contact', 'pg-optout-t', 'pgoptout@example.com'),
+            $this->createTargetEntity('Contact', 'pg-optout-true', 'pgoptout2@example.com'),
+            $this->createTargetEntity('Contact', 'pg-invalid-t', 'pginvalid@example.com'),
+        ];
+
+        $emailAddressRows = [
+            // Critical PG test: 'f' must evaluate to FALSE, NOT PHP truthy (bool) 'f' === true!
+            'pgfalse@example.com' => ['lower' => 'pgfalse@example.com', 'optOut' => 'f', 'invalid' => 'f'],
+            'pgstrfalse@example.com' => ['lower' => 'pgstrfalse@example.com', 'optOut' => 'false', 'invalid' => 'FALSE'],
+            'pgnull@example.com' => ['lower' => 'pgnull@example.com', 'optOut' => null, 'invalid' => null],
+            'pgoptout@example.com' => ['lower' => 'pgoptout@example.com', 'optOut' => 't', 'invalid' => 'f'],
+            'pgoptout2@example.com' => ['lower' => 'pgoptout2@example.com', 'optOut' => 'TRUE', 'invalid' => 'f'],
+            'pginvalid@example.com' => ['lower' => 'pginvalid@example.com', 'optOut' => 'f', 'invalid' => 'T'],
+        ];
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-pg:contacts' => $targets],
+            emailAddressRows: $emailAddressRows,
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['massInsertBatches']);
+        $targetIds = array_map(
+            static fn (Entity $e): string => (string) $e->get('targetId'),
+            $env['massInsertBatches'][0]
+        );
+        $this->assertSame(['pg-ok-1', 'pg-ok-2', 'pg-ok-3'], $targetIds);
+    }
+
+    public function testTestModeBypassesStatusCleanupInactiveAndMassEmailSave(): void
+    {
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_INACTIVE);
+        // Non-pending status + inactive campaign are BOTH allowed in test mode.
+        $massEmail = $this->createMassEmail('me-test', MassEmail::STATUS_DRAFT, $campaign, [$this->createTargetList('tl-ignored')]);
+
+        $additionalTargets = [
+            $this->createTargetEntity('Lead', 'l-1', 'TestOne@Example.com'),
+            $this->createTargetEntity('Lead', 'l-2', 'TestOne@Example.com'),
+            $this->createTargetEntity('Lead', 'l-3', 'ERASED:xyz'),
+            $this->createTargetEntity('Lead', 'l-4', 'optedout@example.com'),
+        ];
+
+        $emailAddressRows = [
+            'testone@example.com' => ['lower' => 'testone@example.com', 'optOut' => 0, 'invalid' => 0],
+            'optedout@example.com' => ['lower' => 'optedout@example.com', 'optOut' => 1, 'invalid' => 0],
+        ];
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-ignored:contacts' => [$this->createTargetEntity('Contact', 'c-99', 'ignored@example.com')]],
+            emailAddressRows: $emailAddressRows,
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail, true, $additionalTargets);
+
+        // No cleanup DELETE in test mode.
+        $this->assertCount(0, $env['deleteQueries']);
+        // Duplicate email across additional targets is deduplicated in EmailAddress SELECT query.
+        $this->assertCount(1, $env['selectQueries']);
+        $this->assertSame(
+            ['testone@example.com', 'optedout@example.com'],
+            $env['selectQueries'][0]->getRaw()['whereClause']['lower']
+        );
+
+        // Both l-1 and l-2 queued with isTest=true; l-3 (ERASED) and l-4 (optedOut) skipped.
+        $this->assertCount(1, $env['massInsertBatches']);
+        $inserted = $env['massInsertBatches'][0];
+        $this->assertCount(2, $inserted);
+
+        $this->assertSame('l-1', $inserted[0]->get('targetId'));
+        $this->assertSame('Lead', $inserted[0]->get('targetType'));
+        $this->assertTrue((bool) $inserted[0]->get('isTest'));
+
+        $this->assertSame('l-2', $inserted[1]->get('targetId'));
+        $this->assertSame('Lead', $inserted[1]->get('targetType'));
+        $this->assertTrue((bool) $inserted[1]->get('isTest'));
+
+        // MassEmail status unchanged and not saved.
+        $this->assertSame(MassEmail::STATUS_DRAFT, $massEmail->getStatus());
+        $this->assertCount(0, $env['savedEntities']);
+    }
+
+    public function testThrowsErrorForNonPendingMassEmailWhenNotTest(): void
+    {
+        $massEmail = $this->createMassEmail('me-err', MassEmail::STATUS_IN_PROCESS);
+        $env = $this->createEnvironment();
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+
+        $this->expectException(Error::class);
+        $this->expectExceptionMessage("Mass Email me-err should has status 'Pending'.");
+
+        $creator->create($massEmail);
+    }
+
+    public function testSkipsInactiveCampaignWithNoticeAndNoDbQueries(): void
+    {
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_INACTIVE);
+        $massEmail = $this->createMassEmail('me-inactive', MassEmail::STATUS_PENDING, $campaign);
+
+        $env = $this->createEnvironment();
+        $env['log']->expects($this->once())
+            ->method('notice')
+            ->with(
+                'Skipping mass email {id} queue creation for inactive campaign.',
+                ['id' => 'me-inactive']
+            );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(0, $env['deleteQueries']);
+        $this->assertCount(0, $env['selectQueries']);
+        $this->assertCount(0, $env['massInsertBatches']);
+        $this->assertCount(0, $env['savedEntities']);
+        $this->assertSame(MassEmail::STATUS_PENDING, $massEmail->getStatus());
+    }
+
+    public function testSetsStatusCompleteWhenItemListIsEmptyAndSkipsEmailAddressQuery(): void
+    {
+        $targetList = $this->createTargetList('tl-empty');
+        $massEmail = $this->createMassEmail('me-empty', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-empty:contacts' => []],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['deleteQueries']);
+        $this->assertCount(0, $env['selectQueries']);
+        $this->assertCount(0, $env['massInsertBatches']);
+        $this->assertCount(1, $env['savedEntities']);
+        $this->assertSame(MassEmail::STATUS_COMPLETE, $massEmail->getStatus());
+    }
+
+    public function testSetsStatusInProcessWhenItemListNonEmptyButAllFilteredOut(): void
+    {
+        $targetList = $this->createTargetList('tl-erased');
+        $massEmail = $this->createMassEmail('me-erased', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: [
+                'tl-erased:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-1', 'ERASED:123'),
+                ],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['deleteQueries']);
+        // ERASED address skipped before EmailAddress query -> 0 SELECT queries, 0 massInserts.
+        $this->assertCount(0, $env['selectQueries']);
+        $this->assertCount(0, $env['massInsertBatches']);
+        // Preserves upstream semantics: $itemList !== [] -> STATUS_IN_PROCESS.
+        $this->assertSame(MassEmail::STATUS_IN_PROCESS, $massEmail->getStatus());
+        $this->assertCount(1, $env['savedEntities']);
+    }
+
+    public function testGetItemListDeduplicatesExcludingAndTargetListsCaseInsensitivelyAndNumericSafe(): void
+    {
+        $excludingTl = $this->createTargetList('tl-excl');
+        $tl1 = $this->createTargetList('tl-1');
+        $tl2 = $this->createTargetList('tl-2');
+
+        $massEmail = $this->createMassEmail(
+            'me-dedup',
+            MassEmail::STATUS_PENDING,
+            null,
+            [$tl1, $tl2],
+            [$excludingTl],
+        );
+
+        $env = $this->createEnvironment(
+            relationMap: [
+                'tl-excl:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-excl-id', 'other@example.com'),
+                    $this->createTargetEntity('Contact', 'c-excl-email', 'Excluded@Example.com'),
+                ],
+                'tl-1:contacts' => [
+                    // Excluded by entityType+id
+                    $this->createTargetEntity('Contact', 'c-excl-id', 'fresh@example.com'),
+                    // Excluded by email (different casing!)
+                    $this->createTargetEntity('Contact', 'c-2', 'excluded@example.com'),
+                    // Included first occurrence
+                    $this->createTargetEntity('Contact', '01', 'Alice@Example.com'),
+                    // Numeric-string ID distinct from '01' (must NOT collide!)
+                    $this->createTargetEntity('Contact', '1', 'bob@example.com'),
+                ],
+                'tl-2:contacts' => [
+                    // Duplicate email (different casing!) -> skipped
+                    $this->createTargetEntity('Contact', 'c-3', 'alice@example.com'),
+                    // Duplicate target ID -> skipped
+                    $this->createTargetEntity('Contact', '1', 'bob-alt@example.com'),
+                    // Unique target -> included
+                    $this->createTargetEntity('Contact', 'c-4', 'charlie@example.com'),
+                ],
+            ],
+            emailAddressRows: [],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['massInsertBatches']);
+        $targetIds = array_map(
+            static fn (Entity $e): string => (string) $e->get('targetId'),
+            $env['massInsertBatches'][0]
+        );
+        $this->assertSame(['01', '1', 'c-4'], $targetIds);
+    }
+
+    public function testFirstRowWinsForDuplicateEmailAddressRows(): void
+    {
+        $targetList = $this->createTargetList('tl-dup-row');
+        $massEmail = $this->createMassEmail('me-dup-row', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: [
+                'tl-dup-row:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-1', 'dup@example.com'),
+                ],
+            ],
+            rawEmailAddressRowsSequence: [
+                [
+                    ['lower' => 'dup@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'dup@example.com', 'optOut' => 1, 'invalid' => 1],
+                ],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['massInsertBatches']);
+        $this->assertCount(1, $env['massInsertBatches'][0]);
+        $this->assertSame('c-1', $env['massInsertBatches'][0][0]->get('targetId'));
+    }
+
+    public function testThreeArgConstructorUsesDefaultRecordIdGeneratorWithHexAndUuid(): void
+    {
+        $targetList = $this->createTargetList('tl-bc');
+        $massEmailHex = $this->createMassEmail('me-hex', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $envHex = $this->createEnvironment(
+            relationMap: ['tl-bc:contacts' => [$this->createTargetEntity('Contact', 'c-1', 'a@example.com')]],
+            targetLinkList: ['contacts'],
+            recordIdType: null,
+        );
+
+        $creatorHex = new QueueCreator($envHex['entityManager'], $envHex['metadata'], $envHex['log']);
+        $creatorHex->create($massEmailHex);
+
+        $hexId = $envHex['massInsertBatches'][0][0]->getId();
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{17}$/i', $hexId);
+
+        $massEmailUuid = $this->createMassEmail('me-uuid', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $envUuid = $this->createEnvironment(
+            relationMap: ['tl-bc:contacts' => [$this->createTargetEntity('Contact', 'c-2', 'b@example.com')]],
+            targetLinkList: ['contacts'],
+            recordIdType: 'uuid4',
+        );
+
+        $creatorUuid = new QueueCreator($envUuid['entityManager'], $envUuid['metadata'], $envUuid['log']);
+        $creatorUuid->create($massEmailUuid);
+
+        $uuid = $envUuid['massInsertBatches'][0][0]->getId();
+        $this->assertMatchesRegularExpression(
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i',
+            $uuid
+        );
+    }
+
+    public function testGeneratedQueriesComposeCleanlyOnMysqlAndPostgresql(): void
+    {
+        $targetList = $this->createTargetList('tl-sql');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-sql', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [
+            $this->createTargetEntity('Contact', 'c-1', 'Alice@Example.com'),
+            $this->createTargetEntity('Lead', 'l-2', 'Bob@Example.com'),
+        ];
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-sql:contacts' => $targets],
+            emailAddressRows: [
+                'alice@example.com' => ['lower' => 'alice@example.com', 'optOut' => 'f', 'invalid' => 'f'],
+                'bob@example.com' => ['lower' => 'bob@example.com', 'optOut' => 0, 'invalid' => 0],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $mysqlComposer = $this->createMysqlComposer();
+        $pgComposer = $this->createPostgresqlComposer();
+
+        // 1. Verify batched EmailAddress SELECT SQL on both dialects.
+        $this->assertCount(1, $env['selectQueries']);
+        $selectQuery = $env['selectQueries'][0];
+
+        $mysqlSelect = $mysqlComposer->compose($selectQuery);
+        $this->assertStringContainsString('FROM `email_address`', $mysqlSelect);
+        $this->assertStringContainsString('email_address.lower AS `lower`', $mysqlSelect);
+        $this->assertStringContainsString('email_address.opt_out AS `optOut`', $mysqlSelect);
+        $this->assertStringContainsString('email_address.invalid AS `invalid`', $mysqlSelect);
+        $this->assertStringContainsString("email_address.lower IN ('alice@example.com','bob@example.com')", $mysqlSelect);
+        $this->assertStringContainsString('email_address.deleted = 0', $mysqlSelect);
+
+        $pgSelect = $pgComposer->compose($selectQuery);
+        $this->assertStringContainsString('FROM "email_address"', $pgSelect);
+        $this->assertStringContainsString('"email_address"."lower" AS "lower"', $pgSelect);
+        $this->assertStringContainsString('"email_address"."opt_out" AS "optOut"', $pgSelect);
+        $this->assertStringContainsString('"email_address"."invalid" AS "invalid"', $pgSelect);
+        $this->assertStringContainsString("\"email_address\".\"lower\" IN ('alice@example.com','bob@example.com')", $pgSelect);
+        $this->assertStringContainsString('"email_address"."deleted" = false', $pgSelect);
+
+        // 2. Verify cleanup DELETE SQL on both dialects.
+        $this->assertCount(1, $env['deleteQueries']);
+        $deleteQuery = $env['deleteQueries'][0];
+
+        $mysqlDelete = $mysqlComposer->compose($deleteQuery);
+        $this->assertStringContainsString('DELETE FROM `email_queue_item`', $mysqlDelete);
+        $this->assertStringContainsString("mass_email_id = 'me-sql'", $mysqlDelete);
+
+        $pgDelete = $pgComposer->compose($deleteQuery);
+        $this->assertStringContainsString('DELETE FROM "email_queue_item"', $pgDelete);
+        $this->assertStringContainsString("\"email_queue_item\".\"mass_email_id\" = 'me-sql'", $pgDelete);
+
+        // 3. Verify multi-row EmailQueueItem INSERT SQL via real BaseMapper::massInsert() on both dialects.
+        $this->assertCount(1, $env['insertQueries']);
+        $insertQuery = $env['insertQueries'][0];
+
+        $mysqlInsert = $mysqlComposer->compose($insertQuery);
+        $this->assertStringContainsString('INSERT INTO `email_queue_item`', $mysqlInsert);
+        $this->assertStringContainsString('`id`', $mysqlInsert);
+        $this->assertStringContainsString('`mass_email_id`', $mysqlInsert);
+        $this->assertStringContainsString('`status`', $mysqlInsert);
+        $this->assertStringContainsString('`attempt_count`', $mysqlInsert);
+        $this->assertStringContainsString('`target_id`', $mysqlInsert);
+        $this->assertStringContainsString('`target_type`', $mysqlInsert);
+        $this->assertStringContainsString('`created_at`', $mysqlInsert);
+        $this->assertStringContainsString('`is_test`', $mysqlInsert);
+        $this->assertStringContainsString('`deleted`', $mysqlInsert);
+        $this->assertStringContainsString("'gen-id-1'", $mysqlInsert);
+        $this->assertStringContainsString("'gen-id-2'", $mysqlInsert);
+        $this->assertStringContainsString("'c-1'", $mysqlInsert);
+        $this->assertStringContainsString("'l-2'", $mysqlInsert);
+
+        $pgInsert = $pgComposer->compose($insertQuery);
+        $this->assertStringContainsString('INSERT INTO "email_queue_item"', $pgInsert);
+        $this->assertStringContainsString('"id"', $pgInsert);
+        $this->assertStringContainsString('"mass_email_id"', $pgInsert);
+        $this->assertStringContainsString('"created_at"', $pgInsert);
+        $this->assertStringContainsString('"is_test"', $pgInsert);
+        $this->assertStringContainsString('"deleted"', $pgInsert);
+        $this->assertStringContainsString('false', $pgInsert);
+        $this->assertStringContainsString("'gen-id-1'", $pgInsert);
+        $this->assertStringContainsString("'gen-id-2'", $pgInsert);
+    }
+
+    public function testExact500TargetsUsesSingleSelectAndSingleMassInsert(): void
+    {
+        $targetList = $this->createTargetList('tl-500');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-500', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [];
+
+        for ($i = 1; $i <= 500; $i++) {
+            $targets[] = $this->createTargetEntity('Contact', "c-{$i}", "exact{$i}@example.com");
+        }
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-500:contacts' => $targets],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['selectQueries']);
+        $this->assertCount(1, $env['massInsertBatches']);
+        $this->assertCount(500, $env['massInsertBatches'][0]);
+        $this->assertCount(1, $env['insertQueries']);
+    }
+
+    public function testAllCandidatesFilteredByOptOutAndInvalidSkipsMassInsert(): void
+    {
+        $targetList = $this->createTargetList('tl-all-filtered');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-filtered', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: [
+                'tl-all-filtered:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-1', 'opted@example.com'),
+                    $this->createTargetEntity('Contact', 'c-2', 'bad@example.com'),
+                ],
+            ],
+            emailAddressRows: [
+                'opted@example.com' => ['lower' => 'opted@example.com', 'optOut' => 1, 'invalid' => 0],
+                'bad@example.com' => ['lower' => 'bad@example.com', 'optOut' => 0, 'invalid' => 1],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['selectQueries']);
+        $this->assertCount(0, $env['massInsertBatches']);
+        $this->assertCount(0, $env['insertQueries']);
+        $this->assertSame(MassEmail::STATUS_IN_PROCESS, $massEmail->getStatus());
+        $this->assertCount(1, $env['savedEntities']);
+    }
+
+    /**
+     * @param array<string, list<Entity>> $relationMap Keyed by "{$targetListId}:{$link}".
+     * @param array<string, array<string, mixed>> $emailAddressRows Keyed by lowercased email.
+     * @param list<list<array<string, mixed>>>|null $rawEmailAddressRowsSequence Optional raw rows per SELECT call.
+     * @param list<string> $targetLinkList
+     * @return array{
+     *     entityManager: EntityManager,
+     *     metadata: Metadata,
+     *     log: Log&\PHPUnit\Framework\MockObject\MockObject,
+     *     idGenerator: RecordIdGenerator,
+     *     selectQueries: list<Select>,
+     *     deleteQueries: list<Delete>,
+     *     insertQueries: list<Insert>,
+     *     massInsertBatches: list<list<Entity>>,
+     *     savedEntities: list<Entity>,
+     *     relationWheres: array<string, list<array<string, mixed>>>,
+     *     getByAddressCalls: int,
+     * }
+     */
+    private function createEnvironment(
+        array $relationMap = [],
+        array $emailAddressRows = [],
+        ?array $rawEmailAddressRowsSequence = null,
+        array $targetLinkList = ['accounts', 'contacts', 'leads', 'users'],
+        ?string $recordIdType = null,
+    ): array {
+        $state = [
+            'selectQueries' => [],
+            'deleteQueries' => [],
+            'insertQueries' => [],
+            'massInsertBatches' => [],
+            'savedEntities' => [],
+            'relationWheres' => [],
+            'getByAddressCalls' => 0,
+            'selectCallIndex' => 0,
+            'idCounter' => 0,
+        ];
+
+        $selectQueries = &$state['selectQueries'];
+        $deleteQueries = &$state['deleteQueries'];
+        $insertQueries = &$state['insertQueries'];
+        $massInsertBatches = &$state['massInsertBatches'];
+        $savedEntities = &$state['savedEntities'];
+        $relationWheres = &$state['relationWheres'];
+        $getByAddressCalls = &$state['getByAddressCalls'];
+
+        $queryBuilder = new QueryBuilder();
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturnCallback(
+            function (Query $query) use (&$state, $emailAddressRows, $rawEmailAddressRowsSequence): PDOStatement {
+                if ($query instanceof Delete) {
+                    $state['deleteQueries'][] = $query;
+
+                    return $this->createStatementFromRows([]);
+                }
+
+                if ($query instanceof Insert) {
+                    $state['insertQueries'][] = $query;
+
+                    return $this->createStatementFromRows([]);
+                }
+
+                if ($query instanceof Select) {
+                    $state['selectQueries'][] = $query;
+                    $callIdx = $state['selectCallIndex']++;
+
+                    if ($rawEmailAddressRowsSequence !== null) {
+                        $rows = $rawEmailAddressRowsSequence[$callIdx] ?? [];
+
+                        return $this->createStatementFromRows($rows);
+                    }
+
+                    $lowerFilter = $query->getRaw()['whereClause']['lower'] ?? [];
+                    $rows = [];
+
+                    if (is_array($lowerFilter)) {
+                        foreach ($lowerFilter as $lower) {
+                            if (is_string($lower) && isset($emailAddressRows[$lower])) {
+                                $rows[] = $emailAddressRows[$lower];
+                            }
+                        }
+                    }
+
+                    return $this->createStatementFromRows($rows);
+                }
+
+                return $this->createStatementFromRows([]);
+            }
+        );
+
+        $entityFactory = $this->createTestEntityFactory();
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+
+        $realBaseMapper = new BaseMapper(
+            $this->createMockPdo(),
+            $entityFactory,
+            $collectionFactory,
+            $this->ormMetadata,
+            $queryExecutor,
+        );
+
+        $mapper = $this->createMock(BaseMapper::class);
+        $mapper->method('massInsert')->willReturnCallback(
+            static function (Collection $collection) use (&$state, $realBaseMapper): void {
+                $batch = [];
+
+                foreach ($collection as $entity) {
+                    $batch[] = $entity;
+                }
+
+                $state['massInsertBatches'][] = $batch;
+
+                // Execute real BaseMapper::massInsert to produce and capture the real Insert query.
+                $realBaseMapper->massInsert($collection);
+            }
+        );
+
+        $emailAddressRepository = $this->createMock(EmailAddressRepository::class);
+        $emailAddressRepository->method('getByAddress')->willReturnCallback(
+            static function () use (&$state): ?EmailAddress {
+                $state['getByAddressCalls']++;
+
+                return null;
+            }
+        );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getQueryBuilder')->willReturn($queryBuilder);
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+        $entityManager->method('getMapper')->willReturn($mapper);
+        $entityManager->method('getRepository')->willReturnCallback(
+            static function (string $entityType) use ($emailAddressRepository): EmailAddressRepository {
+                if ($entityType === EmailAddress::ENTITY_TYPE) {
+                    return $emailAddressRepository;
+                }
+
+                throw new \RuntimeException("Unexpected repository request: {$entityType}");
+            }
+        );
+
+        $ormMetadata = $this->ormMetadata;
+        $entityManager->method('getNewEntity')->willReturnCallback(
+            static function (string $entityType) use ($ormMetadata): Entity {
+                $defs = $ormMetadata->get($entityType) ?? ['attributes' => [], 'relations' => []];
+
+                if ($entityType === EmailQueueItem::ENTITY_TYPE) {
+                    $entity = new EmailQueueItem($entityType, $defs);
+                    $entity->populateDefaults();
+
+                    return $entity;
+                }
+
+                $entity = new BaseEntity($entityType, $defs);
+                $entity->populateDefaults();
+
+                return $entity;
+            }
+        );
+
+        $entityManager->method('saveEntity')->willReturnCallback(
+            static function (Entity $entity) use (&$state): void {
+                $state['savedEntities'][] = $entity;
+            }
+        );
+
+        $entityManager->method('getRelation')->willReturnCallback(
+            function (Entity $entity, string $link) use (&$state, $relationMap): RDBRelation {
+                $key = $entity->getId() . ':' . $link;
+                $entities = $relationMap[$key] ?? [];
+
+                $builder = $this->createMock(RDBRelationSelectBuilder::class);
+                $builder->method('sth')->willReturnSelf();
+                $builder->method('select')->willReturnSelf();
+                $builder->method('where')->willReturnCallback(
+                    static function ($clause = []) use (&$state, $key, $builder): RDBRelationSelectBuilder {
+                        if (is_array($clause)) {
+                            $state['relationWheres'][$key][] = $clause;
+                        }
+
+                        return $builder;
+                    }
+                );
+
+                $sthCollection = $this->createMock(SthCollection::class);
+                $sthCollection->method('getIterator')->willReturn(new \ArrayIterator($entities));
+                $builder->method('find')->willReturn($sthCollection);
+
+                $relation = $this->createMock(RDBRelation::class);
+                $relation->method('sth')->willReturn($builder);
+                $relation->method('select')->willReturn($builder);
+
+                return $relation;
+            }
+        );
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(
+            static function (mixed $key) use ($targetLinkList, $recordIdType): mixed {
+                if ($key === ['scopes', 'TargetList', 'targetLinkList']) {
+                    return $targetLinkList;
+                }
+
+                if ($key === ['app', 'recordId', 'type']) {
+                    return $recordIdType;
+                }
+
+                return null;
+            }
+        );
+
+        $log = $this->createMock(Log::class);
+
+        $idGenerator = $this->createMock(RecordIdGenerator::class);
+        $idGenerator->method('generate')->willReturnCallback(
+            static function () use (&$state): string {
+                $state['idCounter']++;
+
+                return 'gen-id-' . $state['idCounter'];
+            }
+        );
+
+        return [
+            'entityManager' => $entityManager,
+            'metadata' => $metadata,
+            'log' => $log,
+            'idGenerator' => $idGenerator,
+            'selectQueries' => &$selectQueries,
+            'deleteQueries' => &$deleteQueries,
+            'insertQueries' => &$insertQueries,
+            'massInsertBatches' => &$massInsertBatches,
+            'savedEntities' => &$savedEntities,
+            'relationWheres' => &$relationWheres,
+            'getByAddressCalls' => &$getByAddressCalls,
+        ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     */
+    private function createStatementFromRows(array $rows): PDOStatement
+    {
+        $index = 0;
+        $statement = $this->createMock(PDOStatement::class);
+        $statement->method('fetch')->willReturnCallback(
+            static function () use ($rows, &$index): array|false {
+                if (!isset($rows[$index])) {
+                    return false;
+                }
+
+                return $rows[$index++];
+            }
+        );
+
+        return $statement;
+    }
+
+    /**
+     * @param list<TargetList> $targetLists
+     * @param list<TargetList> $excludingTargetLists
+     */
+    private function createMassEmail(
+        string $id,
+        string $status,
+        ?Campaign $campaign = null,
+        array $targetLists = [],
+        array $excludingTargetLists = [],
+    ): MassEmail {
+        $defs = $this->ormMetadata->get(MassEmail::ENTITY_TYPE) ?? ['attributes' => [], 'relations' => []];
+
+        $massEmail = $this->getMockBuilder(MassEmail::class)
+            ->setConstructorArgs([MassEmail::ENTITY_TYPE, $defs])
+            ->onlyMethods(['getCampaign', 'getTargetLists', 'getExcludingTargetLists'])
+            ->getMock();
+
+        $massEmail->set('id', $id);
+        $massEmail->setStatus($status);
+
+        $massEmail->method('getCampaign')->willReturn($campaign);
+        $massEmail->method('getTargetLists')->willReturn(new EntityCollection($targetLists, TargetList::ENTITY_TYPE));
+        $massEmail->method('getExcludingTargetLists')->willReturn(
+            new EntityCollection($excludingTargetLists, TargetList::ENTITY_TYPE)
+        );
+
+        return $massEmail;
+    }
+
+    private function createCampaign(string $type, string $status): Campaign
+    {
+        $defs = $this->ormMetadata->get(Campaign::ENTITY_TYPE) ?? ['attributes' => [], 'relations' => []];
+        $campaign = new Campaign(Campaign::ENTITY_TYPE, $defs);
+        $campaign->set('type', $type);
+        $campaign->set('status', $status);
+
+        return $campaign;
+    }
+
+    private function createTargetList(string $id): TargetList
+    {
+        $defs = $this->ormMetadata->get(TargetList::ENTITY_TYPE) ?? ['attributes' => [], 'relations' => []];
+        $targetList = new TargetList(TargetList::ENTITY_TYPE, $defs);
+        $targetList->set('id', $id);
+
+        return $targetList;
+    }
+
+    private function createTargetEntity(string $entityType, string $id, ?string $emailAddress): Entity
+    {
+        $entity = new BaseEntity($entityType, [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'emailAddress' => ['type' => AttributeType::VARCHAR],
+            ],
+            'relations' => [],
+        ]);
+        $entity->set('id', $id);
+        $entity->set('emailAddress', $emailAddress);
+
+        return $entity;
+    }
+
+    private function createMysqlComposer(): MysqlQueryComposer
+    {
+        return new MysqlQueryComposer(
+            $this->createMockPdo(),
+            $this->createTestEntityFactory(),
+            $this->ormMetadata,
+        );
+    }
+
+    private function createPostgresqlComposer(): PostgresqlQueryComposer
+    {
+        return new PostgresqlQueryComposer(
+            $this->createMockPdo(),
+            $this->createTestEntityFactory(),
+            $this->ormMetadata,
+        );
+    }
+
+    private function createMockPdo(): PDO
+    {
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('quote')->willReturnCallback(
+            static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'"
+        );
+
+        return $pdo;
+    }
+
+    private function createTestEntityFactory(): EntityFactory
+    {
+        $ormMetadata = $this->ormMetadata;
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')->willReturnCallback(
+            static function (string $entityType) use ($ormMetadata): Entity {
+                $defs = $ormMetadata->get($entityType) ?? ['attributes' => [], 'relations' => []];
+
+                if ($entityType === EmailQueueItem::ENTITY_TYPE) {
+                    return new EmailQueueItem($entityType, $defs);
+                }
+
+                return new BaseEntity($entityType, $defs);
+            }
+        );
+
+        return $entityFactory;
+    }
+}
