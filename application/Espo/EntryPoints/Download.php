@@ -78,7 +78,9 @@ class Download implements EntryPoint
         $outputFileName = self::sanitizeFileName($attachment->getName());
 
         $type = $attachment->getType();
-        $normalizedType = is_string($type) ? trim($type) : '';
+        $normalizedType = is_string($type) && preg_match('/[\x00-\x1F\x7F]/', $type) !== 1
+            ? trim($type)
+            : '';
         $contentType = $normalizedType !== '' ? $normalizedType : 'application/octet-stream';
 
         $disposition = 'attachment';

@@ -286,6 +286,7 @@ class ImageAndDownloadSecurityTest extends TestCase
         $entryPoint->run($request, $response);
 
         $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+        $this->assertNull($response->getHeader('Vary'));
         $this->assertSame('image/png', $response->getHeader('Content-Type'));
         $this->assertSame('inline;filename="photo.png"', $response->getHeader('Content-Disposition'));
         $this->assertSame('private, max-age=864000, immutable', $response->getHeader('Cache-Control'));
@@ -307,6 +308,7 @@ class ImageAndDownloadSecurityTest extends TestCase
             'missing header forces attachment' => [null, 'attachment'],
             'multi-value header forces attachment' => ['image, document', 'attachment'],
             'image allows inline' => ['image', 'inline'],
+            'uppercase whitespace image allows inline' => ['  IMAGE  ', 'inline'],
         ];
     }
 
@@ -663,5 +665,114 @@ class ImageAndDownloadSecurityTest extends TestCase
         $this->expectExceptionMessage('Attachment is being uploaded.');
 
         $entryPoint->run($request, $response);
+    }
+
+    public function testImageNormalizesParameterizedSvgMimeTypeAndSetsVary(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-svg-param',
+            name: 'vector.svg',
+            type: 'IMAGE/SVG+XML; charset=utf-8',
+            isBeingUploaded: false,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-svg-param')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('<svg xmlns="http://www.w3.org/2000/svg"/>'));
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $this->createMock(FileManager::class),
+            $acl,
+            $entityManager,
+            $this->createMock(Config::class),
+            $this->createImageMetadata(),
+        );
+
+        $request = $this->createRequest(
+            ['id' => 'att-svg-param'],
+            ['Sec-Fetch-Dest' => 'document'],
+        );
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $this->assertSame('image/svg+xml', $response->getHeader('Content-Type'));
+        $this->assertSame('Sec-Fetch-Dest', $response->getHeader('Vary'));
+        $this->assertSame('attachment;filename="vector.svg"', $response->getHeader('Content-Disposition'));
+    }
+
+    public function testDownloadStripsControlCharsFromMalformedMimeTypeWithoutPsr7Crash(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-crlf-mime',
+            name: 'report.pdf',
+            type: "application/pdf\r\nX-Injected: evil\x00",
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint($attachment, '%PDF-1.7');
+
+        $request = $this->createRequest(['id' => 'att-crlf-mime']);
+        $response = $this->createResponse();
+
+        $entryPoint->run($request, $response);
+
+        $contentType = (string) $response->getHeader('Content-Type');
+
+        $this->assertSame('application/octet-stream', $contentType);
+        $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', $contentType);
+        $this->assertSame('attachment;filename="report.pdf"', $response->getHeader('Content-Disposition'));
+        $this->assertNull($response->getHeader('Content-Security-Policy'));
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+    }
+
+    public function testImageRejectsMimeTypeWithControlChars(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-ctrl-mime',
+            name: 'photo.png',
+            type: "image/p\x00ng",
+            isBeingUploaded: false,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-ctrl-mime')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->expects($this->never())->method('getStream');
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $this->createMock(FileManager::class),
+            $acl,
+            $entityManager,
+            $this->createMock(Config::class),
+            $this->createImageMetadata(),
+        );
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $entryPoint->run($this->createRequest(['id' => 'att-ctrl-mime']), $this->createResponse());
     }
 }

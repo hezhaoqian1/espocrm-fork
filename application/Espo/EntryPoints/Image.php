@@ -118,7 +118,17 @@ class Image implements EntryPoint
 
         $fileType = $attachment->getType();
 
-        if (!in_array($fileType, $this->getAllowedFileTypeList())) {
+        if (!is_string($fileType) || preg_match('/[\x00-\x1F\x7F]/', $fileType) === 1) {
+            throw new ForbiddenSilent("Not allowed file type.");
+        }
+
+        $normalizedFileType = self::normalizeMimeType($fileType);
+        $allowedFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getAllowedFileTypeList(),
+        );
+
+        if ($normalizedFileType === '' || !in_array($normalizedFileType, $allowedFileTypeList, true)) {
             throw new ForbiddenSilent("Not allowed file type '$fileType'.");
         }
 
@@ -137,7 +147,11 @@ class Image implements EntryPoint
         $fileSize = 0;
         $fileName = $attachment->getName();
 
-        $toResize = $size && in_array($fileType, $this->getResizableFileTypeList());
+        $resizableFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getResizableFileTypeList(),
+        );
+        $toResize = $size && in_array($normalizedFileType, $resizableFileTypeList, true);
 
         if ($toResize) {
             $contents = $this->getThumbContents($attachment, $size);
@@ -159,9 +173,7 @@ class Image implements EntryPoint
             $response->setBody($stream);
         }
 
-        if ($fileType) {
-            $response->setHeader('Content-Type', $fileType);
-        }
+        $response->setHeader('Content-Type', $normalizedFileType);
 
         $fileName = self::sanitizeFileName($fileName);
 
@@ -169,14 +181,18 @@ class Image implements EntryPoint
             "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; " .
             "style-src 'unsafe-inline'; sandbox;";
 
-        $disposition = $this->chooseDisposition($fileType, $request);
+        $isNoInline = in_array($normalizedFileType, $this->noInlineTypeList, true);
+        $disposition = $this->chooseDisposition($isNoInline, $request);
 
         $response
             ->setHeader('Content-Disposition', "$disposition;filename=\"$fileName\"")
             ->setHeader('Content-Length', (string) $fileSize)
             ->setHeader('Content-Security-Policy', $csp)
-            ->setHeader('X-Content-Type-Options', 'nosniff')
-            ->setHeader('Vary', 'Sec-Fetch-Dest');
+            ->setHeader('X-Content-Type-Options', 'nosniff');
+
+        if ($isNoInline) {
+            $response->setHeader('Vary', 'Sec-Fetch-Dest');
+        }
 
         if (!$noCacheHeaders) {
             $response->setHeader('Cache-Control', 'private, max-age=864000, immutable');
@@ -211,7 +227,7 @@ class Image implements EntryPoint
             throw new NotFound("File not found.");
         }
 
-        $fileType = $attachment->getType() ?? '';
+        $fileType = self::normalizeMimeType($attachment->getType());
 
         $targetImage = $this->createThumbImage($filePath, $fileType, $size);
 
@@ -483,17 +499,20 @@ class Image implements EntryPoint
         );
     }
 
-    private function chooseDisposition(?string $fileType, Request $request): string
+    private function chooseDisposition(bool $isNoInline, Request $request): string
     {
-        $normalizedFileType = strtolower(trim(explode(';', $fileType ?? '')[0]));
-
-        if (in_array($normalizedFileType, $this->noInlineTypeList, true)) {
-            $secFetchDest = $request->getHeader('Sec-Fetch-Dest');
+        if ($isNoInline) {
+            $secFetchDest = strtolower(trim($request->getHeader('Sec-Fetch-Dest') ?? ''));
 
             return $secFetchDest === 'image' ? 'inline' : 'attachment';
         }
 
         return 'inline';
+    }
+
+    private static function normalizeMimeType(?string $fileType): string
+    {
+        return strtolower(trim(explode(';', $fileType ?? '')[0]));
     }
 
     private static function sanitizeFileName(?string $fileName): string
