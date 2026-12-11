@@ -40,10 +40,12 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
+use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\DeleteBuilder;
 use Espo\ORM\Repository\RDBRepository;
 
 class FollowerRecordService
@@ -126,10 +128,13 @@ class FollowerRecordService
             return;
         }
 
-        $this->entityManager->getTransactionManager()->run(function () use ($entity, $users): void {
-            foreach ($users as $user) {
-                $this->follow($entity, $user);
-            }
+        $targetUserIds = array_map(
+            static fn (User $user): string => $user->getId(),
+            $users
+        );
+
+        $this->entityManager->getTransactionManager()->run(function () use ($entity, $targetUserIds): void {
+            $this->service->followEntityMass($entity, $targetUserIds, true);
         });
     }
 
@@ -174,10 +179,22 @@ class FollowerRecordService
             return;
         }
 
-        $this->entityManager->getTransactionManager()->run(function () use ($entity, $users): void {
-            foreach ($users as $user) {
-                $this->service->unfollowEntity($entity, $user->getId());
-            }
+        $targetUserIds = array_map(
+            static fn (User $user): string => $user->getId(),
+            $users
+        );
+
+        $this->entityManager->getTransactionManager()->run(function () use ($entity, $targetUserIds): void {
+            $delete = DeleteBuilder::create()
+                ->from(StreamSubscription::ENTITY_TYPE)
+                ->where([
+                    'userId' => $targetUserIds,
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                ])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($delete);
         });
     }
 
@@ -355,7 +372,10 @@ class FollowerRecordService
             $this->throwCannotAddFollower($user);
         }
 
-        if (!$aclManager->tryCheck($user, $entity, Acl\Table::ACTION_STREAM)) {
+        if (
+            !$aclManager->tryCheck($user, $entity, Acl\Table::ACTION_READ) ||
+            !$aclManager->tryCheck($user, $entity, Acl\Table::ACTION_STREAM)
+        ) {
             $this->throwCannotAddFollower($user);
         }
     }
@@ -365,7 +385,7 @@ class FollowerRecordService
      */
     private function follow(Entity $entity, User $user): void
     {
-        $result = $this->service->followEntity($entity, $user->getId());
+        $result = $this->service->followEntity($entity, $user->getId(), true);
 
         if ($result) {
             return;

@@ -46,8 +46,10 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\SelectBuilder;
+use InvalidArgumentException;
 use PDO;
 use RuntimeException;
+use TypeError;
 
 /**
  * @internal
@@ -56,6 +58,7 @@ class MassNotePreparator
 {
     private const string FIELD_MY_REACTIONS = 'myReactions';
     private const string FIELD_REACTION_COUNTS = 'reactionCounts';
+    private const int ID_CHUNK_SIZE = 500;
     private const int USER_VISIBILITY_CHUNK_SIZE = 500;
 
     public function __construct(
@@ -122,12 +125,15 @@ class MassNotePreparator
             return;
         }
 
+        /** @var ?array<string, list<string>> $myReactionsByNoteKey */
+        $myReactionsByNoteKey = null;
+
         if ($canReadMyReactions) {
-            $this->prepareMyReactions($ids, $noteList, $availableReactions);
+            $myReactionsByNoteKey = $this->prepareMyReactions($ids, $noteList, $availableReactions);
         }
 
         if ($canReadReactionCounts) {
-            $this->prepareReactionCounts($ids, $noteList, $availableReactions);
+            $this->prepareReactionCounts($ids, $noteList, $availableReactions, $myReactionsByNoteKey);
         }
     }
 
@@ -158,29 +164,56 @@ class MassNotePreparator
      * @param string[] $ids
      * @param Note[] $notes
      * @param string[] $availableReactions
+     * @return array<string, list<string>>
      */
-    private function prepareMyReactions(array $ids, array $notes, array $availableReactions): void
+    private function prepareMyReactions(array $ids, array $notes, array $availableReactions): array
     {
         $userId = $this->getCurrentUserId();
 
         if ($userId === '') {
             $this->setEmptyMyReactions($notes);
 
-            return;
+            return [];
         }
 
-        $myUserReactionCollection = $this->entityManager
-            ->getRDBRepositoryByClass(UserReaction::class)
-            ->where([
-                'userId' => $userId,
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId' => $ids,
-                'type' => $availableReactions,
-            ])
-            ->find();
+        /** @var array<string, true> $availableReactionSet */
+        $availableReactionSet = [];
 
-        /** @var UserReaction[] $myUserReactions */
-        $myUserReactions = iterator_to_array($myUserReactionCollection);
+        foreach ($availableReactions as $type) {
+            $availableReactionSet['k:' . $type] = true;
+        }
+
+        /** @var array<string, list<string>> $reactionsByNoteKey */
+        $reactionsByNoteKey = [];
+
+        $repository = $this->entityManager->getRDBRepositoryByClass(UserReaction::class);
+
+        foreach (array_chunk($ids, self::ID_CHUNK_SIZE) as $idChunk) {
+            $myUserReactionCollection = $repository
+                ->where([
+                    'userId' => $userId,
+                    'parentType' => Note::ENTITY_TYPE,
+                    'parentId' => $idChunk,
+                    'type' => $availableReactions,
+                ])
+                ->find();
+
+            foreach ($myUserReactionCollection as $reaction) {
+                $parentId = $this->extractReactionParentId($reaction);
+
+                if ($parentId === null) {
+                    continue;
+                }
+
+                $reactionType = $this->extractReactionType($reaction);
+
+                if ($reactionType === null || !isset($availableReactionSet['k:' . $reactionType])) {
+                    continue;
+                }
+
+                $reactionsByNoteKey['k:' . $parentId][] = $reactionType;
+            }
+        }
 
         foreach ($notes as $note) {
             $noteId = $this->getPostNoteId($note);
@@ -189,33 +222,24 @@ class MassNotePreparator
                 continue;
             }
 
-            $noteMyReactions = [];
-
-            foreach ($myUserReactions as $reaction) {
-                if ($reaction->getParent()->getId() !== $noteId) {
-                    continue;
-                }
-
-                $reactionType = $reaction->getType();
-
-                if (!in_array($reactionType, $availableReactions, true)) {
-                    continue;
-                }
-
-                $noteMyReactions[] = $reactionType;
-            }
-
-            $note->set(self::FIELD_MY_REACTIONS, $noteMyReactions);
+            $note->set(self::FIELD_MY_REACTIONS, $reactionsByNoteKey['k:' . $noteId] ?? []);
         }
+
+        return $reactionsByNoteKey;
     }
 
     /**
      * @param string[] $ids
      * @param Note[] $notes
      * @param string[] $availableReactions
+     * @param ?array<string, list<string>> $myReactionsByNoteKey
      */
-    private function prepareReactionCounts(array $ids, array $notes, array $availableReactions): void
-    {
+    private function prepareReactionCounts(
+        array $ids,
+        array $notes,
+        array $availableReactions,
+        ?array $myReactionsByNoteKey = null,
+    ): void {
         $currentUserId = $this->getCurrentUserId();
 
         if ($this->isSelfOnlyReactionScope()) {
@@ -225,36 +249,34 @@ class MassNotePreparator
                 return;
             }
 
-            /** @var array<string, array<string, int>> $countsByNoteId */
-            $countsByNoteId = [];
+            if ($myReactionsByNoteKey !== null) {
+                $this->applySelfOnlyReactionCountsFromMyReactions($notes, $myReactionsByNoteKey);
 
-            $this->accumulateAggregatedCounts(
-                $countsByNoteId,
-                $this->executeAggregatedReactionCountsQuery($ids, $availableReactions, $currentUserId),
-                $availableReactions,
-            );
+                return;
+            }
 
-            $this->applyReactionCounts($notes, $countsByNoteId);
+            /** @var array<string, array<string, int>> $countsByNoteKey */
+            $countsByNoteKey = [];
+
+            foreach (array_chunk($ids, self::ID_CHUNK_SIZE) as $idChunk) {
+                $this->accumulateAggregatedCounts(
+                    $countsByNoteKey,
+                    $this->executeAggregatedReactionCountsQuery($idChunk, $availableReactions, $currentUserId),
+                    $availableReactions,
+                );
+            }
+
+            $this->applyReactionCounts($notes, $countsByNoteKey);
 
             return;
         }
 
-        $distinctUsersQuery = SelectBuilder::create()
-            ->from(UserReaction::ENTITY_TYPE)
-            ->select(['userId'])
-            ->distinct()
-            ->where([
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId' => $ids,
-                'type' => $availableReactions,
-            ])
-            ->build();
-
-        /** @var array<int, array{userId?: mixed}> $distinctUserRows */
-        $distinctUserRows = $this->entityManager
-            ->getQueryExecutor()
-            ->execute($distinctUsersQuery)
-            ->fetchAll(PDO::FETCH_ASSOC);
+        // Retain the 3-step ACL-filtered hybrid strategy even for high-privilege roles:
+        // User's Mandatory access control filter always enforces type != system (plus soft-delete,
+        // isActive, portal, super-admin, team, and any extension filters). Keeping DISTINCT userId
+        // + chunked User ACL filtering + chunked GROUP BY avoids full-table userId IN (SELECT ...)
+        // scans on zero/sparse reaction pages and preserves fail-closed own-reaction consistency.
+        $distinctUserRows = $this->fetchDistinctReactorUserRows($ids, $availableReactions);
 
         if ($distinctUserRows === []) {
             $this->setEmptyReactionCounts($notes);
@@ -317,18 +339,124 @@ class MassNotePreparator
             return;
         }
 
-        /** @var array<string, array<string, int>> $countsByNoteId */
-        $countsByNoteId = [];
+        /** @var array<string, array<string, int>> $countsByNoteKey */
+        $countsByNoteKey = [];
 
-        foreach (array_chunk($visibleUserIds, self::USER_VISIBILITY_CHUNK_SIZE) as $visibleChunk) {
-            $this->accumulateAggregatedCounts(
-                $countsByNoteId,
-                $this->executeAggregatedReactionCountsQuery($ids, $availableReactions, $visibleChunk),
-                $availableReactions,
-            );
+        foreach (array_chunk($ids, self::ID_CHUNK_SIZE) as $idChunk) {
+            foreach (array_chunk($visibleUserIds, self::USER_VISIBILITY_CHUNK_SIZE) as $visibleChunk) {
+                $this->accumulateAggregatedCounts(
+                    $countsByNoteKey,
+                    $this->executeAggregatedReactionCountsQuery($idChunk, $availableReactions, $visibleChunk),
+                    $availableReactions,
+                );
+            }
         }
 
-        $this->applyReactionCounts($notes, $countsByNoteId);
+        $this->applyReactionCounts($notes, $countsByNoteKey);
+    }
+
+    /**
+     * @param string[] $ids
+     * @param string[] $availableReactions
+     * @return array<int, array{userId?: mixed}>
+     */
+    private function fetchDistinctReactorUserRows(array $ids, array $availableReactions): array
+    {
+        /** @var array<int, array{userId?: mixed}> $rows */
+        $rows = [];
+
+        foreach (array_chunk($ids, self::ID_CHUNK_SIZE) as $idChunk) {
+            $distinctUsersQuery = SelectBuilder::create()
+                ->from(UserReaction::ENTITY_TYPE)
+                ->select(['userId'])
+                ->distinct()
+                ->where([
+                    'parentType' => Note::ENTITY_TYPE,
+                    'parentId' => $idChunk,
+                    'type' => $availableReactions,
+                ])
+                ->build();
+
+            /** @var array<int, array{userId?: mixed}> $chunkRows */
+            $chunkRows = $this->entityManager
+                ->getQueryExecutor()
+                ->execute($distinctUsersQuery)
+                ->fetchAll(PDO::FETCH_ASSOC);
+
+            foreach ($chunkRows as $row) {
+                $rows[] = $row;
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param Note[] $notes
+     * @param array<string, list<string>> $myReactionsByNoteKey
+     */
+    private function applySelfOnlyReactionCountsFromMyReactions(array $notes, array $myReactionsByNoteKey): void
+    {
+        foreach ($notes as $note) {
+            $noteId = $this->getPostNoteId($note);
+
+            if ($noteId === null) {
+                continue;
+            }
+
+            $types = $myReactionsByNoteKey['k:' . $noteId] ?? [];
+
+            if ($types === []) {
+                $note->set(self::FIELD_REACTION_COUNTS, []);
+
+                continue;
+            }
+
+            /** @var array<string, int> $counts */
+            $counts = [];
+
+            foreach ($types as $type) {
+                $counts[$type] = ($counts[$type] ?? 0) + 1;
+            }
+
+            $note->set(self::FIELD_REACTION_COUNTS, $counts);
+        }
+    }
+
+    private function extractReactionParentId(UserReaction $reaction): ?string
+    {
+        $rawParentId = $reaction->get('parentId');
+
+        if (is_string($rawParentId) && $rawParentId !== '') {
+            return $rawParentId;
+        }
+
+        try {
+            $parent = $reaction->getParent();
+        } catch (TypeError|RuntimeException|InvalidArgumentException) {
+            return null;
+        }
+
+        $parentId = $parent->getId();
+
+        return $parentId !== '' ? $parentId : null;
+    }
+
+    private function extractReactionType(UserReaction $reaction): ?string
+    {
+        $rawType = $reaction->get('type');
+
+        if (is_string($rawType) && $rawType !== '') {
+            return $rawType;
+        }
+
+        try {
+            $type = $reaction->getType();
+        } catch (TypeError|RuntimeException) {
+            return null;
+        }
+
+        return $type !== '' ? $type : null;
     }
 
     private function isSelfOnlyReactionScope(): bool
@@ -427,15 +555,16 @@ class MassNotePreparator
                 continue;
             }
 
-            $countsByNoteId[$parentId][$reactionType] = ($countsByNoteId[$parentId][$reactionType] ?? 0) + $count;
+            $noteKey = 'k:' . $parentId;
+            $countsByNoteId[$noteKey][$reactionType] = ($countsByNoteId[$noteKey][$reactionType] ?? 0) + $count;
         }
     }
 
     /**
      * @param Note[] $notes
-     * @param array<string, array<string, int>> $countsByNoteId
+     * @param array<string, array<string, int>> $countsByNoteKey
      */
-    private function applyReactionCounts(array $notes, array $countsByNoteId): void
+    private function applyReactionCounts(array $notes, array $countsByNoteKey): void
     {
         foreach ($notes as $note) {
             $noteId = $this->getPostNoteId($note);
@@ -444,7 +573,7 @@ class MassNotePreparator
                 continue;
             }
 
-            $note->set(self::FIELD_REACTION_COUNTS, $countsByNoteId[$noteId] ?? []);
+            $note->set(self::FIELD_REACTION_COUNTS, $countsByNoteKey['k:' . $noteId] ?? []);
         }
     }
 
