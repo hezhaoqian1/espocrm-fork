@@ -252,4 +252,117 @@ class PickerTest extends TestCase
             ),
         );
     }
+
+    public function testPickOddLimitOneDoesNotExceedLimit(): void
+    {
+        $this->prepareAndTest(
+            limit: 1,
+            weights: [0.5, 0.5],
+            idsGroups: [
+                ['a0'],
+                ['b0'],
+            ],
+            idsExpected: ['a0'],
+        );
+    }
+
+    public function testPickDefaultOddLimitFifteenExactPortionsDoesNotExceedLimit(): void
+    {
+        $this->prepareAndTest(
+            limit: 15,
+            weights: [0.5, 0.5],
+            idsGroups: [
+                ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'],
+                ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7'],
+            ],
+            idsExpected: [
+                'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7',
+                'b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6',
+            ],
+        );
+    }
+
+    public function testPickOddLimitFifteenWithLeftoversDoesNotExceedLimit(): void
+    {
+        $this->prepareAndTest(
+            limit: 15,
+            weights: [0.5, 0.5],
+            idsGroups: [
+                ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9'],
+                ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9'],
+            ],
+            idsExpected: [
+                'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7',
+                'b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6',
+            ],
+        );
+    }
+
+    public function testPickZeroTotalWeightDoesNotCrashWithDivisionByZero(): void
+    {
+        $this->prepareAndTest(
+            limit: 5,
+            weights: [0.0, 0.0],
+            idsGroups: [
+                ['a0', 'a1'],
+                ['b0', 'b1'],
+            ],
+            idsExpected: [],
+        );
+    }
+
+    public function testPickThreeSubQueuesWithSmallLimitDoesNotRecurseInfinitely(): void
+    {
+        $this->prepareAndTest(
+            limit: 1,
+            weights: [0.34, 0.33, 0.33],
+            idsGroups: [
+                ['a0'],
+                ['b0'],
+                ['c0'],
+            ],
+            idsExpected: ['a0'],
+        );
+
+        $this->prepareAndTest(
+            limit: 10,
+            weights: [0.34, 0.33, 0.33],
+            idsGroups: [
+                ['a0', 'a1', 'a2', 'a3', 'a4'],
+                ['b0', 'b1', 'b2', 'b3', 'b4'],
+                ['c0', 'c1', 'c2', 'c3', 'c4'],
+            ],
+            idsExpected: ['a0', 'a1', 'a2', 'b0', 'b1', 'b2', 'c0', 'c1', 'c2', 'a3'],
+        );
+
+        $this->prepareAndTest(
+            limit: 2,
+            weights: [0.2, 0.2, 0.2, 0.2, 0.2],
+            idsGroups: [
+                ['a0', 'a1'],
+                ['b0', 'b1'],
+                ['c0', 'c1'],
+                ['d0', 'd1'],
+                ['e0', 'e1'],
+            ],
+            idsExpected: ['a0', 'b0'],
+        );
+    }
+
+    public function testPickZeroLimitSkipsSubQueueQueries(): void
+    {
+        $util = $this->createMock(QueueUtil::class);
+        $util->expects($this->never())->method('getPendingJobs');
+
+        $params = Params::create()
+            ->withLimit(0)
+            ->withSubQueueParamsList([
+                Params::create()->withWeight(0.5)->withQueue('m0'),
+                Params::create()->withWeight(0.5)->withQueue('m1'),
+            ]);
+
+        $picker = new Picker($util);
+
+        $this->assertPick([], $picker->pick($params));
+    }
 }

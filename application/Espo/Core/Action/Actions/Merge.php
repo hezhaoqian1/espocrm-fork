@@ -49,7 +49,11 @@ class Merge implements Action
     {
         $entityType = $params->getEntityType();
 
-        if (!$this->acl->checkScope($entityType, Table::ACTION_EDIT)) {
+        if (
+            !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
+            !$this->acl->checkScope($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->checkScope($entityType, Table::ACTION_DELETE)
+        ) {
             throw new Forbidden();
         }
 

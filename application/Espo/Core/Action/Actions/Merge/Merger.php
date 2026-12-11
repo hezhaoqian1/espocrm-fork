@@ -74,6 +74,16 @@ class Merger
      */
     public function process(Params $params, array $sourceIdList, stdClass $data): void
     {
+        $entityType = $params->getEntityType();
+
+        if (
+            !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
+            !$this->acl->checkScope($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->checkScope($entityType, Table::ACTION_DELETE)
+        ) {
+            throw new Forbidden("No read, edit or delete access.");
+        }
+
         $sourceIdList = $this->validateAndNormalizeSourceIdList($params->getId(), $sourceIdList);
 
         $this->entityManager->getTransactionManager()->run(function () use ($params, $sourceIdList, $data) {
@@ -95,9 +105,11 @@ class Merger
         $entityType = $params->getEntityType();
         $id = $params->getId();
 
-        $this->lockRecords($entityType, $id, $sourceIdList);
+        $lockedIdSet = $this->lockRecords($entityType, $id, $sourceIdList);
 
-        $entity = $this->entityManager->getEntityById($entityType, $id);
+        $entity = isset($lockedIdSet[$id])
+            ? $this->entityManager->getEntityById($entityType, $id)
+            : null;
 
         if (!$entity) {
             throw new NotFound("Record not found.");
@@ -122,7 +134,7 @@ class Merger
             throw new Forbidden("Assignment permission failure.");
         }
 
-        $sourceEntityList = $this->fetchSourceEntityList($entityType, $sourceIdList);
+        $sourceEntityList = $this->fetchSourceEntityList($entityType, $sourceIdList, $lockedIdSet);
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
@@ -213,9 +225,9 @@ class Merger
 
     /**
      * @param string[] $sourceIdList
-     * @throws NotFound
+     * @return array<string, true>
      */
-    private function lockRecords(string $entityType, string $id, array $sourceIdList): void
+    private function lockRecords(string $entityType, string $id, array $sourceIdList): array
     {
         $allIdList = array_merge([$id], $sourceIdList);
         sort($allIdList, SORT_STRING);
@@ -234,31 +246,34 @@ class Merger
             $lockedIdSet[$lockedEntity->getId()] = true;
         }
 
-        if (!isset($lockedIdSet[$id])) {
-            throw new NotFound("Record not found.");
-        }
-
-        foreach ($sourceIdList as $sourceId) {
-            if (!isset($lockedIdSet[$sourceId])) {
-                throw new NotFound("Source record not found.");
-            }
-        }
+        return $lockedIdSet;
     }
 
     /**
      * @param string[] $sourceIdList
+     * @param array<string, true> $lockedIdSet
      * @return Entity[]
      * @throws Forbidden
      * @throws NotFound
      */
-    private function fetchSourceEntityList(string $entityType, array $sourceIdList): array
+    private function fetchSourceEntityList(string $entityType, array $sourceIdList, array $lockedIdSet): array
     {
         $list = [];
+        $hasAllAccess =
+            $this->acl->getLevel($entityType, Table::ACTION_READ) === Table::LEVEL_ALL &&
+            $this->acl->getLevel($entityType, Table::ACTION_EDIT) === Table::LEVEL_ALL &&
+            $this->acl->getLevel($entityType, Table::ACTION_DELETE) === Table::LEVEL_ALL;
 
         foreach ($sourceIdList as $sourceId) {
-            $sourceEntity = $this->entityManager->getEntityById($entityType, $sourceId);
+            $sourceEntity = isset($lockedIdSet[$sourceId])
+                ? $this->entityManager->getEntityById($entityType, $sourceId)
+                : null;
 
             if (!$sourceEntity) {
+                if (!$hasAllAccess) {
+                    throw new Forbidden("No read, edit or delete access for one of source entities.");
+                }
+
                 throw new NotFound("Source record not found.");
             }
 

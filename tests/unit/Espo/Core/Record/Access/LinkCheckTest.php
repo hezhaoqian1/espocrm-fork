@@ -37,6 +37,7 @@ use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Field\LinkMultiple;
 use Espo\Core\Field\LinkMultipleItem;
+use Espo\Core\ORM\Defs\AttributeParam;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
@@ -57,6 +58,7 @@ use Espo\ORM\Repository\RDBRepository;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
+use stdClass;
 
 class LinkCheckTest extends TestCase
 {
@@ -811,13 +813,16 @@ class LinkCheckTest extends TestCase
 
         $relSelectBuilder = $this->createMock(RDBRelationSelectBuilder::class);
         $relSelectBuilder->expects($this->once())
+            ->method('sth')
+            ->willReturnSelf();
+        $relSelectBuilder->expects($this->once())
             ->method('find')
             ->willReturn(new EntityCollection([$existingUser], 'User'));
 
         $relation = $this->createMock(RDBRelation::class);
         $relation->expects($this->once())
-            ->method('select')
-            ->with([Attribute::ID])
+            ->method('where')
+            ->with([Attribute::ID => ['user-existing']])
             ->willReturn($relSelectBuilder);
 
         $emailRepo = $this->createMock(RDBRepository::class);
@@ -910,5 +915,147 @@ class LinkCheckTest extends TestCase
         $this->acl->method('check')->willReturn(false);
         $this->expectException(ForbiddenSilent::class);
         $this->linkCheck->processUnlinkForeign($case, 'account', $acc);
+    }
+
+    public function testNoLoadLinkMultiplePopulatesNamesForKeptIdsAndUsesBoundedWhereQuery(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'items' => ['type' => FieldType::LINK_MULTIPLE, 'noLoad' => true],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'itemsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+                'itemsNames' => [
+                    'type' => Entity::JSON_OBJECT,
+                    'notStorable' => true,
+                    AttributeParam::IS_LINK_MULTIPLE_NAME_MAP => true,
+                ],
+            ],
+            'relations' => [
+                'items' => ['type' => Entity::MANY_MANY, 'entity' => 'Item'],
+            ],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+        $this->ormDefs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $itemDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+            ],
+        ];
+
+        $item1 = new CoreEntity('Item', $itemDefs, $this->entityManager);
+        $item1->setMultiple(['id' => 'item-1', 'name' => 'Item One']);
+        $item2 = new CoreEntity('Item', $itemDefs, $this->entityManager);
+        $item2->setMultiple(['id' => 'item-2', 'name' => 'Secret Item Two']);
+        $item3 = new CoreEntity('Item', $itemDefs, $this->entityManager);
+        $item3->setMultiple(['id' => 'item-3', 'name' => 'Item Three']);
+
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('check')->willReturnCallback(
+            fn (string|Entity $subject, ?string $action = null): bool =>
+                !$subject instanceof Entity || $subject->getId() !== 'item-2'
+        );
+        $this->acl->method('tryCheck')->willReturnCallback(
+            fn (string|Entity $subject, ?string $action = null): bool =>
+                !$subject instanceof Entity || $subject->getId() !== 'item-2'
+        );
+
+        $capturedWheres = [];
+        $sthCalled = 0;
+
+        $relBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+        $relBuilder->method('sth')->willReturnCallback(
+            function () use ($relBuilder, &$sthCalled): RDBRelationSelectBuilder {
+                $sthCalled++;
+
+                return $relBuilder;
+            }
+        );
+        $relBuilder->method('find')->willReturnCallback(
+            function () use (&$capturedWheres, $item1, $item2): EntityCollection {
+                $lastWhere = end($capturedWheres);
+                $ids = is_array($lastWhere) ? ($lastWhere[Attribute::ID] ?? []) : [];
+                $matched = [];
+
+                foreach ([$item1, $item2] as $existing) {
+                    if (in_array($existing->getId(), $ids, true)) {
+                        $matched[] = $existing;
+                    }
+                }
+
+                return new EntityCollection($matched, 'Item');
+            }
+        );
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->exactly(2))
+            ->method('where')
+            ->willReturnCallback(
+                function (array $where) use ($relBuilder, &$capturedWheres): RDBRelationSelectBuilder {
+                    $capturedWheres[] = $where;
+
+                    return $relBuilder;
+                }
+            );
+        $relation->expects($this->never())->method('select');
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->expects($this->exactly(2))
+            ->method('getRelation')
+            ->willReturn($relation);
+
+        $this->entityManager->method('getRDBRepository')->with('Account')->willReturn($repo);
+        $this->entityManager->method('getEntityById')->with('Item', 'item-3')->willReturn($item3);
+
+        // Case 1: Add item-3 while keeping readable item-1 and unreadable item-2.
+        $entityAdd = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $entityAdd->setMultiple(['id' => 'acc-1']);
+        $entityAdd->setAsFetched();
+        $entityAdd->set('itemsIds', ['item-1', 'item-2', 'item-3']);
+
+        $this->linkCheck->processFields($entityAdd);
+
+        $namesAdd = $entityAdd->get('itemsNames');
+        $this->assertInstanceOf(stdClass::class, $namesAdd);
+        $this->assertSame('Item One', $namesAdd->{'item-1'} ?? null, 'Kept readable item-1 name must be preserved.');
+        $this->assertSame('Item Three', $namesAdd->{'item-3'} ?? null, 'Added item-3 name must be populated.');
+        $this->assertFalse(property_exists($namesAdd, 'item-2'), 'Unreadable kept item-2 name must not be leaked.');
+
+        // Case 2: Remove item-2, keeping only readable item-1 -> itemsNames must still retain item-1.
+        $entityRemove = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $entityRemove->setMultiple(['id' => 'acc-1']);
+        $entityRemove->setAsFetched();
+        $entityRemove->set('itemsIds', ['item-1']);
+
+        $this->linkCheck->processFields($entityRemove);
+
+        $namesRemove = $entityRemove->get('itemsNames');
+        $this->assertInstanceOf(stdClass::class, $namesRemove);
+        $this->assertSame('Item One', $namesRemove->{'item-1'} ?? null, 'Kept item-1 name must not be wiped on removal.');
+
+        // Case 3: Clear all links [] -> must NOT query relation at all and must set empty itemsNames.
+        $entityClear = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $entityClear->setMultiple(['id' => 'acc-1']);
+        $entityClear->setAsFetched();
+        $entityClear->set('itemsIds', []);
+
+        $this->linkCheck->processFields($entityClear);
+
+        $namesClear = $entityClear->get('itemsNames');
+        $this->assertInstanceOf(stdClass::class, $namesClear);
+        $this->assertSame([], (array) $namesClear);
+
+        $this->assertSame(
+            [
+                [Attribute::ID => ['item-1', 'item-2', 'item-3']],
+                [Attribute::ID => ['item-1']],
+            ],
+            $capturedWheres,
+            'noLoad lookup must filter strictly by submitted IDs rather than hydrating the full relation.'
+        );
+        $this->assertSame(2, $sthCalled, 'noLoad lookup must use sth() streaming cursor.');
     }
 }

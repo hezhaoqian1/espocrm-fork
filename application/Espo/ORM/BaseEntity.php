@@ -665,6 +665,14 @@ class BaseEntity implements Entity
     }
 
     /**
+     * Set as not saved.
+     */
+    public function setAsNotSaved(): void
+    {
+        $this->isSaved = false;
+    }
+
+    /**
      * Get an entity type.
      */
     public final function getEntityType(): string

@@ -54,6 +54,7 @@ use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Mapper\BaseMapper;
 use Espo\ORM\Type\RelationType;
 use RuntimeException;
+use Throwable;
 
 /**
  * A relation database repository.
@@ -152,13 +153,21 @@ class RDBRepository implements Repository
             $context->setIsNew($entity->isNew());
         }
 
+        $wasSaved = $entity instanceof BaseEntity && $entity->isSaved();
+
         if ($this->transactionalSave) {
-            $this->entityManager->getTransactionManager()->run(function () use ($entity, $options) {
-                $this->saveInternal($entity, $options);
+            $this->entityManager->getTransactionManager()->run(function () use ($entity, $options, $wasSaved) {
+                if ($entity instanceof BaseEntity && !$wasSaved) {
+                    $entity->setAsNotSaved();
+                }
+
+                $this->saveInternal($entity, $options, $wasSaved);
             });
         } else {
-            $this->saveInternal($entity, $options);
+            $this->saveInternal($entity, $options, $wasSaved);
         }
+
+        $this->finalizeSave($entity, $options);
 
         $this->lateAfterSave($entity, $options);
     }
@@ -167,7 +176,7 @@ class RDBRepository implements Repository
      * @param TEntity $entity
      * @param array<string, mixed> $options
      */
-    private function saveInternal(Entity $entity, array $options = []): void
+    private function saveInternal(Entity $entity, array $options = [], bool $wasSaved = false): void
     {
         $this->processCheckEntity($entity);
 
@@ -175,35 +184,54 @@ class RDBRepository implements Repository
             $entity->setAsBeingSaved();
         }
 
-        if (empty($options['skipBeforeSave']) && empty($options[SaveOption::SKIP_ALL])) {
-            $this->beforeSave($entity, $options);
+        try {
+            if (empty($options['skipBeforeSave']) && empty($options[SaveOption::SKIP_ALL])) {
+                $this->beforeSave($entity, $options);
+            }
+
+            $isSaved = false;
+
+            if ($entity instanceof BaseEntity) {
+                $isSaved = $entity->isSaved();
+            }
+
+            if ($entity->isNew() && !$isSaved) {
+                $this->getMapper()->insert($entity);
+            } else {
+                $this->getMapper()->update($entity);
+            }
+
+            $this->saveSetRelations($entity);
+
+            if ($entity instanceof BaseEntity) {
+                $entity->setAsSaved();
+            }
+
+            if (
+                empty($options['skipAfterSave']) &&
+                empty($options[SaveOption::SKIP_ALL])
+            ) {
+                $this->afterSave($entity, $options);
+            }
+        } catch (Throwable $e) {
+            if ($entity instanceof BaseEntity && !$wasSaved) {
+                $entity->setAsNotSaved();
+            }
+
+            throw $e;
+        } finally {
+            if ($entity instanceof BaseEntity) {
+                $entity->setAsNotBeingSaved();
+            }
         }
+    }
 
-        $isSaved = false;
-
-        if ($entity instanceof BaseEntity) {
-            $isSaved = $entity->isSaved();
-        }
-
-        if ($entity->isNew() && !$isSaved) {
-            $this->getMapper()->insert($entity);
-        } else {
-            $this->getMapper()->update($entity);
-        }
-
-        $this->saveSetRelations($entity);
-
-        if ($entity instanceof BaseEntity) {
-            $entity->setAsSaved();
-        }
-
-        if (
-            empty($options['skipAfterSave']) &&
-            empty($options[SaveOption::SKIP_ALL])
-        ) {
-            $this->afterSave($entity, $options);
-        }
-
+    /**
+     * @param TEntity $entity
+     * @param array<string, mixed> $options
+     */
+    private function finalizeSave(Entity $entity, array $options): void
+    {
         if ($entity->isNew()) {
             if (empty($options[SaveOption::KEEP_NEW])) {
                 $entity->setAsNotNew();
@@ -212,10 +240,6 @@ class RDBRepository implements Repository
             }
         } else if (empty($options[SaveOption::KEEP_DIRTY])) {
             $entity->updateFetchedValues();
-        }
-
-        if ($entity instanceof BaseEntity) {
-            $entity->setAsNotBeingSaved();
         }
 
         if (empty($options[SaveOption::KEEP_RELATIONS])) {

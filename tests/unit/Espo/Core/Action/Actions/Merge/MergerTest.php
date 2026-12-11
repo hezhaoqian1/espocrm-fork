@@ -87,6 +87,8 @@ class MergerTest extends TestCase
 
     public function testRejectsEmptySelfAndInvalidSourceIdListBeforeStartingTransaction(): void
     {
+        $this->acl->method('checkScope')->willReturn(true);
+
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->expects($this->never())->method('run');
         $this->entityManager->method('getTransactionManager')->willReturn($txManager);
@@ -195,6 +197,8 @@ class MergerTest extends TestCase
 
         $this->setupMinimalDefsAndQueryExecutor();
 
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
         $this->acl->method('check')->willReturn(true);
 
         $deletedIds = [];
@@ -248,19 +252,34 @@ class MergerTest extends TestCase
 
     public function testConcurrentOppositeMergeFailsWhenSourceRowMissingUnderForUpdateLock(): void
     {
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $this->acl->method('check')->willReturn(true);
+
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->expects($this->once())->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
         $this->entityManager->method('getTransactionManager')->willReturn($txManager);
 
         // Concurrent opposite merge already soft-deleted acc-b -> FOR UPDATE returns only acc-a.
-        $selectBuilder = $this->createLockSelectBuilder([$this->createAccountEntity('acc-a')]);
+        $target = $this->createAccountEntity('acc-a');
+        $selectBuilder = $this->createLockSelectBuilder([$target]);
         $repo = $this->createMock(RDBRepository::class);
         $repo->expects($this->once())->method('select')->with([Attribute::ID])->willReturn($selectBuilder);
         $this->entityManager->method('getRDBRepository')->with('Account')->willReturn($repo);
 
-        $this->entityManager->expects($this->never())->method('getEntityById');
+        // Target is read & ACL-checked before source existence is checked (no pre-ACL source oracle);
+        // source acc-b is NOT fetched because lockRecords proved it missing.
+        $this->entityManager->expects($this->once())
+            ->method('getEntityById')
+            ->with('Account', 'acc-a')
+            ->willReturn($target);
         $this->entityManager->expects($this->never())->method('getQueryExecutor');
-        $this->serviceContainer->expects($this->never())->method('get');
+
+        $service = $this->createMock(RecordService::class);
+        $service->method('checkAssignment')->willReturn(true);
+        $service->expects($this->never())->method('delete');
+        $service->expects($this->never())->method('update');
+        $this->serviceContainer->method('get')->with('Account')->willReturn($service);
 
         $this->expectException(NotFound::class);
         $this->expectExceptionMessage('Source record not found.');
@@ -270,6 +289,8 @@ class MergerTest extends TestCase
 
     public function testConcurrentChainMergeFailsWhenTargetRowMissingUnderForUpdateLock(): void
     {
+        $this->acl->method('checkScope')->willReturn(true);
+
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->expects($this->once())->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
         $this->entityManager->method('getTransactionManager')->willReturn($txManager);
@@ -292,6 +313,8 @@ class MergerTest extends TestCase
 
     public function testTargetWithoutReadAccessThrowsForbiddenBeforeAnyMutations(): void
     {
+        $this->acl->method('checkScope')->willReturn(true);
+
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->expects($this->once())->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
         $this->entityManager->method('getTransactionManager')->willReturn($txManager);
@@ -356,6 +379,8 @@ class MergerTest extends TestCase
         );
 
         $this->setupMinimalDefsAndQueryExecutor();
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
         $this->acl->method('check')->willReturn(true);
 
         $deleteCalls = 0;
@@ -379,6 +404,114 @@ class MergerTest extends TestCase
 
         $this->assertSame(2, $lockCalls);
         $this->assertSame(2, $deleteCalls);
+    }
+
+    public function testRejectsMissingScopeReadEditOrDeleteBeforeTransactionAndForUpdateLock(): void
+    {
+        foreach ([Table::ACTION_READ, Table::ACTION_EDIT, Table::ACTION_DELETE] as $deniedAction) {
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkScope')->willReturnCallback(
+                fn (string $scope, ?string $action = null): bool => $action !== $deniedAction
+            );
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->expects($this->never())->method('getTransactionManager');
+            $entityManager->expects($this->never())->method('getRDBRepository');
+
+            $merger = new Merger(
+                $acl,
+                $this->metadata,
+                $entityManager,
+                $this->serviceContainer,
+            );
+
+            try {
+                $merger->process(new Params('Account', 'acc-1'), ['acc-2'], (object) []);
+                $this->fail("Expected Forbidden when scope '$deniedAction' is denied.");
+            } catch (Forbidden) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testInaccessibleTargetWithMissingSourceThrowsForbiddenNotNotFoundOracle(): void
+    {
+        $this->acl->method('checkScope')->willReturn(true);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->once())->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
+        $this->entityManager->method('getTransactionManager')->willReturn($txManager);
+
+        // Target exists, probe source does NOT exist.
+        $selectBuilder = $this->createLockSelectBuilder([$this->createAccountEntity('target-other')]);
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('select')->with([Attribute::ID])->willReturn($selectBuilder);
+        $this->entityManager->method('getRDBRepository')->with('Account')->willReturn($repo);
+
+        $target = $this->createAccountEntity('target-other');
+        $this->entityManager->method('getEntityById')->with('Account', 'target-other')->willReturn($target);
+
+        $this->acl->method('check')->willReturn(false);
+
+        $this->serviceContainer->expects($this->never())->method('get');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('No read or edit access.');
+
+        $this->merger->process(new Params('Account', 'target-other'), ['non-existent-source-id'], (object) []);
+    }
+
+    public function testRestrictedUserProbingMissingVsInaccessibleSourceGetsUniformForbidden(): void
+    {
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('getLevel')->willReturn(Table::LEVEL_OWN);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
+        $this->entityManager->method('getTransactionManager')->willReturn($txManager);
+
+        $ownTarget = $this->createAccountEntity('own-target');
+        $otherSource = $this->createAccountEntity('other-source');
+
+        $this->acl->method('check')->willReturnCallback(
+            fn (Entity $entity): bool => $entity->getId() === 'own-target'
+        );
+
+        $service = $this->createMock(RecordService::class);
+        $service->method('checkAssignment')->willReturn(true);
+        $service->expects($this->never())->method('delete');
+        $service->expects($this->never())->method('update');
+        $this->serviceContainer->method('get')->with('Account')->willReturn($service);
+
+        $messages = [];
+
+        foreach (['missing-probe', 'other-source'] as $probeId) {
+            $locked = $probeId === 'other-source' ? [$ownTarget, $otherSource] : [$ownTarget];
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('select')->with([Attribute::ID])->willReturn($this->createLockSelectBuilder($locked));
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getTransactionManager')->willReturn($txManager);
+            $em->method('getRDBRepository')->with('Account')->willReturn($repo);
+            $em->method('getEntityById')->willReturnCallback(
+                fn (string $type, string $id): ?Entity => match ($id) {
+                    'own-target' => $ownTarget,
+                    'other-source' => $otherSource,
+                    default => null,
+                }
+            );
+
+            $merger = new Merger($this->acl, $this->metadata, $em, $this->serviceContainer);
+
+            try {
+                $merger->process(new Params('Account', 'own-target'), [$probeId], (object) []);
+                $this->fail("Expected Forbidden for probe '$probeId'.");
+            } catch (Forbidden $e) {
+                $messages[] = $e->getMessage();
+            }
+        }
+
+        $this->assertSame($messages[0], $messages[1], 'Missing and inaccessible source IDs must throw identical Forbidden for restricted users.');
     }
 
     /**

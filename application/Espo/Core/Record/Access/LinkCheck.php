@@ -158,27 +158,30 @@ class LinkCheck
                 $ids[] = $rawId;
             }
 
+            $setIds = array_values(array_unique($ids));
             $hasFetchedIds = $entity->hasFetched($attribute);
-
-            if (
-                !$entity->isNew() &&
+            $isNoLoad = !$entity->isNew() &&
                 !$hasFetchedIds &&
-                $entityDefs->tryGetField($name)?->getParam('noLoad')
-            ) {
-                $fetchedCollection = $this->entityManager
-                    ->getRDBRepository($entity->getEntityType())
-                    ->getRelation($entity, $name)
-                    ->select([Attribute::ID])
-                    ->find();
+                (bool) $entityDefs->tryGetField($name)?->getParam('noLoad');
 
-                /** @var string[] $oldIds */
-                $oldIds = [];
+            /** @var array<string, Entity> $noLoadExistingMap */
+            $noLoadExistingMap = [];
 
-                foreach ($fetchedCollection as $relatedEntity) {
-                    $oldIds[] = $relatedEntity->getId();
+            if ($isNoLoad) {
+                if ($setIds !== []) {
+                    $fetchedCollection = $this->entityManager
+                        ->getRDBRepository($entity->getEntityType())
+                        ->getRelation($entity, $name)
+                        ->where([Attribute::ID => $setIds])
+                        ->sth()
+                        ->find();
+
+                    foreach ($fetchedCollection as $relatedEntity) {
+                        $noLoadExistingMap[$relatedEntity->getId()] = $relatedEntity;
+                    }
                 }
 
-                $hasFetchedIds = true;
+                $oldIds = array_keys($noLoadExistingMap);
             } else {
                 $rawOldIds = $entity->getFetched($attribute) ?? [];
                 /** @var string[] $oldIds */
@@ -187,7 +190,6 @@ class LinkCheck
                     : [];
             }
 
-            $setIds = array_values(array_unique($ids));
             $ids = array_values(array_diff($setIds, $oldIds));
             $removedIds = array_values(array_diff($oldIds, $setIds));
 
@@ -197,17 +199,44 @@ class LinkCheck
 
             $this->processCheckLinkWithoutField($entityDefs, $name, false, $setIds);
 
-            $names = $this->prepareNames($entity, $namesAttribute, $setIds);
+            $hasNameMap = (bool) $entityDefs->tryGetAttribute($namesAttribute)
+                ?->getParam(AttributeParam::IS_LINK_MULTIPLE_NAME_MAP);
+
+            $names = $hasNameMap
+                ? $this->prepareNames($entity, $namesAttribute, $setIds)
+                : (object) [];
+
+            if ($hasNameMap && $noLoadExistingMap !== []) {
+                $isForeignAccessCheckDisabled = (bool) $this->getParam(
+                    $entity->getEntityType(),
+                    $name,
+                    'linkForeignAccessCheckDisabled'
+                );
+
+                foreach ($noLoadExistingMap as $existingId => $relatedEntity) {
+                    if (isset($names->$existingId)) {
+                        continue;
+                    }
+
+                    if (
+                        $isForeignAccessCheckDisabled ||
+                        $this->checkIsAllowedForPortal($relatedEntity) ||
+                        $this->acl->tryCheck($relatedEntity, AclTable::ACTION_READ)
+                    ) {
+                        $names->$existingId = $relatedEntity->get(Field::NAME);
+                    }
+                }
+            }
 
             foreach ($ids as $id) {
                 $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $id);
 
-                if ($foreignEntity) {
+                if ($hasNameMap && $foreignEntity) {
                     $names->$id = $foreignEntity->get(Field::NAME);
                 }
             }
 
-            if (!$entityDefs->tryGetAttribute($namesAttribute)?->getParam(AttributeParam::IS_LINK_MULTIPLE_NAME_MAP)) {
+            if (!$hasNameMap) {
                 continue;
             }
 

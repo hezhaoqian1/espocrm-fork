@@ -41,60 +41,62 @@ use Espo\ORM\Query\SelectBuilder;
  */
 class CategoryTree extends Database
 {
+    protected bool $transactionalSave = true;
+
     private const string ATTR_ORDER = 'order';
     private const string ATTR_PARENT_ID = 'parentId';
 
     private const string PATH_ATTR_ASCENDOR_ID = 'ascendorId';
     private const string PATH_ATTR_DESCENDOR_ID = 'descendorId';
 
-    /**
-     * @inheritDoc
-     */
-    public function save(Entity $entity, array $options = []): void
+    private function lockPathEntries(Entity $entity, bool $includeParent = true): void
     {
-        $this->entityManager
-            ->getTransactionManager()
-            ->run(function () use ($entity, $options) {
-                if (!$entity->isNew() && $entity->isAttributeChanged(self::ATTR_PARENT_ID)) {
-                    $this->lockPathEntries($entity);
-                }
+        $entityId = !$entity->isNew() && $entity->hasId() ? $entity->getId() : null;
+        $rawParentId = $includeParent ? $entity->get(self::ATTR_PARENT_ID) : null;
+        $parentId = is_string($rawParentId) && $rawParentId !== '' ? $rawParentId : null;
 
-                parent::save($entity, $options);
-            });
-    }
+        if ($entityId === null && $parentId === null) {
+            return;
+        }
 
-    /**
-     * @inheritDoc
-     */
-    public function remove(Entity $entity, array $options = []): void
-    {
-        $this->entityManager
-            ->getTransactionManager()
-            ->run(function () use ($entity, $options) {
-                $this->lockPathEntries($entity);
+        if ($entityId === null) {
+            $where = [
+                self::PATH_ATTR_DESCENDOR_ID => $parentId,
+            ];
+        } else if ($parentId === null || $parentId === $entityId) {
+            $where = [
+                'OR' => [
+                    self::PATH_ATTR_ASCENDOR_ID => $entityId,
+                    self::PATH_ATTR_DESCENDOR_ID => $entityId,
+                ],
+            ];
+        } else {
+            $descendorIds = [$entityId, $parentId];
+            sort($descendorIds, SORT_STRING);
 
-                parent::remove($entity, $options);
-            });
-    }
+            $where = [
+                'OR' => [
+                    self::PATH_ATTR_ASCENDOR_ID => $entityId,
+                    self::PATH_ATTR_DESCENDOR_ID => $descendorIds,
+                ],
+            ];
+        }
 
-    private function lockPathEntries(Entity $entity): void
-    {
         $query = SelectBuilder::create()
             ->from($this->getPathEntityType())
             ->select([Attribute::ID])
-            ->where([
-                'OR' => [
-                    self::PATH_ATTR_ASCENDOR_ID => $entity->getId(),
-                    self::PATH_ATTR_DESCENDOR_ID => $entity->getId(),
-                ],
-            ])
+            ->where($where)
             ->order(Attribute::ID)
             ->forUpdate()
             ->build();
 
         $sth = $this->entityManager->getQueryExecutor()->execute($query);
 
-        while ($sth->fetch() !== false) {
+        try {
+            while ($sth->fetch() !== false) {
+            }
+        } finally {
+            $sth->closeCursor();
         }
     }
 
@@ -105,6 +107,23 @@ class CategoryTree extends Database
         }
 
         parent::beforeSave($entity, $options);
+
+        $parentId = $entity->get(self::ATTR_PARENT_ID);
+        $hasParentId = is_string($parentId) && $parentId !== '';
+
+        if (
+            ($entity->isNew() && $hasParentId) ||
+            (!$entity->isNew() && $entity->isAttributeChanged(self::ATTR_PARENT_ID))
+        ) {
+            $this->lockPathEntries($entity);
+        }
+    }
+
+    protected function beforeRemove(Entity $entity, array $options = [])
+    {
+        parent::beforeRemove($entity, $options);
+
+        $this->lockPathEntries($entity, includeParent: false);
     }
 
     /**
@@ -116,6 +135,17 @@ class CategoryTree extends Database
         parent::afterSave($entity, $options);
 
         $parentId = $entity->get(self::ATTR_PARENT_ID);
+        $hasParentId = is_string($parentId) && $parentId !== '';
+
+        if (
+            !empty($options['skipBeforeSave']) &&
+            (
+                ($entity->isNew() && $hasParentId) ||
+                (!$entity->isNew() && $entity->isAttributeChanged(self::ATTR_PARENT_ID))
+            )
+        ) {
+            $this->lockPathEntries($entity);
+        }
 
         $em = $this->entityManager;
 

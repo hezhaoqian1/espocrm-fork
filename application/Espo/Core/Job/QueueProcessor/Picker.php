@@ -61,13 +61,19 @@ class Picker
             return $jobs;
         }
 
+        $limit = $params->getLimit();
+
+        if ($limit <= 0) {
+            return [];
+        }
+
         $groups = [];
 
         foreach ($paramsList as $itemParams) {
             $groups[] = iterator_to_array($this->queueUtil->getPendingJobs($itemParams));
         }
 
-        return $this->pickJobsRecursively($paramsList, $groups, $params->getLimit());
+        return $this->pickJobsRecursively($paramsList, $groups, $limit);
     }
 
     /**
@@ -80,8 +86,15 @@ class Picker
         array $groups,
         int $limit,
     ): array {
+        if ($limit <= 0 || $paramsList === []) {
+            return [];
+        }
 
         $totalWeight = array_reduce($paramsList, fn ($c, $it) => $c + $it->getWeight(), 0.0);
+
+        if ($totalWeight <= 0.0) {
+            return [];
+        }
 
         /** @var Job[][] $leftovers */
         $leftovers = [];
@@ -115,7 +128,7 @@ class Picker
         $left = $limit - count($output);
         $leftoverCount = array_reduce($leftovers, fn ($c, $it) => $c + count($it), 0);
 
-        if ($left && $leftoverCount) {
+        if ($left > 0 && $leftoverCount > 0) {
             foreach ($leftovers as $i => $jobs) {
                 if (count($jobs) === 0) {
                     unset($leftovers[$i]);
@@ -126,13 +139,47 @@ class Picker
             $leftovers = array_values($leftovers);
             $paramsList = array_values($paramsList);
 
-            $rest = $this->pickJobsRecursively(
-                paramsList: $paramsList,
-                groups: $leftovers,
-                limit: $leftoverCount,
-            );
+            if ($output === []) {
+                $indices = array_keys($paramsList);
 
-            $output = array_merge($output, $rest);
+                usort(
+                    $indices,
+                    static fn (int $a, int $b): int =>
+                        ($paramsList[$b]->getWeight() <=> $paramsList[$a]->getWeight()) ?: ($a <=> $b)
+                );
+
+                while (count($output) < $limit) {
+                    $progressed = false;
+
+                    foreach ($indices as $idx) {
+                        if ($leftovers[$idx] === []) {
+                            continue;
+                        }
+
+                        $output[] = array_shift($leftovers[$idx]);
+                        $progressed = true;
+
+                        if (count($output) >= $limit) {
+                            break;
+                        }
+                    }
+
+                    if (!$progressed) {
+                        break;
+                    }
+                }
+            } else {
+                $rest = $this->pickJobsRecursively(
+                    paramsList: $paramsList,
+                    groups: $leftovers,
+                    limit: min($left, $leftoverCount),
+                );
+
+                $output = array_merge($output, $rest);
+            }
+        }
+
+        if (count($output) > $limit) {
             $output = array_slice($output, 0, $limit);
         }
 

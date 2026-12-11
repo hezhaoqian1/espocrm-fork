@@ -689,6 +689,7 @@ class TokensProviderTest extends TestCase
             'attributes' => ['id' => ['type' => Entity::ID]],
         ], $em);
         $folder->set('id', 'folder-1');
+        $folder->setAsFetched();
 
         $lockMethod = new ReflectionMethod(CategoryTree::class, 'lockPathEntries');
         $lockMethod->invoke($repo, $folder);
@@ -745,7 +746,7 @@ class TokensProviderTest extends TestCase
         $this->assertSame(2, $fetchCalls, 'Lock cursor must be drained to EOF.');
     }
 
-    public function testEmailNoteRemoveUsesLimitZeroFiveWithoutSthBeforeRemovingNotes(): void
+    public function testEmailNoteRemoveUsesOrderedBatchedLimitWithoutSthBeforeRemovingNotes(): void
     {
         $note = new Note(Note::ENTITY_TYPE, [
             'attributes' => ['id' => ['type' => Entity::ID]],
@@ -754,8 +755,11 @@ class TokensProviderTest extends TestCase
 
         $selectBuilder = $this->createMock(RDBSelectBuilder::class);
         $selectBuilder->expects($this->once())
+            ->method('order')
+            ->willReturnSelf();
+        $selectBuilder->expects($this->once())
             ->method('limit')
-            ->with(0, 5)
+            ->with(0, 100)
             ->willReturnSelf();
         $selectBuilder->expects($this->once())
             ->method('find')
