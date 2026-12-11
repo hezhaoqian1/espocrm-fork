@@ -41,6 +41,7 @@ use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Repositories\Database;
 use Espo\Entities\Email as EmailEntity;
 use Espo\ORM\EntityCollection;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use Espo\Entities\EmailAddress;
 use Espo\Core\Di;
@@ -64,6 +65,8 @@ class Email extends Database implements
 
     private const ATTR_FROM_EMAIL_ADDRESS_ID = 'fromEmailAddressId';
     private const ATTR_FROM_EMAIL_ADDRESS_NAME = 'fromEmailAddressName';
+
+    private const int BATCH_SIZE = 500;
 
     /**
      * @private string[]
@@ -243,23 +246,27 @@ class Email extends Database implements
     {
         $addressList = [];
 
-        if (in_array(self::ADDRESS_FROM, $fieldList) && $entity->get(self::ADDRESS_FROM)) {
-            $addressList[] = $entity->get(self::ADDRESS_FROM);
+        if (in_array(self::ADDRESS_FROM, $fieldList, true)) {
+            $from = $entity->get(self::ADDRESS_FROM);
+
+            if (is_string($from) && $from !== '') {
+                $addressList[] = $from;
+            }
         }
 
-        if (in_array(self::ADDRESS_TO, $fieldList)) {
+        if (in_array(self::ADDRESS_TO, $fieldList, true)) {
             $this->addAddresses($entity, self::ADDRESS_TO, $addressList);
         }
 
-        if (in_array(self::ADDRESS_CC, $fieldList)) {
+        if (in_array(self::ADDRESS_CC, $fieldList, true)) {
             $this->addAddresses($entity, self::ADDRESS_CC, $addressList);
         }
 
-        if (in_array(self::ADDRESS_BCC, $fieldList)) {
+        if (in_array(self::ADDRESS_BCC, $fieldList, true)) {
             $this->addAddresses($entity, self::ADDRESS_BCC, $addressList);
         }
 
-        if (in_array(self::ADDRESS_REPLY_TO, $fieldList)) {
+        if (in_array(self::ADDRESS_REPLY_TO, $fieldList, true)) {
             $this->addAddresses($entity, self::ADDRESS_REPLY_TO, $addressList);
         }
 
@@ -267,20 +274,60 @@ class Email extends Database implements
         $typeHash = (object) [];
         $idHash = (object) [];
 
-        foreach ($addressList as $address) {
-            $related = $this->getEmailAddressRepository()->getEntityByAddress($address);
+        if ($addressList !== []) {
+            $relatedByLower = $this->getEmailAddressRepository()->getEntityMapByAddressList($addressList);
 
-            if (!$related) {
-                $related = $this->entityManager
-                    ->getRDBRepositoryByClass(InboundEmail::class)
-                    ->where(['emailAddress' => $address])
-                    ->findOne();
+            /** @var array<string, string> $unmatchedLowerMap */
+            $unmatchedLowerMap = [];
+
+            foreach ($addressList as $address) {
+                $lower = strtolower($address);
+
+                if (!array_key_exists($lower, $relatedByLower)) {
+                    $unmatchedLowerMap["\0" . $lower] = $lower;
+                }
             }
 
-            if ($related) {
-                $nameHash->$address = $related->get(Field::NAME);
-                $typeHash->$address = $related->getEntityType();
-                $idHash->$address = $related->getId();
+            /** @var array<string, InboundEmail> $inboundByExact */
+            $inboundByExact = [];
+            /** @var array<string, InboundEmail> $inboundByLower */
+            $inboundByLower = [];
+
+            if ($unmatchedLowerMap !== []) {
+                $inboundEmailRepository = $this->entityManager->getRDBRepositoryByClass(InboundEmail::class);
+
+                foreach (array_chunk(array_values($unmatchedLowerMap), self::BATCH_SIZE) as $chunk) {
+                    $inboundCollection = $inboundEmailRepository
+                        ->select([Attribute::ID, Field::NAME, 'emailAddress'])
+                        ->where(['LOWER:(emailAddress)' => $chunk])
+                        ->sth()
+                        ->find();
+
+                    foreach ($inboundCollection as $inboundEmail) {
+                        $inboundAddress = $inboundEmail->get('emailAddress');
+
+                        if (!is_string($inboundAddress) || $inboundAddress === '') {
+                            continue;
+                        }
+
+                        $inboundByExact["\0" . $inboundAddress] ??= $inboundEmail;
+                        $inboundByLower["\0" . strtolower($inboundAddress)] ??= $inboundEmail;
+                    }
+                }
+            }
+
+            foreach ($addressList as $address) {
+                $lower = strtolower($address);
+                $related = $relatedByLower[$lower]
+                    ?? $inboundByExact["\0" . $address]
+                    ?? $inboundByLower["\0" . $lower]
+                    ?? null;
+
+                if ($related !== null) {
+                    $nameHash->$address = $related->get(Field::NAME);
+                    $typeHash->$address = $related->getEntityType();
+                    $idHash->$address = $related->getId();
+                }
             }
         }
 
@@ -506,10 +553,14 @@ class Email extends Database implements
     {
         $value = $entity->get($type) ?? '';
 
+        if (!is_string($value) || $value === '') {
+            return;
+        }
+
         $splitList = explode(';', $value);
 
         foreach ($splitList as $address) {
-            if (!in_array($address, $addressList)) {
+            if ($address !== '' && !in_array($address, $addressList, true)) {
                 $addressList[] = $address;
             }
         }

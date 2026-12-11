@@ -37,6 +37,7 @@ use Espo\Entities\EmailAddress as EmailAddressEntity;
 use Espo\Core\Di;
 
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\RDBRepository;
 use PDO;
 use stdClass;
 
@@ -57,6 +58,7 @@ class EmailAddress extends Database implements
     private const LOOKUP_SMALL_MAX_SIZE = 20;
     private const LOOKUP_MAX_SIZE = 50;
     private const int BATCH_SIZE = 500;
+    private const int ENTITY_BATCH_SIZE = 200;
 
     /**
      * @param string[] $addressList
@@ -475,6 +477,308 @@ class EmailAddress extends Database implements
         }
 
         return null;
+    }
+
+    /**
+     * Batch counterpart to `getEntityByAddress()`.
+     *
+     * @param string[] $addressList
+     * @param string[]|null $order
+     * @return array<int|string, Entity> Map keyed by lowercased email address.
+     */
+    public function getEntityMapByAddressList(
+        array $addressList,
+        ?string $entityType = null,
+        ?array $order = null
+    ): array {
+        $uniqueLowerMap = [];
+
+        foreach ($addressList as $address) {
+            if ($address === '') {
+                continue;
+            }
+
+            $lower = strtolower($address);
+            $uniqueLowerMap["\0" . $lower] = $lower;
+        }
+
+        if ($uniqueLowerMap === []) {
+            return [];
+        }
+
+        if ($order === null) {
+            $configOrder = $this->config->get('emailAddressEntityLookupDefaultOrder');
+            /** @var string[] $order */
+            $order = is_array($configOrder) ? $configOrder : [];
+        }
+
+        $orderPriority = [];
+
+        foreach (array_values($order) as $index => $orderEntityType) {
+            if ($orderEntityType === '') {
+                continue;
+            }
+
+            if (!array_key_exists($orderEntityType, $orderPriority)) {
+                $orderPriority[$orderEntityType] = $index;
+            }
+        }
+
+        $defaultPriority = count($order);
+        $uniqueLowerList = array_values($uniqueLowerMap);
+
+        /** @var array<string, list<array{entityType: string, entityId: string, primary: bool}>> $candidatesByKey */
+        $candidatesByKey = [];
+
+        foreach (array_chunk($uniqueLowerList, self::BATCH_SIZE) as $chunk) {
+            $where = [
+                'ea.lower' => $chunk,
+                Attribute::DELETED => false,
+            ];
+
+            if ($entityType !== null && $entityType !== '') {
+                $where['entityType'] = $entityType;
+            }
+
+            $query = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(EmailAddressEntity::RELATION_ENTITY_EMAIL_ADDRESS)
+                ->select([
+                    ['ea.lower', 'lower'],
+                    'entityType',
+                    'entityId',
+                    'primary',
+                ])
+                ->join(
+                    EmailAddressEntity::ENTITY_TYPE,
+                    'ea',
+                    [
+                        'ea.id:' => 'emailAddressId',
+                        'ea.deleted' => false,
+                    ]
+                )
+                ->where($where)
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                $rowLower = $row['lower'] ?? null;
+                $rowEntityType = $row['entityType'] ?? null;
+                $rowEntityId = $row['entityId'] ?? null;
+
+                if (
+                    !is_scalar($rowLower) ||
+                    !is_scalar($rowEntityType) ||
+                    !is_scalar($rowEntityId)
+                ) {
+                    continue;
+                }
+
+                $lower = strtolower((string) $rowLower);
+                $itemEntityType = (string) $rowEntityType;
+                $itemEntityId = (string) $rowEntityId;
+
+                if ($lower === '' || $itemEntityType === '' || $itemEntityId === '') {
+                    continue;
+                }
+
+                $candidatesByKey["\0" . $lower][] = [
+                    'entityType' => $itemEntityType,
+                    'entityId' => $itemEntityId,
+                    'primary' => self::normalizeBool($row['primary'] ?? null) ?? false,
+                ];
+            }
+        }
+
+        if ($candidatesByKey === []) {
+            return [];
+        }
+
+        /** @var array<string, bool> $hasRepositoryCache */
+        $hasRepositoryCache = [];
+        /** @var array<string, list<array{entityType: string, entityId: string, primary: bool}>> $validCandidatesByKey */
+        $validCandidatesByKey = [];
+        /** @var array<string, array<string, string>> $pass1IdsByType */
+        $pass1IdsByType = [];
+
+        foreach ($candidatesByKey as $key => $candidateList) {
+            usort(
+                $candidateList,
+                static function (array $a, array $b) use ($orderPriority, $defaultPriority): int {
+                    $aPriority = $orderPriority[$a['entityType']] ?? $defaultPriority;
+                    $bPriority = $orderPriority[$b['entityType']] ?? $defaultPriority;
+
+                    if ($aPriority !== $bPriority) {
+                        return $aPriority <=> $bPriority;
+                    }
+
+                    return ($b['primary'] ? 1 : 0) <=> ($a['primary'] ? 1 : 0);
+                }
+            );
+
+            if (count($candidateList) > self::LOOKUP_MAX_SIZE) {
+                $candidateList = array_slice($candidateList, 0, self::LOOKUP_MAX_SIZE);
+            }
+
+            /** @var list<array{entityType: string, entityId: string, primary: bool}> $validCandidates */
+            $validCandidates = [];
+
+            foreach ($candidateList as $candidate) {
+                $itemEntityType = $candidate['entityType'];
+
+                if (!array_key_exists($itemEntityType, $hasRepositoryCache)) {
+                    $hasRepositoryCache[$itemEntityType] = $this->entityManager->hasRepository($itemEntityType);
+                }
+
+                if (!$hasRepositoryCache[$itemEntityType]) {
+                    continue;
+                }
+
+                $validCandidates[] = $candidate;
+            }
+
+            if ($validCandidates === []) {
+                continue;
+            }
+
+            $validCandidatesByKey[$key] = $validCandidates;
+
+            // Pass 1: hydrate only the highest-priority valid candidate per address.
+            $first = $validCandidates[0];
+            $pass1IdsByType[$first['entityType']]["\0" . $first['entityId']] = $first['entityId'];
+        }
+
+        if ($validCandidatesByKey === []) {
+            return [];
+        }
+
+        /** @var array<string, array<string, Entity>> $hydratedByType */
+        $hydratedByType = [];
+        /** @var array<string, array<string, true>> $attemptedByType */
+        $attemptedByType = [];
+
+        $this->hydrateEntityIdsByType($pass1IdsByType, $hydratedByType, $attemptedByType);
+
+        /** @var array<int|string, Entity> $result */
+        $result = [];
+        /** @var list<string> $unresolvedKeys */
+        $unresolvedKeys = [];
+
+        foreach ($validCandidatesByKey as $key => $validCandidates) {
+            $first = $validCandidates[0];
+            $entity = $hydratedByType[$first['entityType']]["\0" . $first['entityId']] ?? null;
+
+            if ($entity !== null && !($entity instanceof UserEntity && !$entity->isActive())) {
+                $result[substr($key, 1)] = $entity;
+
+                continue;
+            }
+
+            if (count($validCandidates) > 1) {
+                $unresolvedKeys[] = $key;
+            }
+        }
+
+        // Pass 2: only for addresses whose slot-0 candidate was missing or an inactive User.
+        if ($unresolvedKeys !== []) {
+            /** @var array<string, array<string, string>> $pass2IdsByType */
+            $pass2IdsByType = [];
+
+            foreach ($unresolvedKeys as $key) {
+                $validCandidates = $validCandidatesByKey[$key];
+                $count = count($validCandidates);
+
+                for ($i = 1; $i < $count; $i++) {
+                    $candidate = $validCandidates[$i];
+                    $itemEntityType = $candidate['entityType'];
+                    $itemEntityId = $candidate['entityId'];
+                    $idKey = "\0" . $itemEntityId;
+
+                    if (isset($attemptedByType[$itemEntityType][$idKey])) {
+                        continue;
+                    }
+
+                    $pass2IdsByType[$itemEntityType][$idKey] = $itemEntityId;
+                }
+            }
+
+            if ($pass2IdsByType !== []) {
+                $this->hydrateEntityIdsByType($pass2IdsByType, $hydratedByType, $attemptedByType);
+            }
+
+            foreach ($unresolvedKeys as $key) {
+                $lower = substr($key, 1);
+                $validCandidates = $validCandidatesByKey[$key];
+                $count = count($validCandidates);
+
+                for ($i = 1; $i < $count; $i++) {
+                    $candidate = $validCandidates[$i];
+                    $entity = $hydratedByType[$candidate['entityType']]["\0" . $candidate['entityId']] ?? null;
+
+                    if ($entity === null) {
+                        continue;
+                    }
+
+                    if ($entity instanceof UserEntity && !$entity->isActive()) {
+                        continue;
+                    }
+
+                    $result[$lower] = $entity;
+
+                    break;
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, array<string, string>> $idsByEntityType
+     * @param array<string, array<string, Entity>> $hydratedByType
+     * @param array<string, array<string, true>> $attemptedByType
+     */
+    private function hydrateEntityIdsByType(
+        array $idsByEntityType,
+        array &$hydratedByType,
+        array &$attemptedByType
+    ): void {
+        foreach ($idsByEntityType as $itemEntityType => $idMap) {
+            foreach ($idMap as $idKey => $unused) {
+                $attemptedByType[$itemEntityType][$idKey] = true;
+            }
+
+            $repository = $this->entityManager->getRepository($itemEntityType);
+
+            if ($repository instanceof RDBRepository) {
+                foreach (array_chunk(array_values($idMap), self::ENTITY_BATCH_SIZE) as $idChunk) {
+                    $collection = $repository
+                        ->where([Attribute::ID => $idChunk])
+                        ->sth()
+                        ->find();
+
+                    foreach ($collection as $entity) {
+                        if (!$entity->hasId()) {
+                            continue;
+                        }
+
+                        $hydratedByType[$itemEntityType]["\0" . $entity->getId()] = $entity;
+                    }
+                }
+
+                continue;
+            }
+
+            foreach ($idMap as $itemEntityId) {
+                $entity = $this->entityManager->getEntityById($itemEntityType, $itemEntityId);
+
+                if ($entity !== null) {
+                    $hydratedByType[$itemEntityType]["\0" . $itemEntityId] = $entity;
+                }
+            }
+        }
     }
 
     public function markAddressOptedOut(string $address, bool $isOptedOut = true): void
