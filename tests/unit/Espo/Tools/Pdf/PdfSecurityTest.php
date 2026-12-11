@@ -29,6 +29,7 @@
 
 namespace tests\unit\Espo\Tools\Pdf;
 
+use Dompdf\Dompdf;
 use Espo\Controllers\Pdf as PdfController;
 use Espo\Core\Acl;
 use Espo\Core\Acl\GlobalRestriction;
@@ -76,6 +77,8 @@ use Espo\Tools\Pdf\Builder;
 use Espo\Tools\Pdf\Contents;
 use Espo\Tools\Pdf\Data;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
+use Espo\Tools\Pdf\Dompdf\DompdfInitializer;
+use Espo\Tools\Pdf\Dompdf\EntityPrinter;
 use Espo\Tools\Pdf\Dompdf\HtmlComposer;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
 use Espo\Tools\Pdf\MassService;
@@ -426,7 +429,14 @@ class PdfSecurityTest extends TestCase
         $acl->expects($this->never())->method('getScopeForbiddenAttributeList');
         $acl->expects($this->once())
             ->method('getScopeRestrictedAttributeList')
-            ->with('Account', [GlobalRestriction::TYPE_FORBIDDEN, GlobalRestriction::TYPE_INTERNAL])
+            ->with(
+                'Account',
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
+            )
             ->willReturn(['password', 'secretToken']);
 
         $service = $this->createGeneratingPdfService($em, $acl, $this->createMetadataForValidEntity('Account'));
@@ -434,6 +444,82 @@ class PdfSecurityTest extends TestCase
         $result = $service->generate('Account', 'acc-1', 'tpl-1', Params::create()->withAcl(false));
 
         $this->assertSame('Acme-__password__-__secretToken__.pdf', $result->getFilename());
+    }
+
+    public function testServicePrepareFilenameStripsOnlyAdminAndPasswordAttributesWhenApplyAclIsFalseAndTrue(): void
+    {
+        // Case 1: applyAcl === false must strip GlobalRestriction::TYPE_ONLY_ADMIN (e.g. User.apiKey, User.secretKey)
+        // AND any attribute whose ORM type is Entity::PASSWORD even if not listed in restrictedAttributeList.
+        $userEntity = $this->createMock(Entity::class);
+        $userEntity->method('getEntityType')->willReturn(User::ENTITY_TYPE);
+        $userEntity->method('getAttributeList')->willReturn(['name', 'apiKey', 'secretKey', 'customSecret']);
+        $userEntity->method('getAttributeType')->willReturnMap([
+            ['name', Entity::VARCHAR],
+            ['apiKey', Entity::VARCHAR],
+            ['secretKey', Entity::VARCHAR],
+            ['customSecret', Entity::PASSWORD],
+        ]);
+        $userEntity->method('get')->willReturnMap([
+            ['name', 'Alice'],
+            ['apiKey', 'API-KEY-SECRET'],
+            ['secretKey', 'HMAC-SECRET-VALUE'],
+            ['customSecret', 'PLAIN-PASSWORD-VALUE'],
+        ]);
+
+        $template = $this->createMock(TemplateEntity::class);
+        $template->method('isActive')->willReturn(true);
+        $template->method('getTargetEntityType')->willReturn(User::ENTITY_TYPE);
+        $template->method('getFilename')->willReturn('{{name}}-{{apiKey}}-{{secretKey}}-{{customSecret}}');
+
+        $tplRepo = $this->createMock(RDBRepository::class);
+        $tplRepo->method('getById')->with('tpl-user')->willReturn($template);
+
+        $em = $this->createMock(EntityManager::class);
+        $this->configureValidRdbEntity($em, User::ENTITY_TYPE);
+        $em->method('getEntityById')->with(User::ENTITY_TYPE, 'u-1')->willReturn($userEntity);
+        $em->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepo);
+
+        $aclNoAcl = $this->createMock(Acl::class);
+        $aclNoAcl->expects($this->never())->method('getScopeForbiddenAttributeList');
+        $aclNoAcl->expects($this->once())
+            ->method('getScopeRestrictedAttributeList')
+            ->with(
+                User::ENTITY_TYPE,
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
+            )
+            ->willReturn(['apiKey', 'secretKey']);
+
+        $serviceNoAcl = $this->createGeneratingPdfServiceForEntityType(
+            $em,
+            $aclNoAcl,
+            $this->createMetadataForValidEntity(User::ENTITY_TYPE),
+            User::ENTITY_TYPE,
+        );
+
+        $resultNoAcl = $serviceNoAcl->generate(User::ENTITY_TYPE, 'u-1', 'tpl-user', Params::create()->withAcl(false));
+        $this->assertSame('Alice-__apiKey__-__secretKey__-__customSecret__.pdf', $resultNoAcl->getFilename());
+
+        // Case 2: applyAcl === true must ALSO skip Entity::PASSWORD attributes even if not in forbidden list.
+        $aclWithAcl = $this->createMock(Acl::class);
+        $aclWithAcl->method('tryCheck')->willReturn(true);
+        $aclWithAcl->expects($this->once())
+            ->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn([]);
+
+        $serviceWithAcl = $this->createGeneratingPdfServiceForEntityType(
+            $em,
+            $aclWithAcl,
+            $this->createMetadataForValidEntity(User::ENTITY_TYPE),
+            User::ENTITY_TYPE,
+        );
+
+        $resultWithAcl = $serviceWithAcl->generate(User::ENTITY_TYPE, 'u-1', 'tpl-user', Params::create()->withAcl(true));
+        $this->assertSame('Alice-API-KEY-SECRET-HMAC-SECRET-VALUE-__customSecret__.pdf', $resultWithAcl->getFilename());
     }
 
     public function testServicePrepareFilenameStripsForbiddenAttributesWhenApplyAclIsTrue(): void
@@ -1319,6 +1405,215 @@ class PdfSecurityTest extends TestCase
         $this->assertSame('<main></main>', $html);
     }
 
+    public function testHtmlComposerRejectsInvalidPharmacodeAndNonDigitNumericBarcodesWithoutCrashOrWarning(): void
+    {
+        $invalidPayloads = [
+            ['type' => 'pharmacode', 'value' => '0'],
+            ['type' => 'pharmacode', 'value' => '-5'],
+            ['type' => 'pharmacode', 'value' => 'abc'],
+            ['type' => 'pharmacode', 'value' => '2'],
+            ['type' => 'pharmacode', 'value' => '131071'],
+            ['type' => 'EAN13', 'value' => 'A12345678901'],
+            ['type' => 'EAN8', 'value' => 'A123456'],
+            ['type' => 'UPC', 'value' => 'A1234567890'],
+            ['type' => 'EAN5', 'value' => '12A45'],
+            ['type' => 'EAN2', 'value' => '1A'],
+            ['type' => 'UPCE', 'value' => '012345A'],
+            ['type' => 'ITF14', 'value' => '1234A6'],
+        ];
+
+        $renderedInvalid = '';
+
+        foreach ($invalidPayloads as $payload) {
+            $renderedInvalid .= '<barcodeimage data="' . urlencode(json_encode($payload, JSON_THROW_ON_ERROR)) . '"/>';
+        }
+
+        $log = $this->createMock(Log::class);
+        $log->expects($this->exactly(count($invalidPayloads)))->method('warning');
+
+        $phpWarnings = [];
+        set_error_handler(static function (int $errno, string $errstr) use (&$phpWarnings): bool {
+            $phpWarnings[] = "{$errno}: {$errstr}";
+
+            return true;
+        });
+
+        try {
+            $invalidHtml = $this->composeMainHtml($renderedInvalid, $log);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $phpWarnings, 'Invalid numeric barcodes must not trigger PHP warnings.');
+        $this->assertSame('<main></main>', $invalidHtml);
+
+        // Valid pharmacode ("123") must still render a valid SVG barcode.
+        $validPharma = urlencode(json_encode([
+            'type' => 'pharmacode',
+            'value' => '123',
+        ], JSON_THROW_ON_ERROR));
+
+        $validLog = $this->createMock(Log::class);
+        $validLog->expects($this->never())->method('warning');
+
+        $validHtml = $this->composeMainHtml('<barcodeimage data="' . $validPharma . '"/>', $validLog);
+        $this->assertMatchesRegularExpression('/data:image\/svg\+xml;base64,[A-Za-z0-9+\/=]+/', $validHtml);
+    }
+
+    public function testHtmlComposerComposeHeadEnforcesFieldAclAndRestrictionsOnTitleNamePlaceholder(): void
+    {
+        $makeTemplate = function (string $title): Template {
+            $template = $this->createMock(Template::class);
+            $template->method('getTopMargin')->willReturn(10.0);
+            $template->method('getRightMargin')->willReturn(10.0);
+            $template->method('getBottomMargin')->willReturn(10.0);
+            $template->method('getLeftMargin')->willReturn(10.0);
+            $template->method('getHeaderPosition')->willReturn(10.0);
+            $template->method('getFooterPosition')->willReturn(10.0);
+            $template->method('hasTitle')->willReturn(true);
+            $template->method('getTitle')->willReturn($title);
+            $template->method('getStyle')->willReturn('');
+
+            return $template;
+        };
+
+        // Case 1: applyAcl=true (explicit) and checkField(name, read) === false -> omit <title>, never read name.
+        $entity1 = $this->createMock(Entity::class);
+        $entity1->method('getEntityType')->willReturn('Account');
+        $entity1->expects($this->never())->method('get');
+
+        $acl1 = $this->createMock(Acl::class);
+        $acl1->expects($this->once())
+            ->method('checkField')
+            ->with('Account', Field::NAME, Table::ACTION_READ)
+            ->willReturn(false);
+
+        $composer1 = new HtmlComposer(
+            $this->createMock(Config::class),
+            $this->createMock(TemplateRendererFactory::class),
+            $this->createMock(ImageSourceProvider::class),
+            $this->createMock(Log::class),
+            $acl1,
+        );
+
+        $head1 = $composer1->composeHead($makeTemplate('{$name}'), $entity1, Params::create()->withAcl(true));
+        $this->assertStringNotContainsString('<title>', $head1);
+
+        // Case 2: params omitted (defaults to applyAcl=true) and name in getScopeForbiddenAttributeList -> replace with ''.
+        $entity2 = $this->createMock(Entity::class);
+        $entity2->method('getEntityType')->willReturn('Account');
+        $entity2->expects($this->never())->method('get');
+
+        $acl2 = $this->createMock(Acl::class);
+        $acl2->method('checkField')->with('Account', Field::NAME, Table::ACTION_READ)->willReturn(true);
+        $acl2->method('getScopeForbiddenAttributeList')->with('Account')->willReturn([Field::NAME]);
+
+        $composer2 = new HtmlComposer(
+            $this->createMock(Config::class),
+            $this->createMock(TemplateRendererFactory::class),
+            $this->createMock(ImageSourceProvider::class),
+            $this->createMock(Log::class),
+            $acl2,
+        );
+
+        $head2 = $composer2->composeHead($makeTemplate('Invoice - {$name}'), $entity2);
+        $this->assertStringContainsString('<title>Invoice - </title>', $head2);
+
+        $head2Empty = $composer2->composeHead($makeTemplate('  {$name}  '), $entity2);
+        $this->assertStringNotContainsString('<title>', $head2Empty);
+
+        // Case 3: applyAcl=false still excludes FORBIDDEN / INTERNAL / ONLY_ADMIN.
+        $entity3 = $this->createMock(Entity::class);
+        $entity3->method('getEntityType')->willReturn('Account');
+        $entity3->expects($this->never())->method('get');
+
+        $acl3 = $this->createMock(Acl::class);
+        $acl3->expects($this->never())->method('checkField');
+        $acl3->expects($this->never())->method('getScopeForbiddenAttributeList');
+        $acl3->expects($this->once())
+            ->method('getScopeRestrictedAttributeList')
+            ->with(
+                'Account',
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
+            )
+            ->willReturn([Field::NAME]);
+
+        $composer3 = new HtmlComposer(
+            $this->createMock(Config::class),
+            $this->createMock(TemplateRendererFactory::class),
+            $this->createMock(ImageSourceProvider::class),
+            $this->createMock(Log::class),
+            $acl3,
+        );
+
+        $head3 = $composer3->composeHead($makeTemplate('{$name}'), $entity3, Params::create()->withAcl(false));
+        $this->assertStringNotContainsString('<title>', $head3);
+
+        // Case 4: Permitted -> substitutes escaped entity name into <title>.
+        $entity4 = $this->createMock(Entity::class);
+        $entity4->method('getEntityType')->willReturn('Account');
+        $entity4->expects($this->once())->method('get')->with(Field::NAME)->willReturn('Acme & Sons');
+
+        $acl4 = $this->createMock(Acl::class);
+        $acl4->method('checkField')->with('Account', Field::NAME, Table::ACTION_READ)->willReturn(true);
+        $acl4->method('getScopeForbiddenAttributeList')->with('Account')->willReturn([]);
+
+        $composer4 = new HtmlComposer(
+            $this->createMock(Config::class),
+            $this->createMock(TemplateRendererFactory::class),
+            $this->createMock(ImageSourceProvider::class),
+            $this->createMock(Log::class),
+            $acl4,
+        );
+
+        $head4 = $composer4->composeHead($makeTemplate('Quote: {$name}'), $entity4, Params::create()->withAcl(true));
+        $this->assertStringContainsString('<title>Quote: Acme &amp; Sons</title>', $head4);
+    }
+
+    public function testEntityPrinterPassesParamsToHtmlComposerComposeHead(): void
+    {
+        $template = $this->createMock(Template::class);
+        $entity = $this->createMock(Entity::class);
+        $params = Params::create()->withAcl(true);
+        $data = Data::create();
+
+        $dompdf = $this->createMock(Dompdf::class);
+        $dompdf->expects($this->once())->method('loadHtml');
+        $dompdf->expects($this->once())->method('render');
+
+        $initializer = $this->createMock(DompdfInitializer::class);
+        $initializer->expects($this->once())
+            ->method('initialize')
+            ->with($template, $params)
+            ->willReturn($dompdf);
+
+        $htmlComposer = $this->createMock(HtmlComposer::class);
+        $htmlComposer->expects($this->once())
+            ->method('composeHead')
+            ->with($template, $entity, $params)
+            ->willReturn('<head></head>');
+        $htmlComposer->expects($this->once())
+            ->method('composeHeaderFooter')
+            ->with($template, $entity, $params, $data)
+            ->willReturn('');
+        $htmlComposer->expects($this->once())
+            ->method('composeMain')
+            ->with($template, $entity, $params, $data)
+            ->willReturn('<main></main>');
+
+        $printer = new EntityPrinter(
+            $initializer,
+            $htmlComposer,
+            $this->createMock(FileStorageManager::class),
+        );
+
+        $printer->print($template, $entity, $params, $data);
+    }
+
     public function testHtmlComposerNeutralizesStyleBreakoutInComposeHead(): void
     {
         $composer = new HtmlComposer(
@@ -1326,6 +1621,7 @@ class PdfSecurityTest extends TestCase
             $this->createMock(TemplateRendererFactory::class),
             $this->createMock(ImageSourceProvider::class),
             $this->createMock(Log::class),
+            $this->createMock(Acl::class),
         );
 
         $template = $this->createMock(Template::class);
@@ -1506,9 +1802,18 @@ class PdfSecurityTest extends TestCase
 
     private function createGeneratingPdfService(EntityManager $em, Acl $acl, Metadata $metadata): Service
     {
+        return $this->createGeneratingPdfServiceForEntityType($em, $acl, $metadata, 'Account');
+    }
+
+    private function createGeneratingPdfServiceForEntityType(
+        EntityManager $em,
+        Acl $acl,
+        Metadata $metadata,
+        string $entityType,
+    ): Service {
         $recordService = $this->createMock(RecordService::class);
         $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->with('Account')->willReturn($recordService);
+        $serviceContainer->method('get')->with($entityType)->willReturn($recordService);
 
         $dataLoaderManager = $this->createMock(DataLoaderManager::class);
         $dataLoaderManager->method('load')->willReturn(Data::create());
@@ -1637,6 +1942,7 @@ class PdfSecurityTest extends TestCase
             $rendererFactory,
             $this->createMock(ImageSourceProvider::class),
             $log ?? $this->createMock(Log::class),
+            $this->createMock(Acl::class),
         );
 
         $template = $this->createMock(Template::class);

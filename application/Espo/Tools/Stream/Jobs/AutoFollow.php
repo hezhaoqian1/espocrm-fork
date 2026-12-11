@@ -29,11 +29,8 @@
 
 namespace Espo\Tools\Stream\Jobs;
 
-use Espo\Core\Acl\Exceptions\NotAvailable;
-use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
-use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Note;
 use Espo\Entities\User;
@@ -51,7 +48,6 @@ class AutoFollow implements Job
     public function __construct(
         private Service $service,
         private NotificationService $notificationService,
-        private UserAclManagerProvider $userAclManagerProvider,
         private EntityManager $entityManager,
     ) {}
 
@@ -95,45 +91,31 @@ class AutoFollow implements Job
 
         $usersById = $this->loadActiveUsersById($userIdList);
 
-        foreach ($userIdList as $i => $userId) {
-            $user = $usersById[$userId] ?? null;
-
-            if (!$user || !$user->isActive() || $user->isSystem()) {
-                unset($userIdList[$i]);
-
-                continue;
-            }
-
-            try {
-                $aclManager = $this->userAclManagerProvider->get($user);
-
-                $hasAccess =
-                    $aclManager->checkEntityStream($user, $entity) &&
-                    $aclManager->checkEntityRead($user, $entity);
-            } catch (AclNotImplemented | NotAvailable) {
-                $hasAccess = false;
-            }
-
-            if (!$hasAccess) {
-                unset($userIdList[$i]);
-            }
-        }
-
-        $userIdList = array_values($userIdList);
-
-        foreach ($userIdList as $i => $userId) {
-            if ($this->service->checkIsFollowed($entity, $userId)) {
-                unset($userIdList[$i]);
-            }
-        }
-
-        $userIdList = array_values($userIdList);
-
-        if (!count($userIdList)) {
+        if ($usersById === []) {
             return;
         }
 
-        $this->service->followEntityMass($entity, $userIdList);
+        $accessMap = $this->service->checkUsersCanFollowEntity($entity, array_values($usersById));
+
+        $authorizedUserIdList = [];
+
+        foreach ($userIdList as $userId) {
+            if (!($accessMap[$userId] ?? false)) {
+                continue;
+            }
+
+            if ($this->service->checkIsFollowed($entity, $userId)) {
+                continue;
+            }
+
+            $authorizedUserIdList[] = $userId;
+        }
+
+        if ($authorizedUserIdList === []) {
+            return;
+        }
+
+        $this->service->followEntityMass($entity, $authorizedUserIdList, true);
 
         $notes = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
@@ -148,7 +130,7 @@ class AutoFollow implements Job
         $params = new Params(Util::generateId());
 
         foreach ($notes as $note) {
-            $this->notificationService->notifyAboutNote($userIdList, $note, $params);
+            $this->notificationService->notifyAboutNote($authorizedUserIdList, $note, $params);
         }
     }
 

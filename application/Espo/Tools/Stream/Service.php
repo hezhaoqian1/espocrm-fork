@@ -69,6 +69,7 @@ use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\AclManager;
+use Espo\Core\ApplicationState;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Record\Collection as RecordCollection;
@@ -115,6 +116,7 @@ class Service
         private SystemUser $systemUser,
         private AssignmentHelper $assignmentHelper,
         private ObjectMetadataProvider $objectMetadataProvider,
+        private ?ApplicationState $applicationState = null,
     ) {}
 
     private function getStatusField(string $entityType): ?string
@@ -215,21 +217,43 @@ class Service
         }
 
         foreach (array_chunk($userIdList, self::CHUNK_SIZE) as $chunk) {
-            $delete = $this->entityManager->getQueryBuilder()
-                ->delete()
+            $existingQuery = $this->entityManager->getQueryBuilder()
+                ->select()
                 ->from(StreamSubscription::ENTITY_TYPE)
+                ->select('userId')
                 ->where([
-                    'userId' => $chunk,
-                    'entityId' => $entity->getId(),
                     'entityType' => $entity->getEntityType(),
+                    'entityId' => $entity->getId(),
+                    'userId' => $chunk,
                 ])
                 ->build();
 
-            $this->entityManager->getQueryExecutor()->execute($delete);
+            $sth = $this->entityManager->getQueryExecutor()->execute($existingQuery);
+
+            /** @var array<int, array<string, mixed>> $rows */
+            $rows = $sth->fetchAll(PDO::FETCH_ASSOC);
+            $sth->closeCursor();
+
+            /** @var string[] $existingUserIdList */
+            $existingUserIdList = [];
+
+            foreach ($rows as $row) {
+                $existingUserId = $row['userId'] ?? null;
+
+                if (is_string($existingUserId) && $existingUserId !== '') {
+                    $existingUserIdList[] = $existingUserId;
+                }
+            }
+
+            $missingUserIdList = array_values(array_diff($chunk, $existingUserIdList));
+
+            if ($missingUserIdList === []) {
+                continue;
+            }
 
             $collection = new EntityCollection();
 
-            foreach ($chunk as $userId) {
+            foreach ($missingUserIdList as $userId) {
                 $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
 
                 $subscription->set([
@@ -1151,6 +1175,8 @@ class Service
         $portalUsers = [];
 
         $systemUserId = $this->systemUser->getId();
+        $isPortalSession = $this->applicationState?->isPortal() ?? false;
+        $currentUserId = $this->user->hasId() ? $this->user->getId() : null;
 
         foreach ($users as $user) {
             if (!$user->hasId()) {
@@ -1170,6 +1196,12 @@ class Service
             }
 
             if ($user->isPortal()) {
+                if ($isPortalSession && $currentUserId !== null && $userId === $currentUserId) {
+                    $result[$userId] = $this->checkUserCanFollowWithAclManager($user, $entity, $this->aclManager);
+
+                    continue;
+                }
+
                 $portalUsers[$userId] = $user;
             } else {
                 $internalUsers[$userId] = $user;
@@ -1203,6 +1235,11 @@ class Service
             return false;
         }
 
+        return $this->checkUserCanFollowWithAclManager($user, $entity, $aclManager);
+    }
+
+    private function checkUserCanFollowWithAclManager(User $user, Entity $entity, AclManager $aclManager): bool
+    {
         try {
             return
                 $aclManager->checkEntityStream($user, $entity) &&

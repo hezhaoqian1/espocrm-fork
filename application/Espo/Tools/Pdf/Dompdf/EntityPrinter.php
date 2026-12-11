@@ -53,7 +53,7 @@ class EntityPrinter implements EntityPrinterInterface
     {
         $pdf = $this->dompdfInitializer->initialize($template, $params);
 
-        $headHtml = $this->htmlComposer->composeHead($template, $entity);
+        $headHtml = $this->htmlComposer->composeHead($template, $entity, $params);
         $headerFooterHtml = $this->htmlComposer->composeHeaderFooter($template, $entity, $params, $data);
         $mainHtml = $this->htmlComposer->composeMain($template, $entity, $params, $data);
 

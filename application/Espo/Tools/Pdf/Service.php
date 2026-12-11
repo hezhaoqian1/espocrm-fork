@@ -200,7 +200,11 @@ class Service
             $this->acl->getScopeForbiddenAttributeList($entity->getEntityType()) :
             $this->acl->getScopeRestrictedAttributeList(
                 $entity->getEntityType(),
-                [GlobalRestriction::TYPE_FORBIDDEN, GlobalRestriction::TYPE_INTERNAL]
+                [
+                    GlobalRestriction::TYPE_FORBIDDEN,
+                    GlobalRestriction::TYPE_INTERNAL,
+                    GlobalRestriction::TYPE_ONLY_ADMIN,
+                ]
             );
 
         /** @var array<string, string> $replacements */
@@ -208,6 +212,10 @@ class Service
 
         foreach ($entity->getAttributeList() as $attribute) {
             if (in_array($attribute, $forbiddenAttributeList, true)) {
+                continue;
+            }
+
+            if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
                 continue;
             }
 

@@ -29,8 +29,13 @@
 
 namespace Espo\Tools\Pdf\Dompdf;
 
+use DivisionByZeroError;
+use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
+use Espo\Core\Acl\Table;
 use Espo\Core\Htmlizer\TemplateRenderer;
 use Espo\Core\Htmlizer\TemplateRendererFactory;
+use Espo\Core\Name\Field;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Log;
 use Espo\ORM\Entity;
@@ -41,6 +46,7 @@ use Espo\Tools\Pdf\Util\InlineAttachmentUtil;
 use Espo\Tools\Pdf\Util\RegExp;
 use Picqer\Barcode\BarcodeGeneratorSVG;
 use Picqer\Barcode\Exceptions\BarcodeException;
+use ValueError;
 
 use chillerlan\QRCode\QRCode;
 use chillerlan\QRCode\QRCodeException;
@@ -63,14 +69,26 @@ class HtmlComposer
         'yellow',
     ];
 
+    /** @var string[] */
+    private const NUMERIC_BARCODE_TYPES = [
+        'EAN13',
+        'EAN8',
+        'EAN5',
+        'EAN2',
+        'UPCA',
+        'UPCE',
+        'I25',
+    ];
+
     public function __construct(
         private Config $config,
         private TemplateRendererFactory $templateRendererFactory,
         private ImageSourceProvider $imageSourceProvider,
         private Log $log,
+        private Acl $acl,
     ) {}
 
-    public function composeHead(Template $template, Entity $entity): string
+    public function composeHead(Template $template, Entity $entity, ?Params $params = null): string
     {
         $topMargin = $template->getTopMargin();
         $rightMargin = $template->getRightMargin();
@@ -86,9 +104,11 @@ class HtmlComposer
         $titleHtml = '';
 
         if ($template->hasTitle()) {
-            $title = $this->replacePlaceholders($template->getTitle(), $entity);
+            $title = $this->replacePlaceholders($template->getTitle(), $entity, $params);
 
-            $titleHtml = "<title>" . htmlspecialchars($title) . "</title>";
+            if (trim($title) !== '') {
+                $titleHtml = "<title>" . htmlspecialchars($title) . "</title>";
+            }
         }
 
         $templateStyle = $template->getStyle() ?? '';
@@ -331,13 +351,28 @@ class HtmlComposer
             return '';
         }
 
+        if ($type === 'PHARMA') {
+            if (preg_match('/^[1-9]\d*$/', $value) !== 1 || (int) $value < 3 || (int) $value > 131070) {
+                $this->log->warning("Invalid barcode value for type $codeType.");
+
+                return '';
+            }
+        } elseif (in_array($type, self::NUMERIC_BARCODE_TYPES, true)) {
+            if (preg_match('/^\d+$/', $value) !== 1) {
+                $this->log->warning("Invalid barcode value for type $codeType.");
+
+                return '';
+            }
+        }
+
         $width = $this->sanitizeBarcodeDimension($data['width'] ?? null, 60.0);
         $height = $this->sanitizeBarcodeDimension($data['height'] ?? null, 30.0);
         $color = $this->sanitizeBarcodeColor($data['color'] ?? null, '#000');
 
         try {
             $code = (new BarcodeGeneratorSVG())->getBarcode($value, $type, 2, $height, $color);
-        } catch (BarcodeException $e) {
+            /** @phpstan-ignore-next-line catch.neverThrown */
+        } catch (BarcodeException | DivisionByZeroError | ValueError $e) {
             $this->log->warning("Barcode print error: " . $e->getMessage());
 
             return '';
@@ -388,18 +423,53 @@ class HtmlComposer
         return $trimmed;
     }
 
-    private function replacePlaceholders(string $string, Entity $entity): string
+    private function replacePlaceholders(string $string, Entity $entity, ?Params $params = null): string
     {
         $newString = $string;
+        $entityType = $entity->getEntityType();
+        $applyAcl = $params?->applyAcl() ?? true;
 
-        $attributeList = ['name'];
+        $attributeList = [Field::NAME];
 
         foreach ($attributeList as $attribute) {
-            $value = (string) ($entity->get($attribute) ?? '');
+            $placeholder = '{$' . $attribute . '}';
 
-            $newString = str_replace('{$' . $attribute . '}', $value, $newString);
+            if (!str_contains($newString, $placeholder)) {
+                continue;
+            }
+
+            if (!$this->canReadPlaceholderAttribute($entityType, $attribute, $applyAcl)) {
+                $newString = str_replace($placeholder, '', $newString);
+
+                continue;
+            }
+
+            $rawValue = $entity->get($attribute);
+            $value = is_scalar($rawValue) ? (string) $rawValue : '';
+
+            $newString = str_replace($placeholder, $value, $newString);
         }
 
         return $newString;
+    }
+
+    private function canReadPlaceholderAttribute(string $entityType, string $attribute, bool $applyAcl): bool
+    {
+        if ($applyAcl) {
+            return
+                $this->acl->checkField($entityType, $attribute, Table::ACTION_READ) &&
+                !in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType), true);
+        }
+
+        $restrictedAttributeList = $this->acl->getScopeRestrictedAttributeList(
+            $entityType,
+            [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+                GlobalRestriction::TYPE_ONLY_ADMIN,
+            ]
+        );
+
+        return !in_array($attribute, $restrictedAttributeList, true);
     }
 }
