@@ -397,7 +397,7 @@ class FollowerRecordServiceTest extends TestCase
         $this->service->unlink('Account', 'acc-1', 'caller-1');
     }
 
-    public function testLinkAndUnlinkAllowActivePortalTargetWhenFollowerManagementIsNoOrTeamAndUserScopeDisabled(): void
+    public function testLinkAndUnlinkAllowActivePortalTargetWhenFollowerManagementIsNoAndUserReadAllowed(): void
     {
         $this->caller->method('isPortal')->willReturn(false);
         $this->caller->method('isEffectiveAdmin')->willReturn(false);
@@ -405,8 +405,8 @@ class FollowerRecordServiceTest extends TestCase
         $entity = $this->createMock(Entity::class);
         $portalTarget = $this->createTargetUser('portal-1', isPortal: true, isActive: true);
 
-        // User scope read is disabled (tryCheck returns false for User), yet portalPermission=yes allows active portal user.
-        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['portal-1' => false]);
+        // Role has User.read enabled (User\AccessChecker::checkEntityRead returns true for active portal when portalPermission=yes).
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['portal-1' => true]);
         $this->mockUserLookup('portal-1', $portalTarget);
 
         $this->acl->method('getPermissionLevel')
@@ -427,6 +427,144 @@ class FollowerRecordServiceTest extends TestCase
 
         $this->service->link('Account', 'acc-1', 'portal-1');
         $this->service->unlink('Account', 'acc-1', 'portal-1');
+    }
+
+    public function testLinkAndUnlinkRejectActivePortalTargetWhenUserScopeReadDenied(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $portalTarget = $this->createTargetUser('portal-1', isPortal: true, isActive: true);
+
+        // User scope read is disabled (tryCheck returns false): MUST NOT bypass User read ACL or leak userName via follow().
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['portal-1' => false]);
+        $this->mockUserLookup('portal-1', $portalTarget);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_NO],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+
+        $this->streamService->expects($this->never())->method('followEntity');
+        $this->streamService->expects($this->never())->method('unfollowEntity');
+
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(fn () => $this->service->link('Account', 'acc-1', 'portal-1'))->getMessage()
+        );
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(fn () => $this->service->unlink('Account', 'acc-1', 'portal-1'))->getMessage()
+        );
+    }
+
+    public function testFollowErrorRedactsUserNameWhenUserNameFieldIsForbidden(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $target = $this->createTargetUser('u-secret', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, ['u-secret' => true]);
+        $this->mockUserLookup('u-secret', $target);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')
+            ->with($target, Permission::FOLLOWER_MANAGEMENT)
+            ->willReturn(true);
+        $this->acl->method('checkField')
+            ->with(User::ENTITY_TYPE, User::FIELD_USER_NAME)
+            ->willReturn(false);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn([]);
+
+        $this->streamService->expects($this->once())
+            ->method('followEntity')
+            ->with($entity, 'u-secret')
+            ->willReturn(false);
+
+        $err = $this->captureForbidden(fn () => $this->service->link('Account', 'acc-1', 'u-secret'));
+        $body = json_decode((string) $err->getBody(), true);
+
+        $this->assertIsArray($body);
+        $this->assertSame('', $body['messageTranslation']['data']['userName'] ?? null);
+    }
+
+    public function testLinkAndUnlinkMultipleLoadEntityOnceAndAvoidPartialWriteOn403(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $validTarget = $this->createTargetUser('u-valid', isPortal: false, isActive: true);
+        $forbiddenTarget = $this->createTargetUser('u-forbidden', isPortal: false, isActive: true);
+
+        $this->allowStreamMetadata('Account');
+        $this->entityManager->method('hasRepository')->with('Account')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Account')->willReturn($this->entityRepository);
+        // Must load the target entity only ONCE per batch call (twice across linkMultiple + unlinkMultiple).
+        $this->entityRepository->expects($this->exactly(2))
+            ->method('getById')
+            ->with('acc-1')
+            ->willReturn($entity);
+
+        $this->acl->method('tryCheck')
+            ->willReturnCallback(
+                static function (mixed $subject, ?string $action = null) use ($entity): bool {
+                    if ($subject === 'Account' || $subject === $entity) {
+                        return in_array($action, [Table::ACTION_EDIT, Table::ACTION_STREAM], true);
+                    }
+
+                    if ($subject instanceof User && $action === Table::ACTION_READ) {
+                        return $subject->getId() === 'u-valid';
+                    }
+
+                    return false;
+                }
+            );
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->with(User::class)
+            ->willReturn($this->userRepository);
+
+        $this->userRepository->method('getById')
+            ->willReturnMap([
+                ['u-valid', $validTarget],
+                ['u-forbidden', $forbiddenTarget],
+            ]);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')
+            ->with($validTarget, Permission::FOLLOWER_MANAGEMENT)
+            ->willReturn(true);
+
+        $this->streamService->expects($this->never())->method('followEntity');
+        $this->streamService->expects($this->never())->method('unfollowEntity');
+
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(
+                fn () => $this->service->linkMultiple('Account', 'acc-1', ['u-valid', 'u-valid', 'u-forbidden'])
+            )->getMessage()
+        );
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(
+                fn () => $this->service->unlinkMultiple('Account', 'acc-1', ['u-valid', 'u-valid', 'u-forbidden'])
+            )->getMessage()
+        );
     }
 
     public function testLinkAndUnlinkRejectInactivePortalTargetForNonAdminWithUniformMessage(): void
@@ -620,7 +758,9 @@ class FollowerRecordServiceTest extends TestCase
         $followerService = $this->createMock(FollowerRecordService::class);
         $followerService->expects($this->never())->method('find');
         $followerService->expects($this->never())->method('link');
+        $followerService->expects($this->never())->method('linkMultiple');
         $followerService->expects($this->never())->method('unlink');
+        $followerService->expects($this->never())->method('unlinkMultiple');
 
         $searchParamsFetcher = $this->createMock(SearchParamsFetcher::class);
         $searchParamsFetcher->expects($this->never())->method('fetch');
@@ -647,7 +787,9 @@ class FollowerRecordServiceTest extends TestCase
         $followerService = $this->createMock(FollowerRecordService::class);
         $followerService->expects($this->never())->method('find');
         $followerService->expects($this->never())->method('link');
+        $followerService->expects($this->never())->method('linkMultiple');
         $followerService->expects($this->never())->method('unlink');
+        $followerService->expects($this->never())->method('unlinkMultiple');
 
         $searchParamsFetcher = $this->createMock(SearchParamsFetcher::class);
         $searchParamsFetcher->expects($this->never())->method('fetch');
@@ -684,7 +826,9 @@ class FollowerRecordServiceTest extends TestCase
 
         $followerService = $this->createMock(FollowerRecordService::class);
         $followerService->expects($this->never())->method('link');
+        $followerService->expects($this->never())->method('linkMultiple');
         $followerService->expects($this->never())->method('unlink');
+        $followerService->expects($this->never())->method('unlinkMultiple');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('tryCheck')->willReturn(true);

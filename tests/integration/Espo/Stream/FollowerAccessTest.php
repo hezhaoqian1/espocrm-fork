@@ -550,21 +550,25 @@ class FollowerAccessTest extends BaseTestCase
         );
 
         // 4. User scope disabled, followerManagement = all, portalPermission = yes:
-        //    - MUST still allow managing active portal follower via portalPermission=yes.
-        //    - MUST block inactive portal user and regular internal user (User scope read disabled).
+        //    - MUST block active portal user, inactive portal user, and regular internal user
+        //      (no User scope bypass and no userName leak via follow() error).
         $this->authenticate('fm-all-portal-yes-no-user-read');
 
-        $this->getInjectableFactory()
-            ->create(PostFollowers::class)
-            ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()]));
+        $noUserReadActiveErr = $this->captureForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, ['id' => $activePortalUser->getId()])),
+            'User scope disabled must reject active portal user on PostFollowers.'
+        );
+        $this->assertSame('No access to user.', $noUserReadActiveErr->getMessage());
 
-        $this->assertTrue($streamService->checkIsFollowed($case, $activePortalUser->getId()));
-
-        $this->getInjectableFactory()
-            ->create(DeleteFollowers::class)
-            ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()]));
-
-        $this->assertFalse($streamService->checkIsFollowed($case, $activePortalUser->getId()));
+        $noUserReadUnlinkErr = $this->captureForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteFollowers::class)
+                ->process($this->createJsonRequest('DELETE', $routeParams, ['id' => $activePortalUser->getId()])),
+            'User scope disabled must reject active portal user on DeleteFollowers.'
+        );
+        $this->assertSame('No access to user.', $noUserReadUnlinkErr->getMessage());
 
         $this->captureForbidden(
             fn () => $this->getInjectableFactory()
@@ -577,6 +581,21 @@ class FollowerAccessTest extends BaseTestCase
                 ->create(PostFollowers::class)
                 ->process($this->createJsonRequest('POST', $routeParams, ['id' => $internalTarget->getId()])),
             'User scope disabled must still reject regular internal user.'
+        );
+
+        // 4b. Batch mixed valid + forbidden IDs MUST fail atomically with 403 and zero partial writes.
+        $this->authenticate('fm-no-portal-yes');
+        $this->captureForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, [
+                    'ids' => [$activePortalUser->getId(), $inactivePortalUser->getId()],
+                ])),
+            'Batch PostFollowers with mixed valid and forbidden target IDs must throw Forbidden.'
+        );
+        $this->assertFalse(
+            $streamService->checkIsFollowed($case, $activePortalUser->getId()),
+            'Batch 403 must not partially subscribe valid users before rejecting forbidden users.'
         );
 
         // 5. followerManagement = all, portalPermission = yes, User read = all:

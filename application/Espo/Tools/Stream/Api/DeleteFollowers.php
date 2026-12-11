@@ -85,9 +85,8 @@ class DeleteFollowers implements Action
             }
         }
 
-        foreach ($ids as $userId) {
-            $this->service->unlink($entityType, $id, $userId);
-        }
+        /** @var string[] $ids */
+        $this->service->unlinkMultiple($entityType, $id, $ids);
 
         return ResponseComposer::json(true);
     }

@@ -85,9 +85,8 @@ class PostFollowers implements Action
             }
         }
 
-        foreach ($ids as $userId) {
-            $this->service->link($entityType, $id, $userId);
-        }
+        /** @var string[] $ids */
+        $this->service->linkMultiple($entityType, $id, $ids);
 
         return ResponseComposer::json(true);
     }

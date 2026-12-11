@@ -81,6 +81,18 @@ class FollowerRecordService
      */
     public function link(string $entityType, string $id, string $userId): void
     {
+        $this->linkMultiple($entityType, $id, [$userId]);
+    }
+
+    /**
+     * Add multiple users to followers atomically after validating access for every target user.
+     *
+     * @param string[] $userIds
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    public function linkMultiple(string $entityType, string $id, array $userIds): void
+    {
         if ($this->user->isPortal()) {
             throw new Forbidden();
         }
@@ -88,9 +100,11 @@ class FollowerRecordService
         $this->checkEditAccess($entityType);
 
         $entity = $this->getEntityForEdit($entityType, $id);
-        $user = $this->getUser($userId);
+        $users = $this->resolveTargetUsers($userIds);
 
-        $this->follow($entity, $user);
+        foreach ($users as $user) {
+            $this->follow($entity, $user);
+        }
     }
 
     /**
@@ -101,6 +115,18 @@ class FollowerRecordService
      */
     public function unlink(string $entityType, string $id, string $userId): void
     {
+        $this->unlinkMultiple($entityType, $id, [$userId]);
+    }
+
+    /**
+     * Remove multiple users from followers after validating access for every target user.
+     *
+     * @param string[] $userIds
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    public function unlinkMultiple(string $entityType, string $id, array $userIds): void
+    {
         if ($this->user->isPortal()) {
             throw new Forbidden();
         }
@@ -108,9 +134,35 @@ class FollowerRecordService
         $this->checkEditAccess($entityType);
 
         $entity = $this->getEntityForEdit($entityType, $id);
-        $user = $this->getUser($userId);
+        $users = $this->resolveTargetUsers($userIds);
 
-        $this->service->unfollowEntity($entity, $user->getId());
+        foreach ($users as $user) {
+            $this->service->unfollowEntity($entity, $user->getId());
+        }
+    }
+
+    /**
+     * @param string[] $userIds
+     * @return list<User>
+     * @throws Forbidden
+     */
+    private function resolveTargetUsers(array $userIds): array
+    {
+        /** @var array<string, true> $seen */
+        $seen = [];
+        /** @var list<User> $users */
+        $users = [];
+
+        foreach ($userIds as $userId) {
+            if (isset($seen[$userId])) {
+                continue;
+            }
+
+            $seen[$userId] = true;
+            $users[] = $this->getUser($userId);
+        }
+
+        return $users;
     }
 
     private function hasStream(string $entityType): bool
@@ -167,12 +219,20 @@ class FollowerRecordService
             return;
         }
 
+        $canReadUserName =
+            $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
+            !in_array(
+                User::FIELD_USER_NAME,
+                $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE),
+                true
+            );
+
         throw Forbidden::createWithBody(
             "Could not add user to followers.",
             ErrorBody::create()->withMessageTranslation(
                 'couldNotAddFollowerUserHasNoAccessToStream',
                 'Stream',
-                ['userName' => $user->getUserName() ?? '']
+                ['userName' => $canReadUserName ? ($user->getUserName() ?? '') : '']
             )
         );
     }
@@ -262,6 +322,10 @@ class FollowerRecordService
             throw new Forbidden("No access to user.");
         }
 
+        if (!$this->acl->tryCheck($user, Acl\Table::ACTION_READ)) {
+            throw new Forbidden("No access to user.");
+        }
+
         if ($user->isPortal()) {
             if (
                 $portalLevel !== Acl\Table::LEVEL_YES ||
@@ -271,10 +335,6 @@ class FollowerRecordService
             }
 
             return $user;
-        }
-
-        if (!$this->acl->tryCheck($user, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No access to user.");
         }
 
         if (
