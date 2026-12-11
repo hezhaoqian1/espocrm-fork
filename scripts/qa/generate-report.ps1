@@ -270,6 +270,7 @@ foreach ($junitFile in @($JunitFiles)) {
             continue
         }
         $mixedCaseJunitTag = $null
+        $badJunitAttrMsg = $null
         foreach ($elCheck in @($doc.SelectNodes('//*'))) {
             if ($null -eq $elCheck) { continue }
             $elLn = [string]$elCheck.LocalName
@@ -288,9 +289,51 @@ foreach ($junitFile in @($JunitFiles)) {
                 $mixedCaseJunitTag = $elLn
                 break
             }
+            if (
+                $elCheck.Attributes -and (
+                    [string]::Equals($elLnLower, 'testsuites', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testsuite', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
+                )
+            ) {
+                foreach ($aNode in @($elCheck.Attributes)) {
+                    if ($null -eq $aNode) { continue }
+                    $aLn = [string]$aNode.LocalName
+                    $aLower = $aLn.ToLowerInvariant()
+                    if (
+                        [string]::Equals($aLower, 'tests', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'failures', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'errors', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'warnings', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'skipped', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'time', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'classname', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'name', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal)
+                    ) {
+                        if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
+                            $badJunitAttrMsg = "non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'"
+                            break
+                        }
+                    }
+                }
+                if ($null -ne $badJunitAttrMsg) { break }
+            }
         }
         if ($null -ne $mixedCaseJunitTag) {
             $parseErrors.Add("JUnit XML '$junitFile' contains non-lowercase JUnit element '<$mixedCaseJunitTag>'.")
+            continue
+        }
+        if ($null -ne $badJunitAttrMsg) {
+            $parseErrors.Add("JUnit XML '$junitFile' contains $badJunitAttrMsg.")
+            continue
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
+            $parseErrors.Add("JUnit XML '$junitFile' contains nested <testcase> element(s) inside another <testcase>.")
+            continue
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testcase'][*[local-name()='skipped'] and (*[local-name()='failure'] or *[local-name()='error'] or *[local-name()='warning'])]")).Count -gt 0) {
+            $parseErrors.Add("JUnit XML '$junitFile' contains <testcase> element(s) with conflicting <skipped> and <failure>/<error>/<warning> children.")
             continue
         }
 

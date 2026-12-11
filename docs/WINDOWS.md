@@ -498,6 +498,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 | `MYSQL_PWD` | `check-env.php`、`common.ps1` 与全部 MariaDB QA 执行器 | 仅在调用 MariaDB 客户端进程期间局部注入凭据（避免命令行暴露 `-p...`），`finally` 内严格恢复或清除；`check-env.php` 亦支持在未传 `--db-password` 且未设 `ESPO_QA_DB_PASSWORD` 时回退读取 |
 | `TEST_DISABLE_CLEAN_SNAPSHOT` | `tests/integration/Core/Tester.php` | 设为 `'1'`/`'true'` 时禁用干净库快照缓存，用于排查集成测试 Schema 状态问题 |
 | `QA_CHECK_ENV_LIB_ONLY` | `scripts/qa/check-env.php`（PHP 常量 `define('QA_CHECK_ENV_LIB_ONLY', true)`） | 纯库模式加载守卫：导入辅助函数（如 `qaIsSafeDbHost()`、`qaValidatePemCaBundleDir()`）而不执行 CLI 自检，且在 `defined`/`constant`/`get_included_files` 被禁用且 `SCRIPT_FILENAME` 未设置时仍可靠生效 |
+| `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`no_proxy` | `scripts/qa/http-smoke.ps1`、`scripts/qa/check-env.php`、`tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php` | 当宿主机存在 `HTTP_PROXY`/`HTTPS_PROXY` 时，本地回环探测统一经 `-NoProxy` 及 `NO_PROXY`/`no_proxy=127.0.0.1,localhost` 绕过代理并在 `finally` 内恢复原值 |
 | `--db-host` / `-DbHost` | `check-env.php`、`check-env.ps1`、`common.ps1`、`install-app.php`、`verify-live-bugs.php` | 全 5 处严格对齐：仅接受合法 **RFC 1123** ASCII 主机名（总长 `<= 253`、每段 `1..63`、末段非纯数字）、严格四段 IPv4（`0..255`，拒前导零/八进制 `0177.0.0.1`、简写 `127.1`、整数 `2130706433` 与越界段）或 **RFC 4291** IPv6（裸值或 `[...]`，拒 `%zone` 与 `:port`） |
 
 ### 5.3 PHP 8.4 运行时、扩展与 `php.ini` 清单

@@ -657,6 +657,22 @@ try {
         Write-Host "[PHP ERROR] ${errPrefix}${topLevelError}${errSuffix}" -ForegroundColor Red
     }
 
+    function Get-QaLiveReproItemField {
+        param(
+            [AllowNull()]$Item,
+            [Parameter(Mandatory = $true)][string]$Name,
+            [string]$Default = ''
+        )
+        if ($null -eq $Item -or $Item -isnot [PSCustomObject]) {
+            return $Default
+        }
+        $prop = $Item.PSObject.Properties[$Name]
+        if ($null -eq $prop -or $null -eq $prop.Value) {
+            return $Default
+        }
+        return [string]$prop.Value
+    }
+
     # 5. Print clean summary table & concise per-bug details
     Write-Host ''
     Write-Host 'Summary Table:' -ForegroundColor White
@@ -668,29 +684,43 @@ try {
     Write-Host ('-' * ($colBugWidth + $colStatusWidth + $colTimeWidth + 40)) -ForegroundColor DarkGray
 
     foreach ($item in $resultsList) {
-        $st = [string]$item.status
-        $color = switch ($st) {
-            'REPRODUCED' { 'Yellow' }
-            'FIXED'      { 'Green' }
-            default      { 'Red' }
+        $st = Get-QaLiveReproItemField -Item $item -Name 'status' -Default 'ERROR'
+        $bugIdStr = Get-QaLiveReproItemField -Item $item -Name 'bugId' -Default '(missing)'
+        $elapsedStr = Get-QaLiveReproItemField -Item $item -Name 'elapsedMs' -Default ''
+        $sourceStr = Get-QaLiveReproItemField -Item $item -Name 'sourceFile' -Default ''
+        $color = if ([string]::Equals($st, 'REPRODUCED', [System.StringComparison]::Ordinal)) {
+            'Yellow'
+        }
+        elseif ([string]::Equals($st, 'FIXED', [System.StringComparison]::Ordinal)) {
+            'Green'
+        }
+        else {
+            'Red'
         }
         $rowLine = ('{0,-' + $colBugWidth + '} {1,-' + $colStatusWidth + '} {2,' + $colTimeWidth + '}  {3}') -f `
-            ([string]$item.bugId), $st, ([string]$item.elapsedMs), ([string]$item.sourceFile)
+            $bugIdStr, $st, $elapsedStr, $sourceStr
         Write-Host $rowLine -ForegroundColor $color
     }
 
     Write-Host ''
     Write-Host 'Detailed Findings:' -ForegroundColor White
     foreach ($item in $resultsList) {
-        $st = [string]$item.status
-        $hdrColor = switch ($st) {
-            'REPRODUCED' { 'Yellow' }
-            'FIXED'      { 'Green' }
-            default      { 'Red' }
+        $st = Get-QaLiveReproItemField -Item $item -Name 'status' -Default 'ERROR'
+        $bugIdStr = Get-QaLiveReproItemField -Item $item -Name 'bugId' -Default '(missing)'
+        $expectedStr = Get-QaLiveReproItemField -Item $item -Name 'expected' -Default ''
+        $actualStr = Get-QaLiveReproItemField -Item $item -Name 'actual' -Default ''
+        $hdrColor = if ([string]::Equals($st, 'REPRODUCED', [System.StringComparison]::Ordinal)) {
+            'Yellow'
         }
-        Write-Host "  [$st] $($item.bugId)" -ForegroundColor $hdrColor
-        Write-Host "    Expected: $($item.expected)" -ForegroundColor DarkGray
-        Write-Host "    Actual:   $($item.actual)" -ForegroundColor Gray
+        elseif ([string]::Equals($st, 'FIXED', [System.StringComparison]::Ordinal)) {
+            'Green'
+        }
+        else {
+            'Red'
+        }
+        Write-Host "  [$st] $bugIdStr" -ForegroundColor $hdrColor
+        Write-Host "    Expected: $expectedStr" -ForegroundColor DarkGray
+        Write-Host "    Actual:   $actualStr" -ForegroundColor Gray
     }
 
     $expectMode = if ($ExpectAllReproduced) {

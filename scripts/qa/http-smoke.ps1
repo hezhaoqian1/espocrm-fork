@@ -285,10 +285,36 @@ function Protect-QaSecretText {
         }
         return $sb.ToString()
     }
+    $escapeJsonHtmlHex = {
+        param([string]$Val)
+        $sb = [System.Text.StringBuilder]::new($Val.Length + 16)
+        foreach ($ch in $Val.ToCharArray()) {
+            $cp = [int]$ch
+            if ($ch -eq '\') { [void]$sb.Append('\\') }
+            elseif ($ch -eq '"') { [void]$sb.Append('\u0022') }
+            elseif ($ch -eq "'") { [void]$sb.Append('\u0027') }
+            elseif ($ch -eq '&') { [void]$sb.Append('\u0026') }
+            elseif ($ch -eq '<') { [void]$sb.Append('\u003c') }
+            elseif ($ch -eq '>') { [void]$sb.Append('\u003e') }
+            elseif ($cp -eq 0x08) { [void]$sb.Append('\b') }
+            elseif ($cp -eq 0x0C) { [void]$sb.Append('\f') }
+            elseif ($cp -eq 0x0D) { [void]$sb.Append('\r') }
+            elseif ($cp -eq 0x0A) { [void]$sb.Append('\n') }
+            elseif ($cp -eq 0x09) { [void]$sb.Append('\t') }
+            elseif ($cp -lt 0x20 -or $cp -ge 0x80) { [void]$sb.Append(('\u{0:x4}' -f $cp)) }
+            else { [void]$sb.Append($ch) }
+        }
+        return $sb.ToString()
+    }
     $addEscapedVariants = {
         param([System.Collections.Generic.HashSet[string]]$TargetSet, [string]$Val)
         $null = $TargetSet.Add($Val)
-        foreach ($v1 in @((& $escapeJsonInner $Val), (& $escapeJsonAscii $Val), (& $escapeJsonAsciiUpper $Val))) {
+        $uriEsc = [System.Uri]::EscapeDataString($Val)
+        if (-not [string]::IsNullOrEmpty($uriEsc) -and (-not [string]::Equals($uriEsc, $Val, [System.StringComparison]::Ordinal))) {
+            $null = $TargetSet.Add($uriEsc)
+            $null = $TargetSet.Add([regex]::Replace($uriEsc, '%[0-9A-F]{2}', { param($m) $m.Value.ToLowerInvariant() }))
+        }
+        foreach ($v1 in @((& $escapeJsonInner $Val), (& $escapeJsonAscii $Val), (& $escapeJsonAsciiUpper $Val), (& $escapeJsonHtmlHex $Val))) {
             if ([string]::IsNullOrEmpty($v1)) { continue }
             $null = $TargetSet.Add($v1)
             $null = $TargetSet.Add((& $escapeJsonInner $v1))
@@ -331,6 +357,10 @@ function Protect-QaSecretText {
             $hexCiPat = [regex]::Replace([regex]::Escape($secret), '(?<=\\\\u)[0-9a-fA-F]{4}', '(?i:$0)')
             $sanitized = [regex]::Replace($sanitized, $hexCiPat, '[REDACTED]')
         }
+        if ($secret.Contains('%') -and [regex]::IsMatch($secret, '%[0-9a-fA-F]{2}')) {
+            $pctCiPat = [regex]::Replace([regex]::Escape($secret), '%[0-9a-fA-F]{2}', { param($m) '(?i:' + $m.Value + ')' })
+            $sanitized = [regex]::Replace($sanitized, $pctCiPat, '[REDACTED]')
+        }
     }
     $shortVariantsSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($shortSecret in @($shortSecretValues)) {
@@ -339,6 +369,7 @@ function Protect-QaSecretText {
     }
     $qWs = '(?:\s|\\{1,4}(?:[rntbf]|u00(?:0[89aAbBcCdD]|20)))*'
     $qWsPlus = '(?:\s|\\{1,4}(?:[rntbf]|u00(?:0[89aAbBcCdD]|20)))+'
+    $trailBoundary = '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\<>|!]|\.(?:\z|[\s,;)\]}' + "'" + '"\\<>|!]))'
     foreach ($shortSecret in @($shortVariantsSet | Sort-Object -Property Length -Descending)) {
         if ([string]::IsNullOrEmpty($shortSecret)) {
             continue
@@ -346,7 +377,7 @@ function Protect-QaSecretText {
         $esc = [regex]::Escape($shortSecret)
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<key>--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
+            '(?i)(?<key>--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)(?:\\{0,3}["''])?)(?<sep>' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
@@ -358,7 +389,7 @@ function Protect-QaSecretText {
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<flag>(?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))' + $qWsPlus + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
+            '(?i)(?<flag>(?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))' + $qWsPlus + ')(?:(?<q>\\{0,3}["''])(?<lead>' + $qWs + ')' + $esc + '(?<trail>' + $qWs + ')\k<q>|' + $esc + $trailBoundary + ')',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
@@ -370,7 +401,7 @@ function Protect-QaSecretText {
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\]))))',
+            '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?' + $qWs + '[:=]' + $qWs + ')(?:(?<q>\\{0,3}["''])(?<schemeQ>' + $qWs + '(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<iq>\\{0,3}["''])(?<leadQ>' + $qWs + ')' + $esc + '(?<trailIQ>' + $qWs + ')\k<iq>(?<trailQ>' + $qWs + ')|' + $esc + '(?<trailQ>' + $qWs + '))\k<q>|(?<schemeU>(?:Bearer|Basic)' + $qWsPlus + ')(?:(?<tq>\\{0,3}["''])(?<leadU>' + $qWs + ')' + $esc + '(?<trailU>' + $qWs + ')\k<tq>|' + $esc + $trailBoundary + '))',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
