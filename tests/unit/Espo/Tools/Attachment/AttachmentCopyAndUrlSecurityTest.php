@@ -262,16 +262,33 @@ class AttachmentCopyAndUrlSecurityTest extends TestCase
             'jpeg' => ['image/jpeg'],
             'gif' => ['image/gif'],
             'webp' => ['image/webp'],
+            'bmp' => ['image/bmp'],
+            'ico' => ['image/vnd.microsoft.icon'],
+            'tif' => ['image/tiff'],
+            'tiff' => ['image/tiff'],
+            'avif' => ['image/avif'],
             'svg' => ['image/svg+xml'],
             'html' => ['text/html'],
+            'htm' => ['text/html'],
+            'xhtml' => ['application/xhtml+xml'],
+            'xml' => ['application/xml'],
+            'js' => ['text/javascript'],
+            'mjs' => ['text/javascript'],
+            'css' => ['text/css'],
+            'php' => ['application/x-httpd-php'],
             'pdf' => ['application/pdf'],
         ];
+
+        if (isset($extraMetadata['app.file.extensionMimeTypeMap']) && is_array($extraMetadata['app.file.extensionMimeTypeMap'])) {
+            $extensionMap = $extraMetadata['app.file.extensionMimeTypeMap'];
+        }
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
             static function (mixed $key) use ($extensionMap, $extraMetadata): mixed {
                 if ($key === 'app.image.allowedFileTypeList') {
-                    return ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+                    return $extraMetadata['app.image.allowedFileTypeList']
+                        ?? ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
                 }
 
                 if ($key === ['app', 'file', 'extensionMimeTypeMap']) {
@@ -1510,5 +1527,452 @@ class AttachmentCopyAndUrlSecurityTest extends TestCase
         $this->assertTrue(mb_check_encoding($savedName, 'UTF-8'));
         $this->assertLessThanOrEqual(255, mb_strlen($savedName, 'UTF-8'));
         $this->assertStringEndsWith('.png', $savedName);
+    }
+
+    public function testUploadImagePassesEffectiveMaxResponseSizeToHttpClientAndCapsZeroMaxSize(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        // 1. Field maxFileSize (1 MB) -> Options::maxResponseSize === 1048576.
+        $capturedOptionsFieldLimit = null;
+
+        $client1 = $this->createMock(Client::class);
+        $client1->method('send')->willReturn(new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes)));
+
+        $clientFactory1 = $this->createMock(ClientFactory::class);
+        $clientFactory1->expects($this->once())
+            ->method('create')
+            ->with($this->callback(
+                static function (Options $options) use (&$capturedOptionsFieldLimit): bool {
+                    $capturedOptionsFieldLimit = $options;
+
+                    return true;
+                }
+            ))
+            ->willReturn($client1);
+
+        $att1 = $this->createStatefulAttachment();
+        $repo1 = $this->createMock(AttachmentRepository::class);
+        $repo1->method('getNew')->willReturn($att1);
+        $repo1->expects($this->once())->method('save')->with($att1);
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo1);
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+        $metadata1 = $this->createImageMetadata([
+            'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+            'entityDefs.Note.fields.attachments.maxFileSize' => 1,
+        ]);
+        $config1 = $this->createMock(Config::class);
+        $config1->method('get')->willReturn(50);
+
+        $details1 = new DetailsObtainer($metadata1, $config1);
+        $mime1 = new MimeType($metadata1);
+
+        (new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata1,
+            $em1,
+            $mime1,
+            $details1,
+            $urlCheck,
+            $clientFactory1,
+            $this->createAllowingAcl(),
+            new Checker($metadata1, $mime1, $details1),
+        ))->uploadImage('https://example.com/pic.png', new FieldData('attachments', 'Note', null));
+
+        $this->assertInstanceOf(Options::class, $capturedOptionsFieldLimit);
+        $this->assertSame(1024 * 1024, $capturedOptionsFieldLimit->maxResponseSize);
+
+        // 2. attachmentUploadMaxSize === 0 -> hard default cap (50 MB) passed to HttpClient & enforced.
+        $capturedOptionsZeroConfig = null;
+
+        $stream2 = $this->createMock(StreamInterface::class);
+        $stream2->expects($this->never())->method('read');
+        $stream2->expects($this->once())->method('close');
+
+        $response2 = $this->createMock(ResponseInterface::class);
+        $response2->method('getStatusCode')->willReturn(200);
+        $response2->method('getHeader')->willReturnMap([
+            ['Content-Type', ['image/png']],
+            ['Content-Length', [(string) (60 * 1024 * 1024)]], // 60 MB > 50 MB hard cap
+        ]);
+        $response2->method('getBody')->willReturn($stream2);
+
+        $client2 = $this->createMock(Client::class);
+        $client2->method('send')->willReturn($response2);
+
+        $clientFactory2 = $this->createMock(ClientFactory::class);
+        $clientFactory2->expects($this->once())
+            ->method('create')
+            ->with($this->callback(
+                static function (Options $options) use (&$capturedOptionsZeroConfig): bool {
+                    $capturedOptionsZeroConfig = $options;
+
+                    return true;
+                }
+            ))
+            ->willReturn($client2);
+
+        $att2 = $this->createStatefulAttachment();
+        $repo2 = $this->createMock(AttachmentRepository::class);
+        $repo2->method('getNew')->willReturn($att2);
+        $repo2->expects($this->never())->method('save');
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo2);
+
+        $metadata2 = $this->createImageMetadata([
+            'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+        ]);
+        $config2 = $this->createMock(Config::class);
+        $config2->method('get')->willReturn(0);
+
+        $details2 = new DetailsObtainer($metadata2, $config2);
+        $mime2 = new MimeType($metadata2);
+
+        $service2 = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata2,
+            $em2,
+            $mime2,
+            $details2,
+            $urlCheck,
+            $clientFactory2,
+            $this->createAllowingAcl(),
+            new Checker($metadata2, $mime2, $details2),
+        );
+
+        try {
+            $service2->uploadImage('https://example.com/huge-zero-config.png', new FieldData('attachments', 'Note', null));
+            $this->fail('Expected Error when response exceeds hard default cap with maxSize === 0.');
+        } catch (Error $e) {
+            $this->assertStringContainsString((string) (50 * 1024 * 1024), $e->getMessage());
+        }
+
+        $this->assertInstanceOf(Options::class, $capturedOptionsZeroConfig);
+        $this->assertSame(50 * 1024 * 1024, $capturedOptionsZeroConfig->maxResponseSize);
+    }
+
+    public function testUploadImageMapsHttpClientResponseTooLargeExceptionToSizeError(): void
+    {
+        $limit = 1024 * 1024;
+
+        $client = $this->createMock(Client::class);
+        $client->method('send')->willThrowException(Client::createResponseTooLargeException($limit));
+
+        $clientFactory = $this->createMock(ClientFactory::class);
+        $clientFactory->method('create')->willReturn($client);
+
+        $attachment = $this->createStatefulAttachment();
+        $repository = $this->createMock(AttachmentRepository::class);
+        $repository->method('getNew')->willReturn($attachment);
+        $repository->expects($this->never())->method('save');
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+        $metadata = $this->createImageMetadata([
+            'entityDefs.Note.fields.attachments.maxFileSize' => 1,
+        ]);
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn(10);
+
+        $detailsObtainer = new DetailsObtainer($metadata, $config);
+        $mimeType = new MimeType($metadata);
+
+        $service = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata,
+            $entityManager,
+            $mimeType,
+            $detailsObtainer,
+            $urlCheck,
+            $clientFactory,
+            $this->createAllowingAcl(),
+            new Checker($metadata, $mimeType, $detailsObtainer),
+        );
+
+        $this->expectException(Error::class);
+        $this->expectExceptionMessage("Image size should not exceed {$limit} bytes.");
+
+        $service->uploadImage('https://example.com/giant.png', new FieldData('attachments', 'Note', null));
+    }
+
+    public function testUploadImageNormalizesDotOnlyPathSegmentsAndNeverProducesDotPng(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        $urls = [
+            'https://example.com/...',
+            'https://example.com/....',
+            'https://example.com/...jpg',
+            'https://example.com/...png',
+            'https://example.com/.png',
+        ];
+
+        foreach ($urls as $url) {
+            $response = new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes));
+
+            $client = $this->createMock(Client::class);
+            $client->method('send')->willReturn($response);
+
+            $clientFactory = $this->createMock(ClientFactory::class);
+            $clientFactory->method('create')->willReturn($client);
+
+            $attachment = $this->createStatefulAttachment();
+            $repository = $this->createMock(AttachmentRepository::class);
+            $repository->method('getNew')->willReturn($attachment);
+            $repository->expects($this->once())->method('save')->with($attachment);
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+            $urlCheck = $this->createMock(UrlCheck::class);
+            $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+            $metadata = $this->createImageMetadata([
+                'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+            ]);
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturn(10);
+
+            $detailsObtainer = new DetailsObtainer($metadata, $config);
+            $mimeType = new MimeType($metadata);
+
+            $service = new UploadUrlService(
+                $this->createMock(AccessChecker::class),
+                $metadata,
+                $entityManager,
+                $mimeType,
+                $detailsObtainer,
+                $urlCheck,
+                $clientFactory,
+                $this->createAllowingAcl(),
+                new Checker($metadata, $mimeType, $detailsObtainer),
+            );
+
+            $service->uploadImage($url, new FieldData('attachments', 'Note', null));
+
+            $this->assertSame('image.png', $attachment->getName(), "Unexpected filename for URL: {$url}");
+        }
+    }
+
+    public function testUploadImageRewritesLegitimateImageAndDynamicEndpointExtensions(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        $cases = [
+            'https://cdn.example.com/icon.bmp' => 'icon.png',
+            'https://cdn.example.com/favicon.ico' => 'favicon.png',
+            'https://cdn.example.com/scan.tif' => 'scan.png',
+            'https://cdn.example.com/scan.tiff' => 'scan.png',
+            'https://cdn.example.com/nextgen.avif' => 'nextgen.png',
+            'https://cdn.example.com/mobile.heic' => 'mobile.png',
+            'https://cdn.example.com/mobile.heif' => 'mobile.png',
+            'https://example.com/avatar.php?id=42' => 'avatar.png',
+            'https://example.com/thumb.ashx?id=7' => 'thumb.png',
+            'https://example.com/img.aspx?id=7' => 'img.png',
+            'https://example.com/pic.cgi?id=7' => 'pic.png',
+            'https://example.com/view.do?id=7' => 'view.png',
+        ];
+
+        foreach ($cases as $url => $expectedName) {
+            $response = new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes));
+
+            $client = $this->createMock(Client::class);
+            $client->method('send')->willReturn($response);
+
+            $clientFactory = $this->createMock(ClientFactory::class);
+            $clientFactory->method('create')->willReturn($client);
+
+            $attachment = $this->createStatefulAttachment();
+            $repository = $this->createMock(AttachmentRepository::class);
+            $repository->method('getNew')->willReturn($attachment);
+            $repository->expects($this->once())->method('save')->with($attachment);
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+            $urlCheck = $this->createMock(UrlCheck::class);
+            $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+            $metadata = $this->createImageMetadata([
+                'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+            ]);
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturn(10);
+
+            $detailsObtainer = new DetailsObtainer($metadata, $config);
+            $mimeType = new MimeType($metadata);
+
+            $service = new UploadUrlService(
+                $this->createMock(AccessChecker::class),
+                $metadata,
+                $entityManager,
+                $mimeType,
+                $detailsObtainer,
+                $urlCheck,
+                $clientFactory,
+                $this->createAllowingAcl(),
+                new Checker($metadata, $mimeType, $detailsObtainer),
+            );
+
+            $service->uploadImage($url, new FieldData('attachments', 'Note', null));
+
+            $this->assertSame($expectedName, $attachment->getName(), "Unexpected filename for URL: {$url}");
+        }
+    }
+
+    public function testUploadImageRejectsDangerousDocumentAndScriptExtensionsEvenWithPngBody(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        $dangerousUrls = [
+            'https://example.com/evil.html',
+            'https://example.com/evil.htm',
+            'https://example.com/evil.xhtml',
+            'https://example.com/evil.svg',
+            'https://example.com/evil.svgz',
+            'https://example.com/evil.xml',
+            'https://example.com/evil.js',
+            'https://example.com/evil.mjs',
+            'https://example.com/evil.cjs',
+            'https://example.com/evil.css',
+            'https://example.com/...html',
+        ];
+
+        foreach ($dangerousUrls as $url) {
+            $response = new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes));
+
+            $client = $this->createMock(Client::class);
+            $client->method('send')->willReturn($response);
+
+            $clientFactory = $this->createMock(ClientFactory::class);
+            $clientFactory->method('create')->willReturn($client);
+
+            $attachment = $this->createStatefulAttachment();
+            $repository = $this->createMock(AttachmentRepository::class);
+            $repository->method('getNew')->willReturn($attachment);
+            $repository->expects($this->never())->method('save');
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+            $urlCheck = $this->createMock(UrlCheck::class);
+            $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+            $metadata = $this->createImageMetadata([
+                'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+            ]);
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturn(10);
+
+            $detailsObtainer = new DetailsObtainer($metadata, $config);
+            $mimeType = new MimeType($metadata);
+
+            $service = new UploadUrlService(
+                $this->createMock(AccessChecker::class),
+                $metadata,
+                $entityManager,
+                $mimeType,
+                $detailsObtainer,
+                $urlCheck,
+                $clientFactory,
+                $this->createAllowingAcl(),
+                new Checker($metadata, $mimeType, $detailsObtainer),
+            );
+
+            try {
+                $service->uploadImage($url, new FieldData('attachments', 'Note', null));
+                $this->fail("Expected ForbiddenSilent for dangerous URL extension: {$url}");
+            } catch (ForbiddenSilent) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testUploadImageResolvesSecondaryMimeAliasWithPrimaryPriority(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        $runCase = function (array $extensionMap, string $contentType, string $url) use ($pngBytes): string {
+            if ($url === '') {
+                $this->fail('URL must be non-empty.');
+            }
+            $response = new Response(200, ['Content-Type' => $contentType], Utils::streamFor($pngBytes));
+
+            $client = $this->createMock(Client::class);
+            $client->method('send')->willReturn($response);
+
+            $clientFactory = $this->createMock(ClientFactory::class);
+            $clientFactory->method('create')->willReturn($client);
+
+            $attachment = $this->createStatefulAttachment();
+            $repository = $this->createMock(AttachmentRepository::class);
+            $repository->method('getNew')->willReturn($attachment);
+            $repository->expects($this->once())->method('save')->with($attachment);
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+            $urlCheck = $this->createMock(UrlCheck::class);
+            $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+            $metadata = $this->createImageMetadata([
+                'app.image.allowedFileTypeList' => ['image/png', 'image/pjpeg'],
+                'app.file.extensionMimeTypeMap' => $extensionMap,
+                'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+            ]);
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturn(10);
+
+            $detailsObtainer = new DetailsObtainer($metadata, $config);
+            $mimeType = new MimeType($metadata);
+
+            $service = new UploadUrlService(
+                $this->createMock(AccessChecker::class),
+                $metadata,
+                $entityManager,
+                $mimeType,
+                $detailsObtainer,
+                $urlCheck,
+                $clientFactory,
+                $this->createAllowingAcl(),
+                $this->createMock(Checker::class),
+            );
+
+            $service->uploadImage($url, new FieldData('attachments', 'Note', null));
+
+            return (string) $attachment->getName();
+        };
+
+        // 1. Secondary MIME alias matched when no primary matches.
+        $nameSecondary = $runCase(
+            [
+                'jpg' => ['image/jpeg', 'image/pjpeg'],
+                'png' => ['image/png'],
+            ],
+            'image/pjpeg',
+            'https://example.com/avatar',
+        );
+        $this->assertSame('avatar.jpg', $nameSecondary);
+
+        // 2. Primary MIME match takes deterministic priority over an earlier secondary alias.
+        $namePrimaryWins = $runCase(
+            [
+                'xpng' => ['image/x-png', 'image/png'],
+                'png' => ['image/png'],
+            ],
+            'image/png',
+            'https://example.com/avatar',
+        );
+        $this->assertSame('avatar.png', $namePrimaryWins);
     }
 }

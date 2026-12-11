@@ -55,6 +55,41 @@ class UploadUrlService
     private const int TIMEOUT = 15;
     private const int CONNECT_TIMEOUT = 10;
     private const int MAX_FILE_NAME_LENGTH = 255;
+    private const int DEFAULT_MAX_SIZE = 50 * 1024 * 1024;
+
+    /** @var string[] */
+    private const array DANGEROUS_EXTENSIONS = [
+        'html',
+        'htm',
+        'xhtml',
+        'svg',
+        'svgz',
+        'xml',
+        'js',
+        'mjs',
+        'cjs',
+        'css',
+    ];
+
+    /** @var string[] */
+    private const array DYNAMIC_ENDPOINT_EXTENSIONS = [
+        'php',
+        'ashx',
+        'aspx',
+        'cgi',
+        'do',
+    ];
+
+    /** @var string[] */
+    private const array REWRITABLE_IMAGE_EXTENSIONS = [
+        'bmp',
+        'ico',
+        'tif',
+        'tiff',
+        'avif',
+        'heic',
+        'heif',
+    ];
 
     public function __construct(
         private AccessChecker $accessChecker,
@@ -152,6 +187,8 @@ class UploadUrlService
      */
     private function getImageDataByUrl(string $url, int $maxSize): ?array
     {
+        $effectiveMaxSize = $maxSize > 0 ? $maxSize : self::DEFAULT_MAX_SIZE;
+
         $client = $this->clientFactory->create(
             new Options(
                 protocols: [HttpClient\Protocol::https, HttpClient\Protocol::http],
@@ -164,6 +201,7 @@ class UploadUrlService
                     restrict: true,
                 ),
                 stream: true,
+                maxResponseSize: $effectiveMaxSize,
             )
         );
 
@@ -174,6 +212,10 @@ class UploadUrlService
         } catch (HttpClient\Exceptions\SendException $e) {
             if ($e instanceof HttpClient\Exceptions\NotAllowedInternalHost) {
                 throw new ForbiddenSilent("Not allowed URL.", previous: $e);
+            }
+
+            if ($e->getCode() === HttpClient\Client::ERROR_CODE_RESPONSE_TOO_LARGE) {
+                throw new Error("Image size should not exceed {$effectiveMaxSize} bytes.", previous: $e);
             }
 
             throw new Error(previous: $e);
@@ -220,14 +262,18 @@ class UploadUrlService
         $contentLengthHeader = $response->getHeader('Content-Length')[0] ?? null;
 
         if (
-            $maxSize > 0 &&
             is_string($contentLengthHeader) &&
-            ctype_digit(trim($contentLengthHeader)) &&
-            (int) trim($contentLengthHeader) > $maxSize
+            ctype_digit(trim($contentLengthHeader))
         ) {
-            $body->close();
+            $normalizedLength = ltrim(trim($contentLengthHeader), '0');
+            $contentLength = $normalizedLength === '' ? 0 : (int) $normalizedLength;
+            $overflowed = $normalizedLength !== '' && (string) $contentLength !== $normalizedLength;
 
-            throw new Error("Image size should not exceed {$maxSize} bytes.");
+            if ($overflowed || $contentLength > $effectiveMaxSize) {
+                $body->close();
+
+                throw new Error("Image size should not exceed {$effectiveMaxSize} bytes.");
+            }
         }
 
         $contents = '';
@@ -242,10 +288,10 @@ class UploadUrlService
 
             $totalSize += strlen($chunk);
 
-            if ($maxSize > 0 && $totalSize > $maxSize) {
+            if ($totalSize > $effectiveMaxSize) {
                 $body->close();
 
-                throw new Error("Image size should not exceed {$maxSize} bytes.");
+                throw new Error("Image size should not exceed {$effectiveMaxSize} bytes.");
             }
 
             $contents .= $chunk;
@@ -267,30 +313,54 @@ class UploadUrlService
         }
 
         $baseName = preg_replace('/[\x00-\x1F\x7F]/', '', $baseName) ?? '';
+        $baseName = rtrim($baseName, '.');
 
-        if ($baseName === '' || $baseName === '.' || $baseName === '..') {
+        if ($baseName === '' || trim($baseName, '.') === '') {
             $baseName = '';
         }
 
         $lastDotPos = $baseName !== '' ? mb_strrpos($baseName, '.', 0, 'UTF-8') : false;
-        $extension = $lastDotPos !== false && $lastDotPos > 0
+        $extension = $lastDotPos !== false
             ? mb_substr($baseName, $lastDotPos + 1, null, 'UTF-8')
             : '';
-        $stem = $lastDotPos !== false && $lastDotPos > 0
+        $stem = $lastDotPos !== false
             ? mb_substr($baseName, 0, $lastDotPos, 'UTF-8')
             : $baseName;
 
+        $cleanStem = trim($stem, '.');
+        $extLower = strtolower($extension);
         $extMimeType = $extension !== '' ? $this->mimeType->getMimeTypeByExtension($extension) : null;
         $derivedExtension = $this->getExtensionByMimeType($type);
 
-        if ($extension === '' || $extMimeType === null) {
-            if ($derivedExtension !== null) {
-                $baseName = ($baseName !== '' ? rtrim($baseName, '.') : 'image') . '.' . $derivedExtension;
-            } elseif ($baseName === '') {
-                $baseName = 'image';
+        $isDangerousExtension = $extLower !== '' && in_array($extLower, self::DANGEROUS_EXTENSIONS, true);
+        $isDynamicEndpointExtension = $extLower !== '' && in_array($extLower, self::DYNAMIC_ENDPOINT_EXTENSIONS, true);
+        $isRewritableImageExtension = $extLower !== '' && !$isDangerousExtension && (
+            in_array($extLower, self::REWRITABLE_IMAGE_EXTENSIONS, true) ||
+            ($extMimeType !== null && str_starts_with($extMimeType, 'image/'))
+        );
+
+        if ($isDangerousExtension) {
+            if ($cleanStem === '') {
+                $baseName = 'image.' . $extension;
             }
-        } elseif ($this->mimeType->isImage($extMimeType) && $extMimeType !== $type && $derivedExtension !== null) {
-            $baseName = ($stem !== '' ? $stem : 'image') . '.' . $derivedExtension;
+        } elseif ($isDynamicEndpointExtension || ($isRewritableImageExtension && $extMimeType !== $type)) {
+            if ($derivedExtension !== null) {
+                $baseName = ($cleanStem !== '' ? $cleanStem : 'image') . '.' . $derivedExtension;
+            } elseif ($cleanStem === '') {
+                $baseName = 'image' . ($extension !== '' ? '.' . $extension : '');
+            }
+        } elseif ($extension === '' || $extMimeType === null) {
+            $cleanBase = trim($baseName, '.');
+
+            if ($derivedExtension !== null) {
+                $baseName = ($cleanBase !== '' ? $cleanBase : 'image') . '.' . $derivedExtension;
+            } elseif ($cleanBase === '') {
+                $baseName = 'image';
+            } else {
+                $baseName = $cleanBase;
+            }
+        } else {
+            $baseName = ($cleanStem !== '' ? $cleanStem : 'image') . '.' . $extension;
         }
 
         if (mb_strlen($baseName, 'UTF-8') > self::MAX_FILE_NAME_LENGTH) {
@@ -308,7 +378,13 @@ class UploadUrlService
                 $baseName = mb_substr($baseName, 0, self::MAX_FILE_NAME_LENGTH, 'UTF-8');
             } else {
                 $maxStemLen = self::MAX_FILE_NAME_LENGTH - $extLen;
-                $baseName = mb_substr($rawStem, 0, $maxStemLen, 'UTF-8') . $extPart;
+                $truncatedStem = rtrim(mb_substr($rawStem, 0, $maxStemLen, 'UTF-8'), '.');
+
+                if ($truncatedStem === '' && $extPart !== '') {
+                    $truncatedStem = mb_substr('image', 0, $maxStemLen, 'UTF-8');
+                }
+
+                $baseName = $truncatedStem . $extPart;
             }
         }
 
@@ -320,13 +396,19 @@ class UploadUrlService
         /** @var array<string, string[]> $map */
         $map = $this->metadata->get(['app', 'file', 'extensionMimeTypeMap']) ?? [];
 
+        $secondaryMatch = null;
+
         foreach ($map as $extension => $typeList) {
             if (($typeList[0] ?? null) === $mimeType) {
                 return $extension;
             }
+
+            if ($secondaryMatch === null && in_array($mimeType, $typeList, true)) {
+                $secondaryMatch = $extension;
+            }
         }
 
-        return null;
+        return $secondaryMatch;
     }
 
     private function getAttachmentRepository(): AttachmentRepository
