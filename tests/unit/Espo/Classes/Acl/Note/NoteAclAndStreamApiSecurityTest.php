@@ -59,10 +59,13 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\ORM\Defs;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\Repository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Stream\Api\DeleteFollowers;
 use Espo\Tools\Stream\Api\DeleteNotePin;
@@ -2384,9 +2387,15 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             return $repo;
         };
 
+        $emailEntityDefs = $this->createMock(EntityDefs::class);
+        $emailEntityDefs->method('getParam')->willReturn(null);
+        $emailDefs = $this->createMock(Defs::class);
+        $emailDefs->method('tryGetEntity')->with(Email::ENTITY_TYPE)->willReturn($emailEntityDefs);
+
         $em = $this->createMock(EntityManager::class);
         $em->method('hasRepository')->willReturn(true);
-        $em->method('getRDBRepository')->with(Email::ENTITY_TYPE)->willReturnCallback($makeEmailRepo);
+        $em->method('getRepository')->with(Email::ENTITY_TYPE)->willReturnCallback($makeEmailRepo);
+        $em->method('getDefs')->willReturn($emailDefs);
 
         // Internal user with Email: read=own (checkReadAll === false), owns email-del-1, does NOT own email-del-secret.
         $internalAcl = $this->createMock(AclManager::class);
@@ -2417,6 +2426,74 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $this->assertTrue($portalChecker->checkEntityRead($portalUser, $noteAllowedSoftDeleted, ScopeData::fromRaw(true)));
         $this->assertFalse($portalChecker->checkEntityRead($portalUser, $noteForbiddenSoftDeleted, ScopeData::fromRaw(true)));
         $this->assertFalse($portalChecker->checkEntityRead($portalUser, $noteHardDeleted, ScopeData::fromRaw(true)));
+    }
+
+    public function testCheckRelatedReadAccessHandlesNonRdbAndSkipRebuildRepositoriesWithoutCrashing(): void
+    {
+        $regularUser = $this->createUserMock('user-1', isPortal: false);
+        $portalUser = $this->createUserMock('portal-user-1', isPortal: true, portalId: 'portal-1');
+        $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+
+        $noteNonRdb = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            parent: $account,
+            relatedType: 'Preferences',
+            relatedId: 'user-1',
+            related: null,
+        );
+
+        $noteSkipRebuild = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            parent: $account,
+            relatedType: 'Settings',
+            relatedId: '1',
+            related: null,
+        );
+
+        $nonRdbRepo = $this->createMock(Repository::class);
+        $settingsRdbRepo = $this->createMock(RDBRepository::class);
+        $settingsRdbRepo->expects($this->never())->method('clone');
+
+        $settingsEntityDefs = $this->createMock(EntityDefs::class);
+        $settingsEntityDefs->method('getParam')
+            ->willReturnCallback(static fn (string $param): mixed => $param === 'skipRebuild' ? true : null);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('tryGetEntity')
+            ->willReturnCallback(static fn (string $type): EntityDefs => $settingsEntityDefs);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturnMap([
+            ['Preferences', $nonRdbRepo],
+            ['Settings', $settingsRdbRepo],
+        ]);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->willThrowException(
+            new \RuntimeException("Repository is not RDB or skipRebuild.")
+        );
+
+        $internalAcl = $this->createMock(AclManager::class);
+        $internalAcl->method('checkEntityRead')->with($regularUser, $account)->willReturn(true);
+        $internalAcl->method('checkEntityStream')->with($regularUser, $account)->willReturn(true);
+        $internalAcl->method('checkReadAll')->willReturn(false);
+
+        $portalAcl = $this->createMock(PortalAclManager::class);
+        $portalAcl->method('checkEntityRead')->with($portalUser, $account)->willReturn(true);
+        $portalAcl->method('checkEntityStream')->with($portalUser, $account)->willReturn(true);
+        $portalAcl->method('checkReadAll')->willReturn(false);
+
+        $internalChecker = $this->createInternalChecker($this->createMock(DefaultAccessChecker::class), $internalAcl, $em);
+        $portalChecker = $this->createPortalChecker($this->createMock(PortalDefaultAccessChecker::class), $portalAcl, $em);
+
+        $this->assertFalse($internalChecker->checkEntityRead($regularUser, $noteNonRdb, ScopeData::fromRaw(true)));
+        $this->assertFalse($internalChecker->checkEntityRead($regularUser, $noteSkipRebuild, ScopeData::fromRaw(true)));
+        $this->assertFalse($portalChecker->checkEntityRead($portalUser, $noteNonRdb, ScopeData::fromRaw(true)));
+        $this->assertFalse($portalChecker->checkEntityRead($portalUser, $noteSkipRebuild, ScopeData::fromRaw(true)));
     }
 
     // ---------------------------------------------------------------------

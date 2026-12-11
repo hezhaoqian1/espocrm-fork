@@ -336,7 +336,7 @@ class AccessCheckerTest extends TestCase
         // Regular user-a has read+stream on Case, NO edit on Case, NO Case.attachments field edit.
         // Regular user-b has FULL edit on Case (team colleague) but is NOT the creator.
         $this->aclManager->method('checkAdmin')->willReturn(false);
-        $this->aclManager->method('checkEntity')
+        $this->aclManager->method('tryCheck')
             ->willReturnCallback(fn (User $u, Entity $e): bool => $e === $case);
         $this->aclManager->method('checkEntityStream')
             ->willReturnCallback(fn (User $u, Entity $e): bool => $e === $case);
@@ -355,7 +355,7 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($this->checker->checkEntityDelete($otherRegular, $inProgressCaseAtt, $this->scopeData));
 
         // 3. Portal creator with Case read+stream (edit=no, Case.attachments=no) MUST be allowed to read/edit/delete pending Note attachment.
-        $this->portalAclManager->method('checkEntity')->with($creatorPortal, $case)->willReturn(true);
+        $this->portalAclManager->method('tryCheck')->with($creatorPortal, $case)->willReturn(true);
         $this->portalAclManager->method('checkEntityStream')->with($creatorPortal, $case)->willReturn(true);
         $this->portalAclManager->method('checkEntityEdit')->willReturn(false);
         $this->portalAclManager->method('checkField')->willReturn(false);
@@ -387,12 +387,54 @@ class AccessCheckerTest extends TestCase
         $this->entityManager->method('getEntityById')->with('Case', 'case-1')->willReturn($case);
         $this->streamService->method('checkIsEnabled')->with('Case')->willReturn(true);
 
-        $this->portalAclManager->method('checkEntity')->with($creatorPortal, $case)->willReturn(true);
+        $this->portalAclManager->method('tryCheck')->with($creatorPortal, $case)->willReturn(true);
         $this->portalAclManager->method('checkEntityStream')->with($creatorPortal, $case)->willReturn(false);
 
         $this->assertFalse($this->portalChecker->checkEntityRead($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
         $this->assertFalse($this->portalChecker->checkEntityEdit($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
         $this->assertFalse($this->portalChecker->checkEntityDelete($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
+    }
+
+    public function testPendingNoteAttachmentHandlesNotImplementedFromTargetEntityReadCheckWithoutCrashing(): void
+    {
+        $creatorRegular = $this->createUserMock('user-a');
+        $creatorPortal = $this->createUserMock('portal-a');
+        $unscopedTarget = $this->createEntityMock('NextNumber', 'nn-1');
+
+        $pendingRegular = $this->createAttachmentMock(
+            parentType: Note::ENTITY_TYPE,
+            parentId: null,
+            relatedType: 'NextNumber',
+            relatedId: 'nn-1',
+            field: 'attachments',
+            isBeingUploaded: true,
+            createdById: 'user-a',
+        );
+        $pendingPortal = $this->createAttachmentMock(
+            parentType: Note::ENTITY_TYPE,
+            parentId: null,
+            relatedType: 'NextNumber',
+            relatedId: 'nn-1',
+            field: 'attachments',
+            isBeingUploaded: true,
+            createdById: 'portal-a',
+        );
+
+        $this->entityManager->method('getEntityById')->with('NextNumber', 'nn-1')->willReturn($unscopedTarget);
+
+        $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkEntity')
+            ->willThrowException(new \Espo\Core\Acl\Exceptions\NotImplemented('No scope ACL'));
+        $this->aclManager->method('tryCheck')->with($creatorRegular, $unscopedTarget)->willReturn(false);
+
+        $this->portalAclManager->method('checkEntity')
+            ->willThrowException(new \Espo\Core\Acl\Exceptions\NotImplemented('No scope ACL'));
+        $this->portalAclManager->method('tryCheck')->with($creatorPortal, $unscopedTarget)->willReturn(false);
+
+        $this->assertFalse($this->checker->checkEntityRead($creatorRegular, $pendingRegular, $this->scopeData));
+        $this->assertFalse($this->checker->checkEntityEdit($creatorRegular, $pendingRegular, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityRead($creatorPortal, $pendingPortal, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityEdit($creatorPortal, $pendingPortal, $this->scopeData));
     }
 
     // -------------------------------------------------------------------------

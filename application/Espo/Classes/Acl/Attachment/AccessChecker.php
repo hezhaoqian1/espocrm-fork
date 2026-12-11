@@ -324,7 +324,7 @@ class AccessChecker implements AccessEntityCREDChecker
 
     private function checkNoteTargetStreamAccess(User $user, Entity $target): bool
     {
-        if (!$this->aclManager->checkEntity($user, $target)) {
+        if (!$this->aclManager->tryCheck($user, $target)) {
             return false;
         }
 

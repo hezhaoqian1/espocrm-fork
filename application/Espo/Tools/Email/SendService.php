@@ -30,6 +30,7 @@
 namespace Espo\Tools\Email;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ErrorSilent;
@@ -215,7 +216,7 @@ class SendService
                 $user !== null &&
                 !$user->isEffectiveAdmin() &&
                 $user->getId() === $this->user->getId() &&
-                !$this->acl->checkEntityRead($parent)
+                !$this->acl->tryCheck($parent, Table::ACTION_READ)
             ) {
                 $parent = null;
             }
@@ -622,7 +623,7 @@ class SendService
     private function isSmtpServerMismatch(string $requestedServer, ?string $storedServer): bool
     {
         if ($storedServer === null || trim($storedServer) === '') {
-            return false;
+            return true;
         }
 
         return strtolower(trim($requestedServer)) !== strtolower(trim($storedServer));

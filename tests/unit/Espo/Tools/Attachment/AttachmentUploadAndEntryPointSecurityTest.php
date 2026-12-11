@@ -2494,4 +2494,102 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $this->assertFileDoesNotExist($lockPath, 'Removing an abandoned upload attachment must clean up its .lock sidecar.');
     }
+
+    public function testUploadChunkRejectsNullOrEmptyCreatedByIdForNonAdminAndToctouOwnershipChangeInsideLock(): void
+    {
+        $payload = 'chunk-data';
+        $regularUser = $this->createMock(User::class);
+        $regularUser->method('getId')->willReturn('user-a');
+        $regularUser->method('isEffectiveAdmin')->willReturn(false);
+
+        $permissiveAcl = $this->createMock(Acl::class);
+        $permissiveAcl->method('checkScope')->willReturn(true);
+        $permissiveAcl->method('checkEntity')->willReturn(true);
+
+        // Case 1: Attachment with null/empty createdById must be rejected for non-admin user.
+        foreach ([null, ''] as $idx => $createdById) {
+            $filePath = $this->createTempFilePath('null-creator-' . $idx);
+            $attachment = $this->createAttachment([
+                'id' => 'att-null-' . $idx,
+                'sourceId' => 'att-null-' . $idx,
+                'name' => 'doc.txt',
+                'type' => 'text/plain',
+                'size' => strlen($payload),
+                'storage' => EspoUploadDir::NAME,
+                'isBeingUploaded' => true,
+                'createdById' => $createdById,
+            ]);
+
+            $service = $this->buildUploadService(
+                attachment: $attachment,
+                filePath: $filePath,
+                acl: $permissiveAcl,
+                fileManager: new FileManager(),
+                user: $regularUser,
+            );
+
+            $blocked = false;
+            try {
+                $service->uploadChunk('att-null-' . $idx, 'data:text/plain;base64,' . base64_encode($payload));
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+
+            $this->assertTrue($blocked, "Attachment with empty/null createdById (#{$idx}) must be rejected for non-admin.");
+            $this->assertFileDoesNotExist($filePath);
+            $this->assertFileDoesNotExist($filePath . '.lock');
+        }
+
+        // Case 2: TOCTOU ownership change inside the upload lock must be rejected without writing or removing lock.
+        $toctouPath = $this->createTempFilePath('toctou-creator');
+        $initialAttachment = $this->createAttachment([
+            'id' => 'att-toctou',
+            'sourceId' => 'att-toctou',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => strlen($payload),
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+            'createdById' => 'user-a',
+        ]);
+        $freshChangedAttachment = $this->createAttachment([
+            'id' => 'att-toctou',
+            'sourceId' => 'att-toctou',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => strlen($payload),
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+            'createdById' => 'user-other',
+        ]);
+
+        $repo = $this->createMock(AttachmentRepository::class);
+        $repo->method('getFilePath')->with($initialAttachment)->willReturn($toctouPath);
+        $repo->method('getById')
+            ->with('att-toctou')
+            ->willReturn($freshChangedAttachment);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        $em->expects($this->never())->method('saveEntity');
+
+        $toctouService = $this->buildUploadService(
+            attachment: $initialAttachment,
+            filePath: $toctouPath,
+            acl: $permissiveAcl,
+            fileManager: new FileManager(),
+            entityManager: $em,
+            user: $regularUser,
+        );
+
+        $toctouBlocked = false;
+        try {
+            $toctouService->uploadChunk('att-toctou', 'data:text/plain;base64,' . base64_encode($payload));
+        } catch (Forbidden) {
+            $toctouBlocked = true;
+        }
+
+        $this->assertTrue($toctouBlocked, 'TOCTOU createdById change inside lock must be rejected with Forbidden.');
+        $this->assertFileDoesNotExist($toctouPath);
+    }
 }

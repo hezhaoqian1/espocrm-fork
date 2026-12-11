@@ -30,6 +30,8 @@
 namespace tests\unit\Espo\Tools\Email;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
@@ -1040,8 +1042,8 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
             ->willReturn($case);
 
         $h['acl']->expects($this->once())
-            ->method('checkEntityRead')
-            ->with($case)
+            ->method('tryCheck')
+            ->with($case, Table::ACTION_READ)
             ->willReturn(false);
 
         $h['entityManager']->expects($this->never())->method('getRDBRepositoryByClass');
@@ -1118,14 +1120,14 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $h1['entityManager']->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $h1['entityManager']->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case1);
         $h1['entityManager']->method('getRDBRepositoryByClass')->with(InboundEmail::class)->willReturn($ieRepo1);
-        $h1['acl']->method('checkEntityRead')->with($case1)->willReturn(true);
+        $h1['acl']->method('tryCheck')->with($case1, Table::ACTION_READ)->willReturn(true);
 
         $h1['service']->send($email1, $h1['user']);
 
         $this->assertInstanceOf(SenderParams::class, $captured1);
         $this->assertSame('support-reply@example.com', $captured1->getReplyToAddress());
 
-        // Case B: effective admin bypasses checkEntityRead
+        // Case B: effective admin bypasses tryCheck
         $h2 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
         $captured2 = null;
         $email2 = $this->configureSendCommonMocks($h2, $captured2);
@@ -1145,7 +1147,7 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $h2['entityManager']->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $h2['entityManager']->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-2')->willReturn($case2);
         $h2['entityManager']->method('getRDBRepositoryByClass')->with(InboundEmail::class)->willReturn($ieRepo2);
-        $h2['acl']->expects($this->never())->method('checkEntityRead');
+        $h2['acl']->expects($this->never())->method('tryCheck');
 
         $h2['service']->send($email2, $h2['user']);
 
@@ -1494,5 +1496,85 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $this->expectExceptionMessage('User is not active.');
 
         $h['action']->process($request);
+    }
+
+    public function testSendTreatsParentWithNotImplementedAclAsUnreadableWithoutCrashing(): void
+    {
+        $h = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
+        $capturedParams = null;
+        $email = $this->configureSendCommonMocks($h, $capturedParams);
+
+        $email->method('getParentType')->willReturn('NextNumber');
+        $email->method('getParentId')->willReturn('nn-1');
+
+        $parent = $this->createMock(\Espo\ORM\Entity::class);
+
+        $h['entityManager']->method('hasRepository')->with('NextNumber')->willReturn(true);
+        $h['entityManager']->method('getEntityById')->with('NextNumber', 'nn-1')->willReturn($parent);
+
+        $h['acl']->method('checkEntityRead')
+            ->with($parent)
+            ->willThrowException(new NotImplemented('No scope ACL for NextNumber'));
+        $h['acl']->method('tryCheck')
+            ->with($parent, Table::ACTION_READ)
+            ->willReturn(false);
+
+        $h['streamService']->expects($this->never())->method('noteEmailSent');
+
+        $h['service']->send($email, $h['user']);
+
+        $this->assertInstanceOf(SenderParams::class, $capturedParams);
+    }
+
+    public function testSendTestEmailFailsClosedWhenStoredSmtpServerIsNullOrEmptyWithHandlerOrStoredPassword(): void
+    {
+        // Case A: EmailAccount with OAuth2 smtpHandler and null/empty smtpHost must fail closed (Forbidden)
+        $h1 = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
+
+        $emailAccount = $this->createMock(EmailAccount::class);
+        $emailAccount->method('getAssignedUser')->willReturn(Link::create('user-1'));
+        $emailAccount->method('getSmtpHandlerClassName')->willReturn(stdClass::class);
+        $emailAccount->method('getSmtpHost')->willReturn(null);
+
+        $h1['acl']->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
+        $h1['acl']->method('checkEntityEdit')->with($emailAccount)->willReturn(true);
+        $h1['entityManager']->method('getEntityById')
+            ->with(EmailAccount::ENTITY_TYPE, 'ea-empty-host')
+            ->willReturn($emailAccount);
+        $this->mockNewEmailRepo($h1['entityManager']);
+
+        $h1['handlerProcessor']->expects($this->never())->method('handle');
+        $h1['emailSender']->expects($this->never())->method('withSmtpParams');
+
+        $caughtHandler = false;
+        try {
+            $h1['service']->sendTestEmail(
+                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword('dummy'),
+                new TestSendData('user@example.com', 'emailAccount', 'ea-empty-host', null),
+            );
+        } catch (Forbidden) {
+            $caughtHandler = true;
+        }
+        $this->assertTrue($caughtHandler, 'Stored SMTP handler must not execute when stored smtpHost is null/empty.');
+
+        // Case B: System config with empty smtpServer and stored smtpPassword must fail closed (Forbidden)
+        $h2 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
+        $h2['config']->method('get')->willReturnMap([
+            ['smtpServer', null, ''],
+            ['smtpPassword', null, 'stored-sys-secret'],
+        ]);
+        $this->mockNewEmailRepo($h2['entityManager']);
+        $h2['emailSender']->expects($this->never())->method('withSmtpParams');
+
+        $caughtSystem = false;
+        try {
+            $h2['service']->sendTestEmail(
+                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword(null),
+                new TestSendData('admin@example.com', 'system', null, null),
+            );
+        } catch (Forbidden) {
+            $caughtSystem = true;
+        }
+        $this->assertTrue($caughtSystem, 'Stored system SMTP password must not be sent when stored smtpServer is empty.');
     }
 }

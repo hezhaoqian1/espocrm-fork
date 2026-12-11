@@ -43,6 +43,7 @@ use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 
 use DateTime;
 use Exception;
@@ -384,17 +385,24 @@ class AccessChecker implements AccessEntityCREDChecker
         $related = $entity->getRelated();
 
         if ($related === null) {
-            /** @var string $relatedId */
-            $query = SelectBuilder::create()
-                ->from($relatedType)
-                ->where(['id' => $relatedId])
-                ->withDeleted()
-                ->build();
+            $repository = $this->entityManager->getRepository($relatedType);
+            $entityDefs = $this->entityManager->getDefs()->tryGetEntity($relatedType);
 
-            $related = $this->entityManager
-                ->getRDBRepository($relatedType)
-                ->clone($query)
-                ->findOne();
+            if (
+                $repository instanceof RDBRepository &&
+                !($entityDefs?->getParam('skipRebuild'))
+            ) {
+                /** @var string $relatedId */
+                $query = SelectBuilder::create()
+                    ->from($relatedType)
+                    ->where(['id' => $relatedId])
+                    ->withDeleted()
+                    ->build();
+
+                $related = $repository
+                    ->clone($query)
+                    ->findOne();
+            }
         }
 
         if ($related !== null) {
