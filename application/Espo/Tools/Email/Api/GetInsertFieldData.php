@@ -35,6 +35,7 @@ use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Entities\Email as EmailEntity;
 use Espo\Tools\EmailTemplate\InsertField\Service as InsertFieldService;
@@ -48,16 +49,48 @@ class GetInsertFieldData implements Action
 
     public function process(Request $request): Response
     {
-        if (!$this->acl->checkScope(EmailEntity::ENTITY_TYPE, Table::ACTION_CREATE)) {
+        if (!$this->acl->tryCheck(EmailEntity::ENTITY_TYPE, Table::ACTION_CREATE)) {
             throw new Forbidden();
         }
 
         $data = $this->service->getData(
-            $request->getQueryParam('parentType'),
-            $request->getQueryParam('parentId'),
-            $request->getQueryParam('to')
+            $this->parseQueryParam($request, 'parentType'),
+            $this->parseQueryParam($request, 'parentId'),
+            $this->parseQueryParam($request, 'to', trim: true)
         );
 
         return ResponseComposer::json($data);
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function parseQueryParam(Request $request, string $name, bool $trim = false): ?string
+    {
+        $value = $request->getQueryParam($name);
+
+        if ($value === null) {
+            if ($request->hasQueryParam($name)) {
+                throw new BadRequest("Invalid parameter '$name'.");
+            }
+
+            return null;
+        }
+
+        if ($trim) {
+            $value = trim($value);
+
+            return $value === '' ? null : $value;
+        }
+
+        if ($value === '') {
+            return null;
+        }
+
+        if (trim($value) !== $value) {
+            throw new BadRequest("Invalid parameter '$name'.");
+        }
+
+        return $value;
     }
 }

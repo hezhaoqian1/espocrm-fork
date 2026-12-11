@@ -30,6 +30,8 @@
 namespace Espo\Tools\EmailTemplate;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Entities\EmailTemplate;
@@ -48,16 +50,14 @@ class Service
     /**
      * Prepare an email data with an applied template.
      *
+     * @throws BadRequest
      * @throws NotFound
      * @throws ForbiddenSilent
      */
     public function process(string $emailTemplateId, Data $data, ?Params $params = null): Result
     {
-        /** @var ?EmailTemplate $emailTemplate */
-        $emailTemplate = $this->entityManager->getEntityById(EmailTemplate::ENTITY_TYPE, $emailTemplateId);
-
-        if (!$emailTemplate) {
-            throw new NotFound();
+        if ($emailTemplateId === '' || trim($emailTemplateId) !== $emailTemplateId) {
+            throw new BadRequest();
         }
 
         $params ??= Params::create()
@@ -66,7 +66,21 @@ class Service
 
         if (
             $params->applyAcl() &&
-            !$this->acl->checkEntityRead($emailTemplate)
+            !$this->acl->tryCheck(EmailTemplate::ENTITY_TYPE, Table::ACTION_READ)
+        ) {
+            throw new ForbiddenSilent();
+        }
+
+        /** @var ?EmailTemplate $emailTemplate */
+        $emailTemplate = $this->entityManager->getEntityById(EmailTemplate::ENTITY_TYPE, $emailTemplateId);
+
+        if (!$emailTemplate) {
+            throw new NotFound();
+        }
+
+        if (
+            $params->applyAcl() &&
+            !$this->acl->tryCheck($emailTemplate, Table::ACTION_READ)
         ) {
             throw new ForbiddenSilent();
         }

@@ -36,6 +36,7 @@ use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Tools\EmailTemplate\Data;
 use Espo\Tools\EmailTemplate\Service;
+use stdClass;
 
 /**
  * Prepares an email data with an email template applied.
@@ -48,21 +49,53 @@ class PostPrepare implements Action
     {
         $id = $request->getRouteParam('id');
 
-        if ($id === null) {
+        if ($id === null || $id === '' || trim($id) !== $id) {
             throw new BadRequest();
         }
 
         $body = $request->getParsedBody();
 
         $data = Data::create()
-            ->withRelatedType($body->relatedType ?? null)
-            ->withRelatedId($body->relatedId ?? null)
-            ->withParentType($body->parentType ?? null)
-            ->withParentId($body->parentId ?? null)
-            ->withEmailAddress($body->emailAddress ?? null);
+            ->withRelatedType($this->parseOptionalString($body, 'relatedType'))
+            ->withRelatedId($this->parseOptionalString($body, 'relatedId'))
+            ->withParentType($this->parseOptionalString($body, 'parentType'))
+            ->withParentId($this->parseOptionalString($body, 'parentId'))
+            ->withEmailAddress($this->parseOptionalString($body, 'emailAddress', trim: true));
 
         $result = $this->service->process($id, $data);
 
         return ResponseComposer::json($result->getValueMap());
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function parseOptionalString(stdClass $body, string $field, bool $trim = false): ?string
+    {
+        if (!property_exists($body, $field) || $body->$field === null) {
+            return null;
+        }
+
+        $value = $body->$field;
+
+        if (!is_string($value)) {
+            throw new BadRequest("Invalid parameter '$field'.");
+        }
+
+        if ($trim) {
+            $value = trim($value);
+
+            return $value === '' ? null : $value;
+        }
+
+        if ($value === '') {
+            return null;
+        }
+
+        if (trim($value) !== $value) {
+            throw new BadRequest("Invalid parameter '$field'.");
+        }
+
+        return $value;
     }
 }

@@ -36,6 +36,7 @@ use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\FieldUtil;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
@@ -43,6 +44,7 @@ use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use Espo\Tools\EmailTemplate\Formatter;
 use stdClass;
@@ -54,19 +56,22 @@ class Service
     private Formatter $formatter;
     private FieldUtil $fieldUtil;
     private ServiceContainer $recordServiceContainer;
+    private ?Metadata $metadata;
 
     public function __construct(
         EntityManager $entityManager,
         Acl $acl,
         Formatter $formatter,
         FieldUtil $fieldUtil,
-        ServiceContainer $recordServiceContainer
+        ServiceContainer $recordServiceContainer,
+        ?Metadata $metadata = null,
     ) {
         $this->entityManager = $entityManager;
         $this->acl = $acl;
         $this->formatter = $formatter;
         $this->fieldUtil = $fieldUtil;
         $this->recordServiceContainer = $recordServiceContainer;
+        $this->metadata = $metadata;
     }
 
     /**
@@ -74,7 +79,7 @@ class Service
      */
     public function getData(?string $parentType, ?string $parentId, ?string $to): stdClass
     {
-        if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
+        if (!$this->acl->tryCheck(Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
             throw new Forbidden();
         }
 
@@ -82,10 +87,19 @@ class Service
 
         $dataList = [];
 
-        if ($parentId && $parentType) {
+        if (
+            $parentId !== null &&
+            $parentId !== '' &&
+            $parentType !== null &&
+            $parentType !== '' &&
+            trim($parentType) === $parentType &&
+            trim($parentId) === $parentId &&
+            $this->isValidEntityType($parentType) &&
+            $this->acl->tryCheck($parentType, Table::ACTION_READ)
+        ) {
             $e = $this->entityManager->getEntityById($parentType, $parentId);
 
-            if ($e && $this->acl->check($e)) {
+            if ($e && $this->acl->tryCheck($e, Table::ACTION_READ)) {
                 $dataList[] = [
                     'type' => 'parent',
                     'entity' => $e,
@@ -93,12 +107,21 @@ class Service
             }
         }
 
-        if ($to) {
+        if ($to !== null) {
+            $to = trim($to);
+        }
+
+        if ($to !== null && $to !== '') {
             $e = $this->getEmailAddressRepository()
                 ->getEntityByAddress($to, null,
                     [Contact::ENTITY_TYPE, Lead::ENTITY_TYPE, Account::ENTITY_TYPE]);
 
-            if ($e && $e->getEntityType() !== User::ENTITY_TYPE && $this->acl->check($e)) {
+            if (
+                $e &&
+                $e->getEntityType() !== User::ENTITY_TYPE &&
+                $this->isValidEntityType($e->getEntityType()) &&
+                $this->acl->tryCheck($e, Table::ACTION_READ)
+            ) {
                 $dataList[] = [
                     'type' => 'to',
                     'entity' => $e,
@@ -147,11 +170,20 @@ class Service
                 }
             }
 
+            $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(
+                $entityType,
+                Table::ACTION_READ
+            );
+
             $attributeList = $fm->getEntityTypeAttributeList($entityType);
 
             $values = (object) [];
 
             foreach ($attributeList as $a) {
+                if (in_array($a, $forbiddenAttributeList, true)) {
+                    continue;
+                }
+
                 if (!$e->has($a)) {
                     continue;
                 }
@@ -163,15 +195,36 @@ class Service
                 }
             }
 
+            $name = in_array(Field::NAME, $forbiddenAttributeList, true) ?
+                null :
+                $e->get(Field::NAME);
+
             $result->$type = (object) [
                 'entityType' => $e->getEntityType(),
                 'id' => $e->getId(),
                 'values' => $values,
-                'name' => $e->get(Field::NAME),
+                'name' => $name,
             ];
         }
 
         return $result;
+    }
+
+    private function isValidEntityType(string $entityType): bool
+    {
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return false;
+        }
+
+        if ($this->entityManager->getDefs()->tryGetEntity($entityType)?->getParam('skipRebuild')) {
+            return false;
+        }
+
+        if ($this->metadata !== null && !$this->metadata->get(['scopes', $entityType, 'entity'])) {
+            return false;
+        }
+
+        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
     }
 
     private function getEmailAddressRepository(): EmailAddressRepository

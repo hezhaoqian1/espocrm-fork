@@ -30,12 +30,16 @@
 namespace Espo\Tools\EmailTemplate;
 
 use Espo\Core\Acl\GlobalRestriction;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\ServiceFactory;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 
 /**
  * @since 9.2.0
@@ -48,6 +52,8 @@ class EntityMapProvider
         private AclManager $aclManager,
         private ServiceContainer $serviceContainer,
         private Metadata $metadata,
+        private ServiceFactory $recordServiceFactory,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -83,10 +89,24 @@ class EntityMapProvider
         bool $applyAcl,
     ): ?Entity {
 
-        $entityDefs = $this->entityManager->getDefs()->getEntity($entity->getEntityType());
+        if (!$entity->hasId()) {
+            return null;
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if (!$this->isValidEntityType($entityType)) {
+            return null;
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
+
+        if (!$entityDefs || !$entityDefs->hasRelation($link)) {
+            return null;
+        }
 
         $forbiddenLinkList = $this->aclManager->getScopeRestrictedLinkList(
-            $entity->getEntityType(),
+            $entityType,
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
                 GlobalRestriction::TYPE_INTERNAL,
@@ -94,15 +114,42 @@ class EntityMapProvider
             ]
         );
 
+        if (in_array($link, $forbiddenLinkList, true)) {
+            return null;
+        }
+
         if ($applyAcl) {
             if (
                 $entityDefs->hasField($link) &&
-                !$this->aclManager->checkField($user, $entity->getEntityType(), $link)
+                !$this->aclManager->checkField($user, $entityType, $link)
             ) {
                 return null;
             }
 
-            if (in_array($link, $forbiddenLinkList)) {
+            if (!$this->aclManager->checkLink($user, $entityType, $link)) {
+                return null;
+            }
+        }
+
+        if (
+            $entityDefs->getRelation($link)->getType() === Entity::BELONGS_TO_PARENT ||
+            $entity->getRelationType($link) === Entity::BELONGS_TO_PARENT
+        ) {
+            $foreignType = $entity->get($link . 'Type');
+
+            if (
+                !is_string($foreignType) ||
+                $foreignType === '' ||
+                trim($foreignType) !== $foreignType ||
+                !$this->isValidEntityType($foreignType)
+            ) {
+                return null;
+            }
+
+            if (
+                $applyAcl &&
+                !$this->aclManager->tryCheck($user, $foreignType, Table::ACTION_READ)
+            ) {
                 return null;
             }
         }
@@ -117,15 +164,45 @@ class EntityMapProvider
 
         if (
             $applyAcl &&
-            !$this->aclManager->checkEntityRead($user, $related)
+            !$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)
         ) {
             return null;
         }
 
-        $this->serviceContainer
-            ->get($related->getEntityType())
-            ->loadAdditionalFields($related);
+        if ((bool) $this->metadata->get(['scopes', $related->getEntityType(), 'entity'])) {
+            $this->getRecordService($related->getEntityType(), $user)
+                ->loadAdditionalFields($related);
+        }
 
         return $related;
+    }
+
+    /**
+     * @return RecordService<Entity>
+     */
+    private function getRecordService(string $entityType, User $user): RecordService
+    {
+        if ($this->user !== null && $user === $this->user) {
+            return $this->serviceContainer->get($entityType);
+        }
+
+        return $this->recordServiceFactory->createForUser($entityType, $user);
+    }
+
+    private function isValidEntityType(string $entityType): bool
+    {
+        if (!$this->entityManager->hasRepository($entityType)) {
+            return false;
+        }
+
+        if ($this->entityManager->getDefs()->tryGetEntity($entityType)?->getParam('skipRebuild')) {
+            return false;
+        }
+
+        if (!$this->metadata->get(['scopes', $entityType, 'entity'])) {
+            return false;
+        }
+
+        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
     }
 }
