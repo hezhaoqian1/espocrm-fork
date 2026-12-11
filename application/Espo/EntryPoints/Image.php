@@ -118,19 +118,15 @@ class Image implements EntryPoint
 
         $fileType = $attachment->getType();
 
-        if (!is_string($fileType) || preg_match('/[\x00-\x1F\x7F]/', $fileType) === 1) {
-            throw new ForbiddenSilent("Not allowed file type.");
+        if (!$this->isAllowedAttachmentType($fileType)) {
+            if (!is_string($fileType) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $fileType) === 1) {
+                throw new ForbiddenSilent("Not allowed file type.");
+            }
+
+            throw new ForbiddenSilent("Not allowed file type '$fileType'.");
         }
 
         $normalizedFileType = self::normalizeMimeType($fileType);
-        $allowedFileTypeList = array_map(
-            static fn (string $type): string => self::normalizeMimeType($type),
-            $this->getAllowedFileTypeList(),
-        );
-
-        if ($normalizedFileType === '' || !in_array($normalizedFileType, $allowedFileTypeList, true)) {
-            throw new ForbiddenSilent("Not allowed file type '$fileType'.");
-        }
 
         if ($this->allowedRelatedTypeList) {
             if (!in_array($attachment->getRelatedType(), $this->allowedRelatedTypeList)) {
@@ -181,7 +177,7 @@ class Image implements EntryPoint
             "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; " .
             "style-src 'unsafe-inline'; sandbox;";
 
-        $isNoInline = in_array($normalizedFileType, $this->noInlineTypeList, true);
+        $isNoInline = $this->isNoInlineMimeType($normalizedFileType);
         $disposition = $this->chooseDisposition($isNoInline, $request);
 
         $response
@@ -409,7 +405,12 @@ class Image implements EntryPoint
                 break;
         }
 
-        if (in_array($fileType, $this->getFixOrientationFileTypeList())) {
+        $fixOrientationFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getFixOrientationFileTypeList(),
+        );
+
+        if (in_array($fileType, $fixOrientationFileTypeList, true)) {
             $targetImage = $this->fixOrientation($targetImage, $filePath);
         }
 
@@ -499,7 +500,27 @@ class Image implements EntryPoint
         );
     }
 
-    private function chooseDisposition(bool $isNoInline, Request $request): string
+    protected function isAllowedAttachmentType(?string $fileType): bool
+    {
+        if (!is_string($fileType) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $fileType) === 1) {
+            return false;
+        }
+
+        $normalizedFileType = self::normalizeMimeType($fileType);
+        $allowedFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getAllowedFileTypeList(),
+        );
+
+        return $normalizedFileType !== '' && in_array($normalizedFileType, $allowedFileTypeList, true);
+    }
+
+    protected function isNoInlineMimeType(string $normalizedFileType): bool
+    {
+        return in_array($normalizedFileType, $this->noInlineTypeList, true);
+    }
+
+    protected function chooseDisposition(bool $isNoInline, Request $request): string
     {
         if ($isNoInline) {
             $secFetchDest = strtolower(trim($request->getHeader('Sec-Fetch-Dest') ?? ''));
@@ -510,7 +531,7 @@ class Image implements EntryPoint
         return 'inline';
     }
 
-    private static function normalizeMimeType(?string $fileType): string
+    protected static function normalizeMimeType(?string $fileType): string
     {
         return strtolower(trim(explode(';', $fileType ?? '')[0]));
     }

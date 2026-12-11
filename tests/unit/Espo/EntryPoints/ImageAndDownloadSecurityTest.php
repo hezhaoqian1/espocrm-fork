@@ -775,4 +775,65 @@ class ImageAndDownloadSecurityTest extends TestCase
 
         $entryPoint->run($this->createRequest(['id' => 'att-ctrl-mime']), $this->createResponse());
     }
+
+    public function testImageAllowsLegalRfc9110HtabInParameterizedMimeType(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-htab-png',
+            name: 'photo.png',
+            type: "image/png;\tcharset=utf-8",
+            isBeingUploaded: false,
+        );
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('getById')->with('att-htab-png')->willReturn($attachment);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($repository);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('getStream')
+            ->with($attachment)
+            ->willReturn(Utils::streamFor('png-bytes'));
+
+        $entryPoint = new Image(
+            $fileStorageManager,
+            $this->createMock(FileManager::class),
+            $acl,
+            $entityManager,
+            $this->createMock(Config::class),
+            $this->createImageMetadata(),
+        );
+
+        $response = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => 'att-htab-png']), $response);
+
+        $this->assertSame('image/png', $response->getHeader('Content-Type'));
+        $this->assertNull($response->getHeader('Vary'));
+        $this->assertSame('inline;filename="photo.png"', $response->getHeader('Content-Disposition'));
+    }
+
+    public function testDownloadAllowsLegalRfc9110HtabInParameterizedMimeType(): void
+    {
+        $attachment = $this->createAttachment(
+            id: 'att-htab-pdf',
+            name: 'report.pdf',
+            type: "application/pdf;\tname=\"report.pdf\"",
+            isBeingUploaded: false,
+        );
+
+        $entryPoint = $this->createDownloadEntryPoint($attachment, '%PDF-1.7');
+
+        $response = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => 'att-htab-pdf']), $response);
+
+        $this->assertSame("application/pdf;\tname=\"report.pdf\"", $response->getHeader('Content-Type'));
+        $this->assertSame('attachment;filename="report.pdf"', $response->getHeader('Content-Disposition'));
+        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+    }
 }
