@@ -2094,4 +2094,144 @@ class InboxServiceTest extends TestCase
         $this->assertCount(1, $state['updateQueries']);
         $this->assertSame(['save:e-1', 'save:e-2', 'save:e-101', 'save:e-102', 'save:e-201'], $timeline);
     }
+
+    public function testMoveToFolderIdListWithCountReturnsExactCountForPersonalInboxArchiveAndGroupTargets(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('user-1');
+
+        $gfAllowed = $this->createMock(GroupEmailFolder::class);
+        $gfAllowed->method('getId')->willReturn('gf-allowed');
+
+        $gfTarget = $this->createMock(GroupEmailFolder::class);
+        $gfTarget->method('getId')->willReturn('gf-target');
+
+        $gfDenied = $this->createMock(GroupEmailFolder::class);
+        $gfDenied->method('getId')->willReturn('gf-denied');
+
+        // 1. Empty list and missing explicit userId -> 0.
+        $emptyHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: ['p1' => $this->createBulkEmailMock('p1')],
+        );
+        $this->assertSame(0, $emptyHarness['service']->moveToFolderIdListWithCount([], Folder::INBOX));
+        $this->assertSame(0, $emptyHarness['service']->moveToFolderIdListWithCount(['', ''], 'pf-1'));
+        $this->assertSame(0, $emptyHarness['service']->moveToFolderIdListWithCount(['p1'], 'pf-1', 'missing-user'));
+        $this->assertSame([], $emptyHarness['state']['executedQueries']);
+
+        // 2. Personal / INBOX target: 2 personal ('p1', '321') + 2 succeeded group move-outs ('g-ok', 'g-orphan-ok') = 4.
+        //    Excluded: 'missing-1', duplicate 'p1', 'g-no-folder-read', 'g-no-edit', 'g-throw'.
+        $personalHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'p1' => $this->createBulkEmailMock('p1'),
+                '321' => $this->createBulkEmailMock('321'),
+                'g-ok' => $this->createBulkEmailMock('g-ok', 'gf-allowed'),
+                'g-orphan-ok' => $this->createBulkEmailMock('g-orphan-ok', 'gf-deleted'),
+                'g-no-folder-read' => $this->createBulkEmailMock('g-no-folder-read', 'gf-denied'),
+                'g-no-edit' => $this->createBulkEmailMock('g-no-edit', 'gf-allowed'),
+                'g-throw' => $this->createBulkEmailMock('g-throw', 'gf-allowed'),
+            ],
+            groupFoldersById: [
+                'gf-allowed' => $gfAllowed,
+                'gf-denied' => $gfDenied,
+            ],
+            onSaveEntity: static function (Email $email): void {
+                if ($email->getId() === 'g-throw') {
+                    throw new RuntimeException('Save failure');
+                }
+            },
+            checkEntityRead: static fn (User $u, Entity $e): bool => $e->getId() !== 'gf-denied',
+            checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'g-no-edit',
+        );
+
+        $personalCount = $personalHarness['service']->moveToFolderIdListWithCount(
+            ['p1', 'p1', 'missing-1', '321', 'g-ok', 'g-orphan-ok', 'g-no-folder-read', 'g-no-edit', 'g-throw'],
+            Folder::INBOX,
+            'user-1',
+        );
+        $this->assertSame(4, $personalCount);
+
+        // 3. Archive target: 2 permitted personal ('p-ok', '999') + 2 saved group ('g-ok', 'g-orphan-ok') = 4.
+        //    Excluded: 'p-no-read', 'missing-1', 'g-no-folder-read', 'g-no-read', 'g-no-edit', 'g-throw'.
+        $archiveHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'p-ok' => $this->createBulkEmailMock('p-ok'),
+                'p-no-read' => $this->createBulkEmailMock('p-no-read'),
+                '999' => $this->createBulkEmailMock('999'),
+                'g-ok' => $this->createBulkEmailMock('g-ok', 'gf-allowed'),
+                'g-orphan-ok' => $this->createBulkEmailMock('g-orphan-ok', 'gf-deleted'),
+                'g-no-folder-read' => $this->createBulkEmailMock('g-no-folder-read', 'gf-denied'),
+                'g-no-read' => $this->createBulkEmailMock('g-no-read', 'gf-allowed'),
+                'g-no-edit' => $this->createBulkEmailMock('g-no-edit', 'gf-allowed'),
+                'g-throw' => $this->createBulkEmailMock('g-throw', 'gf-allowed'),
+            ],
+            groupFoldersById: [
+                'gf-allowed' => $gfAllowed,
+                'gf-denied' => $gfDenied,
+            ],
+            onSaveEntity: static function (Email $email): void {
+                if ($email->getId() === 'g-throw') {
+                    throw new RuntimeException('Archive save failed');
+                }
+            },
+            checkEntityRead: static fn (User $u, Entity $e): bool => !in_array($e->getId(), ['p-no-read', 'g-no-read', 'gf-denied'], true),
+            checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'g-no-edit',
+        );
+
+        $archiveCount = $archiveHarness['service']->moveToFolderIdListWithCount(
+            ['p-ok', 'p-no-read', 'missing-1', '999', 'g-ok', 'g-orphan-ok', 'g-no-folder-read', 'g-no-read', 'g-no-edit', 'g-throw'],
+            Folder::ARCHIVE,
+            'user-1',
+        );
+        $this->assertSame(4, $archiveCount);
+
+        // 4. Group target: missing target -> 0; forbidden target -> 0; valid target -> exact succeeded count (3).
+        $missingGroupHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: ['p1' => $this->createBulkEmailMock('p1')],
+            groupFoldersById: [],
+        );
+        $this->assertSame(0, $missingGroupHarness['service']->moveToFolderIdListWithCount(['p1'], 'group:gf-missing'));
+
+        $forbiddenGroupHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: ['p1' => $this->createBulkEmailMock('p1')],
+            groupFoldersById: ['gf-target' => $gfTarget],
+            checkEntityRead: static fn (): bool => false,
+        );
+        $this->assertSame(0, $forbiddenGroupHarness['service']->moveToFolderIdListWithCount(['p1'], 'group:gf-target'));
+
+        $groupHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'p-ok' => $this->createBulkEmailMock('p-ok'),
+                'p-no-edit' => $this->createBulkEmailMock('p-no-edit'),
+                'g-other-ok' => $this->createBulkEmailMock('g-other-ok', 'gf-allowed'),
+                'g-same-ok' => $this->createBulkEmailMock('g-same-ok', 'gf-target'),
+                'g-forb-cur' => $this->createBulkEmailMock('g-forb-cur', 'gf-denied'),
+                'p-throw' => $this->createBulkEmailMock('p-throw'),
+            ],
+            groupFoldersById: [
+                'gf-target' => $gfTarget,
+                'gf-allowed' => $gfAllowed,
+                'gf-denied' => $gfDenied,
+            ],
+            onSaveEntity: static function (Email $email): void {
+                if ($email->getId() === 'p-throw') {
+                    throw new RuntimeException('Save error');
+                }
+            },
+            checkEntityRead: static fn (User $u, Entity $e): bool => $e->getId() !== 'gf-denied',
+            checkEntityEdit: static fn (User $u, Entity $e): bool => $e->getId() !== 'p-no-edit',
+        );
+
+        $groupCount = $groupHarness['service']->moveToFolderIdListWithCount(
+            ['p-ok', 'p-no-edit', 'missing-1', 'g-other-ok', 'g-same-ok', 'g-forb-cur', 'p-throw'],
+            'group:gf-target',
+            'user-1',
+        );
+        $this->assertSame(3, $groupCount);
+    }
 }

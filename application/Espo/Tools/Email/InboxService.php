@@ -89,10 +89,19 @@ class InboxService
      */
     public function moveToFolderIdList(array $idList, ?string $folderId, ?string $userId = null): void
     {
+        $this->moveToFolderIdListWithCount($idList, $folderId, $userId);
+    }
+
+    /**
+     * @internal
+     * @param string[] $idList
+     */
+    public function moveToFolderIdListWithCount(array $idList, ?string $folderId, ?string $userId = null): int
+    {
         $idList = $this->normalizeIdList($idList);
 
         if ($idList === []) {
-            return;
+            return 0;
         }
 
         $userId = $userId ?? $this->user->getId();
@@ -104,22 +113,18 @@ class InboxService
         try {
             $user = $this->getUser($userId);
         } catch (NotFound) {
-            return;
+            return 0;
         }
 
         if ($folderId && str_starts_with($folderId, 'group:')) {
-            $this->moveToGroupFolderIdList($idList, substr($folderId, 6), $user);
-
-            return;
+            return $this->moveToGroupFolderIdList($idList, substr($folderId, 6), $user);
         }
 
         if ($folderId === Folder::ARCHIVE) {
-            $this->moveToArchiveIdList($idList, $user);
-
-            return;
+            return $this->moveToArchiveIdList($idList, $user);
         }
 
-        $this->moveToPersonalFolderIdList($idList, $folderId, $user);
+        return $this->moveToPersonalFolderIdList($idList, $folderId, $user);
     }
 
     /**
@@ -1243,7 +1248,7 @@ class InboxService
     /**
      * @param list<string> $idList
      */
-    private function moveToPersonalFolderIdList(array $idList, ?string $folderId, User $user): void
+    private function moveToPersonalFolderIdList(array $idList, ?string $folderId, User $user): int
     {
         [$personalIds, $groupEmailIds] = $this->partitionEmailIdsByGroupFolder($idList);
 
@@ -1302,17 +1307,20 @@ class InboxService
             'inTrash' => false,
             'inArchive' => false,
         ]);
+
+        return count($emailUserUpdateIds);
     }
 
     /**
      * @param list<string> $idList
      */
-    private function moveToArchiveIdList(array $idList, User $user): void
+    private function moveToArchiveIdList(array $idList, User $user): int
     {
         /** @var array<string, ?GroupEmailFolder> $folderCache */
         $folderCache = [];
         /** @var list<string> $personalArchiveIds */
         $personalArchiveIds = [];
+        $savedGroupCount = 0;
 
         foreach (array_chunk($idList, self::EMAIL_HYDRATION_CHUNK_SIZE) as $chunk) {
             $emailMap = $this->fetchEmailChunkMap($chunk);
@@ -1353,6 +1361,8 @@ class InboxService
                         $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_ARCHIVE);
                         $this->entityManager->saveEntity($email);
 
+                        $savedGroupCount++;
+
                         continue;
                     }
 
@@ -1366,12 +1376,14 @@ class InboxService
             'inArchive' => true,
             'inTrash' => false,
         ]);
+
+        return count($personalArchiveIds) + $savedGroupCount;
     }
 
     /**
      * @param list<string> $idList
      */
-    private function moveToGroupFolderIdList(array $idList, string $targetFolderId, User $user): void
+    private function moveToGroupFolderIdList(array $idList, string $targetFolderId, User $user): int
     {
         try {
             $targetFolder = $this->getGroupFolder($targetFolderId);
@@ -1382,7 +1394,7 @@ class InboxService
         } catch (Exception $e) {
             $this->log->debug("Could not move email to group folder.", ['exception' => $e]);
 
-            return;
+            return 0;
         }
 
         /** @var array<string, ?GroupEmailFolder> $folderCache */
@@ -1447,6 +1459,8 @@ class InboxService
             'folderId' => null,
             'inArchive' => false,
         ]);
+
+        return count($succeededIdList);
     }
 
     /**

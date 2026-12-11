@@ -30,7 +30,6 @@
 namespace Espo\Classes\MassAction\Email;
 
 use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\MassAction\Data;
 use Espo\Core\MassAction\MassAction;
@@ -45,11 +44,12 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\Email\InboxService as EmailService;
-use Exception;
 use RuntimeException;
 
 class MoveToFolder implements MassAction
 {
+    private const int CHUNK_SIZE = 500;
+
     public function __construct(
         private QueryBuilder $queryBuilder,
         private EntityManager $entityManager,
@@ -112,15 +112,28 @@ class MoveToFolder implements MassAction
             ->find();
 
         $count = 0;
+        /** @var list<string> $buffer */
+        $buffer = [];
 
         foreach ($collection as $email) {
-            try {
-                $this->service->moveToFolder($email->getId(), $folderId, $this->user->getId());
-            } catch (Exception) {
-                continue;
-            }
+            $buffer[] = $email->getId();
 
-            $count++;
+            if (count($buffer) >= self::CHUNK_SIZE) {
+                $count += $this->service->moveToFolderIdListWithCount(
+                    $buffer,
+                    $folderId,
+                    $this->user->getId()
+                );
+                $buffer = [];
+            }
+        }
+
+        if ($buffer !== []) {
+            $count += $this->service->moveToFolderIdListWithCount(
+                $buffer,
+                $folderId,
+                $this->user->getId()
+            );
         }
 
         return new Result($count);
