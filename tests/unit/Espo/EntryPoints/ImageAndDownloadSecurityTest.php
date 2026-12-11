@@ -33,17 +33,22 @@ use Espo\Core\Acl;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseWrapper;
+use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
+use Espo\Entities\Settings;
 use Espo\EntryPoints\Download;
 use Espo\EntryPoints\Image;
+use Espo\EntryPoints\LogoImage;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\Repositories\Attachment as AttachmentRepository;
 use GuzzleHttp\Psr7\Response as Psr7Response;
 use GuzzleHttp\Psr7\Utils;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -835,5 +840,180 @@ class ImageAndDownloadSecurityTest extends TestCase
         $this->assertSame("application/pdf;\tname=\"report.pdf\"", $response->getHeader('Content-Type'));
         $this->assertSame('attachment;filename="report.pdf"', $response->getHeader('Content-Disposition'));
         $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
+    }
+
+    /**
+     * Repro for P2-1:
+     * LogoImage (NoAuth, executes under system user where ACL checkEntity returns true) MUST enforce
+     * allowedRelatedTypeList / allowedFieldList BEFORE isBeingUploaded() and isAllowedAttachmentType()
+     * so unauthenticated probes receive 404 NotFoundSilent (identical to non-existent IDs) rather than
+     * a 403-vs-404 attachment existence/type oracle.
+     */
+    public function testLogoImageReturnsNotFoundSilentInsteadOfForbiddenForDisallowedNonImageOrUploadingAttachment(): void
+    {
+        $cases = [
+            'non-logo PDF attachment' => [
+                'id' => 'att-email-pdf',
+                'type' => 'application/pdf',
+                'isBeingUploaded' => false,
+                'relatedType' => 'Email',
+                'targetField' => 'attachments',
+            ],
+            'non-logo uploading image attachment' => [
+                'id' => 'att-email-uploading',
+                'type' => 'image/png',
+                'isBeingUploaded' => true,
+                'relatedType' => 'Email',
+                'targetField' => 'attachments',
+            ],
+            'wrong field on Settings with non-image MIME' => [
+                'id' => 'att-settings-other',
+                'type' => 'application/pdf',
+                'isBeingUploaded' => false,
+                'relatedType' => Settings::ENTITY_TYPE,
+                'targetField' => 'otherField',
+            ],
+        ];
+
+        foreach ($cases as $label => $case) {
+            $attachment = $this->createAttachment(
+                id: $case['id'],
+                name: 'secret.dat',
+                type: $case['type'],
+                isBeingUploaded: $case['isBeingUploaded'],
+            );
+            $attachment->method('getRelatedType')->willReturn($case['relatedType']);
+            $attachment->method('getTargetField')->willReturn($case['targetField']);
+
+            $repository = $this->createMock(RDBRepository::class);
+            $repository->method('getById')->with($case['id'])->willReturn($attachment);
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getRDBRepositoryByClass')
+                ->with(Attachment::class)
+                ->willReturn($repository);
+
+            // Simulates NoAuth system user context where ACL permits all attachments.
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkEntity')->with($attachment)->willReturn(true);
+
+            $fileStorageManager = $this->createMock(FileStorageManager::class);
+            $fileStorageManager->expects($this->never())->method('getStream');
+
+            $entryPoint = new LogoImage(
+                $fileStorageManager,
+                $this->createMock(FileManager::class),
+                $acl,
+                $entityManager,
+                $this->createMock(Config::class),
+                $this->createImageMetadata(),
+            );
+
+            $thrown = null;
+
+            try {
+                $entryPoint->run($this->createRequest(['id' => $case['id']]), $this->createResponse());
+            } catch (\Throwable $e) {
+                $thrown = $e;
+            }
+
+            $this->assertInstanceOf(
+                NotFoundSilent::class,
+                $thrown,
+                "LogoImage must return NotFoundSilent (404) for {$label}, not ForbiddenSilent (403)."
+            );
+        }
+    }
+
+    /**
+     * Repro for P2-1:
+     * Corrupt image file in thumbnail path must not leak output buffer or crash with uncaught TypeError/warning,
+     * and valid thumbnail generation must succeed cleanly.
+     */
+    public function testImageThumbnailPathHandlesCorruptAndValidImagesWithoutLeakingOutputBuffer(): void
+    {
+        $corruptPath = tempnam(sys_get_temp_dir(), 'espo_img_corrupt_');
+        $validPath = tempnam(sys_get_temp_dir(), 'espo_img_valid_');
+        $this->assertNotFalse($corruptPath);
+        $this->assertNotFalse($validPath);
+
+        try {
+            // Craft a minimal PNG header with invalid/corrupt image payload so getimagesize fails or GD rejects it.
+            file_put_contents($corruptPath, "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x00\x00\x00\x00\x00\x08\x02\x00\x00\x00");
+
+            $gd = imagecreatetruecolor(20, 20);
+            $this->assertNotFalse($gd);
+            imagepng($gd, $validPath);
+
+            $obLevelBefore = ob_get_level();
+
+            // 1. Corrupt 0x0 PNG must throw Error cleanly without DivisionByZeroError or OB leak.
+            $corruptAtt = $this->createAttachment(id: 'att-corrupt', name: 'bad.png', type: 'image/png');
+            $repo = $this->createMock(AttachmentRepository::class);
+            $repo->method('getById')->willReturnMap([
+                ['att-corrupt', $corruptAtt],
+                ['att-valid', $validAtt = $this->createAttachment(id: 'att-valid', name: 'ok.png', type: 'image/png')],
+            ]);
+            $repo->method('getFilePath')->willReturnMap([
+                [$corruptAtt, $corruptPath],
+                [$validAtt, $validPath],
+            ]);
+
+            $entityManager = $this->createMock(EntityManager::class);
+            $entityManager->method('getRDBRepositoryByClass')
+                ->with(Attachment::class)
+                ->willReturn($repo);
+            $entityManager->method('getRepository')
+                ->with(Attachment::ENTITY_TYPE)
+                ->willReturn($repo);
+
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkEntity')->willReturn(true);
+
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturnCallback(
+                static fn (string $key, mixed $default = null): mixed => $key === 'thumbImageCacheDisabled' ? true : $default
+            );
+
+            $fileManager = $this->createMock(FileManager::class);
+            $fileManager->method('isFile')->willReturn(true);
+
+            $entryPoint = new Image(
+                $this->createMock(FileStorageManager::class),
+                $fileManager,
+                $acl,
+                $entityManager,
+                $config,
+                $this->createImageMetadata(),
+            );
+
+            $corruptThrown = null;
+
+            try {
+                $entryPoint->run(
+                    $this->createRequest(['id' => 'att-corrupt', 'size' => 'small']),
+                    $this->createResponse()
+                );
+            } catch (\Throwable $e) {
+                $corruptThrown = $e;
+            }
+
+            $this->assertInstanceOf(Error::class, $corruptThrown);
+            $this->assertSame($obLevelBefore, ob_get_level());
+
+            // 2. Valid 20x20 PNG thumbnail succeeds and preserves OB level.
+            $validResponse = $this->createResponse();
+            $entryPoint->run(
+                $this->createRequest(['id' => 'att-valid', 'size' => 'small']),
+                $validResponse
+            );
+
+            $this->assertSame($obLevelBefore, ob_get_level());
+            $this->assertSame('image/png', $validResponse->getHeader('Content-Type'));
+            $this->assertStringStartsWith("\x89PNG\r\n\x1a\n", (string) $validResponse->getBody());
+        } finally {
+            @unlink($corruptPath);
+            @unlink($validPath);
+        }
     }
 }

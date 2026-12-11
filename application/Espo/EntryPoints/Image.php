@@ -131,6 +131,18 @@ class Image implements EntryPoint
         bool $disableAccessCheck = false,
         bool $noCacheHeaders = false,
     ): void {
+        if ($this->allowedRelatedTypeList) {
+            if (!in_array($attachment->getRelatedType(), $this->allowedRelatedTypeList, true)) {
+                throw new NotFoundSilent("Not allowed related type.");
+            }
+        }
+
+        if ($this->allowedFieldList) {
+            if (!in_array($attachment->getTargetField(), $this->allowedFieldList, true)) {
+                throw new NotFoundSilent("Not allowed field.");
+            }
+        }
+
         if (!$disableAccessCheck && !$this->acl->checkEntity($attachment)) {
             throw new ForbiddenSilent("No access to attachment.");
         }
@@ -150,18 +162,6 @@ class Image implements EntryPoint
         }
 
         $normalizedFileType = self::normalizeMimeType($fileType);
-
-        if ($this->allowedRelatedTypeList) {
-            if (!in_array($attachment->getRelatedType(), $this->allowedRelatedTypeList)) {
-                throw new NotFoundSilent("Not allowed related type.");
-            }
-        }
-
-        if ($this->allowedFieldList) {
-            if (!in_array($attachment->getTargetField(), $this->allowedFieldList)) {
-                throw new NotFoundSilent("Not allowed field.");
-            }
-        }
 
         $fileSize = 0;
         $fileName = $attachment->getName();
@@ -256,33 +256,34 @@ class Image implements EntryPoint
 
         ob_start();
 
-        switch ($fileType) {
-            case 'image/jpeg':
-                imagejpeg($targetImage);
+        try {
+            switch ($fileType) {
+                case 'image/jpeg':
+                    imagejpeg($targetImage);
 
-                break;
+                    break;
 
-            case 'image/png':
-                imagepng($targetImage);
+                case 'image/png':
+                    imagepng($targetImage);
 
-                break;
+                    break;
 
-            case 'image/gif':
-                imagegif($targetImage);
+                case 'image/gif':
+                    imagegif($targetImage);
 
-                break;
+                    break;
 
-            case 'image/webp':
-                imagewebp($targetImage);
+                case 'image/webp':
+                    imagewebp($targetImage);
 
-                break;
+                    break;
+            }
+
+            $contents = ob_get_contents() ?: '';
+        } finally {
+            ob_end_clean();
+            imagedestroy($targetImage);
         }
-
-        $contents = ob_get_contents() ?: '';
-
-        ob_end_clean();
-
-        imagedestroy($targetImage);
 
         if ($useCache) {
             $this->fileManager->putContents($cacheFilePath, $contents);
@@ -296,13 +297,23 @@ class Image implements EntryPoint
      */
     private function createThumbImage(string $filePath, string $fileType, string $size): ?GdImage
     {
-        if (!is_array(getimagesize($filePath))) {
+        $imageSize = @getimagesize($filePath);
+
+        if (!is_array($imageSize)) {
             throw new Error();
         }
 
-        [$originalWidth, $originalHeight] = getimagesize($filePath);
+        [$originalWidth, $originalHeight] = $imageSize;
+
+        if ($originalWidth <= 0 || $originalHeight <= 0) {
+            throw new Error();
+        }
 
         [$width, $height] = $this->getSizes()[$size];
+
+        if ($width <= 0 || $height <= 0) {
+            throw new Error();
+        }
 
         if ($originalWidth <= $width && $originalHeight <= $height) {
             $targetWidth = $originalWidth;
@@ -343,9 +354,17 @@ class Image implements EntryPoint
 
         switch ($fileType) {
             case 'image/jpeg':
-                $sourceImage = imagecreatefromjpeg($filePath);
+                try {
+                    $sourceImage = @imagecreatefromjpeg($filePath);
+                } catch (Throwable) {
+                    imagedestroy($targetImage);
+
+                    return null;
+                }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -361,9 +380,17 @@ class Image implements EntryPoint
                 break;
 
             case 'image/png':
-                $sourceImage = imagecreatefrompng($filePath);
+                try {
+                    $sourceImage = @imagecreatefrompng($filePath);
+                } catch (Throwable) {
+                    imagedestroy($targetImage);
+
+                    return null;
+                }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -388,9 +415,17 @@ class Image implements EntryPoint
                 break;
 
             case 'image/gif':
-                $sourceImage = imagecreatefromgif($filePath);
+                try {
+                    $sourceImage = @imagecreatefromgif($filePath);
+                } catch (Throwable) {
+                    imagedestroy($targetImage);
+
+                    return null;
+                }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -407,12 +442,16 @@ class Image implements EntryPoint
 
             case 'image/webp':
                 try {
-                    $sourceImage = imagecreatefromwebp($filePath);
+                    $sourceImage = @imagecreatefromwebp($filePath);
                 } catch (Throwable) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
