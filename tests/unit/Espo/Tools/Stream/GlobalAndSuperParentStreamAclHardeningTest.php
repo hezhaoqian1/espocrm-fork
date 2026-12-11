@@ -545,6 +545,7 @@ class GlobalAndSuperParentStreamAclHardeningTest extends TestCase
         $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
 
         $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
         $acl->method('checkEntity')->willReturn(true);
 
         $qh = new QueryHelper(

@@ -115,12 +115,27 @@ class RecordServiceTest extends BaseTestCase
         ]);
         $em->removeEntity($deletedTask);
 
+        $ownDeletedTask = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'Soft-Deleted Own Task',
+            'assignedUserId' => $regularUser->getId(),
+        ]);
+        $em->removeEntity($ownDeletedTask);
+
         $deletedRelatedNote = $em->createEntity(Note::ENTITY_TYPE, [
             'type' => Note::TYPE_CREATE_RELATED,
             'parentType' => Account::ENTITY_TYPE,
             'parentId' => $account->getId(),
             'relatedType' => Task::ENTITY_TYPE,
             'relatedId' => $deletedTask->getId(),
+            'data' => (object) ['action' => 'created'],
+        ], [SaveOption::CREATED_BY_ID => $systemUserId, SaveOption::SILENT => true]);
+
+        $ownDeletedRelatedNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Task::ENTITY_TYPE,
+            'relatedId' => $ownDeletedTask->getId(),
             'data' => (object) ['action' => 'created'],
         ], [SaveOption::CREATED_BY_ID => $systemUserId, SaveOption::SILENT => true]);
 
@@ -167,6 +182,16 @@ class RecordServiceTest extends BaseTestCase
             'data' => (object) ['noteId' => $deletedRelatedNote->getId()],
         ], [SaveOption::CREATED_BY_ID => $systemUserId, SaveOption::SILENT => true]);
 
+        $ownDeletedRelatedNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $regularUser->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $ownDeletedRelatedNote->getId(),
+            'relatedParentType' => Account::ENTITY_TYPE,
+            'relatedParentId' => $account->getId(),
+            'data' => (object) ['noteId' => $ownDeletedRelatedNote->getId()],
+        ], [SaveOption::CREATED_BY_ID => $systemUserId, SaveOption::SILENT => true]);
+
         $liveUnreadableRelatedNotif = $em->createEntity(Notification::ENTITY_TYPE, [
             'type' => Notification::TYPE_NOTE,
             'userId' => $regularUser->getId(),
@@ -202,16 +227,23 @@ class RecordServiceTest extends BaseTestCase
         $this->assertInstanceOf(\stdClass::class, $gotPostData);
         $this->assertSame($systemUserId, $gotPostData->createdById ?? null);
 
-        // 3. Soft-deleted unreadable related Task: NoteAccessChecker allows missing related record,
-        //    so RecordService::loadNoteFields() MUST scrub relatedName (Task READ=own < LEVEL_ALL).
-        $this->assertArrayHasKey($deletedRelatedNotif->getId(), $byId);
-        $gotDeletedData = $byId[$deletedRelatedNotif->getId()]->get('noteData');
-        $this->assertInstanceOf(\stdClass::class, $gotDeletedData);
-        $this->assertSame($systemUserId, $gotDeletedData->createdById ?? null);
+        // 3a. Soft-deleted unreadable related Task: Note\AccessChecker enforces withDeleted() ACL and denies entire notification.
+        $this->assertArrayNotHasKey(
+            $deletedRelatedNotif->getId(),
+            $byId,
+            'Unreadable soft-deleted related Task notification must be denied by Note\AccessChecker.'
+        );
+
+        // 3b. Soft-deleted OWN related Task: Note\AccessChecker allows via withDeleted() ownership,
+        //     and RecordService::loadNoteFields() scrubs relatedName when Task READ=own < LEVEL_ALL.
+        $this->assertArrayHasKey($ownDeletedRelatedNotif->getId(), $byId);
+        $gotOwnDeletedData = $byId[$ownDeletedRelatedNotif->getId()]->get('noteData');
+        $this->assertInstanceOf(\stdClass::class, $gotOwnDeletedData);
+        $this->assertSame($systemUserId, $gotOwnDeletedData->createdById ?? null);
         $this->assertObjectNotHasProperty(
             'relatedName',
-            $gotDeletedData,
-            'Unreadable soft-deleted related Task name must be cleared in noteData for regular user.'
+            $gotOwnDeletedData,
+            'Soft-deleted own related Task name must still be scrubbed when Task READ=own < LEVEL_ALL.'
         );
 
         // 4. Live unreadable related Task: Note\AccessChecker denies entire notification.

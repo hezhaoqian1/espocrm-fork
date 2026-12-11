@@ -218,9 +218,14 @@ class UserRecordService
 
         if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
             $whereClause[] = [
-                'type!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
+                'OR' => [
+                    ['type' => null],
+                    [
+                        'type!=' => [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ],
+                    ],
                 ],
             ];
         }
@@ -261,38 +266,45 @@ class UserRecordService
 
         $notAllEntityTypeList = $this->helper->getNotAllEntityTypeList($user);
 
-        $orGroup = [
-            [
-                'relatedId' => null,
-            ],
-            [
-                'relatedId!=' => null,
-                'relatedType!=' => $notAllEntityTypeList,
-            ],
-        ];
-
         $aclManager = $this->getUserAclManager($user);
         $canReadEmail = $aclManager !== null && $aclManager->check($user, Email::ENTITY_TYPE, Table::ACTION_READ);
         $isEmailRestricted = in_array(Email::ENTITY_TYPE, $notAllEntityTypeList, true);
 
-        if ($canReadEmail && $isEmailRestricted) {
-            $orGroup[] = [
-                'relatedId!=' => null,
-                'relatedType' => Email::ENTITY_TYPE,
-                'id=s' => SelectBuilder::create()
-                    ->from('NoteUser')
-                    ->select('noteId')
-                    ->where([
-                        'userId' => $user->getId(),
-                        'deleted' => false,
-                    ])
-                    ->build(),
+        if ($notAllEntityTypeList !== []) {
+            $orGroup = [
+                [
+                    'relatedId' => null,
+                ],
+                [
+                    'relatedId!=' => null,
+                    'relatedType!=' => $notAllEntityTypeList,
+                ],
             ];
-        }
 
-        $builder->where([
-            'OR' => $orGroup,
-        ]);
+            if ($canReadEmail && $isEmailRestricted) {
+                $readableEmailsQuery = $this->queryHelper->buildPortalReadableEmailSubquery($user);
+
+                if ($readableEmailsQuery !== null) {
+                    $orGroup[] = [
+                        'relatedId!=' => null,
+                        'relatedType' => Email::ENTITY_TYPE,
+                        'relatedId=s' => $readableEmailsQuery,
+                        'id=s' => SelectBuilder::create()
+                            ->from('NoteUser')
+                            ->select('noteId')
+                            ->where([
+                                'userId' => $user->getId(),
+                                'deleted' => false,
+                            ])
+                            ->build(),
+                    ];
+                }
+            }
+
+            $builder->where([
+                'OR' => $orGroup,
+            ]);
+        }
 
         if ($isEmailRestricted || !$canReadEmail) {
             $builder->where($this->queryHelper->buildRestrictedEmailNoteGuard());
@@ -330,13 +342,6 @@ class UserRecordService
 
         if ($user->isPortal()) {
             $this->buildSubscriptionQueriesPortal($user, $builder, $queryList);
-
-            return;
-        }
-
-        if ($searchParams->getPrimaryFilter() === self::FILTER_POSTS) {
-            // No need access control as posts do not have a 'related' link.
-            $queryList[] = $builder->build();
 
             return;
         }
@@ -614,7 +619,7 @@ class UserRecordService
 
         $this->massNotePreparator->prepare($collection);
 
-        if ($stoppedByBudget && $maxSize !== null && count($collection) > 0) {
+        if ($stoppedByBudget && count($collection) > 0) {
             return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_MORE);
         }
 

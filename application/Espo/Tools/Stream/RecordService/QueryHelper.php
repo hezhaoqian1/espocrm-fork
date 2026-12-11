@@ -1079,7 +1079,7 @@ class QueryHelper implements
         if (
             $orderCreatedByAttrs !== [] &&
             (
-                (!$this->isCurrentUserSuperAdmin() && !$this->canReadAllUsers()) ||
+                !$this->isCurrentUserSuperAdmin() ||
                 !$this->canReadEmailFromField()
             )
         ) {
@@ -1133,6 +1133,24 @@ class QueryHelper implements
         $systemUserId = $this->config?->get('systemUserId');
 
         return is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId;
+    }
+
+    public function buildPortalReadableEmailSubquery(User $user): ?Select
+    {
+        if (!$this->isValidRdbEntityType(Email::ENTITY_TYPE)) {
+            return null;
+        }
+
+        return $this->selectBuilderFactory
+            ->create()
+            ->from(Email::ENTITY_TYPE)
+            ->forUser($user)
+            ->withAccessControlFilter()
+            ->buildQueryBuilder()
+            ->select([Attribute::ID])
+            ->order([])
+            ->limit(null, null)
+            ->build();
     }
 
     public function isValidRdbEntityType(string $entityType): bool
@@ -1468,9 +1486,15 @@ class QueryHelper implements
         }
 
         if ($this->canReadUserScope()) {
-            $readableUsersQuery = $this->selectBuilderFactory
+            $userSelectBuilder = $this->selectBuilderFactory
                 ->create()
-                ->from(User::ENTITY_TYPE)
+                ->from(User::ENTITY_TYPE);
+
+            if ($this->currentUser !== null) {
+                $userSelectBuilder->forUser($this->currentUser);
+            }
+
+            $readableUsersQuery = $userSelectBuilder
                 ->withAccessControlFilter()
                 ->buildQueryBuilder()
                 ->select([Attribute::ID])
@@ -1515,9 +1539,15 @@ class QueryHelper implements
             return;
         }
 
-        $readableTargetQuery = $this->selectBuilderFactory
+        $targetSelectBuilder = $this->selectBuilderFactory
             ->create()
-            ->from($targetEntityType)
+            ->from($targetEntityType);
+
+        if ($this->currentUser !== null) {
+            $targetSelectBuilder->forUser($this->currentUser);
+        }
+
+        $readableTargetQuery = $targetSelectBuilder
             ->withAccessControlFilter()
             ->buildQueryBuilder()
             ->select([Attribute::ID])
@@ -1642,9 +1672,15 @@ class QueryHelper implements
             ->where(Expr::isNotNull(Expr::column('attAuthorAcl.createdById')));
 
         if ($this->canReadUserScope()) {
-            $readableUsersQuery = $this->selectBuilderFactory
+            $attUserSelectBuilder = $this->selectBuilderFactory
                 ->create()
-                ->from(User::ENTITY_TYPE)
+                ->from(User::ENTITY_TYPE);
+
+            if ($this->currentUser !== null) {
+                $attUserSelectBuilder->forUser($this->currentUser);
+            }
+
+            $readableUsersQuery = $attUserSelectBuilder
                 ->withAccessControlFilter()
                 ->buildQueryBuilder()
                 ->select([Attribute::ID])
@@ -1760,9 +1796,15 @@ class QueryHelper implements
             return;
         }
 
-        $readableQuery = $this->selectBuilderFactory
+        $explicitSelectBuilder = $this->selectBuilderFactory
             ->create()
-            ->from($targetEntityType)
+            ->from($targetEntityType);
+
+        if ($this->currentUser !== null) {
+            $explicitSelectBuilder->forUser($this->currentUser);
+        }
+
+        $readableQuery = $explicitSelectBuilder
             ->withAccessControlFilter()
             ->buildQueryBuilder()
             ->select([Attribute::ID])
@@ -2581,15 +2623,31 @@ class QueryHelper implements
             throw new Forbidden("Invalid 'isUserFromTeams' team ID value.");
         }
 
-        if ($this->acl->getLevel(Team::ENTITY_TYPE, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+        try {
+            $teamReadLevel = $this->acl->getLevel(Team::ENTITY_TYPE, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            throw new Forbidden("No read access to team in 'isUserFromTeams'.");
+        }
+
+        if ($teamReadLevel === Table::LEVEL_NO) {
+            throw new Forbidden("No read access to team in 'isUserFromTeams'.");
+        }
+
+        if ($teamReadLevel !== Table::LEVEL_ALL) {
             if (!$this->isValidRdbEntityType(Team::ENTITY_TYPE)) {
                 throw new Forbidden("No read access to team in 'isUserFromTeams'.");
             }
 
             $uniqueTeamIds = array_map('strval', array_keys($teamIdSet));
-            $readableQuery = $this->selectBuilderFactory
+            $teamSelectBuilder = $this->selectBuilderFactory
                 ->create()
-                ->from(Team::ENTITY_TYPE)
+                ->from(Team::ENTITY_TYPE);
+
+            if ($this->currentUser !== null) {
+                $teamSelectBuilder->forUser($this->currentUser);
+            }
+
+            $readableQuery = $teamSelectBuilder
                 ->withAccessControlFilter()
                 ->buildQueryBuilder()
                 ->select([Attribute::ID])
@@ -2833,7 +2891,7 @@ class QueryHelper implements
         string $targetEntityType,
     ): void {
         if (!$this->acl) {
-            return;
+            throw new Forbidden("Forbidden link '$linkPrefix' in where.");
         }
 
         $forbiddenFields = $this->acl->getScopeForbiddenFieldList($targetEntityType, Table::ACTION_READ);

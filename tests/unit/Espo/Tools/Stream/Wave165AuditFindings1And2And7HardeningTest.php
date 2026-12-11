@@ -311,17 +311,22 @@ class Wave165AuditFindings1And2And7HardeningTest extends TestCase
         }
         $this->assertTrue($threwNoFrom, 'Audit #2: findAttachments orderBy=createdById when Email.from is forbidden MUST throw Forbidden instead of silently excluding Email notes.');
 
-        // Case C (Positive control): User READ=all + readable Email.from -> orderBy=createdById succeeds with ZERO WHERE mutation!
+        // Case C (Positive control): SuperAdmin with User READ=all + readable Email.from -> orderBy=createdById succeeds with ZERO WHERE mutation!
+        $superAdmin = $this->createMock(User::class);
+        $superAdmin->method('getId')->willReturn('1');
+        $superAdmin->method('isSuperAdmin')->willReturn(true);
+        $superAdmin->method('isEffectiveAdmin')->willReturn(true);
+
         $aclAll = $this->createMock(Acl::class);
         $aclAll->method('checkScope')->willReturn(true);
-        $aclAll->method('checkAdmin')->willReturn(false);
+        $aclAll->method('checkAdmin')->willReturn(true);
         $aclAll->method('getLevel')->willReturn(Table::LEVEL_ALL);
         $aclAll->method('getScopeForbiddenFieldList')->willReturn([]);
         $aclAll->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclAll->method('getScopeForbiddenLinkList')->willReturn([]);
         $aclAll->method('checkField')->willReturn(true);
 
-        $qhAll = $this->createQueryHelper($aclAll, $user);
+        $qhAll = $this->createQueryHelper($aclAll, $superAdmin);
         $attBuilder = SelectBuilder::create()->from(Attachment::ENTITY_TYPE);
         $noteBuilder = SelectBuilder::create()->from(Note::ENTITY_TYPE);
         $qhAll->applyAttachmentSearchAcl($attBuilder, $noteBuilder, SearchParams::create()->withOrderBy('createdById'));

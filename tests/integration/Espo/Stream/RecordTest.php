@@ -1246,4 +1246,189 @@ class RecordTest extends BaseTestCase
         }
         $this->assertTrue($threwOrder, 'Audit #2: findAttachments orderBy=createdById under User READ=team MUST throw Forbidden.');
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testWave169PortalAttachmentAcl404Vs403UserStreamPostsBypassAndNonSuperAdminOrderBy(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity('Team', ['name' => 'W169 Team A']);
+        $teamB = $em->createEntity('Team', ['name' => 'W169 Team B']);
+
+        // Regular non-SuperAdmin user with Account READ=all/STREAM=all, User READ=all, Case READ=team, Lead READ=no!
+        $regUser = $this->createUser(
+            [
+                'userName' => 'wave169_reg_user',
+                'teamsIds' => [$teamA->getId()],
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_STREAM => Table::LEVEL_ALL,
+                    ],
+                    User::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                    ],
+                    \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_TEAM,
+                        Table::ACTION_STREAM => Table::LEVEL_TEAM,
+                    ],
+                    \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_STREAM => Table::LEVEL_NO,
+                    ],
+                ],
+                'auditPermission' => Table::LEVEL_YES,
+            ]
+        );
+
+        // Portal fixtures: Portal user with Account READ=account/STREAM=account, Email READ=own!
+        $portalAccount = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'W169 Portal Account']);
+        $portalContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'lastName' => 'W169 Portal Contact',
+            'accountId' => $portalAccount->getId(),
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'W169 Portal',
+            'isActive' => true,
+        ]);
+        $portalUser = $this->createUser(
+            [
+                'userName' => 'wave169_portal_user',
+                'contactId' => $portalContact->getId(),
+                'accountsIds' => [$portalAccount->getId()],
+                'portalsIds' => [$portal->getId()],
+            ],
+            [
+                'data' => [
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => 'account',
+                        Table::ACTION_STREAM => 'account',
+                    ],
+                    Email::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_OWN,
+                    ],
+                ],
+            ],
+            isPortal: true
+        );
+
+        // Create a secret Email (NOT owned by portalUser) + Email Note on portalAccount + Attachment on that Note!
+        $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W169 Secret Email',
+            'assignedUserId' => $regUser->getId(),
+        ], [SaveOption::SILENT => true]);
+        $secretEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $portalAccount->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $secretEmail->getId(),
+            'isInternal' => false,
+            'data' => (object) ['emailId' => $secretEmail->getId(), 'emailName' => 'W169 Secret Email'],
+        ], [SaveOption::SILENT => true]);
+        // Stale NoteUser row linking portalUser to secretEmailNote!
+        $em->getRDBRepositoryByClass(Note::class)->getRelation($secretEmailNote, 'users')->relate($portalUser);
+        $secretEmailAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'secret-portal-email.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $secretEmailNote->getId(),
+        ], [SaveOption::CREATED_BY_ID => $portalUser->getId(), SaveOption::SILENT => true]);
+
+        // Subscribe portalUser to portalAccount stream for UserRecordService test!
+        $em->createEntity(\Espo\Entities\StreamSubscription::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $portalAccount->getId(),
+            'userId' => $portalUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Also create a Case in Team B with a TYPE_POST note attached to portalAccount (having relatedType=Case) and subscribe regUser to portalAccount!
+        $secretCase = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'W169 Secret Team B Case',
+            'teamsIds' => [$teamB->getId()],
+        ], [SaveOption::SILENT => true]);
+        $postsBypassNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $portalAccount->getId(),
+            'relatedType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedId' => $secretCase->getId(),
+            'post' => 'Team B restricted related post',
+        ], [SaveOption::SILENT => true]);
+        $em->createEntity(\Espo\Entities\StreamSubscription::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $portalAccount->getId(),
+            'userId' => $regUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // 1. Regular non-SuperAdmin tests (QA #162 M2, QA #165 HIGH-1, QA #165 HIGH-3):
+        $this->authenticate('wave169_reg_user');
+        $streamSvc = $this->getInjectableFactory()->create(RecordService::class);
+        $userStreamSvc = $this->getInjectableFactory()->create(UserRecordService::class);
+
+        // QA #162 M2: nonexistent Lead (READ=no) MUST throw Forbidden (NOT NotFound)!
+        $threwNoScopeForbidden = false;
+        try {
+            $streamSvc->find(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, 'nonexistent-lead-999', SearchParams::create());
+        } catch (Forbidden) {
+            $threwNoScopeForbidden = true;
+        }
+        $this->assertTrue($threwNoScopeForbidden, 'QA #162 M2: Stream find() on READ=no scope with nonexistent ID MUST throw Forbidden (not NotFound).');
+
+        // QA #162 M2: findUpdates(User, nonexistent) for non-admin MUST throw Forbidden (NOT NotFound)!
+        $threwUpdatesUserForbidden = false;
+        try {
+            $streamSvc->findUpdates(User::ENTITY_TYPE, 'nonexistent-user-999', SearchParams::create());
+        } catch (Forbidden) {
+            $threwUpdatesUserForbidden = true;
+        }
+        $this->assertTrue($threwUpdatesUserForbidden, 'QA #162 M2: Stream findUpdates(User, nonexistent) for non-admin MUST throw Forbidden.');
+
+        // QA #165 HIGH-1: Non-SuperAdmin with User READ=all MUST still be rejected on findAttachments orderBy=createdByName!
+        $threwNonSuperOrderBy = false;
+        try {
+            $streamSvc->findAttachments($portalAccount, SearchParams::fromRaw(['orderBy' => 'createdByName']));
+        } catch (Forbidden) {
+            $threwNonSuperOrderBy = true;
+        }
+        $this->assertTrue($threwNonSuperOrderBy, 'QA #165 HIGH-1: Non-SuperAdmin with User READ=all MUST throw Forbidden on findAttachments orderBy=createdByName.');
+
+        // QA #165 HIGH-3: UserRecordService with primaryFilter=posts MUST NOT bypass buildAccessQueries() for restricted relatedType!
+        $postsIds = array_map(
+            static fn (Note $n): string => $n->getId(),
+            [...$userStreamSvc->find($regUser->getId(), SearchParams::create()->withPrimaryFilter('posts'))->getCollection()]
+        );
+        $this->assertNotContains(
+            $postsBypassNote->getId(),
+            $postsIds,
+            'QA #165 HIGH-3: UserRecordService primaryFilter=posts MUST NOT leak restricted Team B related Case note.'
+        );
+
+        // 2. Portal tests (QA #162 HIGH-1 / BUG-41 & QA #165 HIGH-2):
+        $this->auth(userName: 'wave169_portal_user', portalId: $portal->getId());
+        $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
+        $portalAcl = $portalApp->getContainer()->getByClass(\Espo\Core\Acl::class);
+        $reloadedAtt = $em->getEntityById(Attachment::ENTITY_TYPE, $secretEmailAtt->getId());
+        $this->assertNotNull($reloadedAtt);
+        $this->assertFalse(
+            $portalAcl->checkEntityRead($reloadedAtt),
+            'QA #162 HIGH-1 / BUG-41: Portal Attachment AccessChecker MUST deny downloading attachment of unreadable Email Note even if creator matches.'
+        );
+
+        $portalUserStreamSvc = $portalApp->getContainer()->getByClass(\Espo\Core\InjectableFactory::class)->create(UserRecordService::class);
+        $portalStreamIds = array_map(
+            static fn (Note $n): string => $n->getId(),
+            [...$portalUserStreamSvc->find($portalUser->getId(), SearchParams::create())->getCollection()]
+        );
+        $this->assertNotContains(
+            $secretEmailNote->getId(),
+            $portalStreamIds,
+            'QA #165 HIGH-2: Portal UserRecordService must NOT leak unreadable Email note via stale NoteUser.'
+        );
+    }
 }

@@ -59,6 +59,7 @@ use Espo\Tools\Stream\RecordService\QueryHelper;
 class RecordService
 {
     private const int PINNED_MAX_SIZE = 100;
+    private const int MAX_EMAIL_NOTE_FILTER_IDS = 1000;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -109,6 +110,18 @@ class RecordService
             throw new NotFound();
         }
 
+        if ($scope === User::ENTITY_TYPE && !$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+
+        try {
+            if (!$this->acl->checkScope($scope, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+        } catch (AclNotImplemented) {
+            throw new Forbidden();
+        }
+
         $entity = $this->entityManager->getEntityById($scope, $id);
 
         if (!$entity) {
@@ -116,10 +129,6 @@ class RecordService
         }
 
         if (!$this->acl->checkEntityRead($entity)) {
-            throw new Forbidden();
-        }
-
-        if ($entity instanceof User && !$this->user->isEffectiveAdmin()) {
             throw new Forbidden();
         }
 
@@ -539,6 +548,17 @@ class RecordService
             throw new NotFound("Record not found.");
         }
 
+        try {
+            if (
+                !$this->acl->checkScope($scope, Table::ACTION_READ) ||
+                !$this->acl->checkScope($scope, Table::ACTION_STREAM)
+            ) {
+                throw new Forbidden("No stream access.");
+            }
+        } catch (AclNotImplemented) {
+            throw new Forbidden("No stream access.");
+        }
+
         $entity = $this->entityManager->getEntityById($scope, $id);
 
         if (!$entity) {
@@ -688,13 +708,24 @@ class RecordService
             ->build();
 
         $emailOrBranches = [
-            Expression::isNull(Expression::column(Note::FIELD_TYPE)),
-            Condition::notIn(
-                Expression::column(Note::FIELD_TYPE),
-                [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ]
+            AndGroup::create(
+                OrGroup::create(
+                    Expression::isNull(Expression::column(Note::FIELD_TYPE)),
+                    Condition::notIn(
+                        Expression::column(Note::FIELD_TYPE),
+                        [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ]
+                    )
+                ),
+                OrGroup::create(
+                    Expression::isNull(Expression::column('relatedType')),
+                    Condition::notEqual(
+                        Expression::column('relatedType'),
+                        Expression::value(Email::ENTITY_TYPE)
+                    )
+                )
             ),
             AndGroup::create(
                 Condition::equal(Expression::column('relatedType'), Expression::value(Email::ENTITY_TYPE)),
@@ -707,6 +738,10 @@ class RecordService
             $emailOrBranches[] = Condition::notEqual(
                 Expression::column('relatedType'),
                 Expression::value(Email::ENTITY_TYPE)
+            );
+            $emailOrBranches[] = AndGroup::create(
+                Condition::equal(Expression::column('relatedType'), Expression::value(Email::ENTITY_TYPE)),
+                Expression::isNull(Expression::column('relatedId'))
             );
         }
 
@@ -723,12 +758,21 @@ class RecordService
 
         $candidateBase = clone $noteBuilder;
         $candidateBase
-            ->where([
-                Note::FIELD_TYPE => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
-                ],
-            ])
+            ->where(
+                OrGroup::create(
+                    Condition::in(
+                        Expression::column(Note::FIELD_TYPE),
+                        [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ]
+                    ),
+                    Condition::equal(
+                        Expression::column('relatedType'),
+                        Expression::value(Email::ENTITY_TYPE)
+                    )
+                )
+            )
             ->where(
                 Condition::in(
                     Expression::column(Attribute::ID),
@@ -820,8 +864,41 @@ class RecordService
         }
 
         if ($deniedEmailNoteIds !== []) {
+            $nonEmailNoteGuard = AndGroup::create(
+                OrGroup::create(
+                    Expression::isNull(Expression::column(Note::FIELD_TYPE)),
+                    Condition::notIn(
+                        Expression::column(Note::FIELD_TYPE),
+                        [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ]
+                    )
+                ),
+                OrGroup::create(
+                    Expression::isNull(Expression::column('relatedType')),
+                    Condition::notEqual(
+                        Expression::column('relatedType'),
+                        Expression::value(Email::ENTITY_TYPE)
+                    )
+                )
+            );
+
             if ($verifiedReadableEmailNoteIds === []) {
-                $noteBuilder->where($this->queryHelper->buildExcludeEmailNoteTypesWhere());
+                $noteBuilder->where($nonEmailNoteGuard);
+            } elseif (
+                count($deniedEmailNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
+                count($verifiedReadableEmailNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+            ) {
+                $noteBuilder->where(
+                    OrGroup::create(
+                        $nonEmailNoteGuard,
+                        Condition::in(
+                            Expression::column(Attribute::ID),
+                            array_map('strval', array_keys($verifiedReadableEmailNoteIds))
+                        )
+                    )
+                );
             } else {
                 foreach (array_chunk(array_map('strval', array_keys($deniedEmailNoteIds)), 500) as $chunk) {
                     $noteBuilder->where([Attribute::ID . '!=' => $chunk]);

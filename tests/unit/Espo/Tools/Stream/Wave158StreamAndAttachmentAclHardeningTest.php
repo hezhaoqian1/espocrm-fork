@@ -381,6 +381,7 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
 
         $aclRestricted = $this->createMock(Acl::class);
         $aclRestricted->method('check')->willReturn(true);
+        $aclRestricted->method('checkScope')->willReturn(true);
         $aclRestricted->method('checkEntity')->willReturn(true);
 
         $qhMock = $this->createMock(QueryHelper::class);
@@ -674,6 +675,7 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
 
         // 1. When Note.attachments field is READ-forbidden -> returns empty collection without querying Attachment!
         $aclNoNoteAtt = $this->createMock(Acl::class);
+        $aclNoNoteAtt->method('checkScope')->willReturn(true);
         $aclNoNoteAtt->method('checkEntity')->willReturn(true);
         $aclNoNoteAtt->method('getScopeForbiddenFieldList')->willReturnCallback(static fn (string $s): array => $s === Note::ENTITY_TYPE ? [Note::FIELD_ATTACHMENTS] : []);
         $aclNoNoteAtt->method('getScopeForbiddenAttributeList')->willReturn([]);

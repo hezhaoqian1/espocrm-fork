@@ -677,6 +677,7 @@ class StreamAndEmailNotificationAclHardeningTest extends TestCase
         $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
 
         $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
         $acl->method('checkEntity')->willReturn(true);
         $acl->method('checkEntityRead')->willReturn(true);
         $acl->method('getPermissionLevel')->with(Acl\Permission::AUDIT)->willReturn(Table::LEVEL_YES);

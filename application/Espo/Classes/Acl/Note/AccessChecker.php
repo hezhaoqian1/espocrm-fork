@@ -32,6 +32,7 @@ namespace Espo\Classes\Acl\Note;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Name\Field;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
@@ -42,6 +43,8 @@ use Espo\Core\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\AclManager;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 
 use DateTime;
@@ -71,23 +74,24 @@ class AccessChecker implements AccessEntityCREDChecker
     {
         $parentId = $entity->getParentId();
         $parentType = $entity->getParentType();
+        $hasParentId = is_string($parentId) && $parentId !== '';
+        $hasParentType = is_string($parentType) && $parentType !== '';
 
-        if (
-            $parentId === null ||
-            $parentId === '' ||
-            $parentType === null ||
-            $parentType === ''
-        ) {
+        if (!$hasParentId && !$hasParentType) {
             return true;
         }
 
-        if (!$this->isValidRdbParentType($parentType)) {
+        if (!$hasParentId || !$hasParentType || !$this->isValidRdbParentType($parentType)) {
             return false;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if ($parent && $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM)) {
+        if (
+            $parent &&
+            $this->aclManager->tryCheck($user, $parent, Table::ACTION_READ) &&
+            $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM)
+        ) {
             return true;
         }
 
@@ -103,36 +107,75 @@ class AccessChecker implements AccessEntityCREDChecker
             return true;
         }
 
-        $relatedId = $entity->getRelatedId();
-        $relatedType = $entity->getRelatedType();
+        $noteType = $entity->getType();
+        $dataEmailId = $entity->getData()->emailId ?? null;
+        $hasDataEmailId = is_string($dataEmailId) && $dataEmailId !== '';
+        $isEmailBacked =
+            $noteType === Note::TYPE_EMAIL_SENT ||
+            $noteType === Note::TYPE_EMAIL_RECEIVED ||
+            $entity->getRelatedType() === Email::ENTITY_TYPE ||
+            $hasDataEmailId;
 
-        if (
-            $relatedId !== null &&
-            $relatedId !== '' &&
-            $relatedType !== null &&
-            $relatedType !== ''
-        ) {
-            if (!$this->isValidRdbParentType($relatedType)) {
+        if ($isEmailBacked) {
+            if (!$this->checkEmailNoteRead($user, $entity)) {
                 return false;
             }
+        } else {
+            $relatedId = $entity->getRelatedId();
+            $relatedType = $entity->getRelatedType();
+            $hasRelatedId = is_string($relatedId) && $relatedId !== '';
+            $hasRelatedType = is_string($relatedType) && $relatedType !== '';
 
-            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+            if ($hasRelatedId || $hasRelatedType) {
+                if (!$hasRelatedId || !$hasRelatedType || !$this->isValidRdbParentType($relatedType)) {
+                    return false;
+                }
 
-            if ($related && !$this->aclManager->tryCheck($user, $related)) {
-                return false;
+                $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+                if ($related) {
+                    if (!$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
+                        return false;
+                    }
+                } else {
+                    $repo = $this->entityManager->getRepository($relatedType);
+
+                    if (!$repo instanceof RDBRepository) {
+                        return false;
+                    }
+
+                    $deletedRelated = $repo
+                        ->clone(
+                            SelectBuilder::create()
+                                ->from($relatedType)
+                                ->where([Attribute::ID => $relatedId])
+                                ->withDeleted()
+                                ->build()
+                        )
+                        ->findOne();
+
+                    if ($deletedRelated) {
+                        if (!$this->aclManager->tryCheck($user, $deletedRelated, Table::ACTION_READ)) {
+                            return false;
+                        }
+                    } elseif (
+                        $relatedType === User::ENTITY_TYPE ||
+                        !$this->aclManager->tryCheck($user, $relatedType, Table::ACTION_READ) ||
+                        $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) !== Table::LEVEL_ALL
+                    ) {
+                        return false;
+                    }
+                }
             }
         }
 
         $parentId = $entity->getParentId();
         $parentType = $entity->getParentType();
+        $hasParentId = is_string($parentId) && $parentId !== '';
+        $hasParentType = is_string($parentType) && $parentType !== '';
 
-        if (
-            $parentId !== null &&
-            $parentId !== '' &&
-            $parentType !== null &&
-            $parentType !== ''
-        ) {
-            if (!$this->isValidRdbParentType($parentType)) {
+        if ($hasParentId || $hasParentType) {
+            if (!$hasParentId || !$hasParentType || !$this->isValidRdbParentType($parentType)) {
                 return false;
             }
 
@@ -142,10 +185,11 @@ class AccessChecker implements AccessEntityCREDChecker
                 return false;
             }
 
-            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
+            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_READ) &&
+                $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
         }
 
-        if ($entity->getType() !== Note::TYPE_POST) {
+        if ($noteType !== Note::TYPE_POST) {
             return false;
         }
 
@@ -154,14 +198,14 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if ($entity->getTargetType() === Note::TARGET_ALL) {
-            return true;
+            return !$user->isPortal() && !$user->isApi();
         }
 
         if ($entity->getTargetType() === Note::TARGET_TEAMS) {
             $targetTeamIdList = $entity->getLinkMultipleIdList(Field::TEAMS);
 
             foreach ($user->getTeamIdList() as $teamId) {
-                if (in_array($teamId, $targetTeamIdList)) {
+                if (in_array($teamId, $targetTeamIdList, true)) {
                     return true;
                 }
             }
@@ -170,14 +214,55 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         if ($entity->getTargetType() === Note::TARGET_USERS) {
-            return in_array($user->getId(), $entity->getLinkMultipleIdList('users'));
+            return in_array($user->getId(), $entity->getLinkMultipleIdList('users'), true);
         }
 
         if ($entity->getTargetType() === Note::TARGET_PORTALS) {
-            return $this->aclManager->getPermissionLevel($user, Permission::PORTAL) === Table::LEVEL_YES;
+            return !$user->isPortal() &&
+                $this->aclManager->getPermissionLevel($user, Permission::PORTAL) === Table::LEVEL_YES;
         }
 
         return false;
+    }
+
+    private function checkEmailNoteRead(User $user, Note $note): bool
+    {
+        if (
+            !$this->aclManager->tryCheck($user, Email::ENTITY_TYPE, Table::ACTION_READ) ||
+            !$this->isValidRdbParentType(Email::ENTITY_TYPE)
+        ) {
+            return false;
+        }
+
+        $emailIdList = [];
+
+        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+            $relatedId = $note->getRelatedId();
+
+            if (is_string($relatedId) && $relatedId !== '') {
+                $emailIdList[$relatedId] = true;
+            }
+        }
+
+        $dataEmailId = $note->getData()->emailId ?? null;
+
+        if (is_string($dataEmailId) && $dataEmailId !== '') {
+            $emailIdList[$dataEmailId] = true;
+        }
+
+        if ($emailIdList === []) {
+            return $this->aclManager->getLevel($user, Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+        }
+
+        foreach (array_map('strval', array_keys($emailIdList)) as $emailId) {
+            $email = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $emailId);
+
+            if (!$email || !$this->aclManager->tryCheck($user, $email, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
