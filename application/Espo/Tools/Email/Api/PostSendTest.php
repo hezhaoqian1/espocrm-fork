@@ -79,7 +79,7 @@ class PostSendTest implements Action
         $port = $data->port ?? null;
         $username = $data->username ?? null;
         $password = $data->password ?? null;
-        $auth = $data->auth ?? null;
+        $auth = $data->auth ?? false;
         $authMechanism = $data->authMechanism ?? null;
         $security = $data->security ?? null;
         $userId = $data->userId ?? null;
@@ -87,17 +87,49 @@ class PostSendTest implements Action
         $fromName = $data->fromName ?? null;
         $emailAddress = $data->emailAddress ?? null;
 
-        if (!is_string($server)) {
+        if (!is_string($server) || $server === '') {
             throw new BadRequest("No `server`");
         }
 
-        if (!is_int($port)) {
+        if (!is_int($port) || $port < 1 || $port > 65535) {
             throw new BadRequest("No or bad `port`.");
         }
 
-        if (!is_string($emailAddress)) {
+        if (!is_string($emailAddress) || $emailAddress === '') {
             throw new BadRequest("No `emailAddress`.");
         }
+
+        if (!is_bool($auth)) {
+            throw new BadRequest("Bad `auth`.");
+        }
+
+        $optionalStrings = [
+            'type' => $type,
+            'id' => $id,
+            'username' => $username,
+            'password' => $password,
+            'authMechanism' => $authMechanism,
+            'security' => $security,
+            'userId' => $userId,
+            'fromAddress' => $fromAddress,
+            'fromName' => $fromName,
+        ];
+
+        foreach ($optionalStrings as $field => $value) {
+            if ($value !== null && !is_string($value)) {
+                throw new BadRequest("Bad `$field`.");
+            }
+        }
+
+        /** @var ?string $type */
+        /** @var ?string $id */
+        /** @var ?string $username */
+        /** @var ?string $password */
+        /** @var ?string $authMechanism */
+        /** @var ?string $security */
+        /** @var ?string $userId */
+        /** @var ?string $fromAddress */
+        /** @var ?string $fromName */
 
         $smtpParams = SmtpParams
             ::create($server, $port)
@@ -111,6 +143,13 @@ class PostSendTest implements Action
                 ->withUsername($username)
                 ->withPassword($password)
                 ->withAuthMechanism($authMechanism);
+        }
+
+        if (
+            $type === 'emailAccount' &&
+            !$this->acl->checkScope('EmailAccountScope')
+        ) {
+            throw new Forbidden();
         }
 
         if (

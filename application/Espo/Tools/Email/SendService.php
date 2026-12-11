@@ -390,6 +390,7 @@ class SendService
     }
 
     /**
+     * @throws BadRequest
      * @throws Forbidden
      * @throws Error
      * @throws NotFound
@@ -402,7 +403,9 @@ class SendService
         $type = $data->getType();
         $id = $data->getId();
 
-        if ($params->getPassword() === null) {
+        $accountEntity = $this->resolveAndAuthorizeTestSendAccount($type, $id);
+
+        if ($params->useAuth() && $params->getPassword() === null) {
             $params = $params->withPassword(
                 $this->obtainSendTestEmailPassword($type, $id)
             );
@@ -435,20 +438,8 @@ class SendService
 
         $handlerClassName = null;
 
-        if ($type === 'emailAccount' && $id) {
-            /** @var ?EmailAccount $emailAccount */
-            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
-
-            $handlerClassName = $emailAccount?->getSmtpHandlerClassName();
-        }
-
-        if ($type === 'inboundEmail' && $id) {
-            /** @var ?InboundEmail $inboundEmail */
-            $inboundEmail = $this->entityManager->getEntityById(InboundEmail::ENTITY_TYPE, $id);
-
-            if ($inboundEmail) {
-                $handlerClassName = $inboundEmail->getSmtpHandlerClassName();
-            }
+        if ($accountEntity instanceof EmailAccount || $accountEntity instanceof InboundEmail) {
+            $handlerClassName = $accountEntity->getSmtpHandlerClassName();
         }
 
         if ($handlerClassName && $id) {
@@ -541,6 +532,72 @@ class SendService
     }
 
     /**
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function resolveAndAuthorizeTestSendAccount(?string $type, ?string $id): EmailAccount|InboundEmail|null
+    {
+        if ($type === 'emailAccount') {
+            if (
+                !$this->acl->checkScope('EmailAccountScope') ||
+                !$this->acl->checkScope(EmailAccount::ENTITY_TYPE)
+            ) {
+                throw new Forbidden();
+            }
+
+            if (!$id) {
+                return null;
+            }
+
+            /** @var ?EmailAccount $emailAccount */
+            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
+
+            if (!$emailAccount) {
+                if (!$this->user->isEffectiveAdmin()) {
+                    throw new Forbidden();
+                }
+
+                throw new NotFound("EmailAccount not found.");
+            }
+
+            if (
+                !$this->user->isEffectiveAdmin() &&
+                $emailAccount->getAssignedUser()?->getId() !== $this->user->getId()
+            ) {
+                throw new Forbidden();
+            }
+
+            return $emailAccount;
+        }
+
+        if (!$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+
+        if ($type === 'inboundEmail') {
+            if (!$id) {
+                return null;
+            }
+
+            /** @var ?InboundEmail $inboundEmail */
+            $inboundEmail = $this->entityManager->getEntityById(InboundEmail::ENTITY_TYPE, $id);
+
+            if (!$inboundEmail) {
+                throw new NotFound("InboundEmail not found.");
+            }
+
+            return $inboundEmail;
+        }
+
+        if ($type !== null) {
+            throw new BadRequest("Unsupported test email type.");
+        }
+
+        return null;
+    }
+
+    /**
      * @throws Forbidden
      * @throws Error
      * @throws NoSmtp
@@ -548,7 +605,10 @@ class SendService
     private function obtainSendTestEmailPassword(?string $type, ?string $id): ?string
     {
         if ($type === 'emailAccount') {
-            if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE)) {
+            if (
+                !$this->acl->checkScope('EmailAccountScope') ||
+                !$this->acl->checkScope(EmailAccount::ENTITY_TYPE)
+            ) {
                 throw new Forbidden();
             }
 

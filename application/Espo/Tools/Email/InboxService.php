@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Email;
 
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error\Body;
@@ -63,12 +64,21 @@ class InboxService
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function moveToFolderIdList(array $idList, ?string $folderId, ?string $userId = null): void
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
             try {
-                $this->moveToFolder($id, $folderId, $userId);
+                $this->moveToFolder($id, $folderId, $resolvedUserId);
             } catch (Exception) {}
         }
     }
@@ -85,8 +95,8 @@ class InboxService
             $folderId = null;
         }
 
-        $email = $this->getEmail($id);
         $user = $this->getUser($userId);
+        $email = $this->getEmailForUser($id, $user);
 
         if ($email->getGroupFolder()) {
             $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
@@ -176,12 +186,21 @@ class InboxService
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function moveToTrashIdList(array $idList, ?string $userId = null): bool
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
             try {
-                $this->moveToTrash($id, $userId);
+                $this->moveToTrash($id, $resolvedUserId);
             } catch (Exception) {}
         }
 
@@ -190,12 +209,21 @@ class InboxService
 
     /**
      * @param string[] $idList
+     * @throws Forbidden
+     * @throws NotFound
      */
     public function retrieveFromTrashIdList(array $idList, ?string $userId = null): void
     {
+        $resolvedUserId = $userId ?? $this->user->getId();
+        $user = $this->getUser($resolvedUserId);
+
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         foreach ($idList as $id) {
             try {
-                $this->retrieveFromTrash($id, $userId);
+                $this->retrieveFromTrash($id, $resolvedUserId);
             } catch (Exception) {}
         }
     }
@@ -208,8 +236,8 @@ class InboxService
     {
         $userId = $userId ?? $this->user->getId();
 
-        $email = $this->getEmail($id);
         $user = $this->getUser($userId);
+        $email = $this->getEmailForUser($id, $user);
 
         if ($email->getGroupFolder()) {
             $folder = $this->getGroupFolder($email->getGroupFolder()->getId());
@@ -259,8 +287,8 @@ class InboxService
     {
         $userId = $userId ?? $this->user->getId();
 
-        $email = $this->getEmail($id);
         $user = $this->getUser($userId);
+        $email = $this->getEmailForUser($id, $user);
 
         if ($email->getGroupFolder()) {
             $folder = $this->getGroupFolder($email->getGroupFolder()->getId());
@@ -487,9 +515,14 @@ class InboxService
 
     /**
      * @return array<string, int>
+     * @throws Forbidden
      */
     public function getFoldersNotReadCounts(): array
     {
+        if (!$this->aclManager->checkScope($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         $data = [];
 
         $selectBuilder = $this->selectBuilderFactory
@@ -554,8 +587,10 @@ class InboxService
                     ->getRDBRepository(Email::ENTITY_TYPE)
                     ->clone($itemSelectBuilder->build())
                     ->count();
-            } catch (BadRequest|Forbidden $e) {
-                throw new RuntimeException($e->getMessage());
+            } catch (Forbidden $e) {
+                throw $e;
+            } catch (BadRequest $e) {
+                throw new RuntimeException($e->getMessage(), 0, $e);
             }
         }
 
@@ -653,14 +688,27 @@ class InboxService
     }
 
     /**
+     * @throws Forbidden
      * @throws NotFound
      */
-    private function getEmail(string $id): Email
+    private function getEmailForUser(string $id, User $user): Email
     {
+        if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to Email.");
+        }
+
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getById($id);
 
         if (!$email) {
+            if (!$this->aclManager->checkReadAll($user, Email::ENTITY_TYPE)) {
+                throw new Forbidden("No read access to email.");
+            }
+
             throw new NotFound();
+        }
+
+        if (!$this->aclManager->checkEntityRead($user, $email)) {
+            throw new Forbidden("No read access to email.");
         }
 
         return $email;
