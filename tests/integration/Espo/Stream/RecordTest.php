@@ -1603,4 +1603,273 @@ class RecordTest extends BaseTestCase
             'Defect 3 / QA #169 HIGH-2: Portal Attachment AccessChecker must also deny parentless TARGET_USERS post attachment.'
         );
     }
+
+    /**
+     * Wave #172: Real MariaDB integration verification for all 4 strict audit findings (#163-#170):
+     * - Defect 1: findAttachments() under Email READ=no excludes Post notes carrying data->emailId while keeping plain Post notes mentioning 'emailId'.
+     * - Defect 3A/3B: Stream\RecordService::find()/getPinned() and same-user UserRecordService::find() exclude unreadable/soft-deleted data->emailId Post notes with exact count/backfill.
+     * - Defect 4: CRM & Portal Note/Attachment AccessCheckers wired via AccessCheckerFactory fail closed on physically hard-deleted mandatory-filter Case related records.
+     */
+    public function testWave172FindAttachmentsEmailNoRecordStreamSameUserStreamAndMandatoryHardDelete(): void
+    {
+        $em = $this->getEntityManager();
+
+        $portal = $em->createEntity(\Espo\Entities\Portal::ENTITY_TYPE, [
+            'name' => 'W172 Stream Portal',
+            'isActive' => true,
+        ], [SaveOption::SILENT => true]);
+
+        $otherUser = $this->createUser(['userName' => 'wave172_other'], []);
+
+        $emailNoUser = $this->createUser([
+            'userName' => 'wave172_email_no',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => false,
+            ],
+        ]);
+
+        $emailOwnUser = $this->createUser([
+            'userName' => 'wave172_email_own',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $portalUser = $this->createUser(
+            [
+                'userName' => 'wave172_portal_user',
+                'portalsIds' => [$portal->getId()],
+            ],
+            [
+                'data' => [
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_STREAM => Table::LEVEL_ALL,
+                    ],
+                    \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_STREAM => Table::LEVEL_ALL,
+                    ],
+                ],
+            ],
+            isPortal: true
+        );
+
+        $acc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W172 Shared Account',
+            'assignedUserId' => $emailOwnUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Subscribe emailOwnUser to $acc so same-user UserRecordService::find() picks up its stream notes.
+        $em->createEntity(\Espo\Entities\StreamSubscription::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $acc->getId(),
+            'userId' => $emailOwnUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $ownEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W172 Own Email',
+            'assignedUserId' => $emailOwnUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W172 Secret Email',
+            'assignedUserId' => $otherUser->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $deletedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W172 Soft Deleted Email',
+            'assignedUserId' => $emailOwnUser->getId(),
+        ], [SaveOption::SILENT => true]);
+        $em->removeEntity($deletedEmail, [SaveOption::SILENT => true]);
+
+        // 1. Post note with forbidden data->emailId (pinned + attached)
+        $secretDataNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'isPinned' => true,
+            'data' => (object) ['emailId' => $secretEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+        $secretDataAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'w172-secret-data.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $secretDataNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // 1b. R1 Blocker #1 SQL 3VL regression: Post note with relatedType=NULL, relatedId=$secretEmail,
+        //     and matching data->emailId=$secretEmail must NOT escape NOT(safeAlreadyVerifiedGuard) via UNKNOWN!
+        $nullRelTypeDataNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'relatedType' => null,
+            'relatedId' => $secretEmail->getId(),
+            'isPinned' => true,
+            'data' => (object) ['emailId' => $secretEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 2. Post note with soft-deleted data->emailId (pinned)
+        $deletedDataNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'isPinned' => true,
+            'data' => (object) ['emailId' => $deletedEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 3. Post note with readable own data->emailId
+        $ownDataNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'isPinned' => true,
+            'data' => (object) ['emailId' => $ownEmail->getId()],
+        ], [SaveOption::SILENT => true]);
+
+        // 4. Plain Post note merely mentioning 'emailId' in comment (pinned + attached)
+        $plainMentionNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'isPinned' => true,
+            'data' => (object) ['comment' => 'check emailId field'],
+        ], [SaveOption::SILENT => true]);
+        $plainMentionAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'w172-plain-mention.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $plainMentionNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // 5. Hard-deleted Case (mandatory-filter scope) & hard-deleted Account (non-mandatory scope)
+        $tempCase = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'W172 Hard Deleted Case',
+        ], [SaveOption::SILENT => true]);
+        $hardDeletedCaseId = $tempCase->getId();
+        $em->getRDBRepository(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE)->deleteFromDb($hardDeletedCaseId);
+
+        $tempAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'W172 Hard Deleted Account',
+        ], [SaveOption::SILENT => true]);
+        $hardDeletedAccId = $tempAcc->getId();
+        $em->getRDBRepository(Account::ENTITY_TYPE)->deleteFromDb($hardDeletedAccId);
+
+        $hardDeletedCaseNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'relatedType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'relatedId' => $hardDeletedCaseId,
+            'isInternal' => false,
+        ], [SaveOption::SILENT => true]);
+        $hardDeletedCaseAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'w172-hd-case.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $hardDeletedCaseNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $hardDeletedAccNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => $hardDeletedAccId,
+            'isInternal' => false,
+        ], [SaveOption::SILENT => true]);
+        $hardDeletedAccAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'w172-hd-acc.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Note::ENTITY_TYPE,
+            'parentId' => $hardDeletedAccNote->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // --- Check A: Email READ=no CRM user (Defect 1 + Defect 4 CRM) ---
+        $this->authenticate('wave172_email_no');
+        $streamSvcNo = $this->getInjectableFactory()->create(RecordService::class);
+        $attColNo = $streamSvcNo->findAttachments($acc, SearchParams::create());
+        $attIdsNo = array_map(static fn (Attachment $a): string => $a->getId(), [...$attColNo->getCollection()]);
+        $this->assertNotContains(
+            $secretDataAtt->getId(),
+            $attIdsNo,
+            'Wave #172 Defect 1: Email READ=no must NOT receive attachment from Post note carrying data->emailId.'
+        );
+        $this->assertContains(
+            $plainMentionAtt->getId(),
+            $attIdsNo,
+            'Wave #172 Defect 1 positive control: plain Post note mentioning emailId in comment must keep its attachment.'
+        );
+
+        $crmAclNo = $this->getContainer()->getByClass(\Espo\Core\Acl::class);
+        $reloadedHdCaseNote = $em->getEntityById(Note::ENTITY_TYPE, $hardDeletedCaseNote->getId());
+        $reloadedHdCaseAtt = $em->getEntityById(Attachment::ENTITY_TYPE, $hardDeletedCaseAtt->getId());
+        $reloadedHdAccNote = $em->getEntityById(Note::ENTITY_TYPE, $hardDeletedAccNote->getId());
+        $reloadedHdAccAtt = $em->getEntityById(Attachment::ENTITY_TYPE, $hardDeletedAccAtt->getId());
+        $this->assertNotNull($reloadedHdCaseNote);
+        $this->assertNotNull($reloadedHdCaseAtt);
+        $this->assertNotNull($reloadedHdAccNote);
+        $this->assertNotNull($reloadedHdAccAtt);
+        $this->assertFalse($crmAclNo->checkEntityRead($reloadedHdCaseNote), 'Wave #172 Defect 4: CRM Note ACL fails closed on hard-deleted mandatory-filter Case.');
+        $this->assertFalse($crmAclNo->checkEntityRead($reloadedHdCaseAtt), 'Wave #172 Defect 4: CRM Attachment ACL fails closed on hard-deleted mandatory-filter Case.');
+        $this->assertTrue($crmAclNo->checkEntityRead($reloadedHdAccNote), 'Wave #172 Defect 4 positive control: CRM Note ACL allows hard-deleted non-mandatory Account when READ=all.');
+        $this->assertTrue($crmAclNo->checkEntityRead($reloadedHdAccAtt), 'Wave #172 Defect 4 positive control: CRM Attachment ACL allows hard-deleted non-mandatory Account when READ=all.');
+
+        // --- Check B: Email READ=own CRM user (Defect 3A & 3B) ---
+        $this->authenticate('wave172_email_own');
+        $streamSvcOwn = $this->getInjectableFactory()->create(RecordService::class);
+        $findRes = $streamSvcOwn->find(Account::ENTITY_TYPE, $acc->getId(), SearchParams::create()->withMaxSize(20));
+        $findIds = array_map(static fn (Note $n): string => $n->getId(), [...$findRes->getCollection()]);
+        $this->assertNotContains($secretDataNote->getId(), $findIds, 'Wave #172 Defect 3A: Stream::find() must exclude forbidden data->emailId Post note.');
+        $this->assertNotContains($nullRelTypeDataNote->getId(), $findIds, 'Wave #172 R1 Blocker #1: Stream::find() must exclude relatedType=NULL + matching relatedId/data->emailId Post note (no SQL 3VL UNKNOWN bypass).');
+        $this->assertNotContains($deletedDataNote->getId(), $findIds, 'Wave #172 Defect 3A: Stream::find() must exclude soft-deleted data->emailId Post note.');
+        $this->assertContains($ownDataNote->getId(), $findIds, 'Wave #172 Defect 3A positive control: readable data->emailId Post note preserved.');
+        $this->assertContains($plainMentionNote->getId(), $findIds, 'Wave #172 Defect 3A positive control: plain Post note mentioning emailId preserved.');
+        $this->assertSame(count($findIds), $findRes->getTotal(), 'Wave #172 Defect 3A: Stream::find() total must match filtered count without existence oracle.');
+
+        $pinnedIds = array_map(static fn (Note $n): string => $n->getId(), [...$streamSvcOwn->getPinned(Account::ENTITY_TYPE, $acc->getId())]);
+        $this->assertNotContains($secretDataNote->getId(), $pinnedIds, 'Wave #172 Defect 3A: getPinned() must exclude forbidden data->emailId Post note.');
+        $this->assertNotContains($nullRelTypeDataNote->getId(), $pinnedIds, 'Wave #172 R1 Blocker #1: getPinned() must exclude relatedType=NULL + matching relatedId/data->emailId Post note.');
+        $this->assertNotContains($deletedDataNote->getId(), $pinnedIds, 'Wave #172 Defect 3A: getPinned() must exclude soft-deleted data->emailId Post note.');
+        $this->assertContains($ownDataNote->getId(), $pinnedIds, 'Wave #172 Defect 3A positive control: getPinned() preserves readable data->emailId Post note.');
+        $this->assertContains($plainMentionNote->getId(), $pinnedIds, 'Wave #172 Defect 3A positive control: getPinned() preserves plain Post note.');
+
+        $userStreamSvc = $this->getInjectableFactory()->create(\Espo\Tools\Stream\UserRecordService::class);
+        $selfStreamRes = $userStreamSvc->find($emailOwnUser->getId(), SearchParams::create()->withMaxSize(20));
+        $selfStreamIds = array_map(static fn (Note $n): string => $n->getId(), [...$selfStreamRes->getCollection()]);
+        $this->assertNotContains($secretDataNote->getId(), $selfStreamIds, 'Wave #172 Defect 3B: Same-user UserRecordService::find() must exclude forbidden data->emailId Post note.');
+        $this->assertNotContains($deletedDataNote->getId(), $selfStreamIds, 'Wave #172 Defect 3B: Same-user UserRecordService::find() must exclude soft-deleted data->emailId Post note.');
+        $this->assertContains($ownDataNote->getId(), $selfStreamIds, 'Wave #172 Defect 3B positive control: Same-user UserRecordService::find() preserves readable data->emailId Post note.');
+        $this->assertContains($plainMentionNote->getId(), $selfStreamIds, 'Wave #172 Defect 3B positive control: Same-user UserRecordService::find() preserves plain Post note.');
+
+        // --- Check C: Portal user (Defect 4 Portal — run last after CRM auth!) ---
+        $this->auth(userName: 'wave172_portal_user', portalId: $portal->getId());
+        $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
+        $portalAcl = $portalApp->getContainer()->getByClass(\Espo\Core\Acl::class);
+        $this->assertFalse($portalAcl->checkEntityRead($reloadedHdCaseNote), 'Wave #172 Defect 4: Portal Note ACL fails closed on hard-deleted mandatory-filter Case.');
+        $this->assertFalse($portalAcl->checkEntityRead($reloadedHdCaseAtt), 'Wave #172 Defect 4: Portal Attachment ACL fails closed on hard-deleted mandatory-filter Case.');
+        $this->assertTrue($portalAcl->checkEntityRead($reloadedHdAccNote), 'Wave #172 Defect 4 positive control: Portal Note ACL allows hard-deleted non-mandatory Account when READ=all.');
+        $this->assertTrue($portalAcl->checkEntityRead($reloadedHdAccAtt), 'Wave #172 Defect 4 positive control: Portal Attachment ACL allows hard-deleted non-mandatory Account when READ=all.');
+    }
 }

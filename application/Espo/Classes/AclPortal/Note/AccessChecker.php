@@ -37,11 +37,13 @@ use Espo\ORM\Entity;
 use Espo\Core\Acl\AccessEntityCREDChecker;
 use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Table;
+use Espo\Core\Di\MetadataAware;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\Portal\AclManager;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
@@ -52,12 +54,14 @@ use Exception;
 /**
  * @implements AccessEntityCREDChecker<Note>
  */
-class AccessChecker implements AccessEntityCREDChecker
+class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 {
     use DefaultAccessCheckerDependency;
 
     private const string EDIT_PERIOD = '7 days';
     private const string DELETE_PERIOD = '1 month';
+
+    private ?Metadata $metadata = null;
 
     public function __construct(
         private DefaultAccessChecker $defaultAccessChecker,
@@ -65,6 +69,11 @@ class AccessChecker implements AccessEntityCREDChecker
         private EntityManager $entityManager,
         private Config $config,
     ) {}
+
+    public function setMetadata(Metadata $metadata): void
+    {
+        $this->metadata = $metadata;
+    }
 
     /**
      * @param Note $entity
@@ -251,8 +260,18 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
+        if ($this->hasMandatoryAccessControlFilter($relatedType)) {
+            return false;
+        }
+
         return $this->aclManager->tryCheck($user, $relatedType, Table::ACTION_READ) &&
             $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) === Table::LEVEL_ALL;
+    }
+
+    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    {
+        return $this->metadata !== null &&
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
     }
 
     /**
