@@ -65,7 +65,15 @@ class StarService
 
     public function isEnabled(string $entityType): bool
     {
-        return (bool) $this->metadata->get("scopes.$entityType.stars");
+        if ($entityType === '' || trim($entityType) !== $entityType) {
+            return false;
+        }
+
+        return
+            (bool) $this->metadata->get(['scopes', $entityType, 'stars']) &&
+            (bool) $this->metadata->get(['scopes', $entityType, 'entity']) &&
+            !$this->metadata->get(['scopes', $entityType, 'disabled']) &&
+            !$this->metadata->get(['entityDefs', $entityType, 'skipRebuild']);
     }
 
     /**
@@ -73,25 +81,48 @@ class StarService
      */
     public function star(Entity $entity, User $user): void
     {
-        if (!$this->isEnabled($entity->getEntityType())) {
+        if (
+            !$this->hasValidId($entity) ||
+            !$this->hasValidId($user) ||
+            $user->isSystem() ||
+            !$this->isEnabled($entity->getEntityType())
+        ) {
             throw new Forbidden();
         }
 
-        if ($this->isStarred($entity, $user)) {
-            return;
-        }
-
-        $this->checkLimit($entity->getEntityType(), $user);
+        $limit = $this->resolveLimit();
 
         try {
-            $this->entityManager->createEntity(StarSubscription::ENTITY_TYPE, [
-                'entityId' => $entity->getId(),
-                'entityType' => $entity->getEntityType(),
-                'userId' => $user->getId(),
-                Field::CREATED_AT => DateTime::getSystemNowString(),
-            ]);
+            $this->entityManager->getTransactionManager()->run(
+                function () use ($entity, $user, $limit): void {
+                    if ($limit !== null) {
+                        // Lock per-user row first so InnoDB REPEATABLE READ & PostgreSQL serialize concurrent starsLimit checks.
+                        $this->entityManager
+                            ->getRDBRepositoryByClass(User::class)
+                            ->select([Attribute::ID])
+                            ->where([Attribute::ID => $user->getId()])
+                            ->forUpdate()
+                            ->findOne();
+                    }
+
+                    if ($this->isStarred($entity, $user)) {
+                        return;
+                    }
+
+                    if ($limit !== null) {
+                        $this->checkLimit($entity->getEntityType(), $user, $limit);
+                    }
+
+                    $this->entityManager->createEntity(StarSubscription::ENTITY_TYPE, [
+                        'entityId' => $entity->getId(),
+                        'entityType' => $entity->getEntityType(),
+                        'userId' => $user->getId(),
+                        Field::CREATED_AT => DateTime::getSystemNowString(),
+                    ]);
+                }
+            );
         } catch (PDOException $e) {
-            if ((int) $e->getCode() === 23000) {
+            if ($this->isDuplicateKeyException($e)) {
                 // Duplicate.
                 return;
             }
@@ -105,7 +136,12 @@ class StarService
      */
     public function unstar(Entity $entity, User $user): void
     {
-        if (!$this->isEnabled($entity->getEntityType())) {
+        if (
+            !$this->hasValidId($entity) ||
+            !$this->hasValidId($user) ||
+            $user->isSystem() ||
+            !$this->isEnabled($entity->getEntityType())
+        ) {
             throw new Forbidden();
         }
 
@@ -122,17 +158,63 @@ class StarService
         $this->entityManager->getQueryExecutor()->execute($delete);
     }
 
-    /**
-     * @throws Forbidden
-     */
-    private function checkLimit(string $entityType, User $user): void
+    private function hasValidId(Entity $entity): bool
+    {
+        if (!$entity->hasId()) {
+            return false;
+        }
+
+        $id = $entity->get(Attribute::ID);
+
+        if (is_string($id) && trim($id) === '') {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function isDuplicateKeyException(PDOException $e): bool
+    {
+        $code = (string) $e->getCode();
+        $sqlState = isset($e->errorInfo[0]) ? (string) $e->errorInfo[0] : '';
+
+        if ($code === '23505' || $sqlState === '23505') {
+            return true;
+        }
+
+        if ($code === '23000' || $sqlState === '23000') {
+            $driverCode = $e->errorInfo[1] ?? null;
+
+            if ($driverCode !== null) {
+                return in_array((int) $driverCode, [1062, 1169], true);
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private function resolveLimit(): ?int
     {
         $limit = $this->config->get('starsLimit');
 
-        if ($limit === null) {
-            return;
+        if (is_string($limit) && preg_match('/\A-?\d+\z/', trim($limit)) === 1) {
+            $limit = (int) trim($limit);
         }
 
+        if (!is_int($limit)) {
+            return null;
+        }
+
+        return $limit;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function checkLimit(string $entityType, User $user, int $limit): void
+    {
         $count = $this->entityManager
             ->getRDBRepositoryByClass(StarSubscription::class)
             ->where([

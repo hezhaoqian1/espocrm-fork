@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stars\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -40,6 +41,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stars\StarService;
 
 /**
@@ -59,7 +61,14 @@ class PutStar implements Action
         $id = $request->getRouteParam('id');
         $entityType = $request->getRouteParam('entityType');
 
-        if (!is_string($id) || !is_string($entityType)) {
+        if (
+            !is_string($id) ||
+            $id === '' ||
+            trim($id) !== $id ||
+            !is_string($entityType) ||
+            $entityType === '' ||
+            trim($entityType) !== $entityType
+        ) {
             throw new BadRequest();
         }
 
@@ -76,6 +85,22 @@ class PutStar implements Action
      */
     private function getEntity(string $entityType, string $id): Entity
     {
+        if (
+            $this->user->isSystem() ||
+            (!$this->user->isRegular() && !$this->user->isAdmin() && !$this->user->isPortal())
+        ) {
+            throw new Forbidden("Not allowed for non-internal users.");
+        }
+
+        if (
+            !$this->service->isEnabled($entityType) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+            !$this->entityManager->hasRepository($entityType) ||
+            !$this->entityManager->getRepository($entityType) instanceof RDBRepository
+        ) {
+            throw new Forbidden();
+        }
+
         $entity = $this->entityManager
             ->getRDBRepository($entityType)
             ->getById($id);
@@ -84,12 +109,8 @@ class PutStar implements Action
             throw new NotFound();
         }
 
-        if (!$this->acl->checkEntityRead($entity)) {
+        if (!$this->acl->tryCheck($entity, Table::ACTION_READ)) {
             throw new Forbidden();
-        }
-
-        if (!$this->user->isRegular() && !$this->user->isAdmin() && !$this->user->isPortal()) {
-            throw new Forbidden("Not allowed for non-internal users.");
         }
 
         return $entity;
