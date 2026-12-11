@@ -802,4 +802,114 @@ class AcceptanceStatusLoaderTest extends TestCase
         $this->assertStringNotContainsString('"meetingUser"."n_o_t"', $pgSql);
         $this->assertStringNotContainsString('@relation.', $pgSql);
     }
+
+    public function testProcessBatchFallsBackWhenColumnAttributeMapMapsStatusToDifferentAttribute(): void
+    {
+        // Meeting: foreign columnAttributeMap maps 'status' => 'customStatus' (not acceptanceStatus)
+        $this->rawDefsMap['User']['relations']['meetings']['columnAttributeMap'] = [
+            'status' => 'customStatus',
+        ];
+        unset($this->rawDefsMap['Meeting']['relations']['users']['columnAttributeMap']);
+        $this->rawDefsMap['Meeting']['relations']['users']['additionalColumns'] = [
+            'status' => ['type' => AttributeType::VARCHAR],
+        ];
+
+        // Call: near columnAttributeMap maps 'status' => 'customStatus' (not acceptanceStatus)
+        unset($this->rawDefsMap['User']['relations']['calls']['columnAttributeMap']);
+        $this->rawDefsMap['Call']['relations']['users']['columnAttributeMap'] = [
+            'status' => 'customStatus',
+        ];
+        $this->rawDefsMap['Call']['relations']['users']['additionalColumns'] = [
+            'status' => ['type' => AttributeType::VARCHAR],
+        ];
+
+        $this->rebuildLoader('u1');
+
+        $m1 = $this->createEventEntity('Meeting', 'm1');
+        $c1 = $this->createEventEntity('Call', 'c1');
+
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $makeFallbackRepo = function (?string $status): RDBRepository {
+            $returnUser = null;
+
+            if ($status !== null) {
+                $returnUser = new BaseEntity('User', [
+                    'attributes' => ['acceptanceStatus' => ['type' => AttributeType::VARCHAR]],
+                ]);
+                $returnUser->set('acceptanceStatus', $status);
+            }
+
+            $relBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+            $relBuilder->method('where')->with(['id' => 'u1'])->willReturnSelf();
+            $relBuilder->method('select')->with(['acceptanceStatus'])->willReturnSelf();
+            $relBuilder->method('findOne')->willReturn($returnUser);
+
+            $relation = $this->createMock(RDBRelation::class);
+            $relation->expects($this->once())->method('where')->with(['id' => 'u1'])->willReturn($relBuilder);
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->expects($this->once())->method('getRelation')->willReturn($relation);
+
+            return $repo;
+        };
+
+        $meetingRepo = $makeFallbackRepo('Accepted');
+        $callRepo = $makeFallbackRepo('Tentative');
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnMap([
+                ['Meeting', $meetingRepo],
+                ['Call', $callRepo],
+            ]);
+
+        $this->loader->processBatch(
+            [$m1, $c1],
+            Params::create()->withSelect(['id', 'acceptanceStatus']),
+        );
+
+        $this->assertSame('Accepted', $m1->get('acceptanceStatus'));
+        $this->assertSame('Tentative', $c1->get('acceptanceStatus'));
+    }
+
+    public function testProcessBatchFallsBackToDefaultKeysWhenMidKeysOrForeignKeyAreEmptyStrings(): void
+    {
+        $this->rawDefsMap['Meeting']['relations']['users']['midKeys'] = ['', ''];
+        $this->rawDefsMap['Meeting']['relations']['users']['foreignKey'] = '';
+
+        $this->rebuildLoader('u1');
+
+        $m1 = $this->createEventEntity('Meeting', 'm1');
+        $capturedQuery = null;
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedQuery): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+                $capturedQuery = $query;
+
+                return $this->createStatement([
+                    ['__ownerId' => 'm1', '__status' => 'Accepted'],
+                ]);
+            });
+
+        $this->loader->processBatch(
+            [$m1],
+            Params::create()->withSelect(['id', 'acceptanceStatus']),
+        );
+
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        [$mysql, $pg] = $this->createComposers();
+
+        $mysqlSql = $mysql->composeSelect($capturedQuery);
+        $pgSql = $pg->composeSelect($capturedQuery);
+
+        $this->assertStringContainsString('meetingUser.user_id = user.id', $mysqlSql);
+        $this->assertStringContainsString("meetingUser.meeting_id IN ('m1')", $mysqlSql);
+        $this->assertStringContainsString('"meetingUser"."user_id" = "user"."id"', $pgSql);
+        $this->assertStringContainsString('"meetingUser"."meeting_id" IN (\'m1\')', $pgSql);
+        $this->assertSame('Accepted', $m1->get('acceptanceStatus'));
+    }
 }

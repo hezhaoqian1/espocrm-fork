@@ -204,15 +204,15 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
                 $middleAlias .= 'Middle';
             }
 
-            $nearKey = $relationDefs->hasMidKey()
+            $nearKey = $relationDefs->hasMidKey() && $relationDefs->getMidKey() !== ''
                 ? $relationDefs->getMidKey()
                 : lcfirst($entityType) . 'Id';
 
-            $distantKey = $relationDefs->hasForeignMidKey()
+            $distantKey = $relationDefs->hasForeignMidKey() && $relationDefs->getForeignMidKey() !== ''
                 ? $relationDefs->getForeignMidKey()
                 : lcfirst($foreignEntityType) . 'Id';
 
-            $foreignKey = $relationDefs->hasForeignKey()
+            $foreignKey = $relationDefs->hasForeignKey() && $relationDefs->getForeignKey() !== ''
                 ? $relationDefs->getForeignKey()
                 : Attribute::ID;
 
@@ -289,11 +289,13 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
     private function resolveStatusColumn(RelationDefs $relationDefs, ?EntityDefs $foreignEntityDefs): ?string
     {
         $foreign = $relationDefs->tryGetForeignRelationName();
+        $foreignColMap = null;
 
         if ($foreign !== null && $foreignEntityDefs !== null && $foreignEntityDefs->hasRelation($foreign)) {
-            $foreignColMap = $foreignEntityDefs->getRelation($foreign)->getParam('columnAttributeMap');
+            $rawForeignColMap = $foreignEntityDefs->getRelation($foreign)->getParam('columnAttributeMap');
 
-            if (is_array($foreignColMap)) {
+            if (is_array($rawForeignColMap)) {
+                $foreignColMap = $rawForeignColMap;
                 $column = array_search(self::ATTR_ACCEPTANCE_STATUS, $foreignColMap, true);
 
                 if (is_string($column) && $column !== '') {
@@ -302,14 +304,22 @@ class AcceptanceStatusLoader implements Loader, BatchLoader
             }
         }
 
-        $nearColMap = $relationDefs->getParam('columnAttributeMap');
+        $rawNearColMap = $relationDefs->getParam('columnAttributeMap');
+        $nearColMap = is_array($rawNearColMap) ? $rawNearColMap : null;
 
-        if (is_array($nearColMap)) {
+        if ($nearColMap !== null) {
             $column = array_search(self::ATTR_ACCEPTANCE_STATUS, $nearColMap, true);
 
             if (is_string($column) && $column !== '') {
                 return $column;
             }
+        }
+
+        if (
+            ($foreignColMap !== null && array_key_exists('status', $foreignColMap) && $foreignColMap['status'] !== self::ATTR_ACCEPTANCE_STATUS) ||
+            ($nearColMap !== null && array_key_exists('status', $nearColMap) && $nearColMap['status'] !== self::ATTR_ACCEPTANCE_STATUS)
+        ) {
+            return null;
         }
 
         $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);

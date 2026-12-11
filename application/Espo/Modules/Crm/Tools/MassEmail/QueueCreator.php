@@ -138,7 +138,8 @@ class QueueCreator
                 continue;
             }
 
-            $emailLower = strtolower($emailAddress);
+            $emailLower = mb_strtolower($emailAddress, 'UTF-8');
+            $emailAsciiLower = strtolower($emailAddress);
 
             $candidateList[] = [
                 'item' => $item,
@@ -146,6 +147,10 @@ class QueueCreator
             ];
 
             $uniqueLowerMap["\0" . $emailLower] = $emailLower;
+
+            if ($emailAsciiLower !== $emailLower) {
+                $uniqueLowerMap["\0" . $emailAsciiLower] = $emailAsciiLower;
+            }
         }
 
         if ($candidateList !== []) {
@@ -270,21 +275,26 @@ class QueueCreator
                     continue;
                 }
 
-                $lower = strtolower((string) $rowLower);
+                $lower = mb_strtolower((string) $rowLower, 'UTF-8');
 
                 if ($lower === '') {
                     continue;
                 }
 
                 $key = "\0" . $lower;
+                $optOut = self::normalizeBool($row['optOut'] ?? false);
+                $invalid = self::normalizeBool($row['invalid'] ?? false);
 
                 if (array_key_exists($key, $statusMap)) {
+                    $statusMap[$key]['optOut'] = $statusMap[$key]['optOut'] || $optOut;
+                    $statusMap[$key]['invalid'] = $statusMap[$key]['invalid'] || $invalid;
+
                     continue;
                 }
 
                 $statusMap[$key] = [
-                    'optOut' => self::normalizeBool($row['optOut'] ?? false),
-                    'invalid' => self::normalizeBool($row['invalid'] ?? false),
+                    'optOut' => $optOut,
+                    'invalid' => $invalid,
                 ];
             }
         }
@@ -342,7 +352,7 @@ class QueueCreator
                     $emailAddress = $target->get(Field::EMAIL_ADDRESS);
 
                     if (is_string($emailAddress) && $emailAddress) {
-                        $metEmailAddressHash["\0" . strtolower($emailAddress)] = true;
+                        $metEmailAddressHash["\0" . mb_strtolower($emailAddress, 'UTF-8')] = true;
                     }
                 }
             }
@@ -372,7 +382,7 @@ class QueueCreator
                         continue;
                     }
 
-                    $emailKey = "\0" . strtolower($emailAddress);
+                    $emailKey = "\0" . mb_strtolower($emailAddress, 'UTF-8');
 
                     if (isset($metEmailAddressHash[$emailKey])) {
                         continue;

@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
@@ -50,6 +51,8 @@ use Espo\ORM\Query\UpdateBuilder;
 
 class GroupAllService
 {
+    private const int MARK_READ_BATCH_SIZE = 500;
+
     public function __construct(
         private EntityManager $entityManager,
         private Acl $acl,
@@ -172,7 +175,7 @@ class GroupAllService
      */
     private function runQuery(Select $query): Collection
     {
-        return$this->entityManager
+        return $this->entityManager
             ->getRDBRepositoryByClass(Notification::class)
             ->clone($query)
             ->find();
@@ -213,18 +216,26 @@ class GroupAllService
             return;
         }
 
-        $query = $this->entityManager
-            ->getQueryBuilder()
-            ->update()
-            ->in(Notification::ENTITY_TYPE)
-            ->set([Notification::ATTR_READ => true])
-            ->where([Notification::ATTR_USER_ID => $this->user->getId()])
-            ->where(
-                Cond::in(Expr::column(Attribute::ID), $ids)
-            )
-            ->build();
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+        $userId = $this->user->getId();
 
-        $this->entityManager->getQueryExecutor()->execute($query);
+        foreach (array_chunk($ids, self::MARK_READ_BATCH_SIZE) as $chunk) {
+            $query = $queryBuilder
+                ->update()
+                ->in(Notification::ENTITY_TYPE)
+                ->set([Notification::ATTR_READ => true])
+                ->where([
+                    Notification::ATTR_USER_ID => $userId,
+                    Notification::ATTR_READ => false,
+                ])
+                ->where(
+                    Cond::in(Expr::column(Attribute::ID), $chunk)
+                )
+                ->build();
+
+            $queryExecutor->execute($query);
+        }
     }
 
     /**
@@ -235,7 +246,17 @@ class GroupAllService
         $ids = [];
 
         foreach ($collection->getCollection() as $entity) {
-            $ids[] = $entity->getId();
+            if ($entity->isRead()) {
+                continue;
+            }
+
+            $id = $entity->get(Attribute::ID);
+
+            if ((!is_string($id) && !is_int($id)) || (string) $id === '') {
+                continue;
+            }
+
+            $ids[] = (string) $id;
         }
 
         $this->markAsReadByIds($ids);
@@ -377,8 +398,31 @@ class GroupAllService
 
     private function hasBeforeNumber(SearchParams $searchParams): bool
     {
-        foreach ($searchParams->getWhere()?->getItemList() ?? [] as $item) {
-            if ($item->getAttribute() === Notification::ATTR_NUMBER) {
+        $where = $searchParams->getWhere();
+
+        if ($where === null) {
+            return false;
+        }
+
+        return $this->whereItemHasNumber($where);
+    }
+
+    private function whereItemHasNumber(WhereItem $item): bool
+    {
+        if ($item->getAttribute() === Notification::ATTR_NUMBER) {
+            return true;
+        }
+
+        if (!in_array($item->getType(), [WhereItem::TYPE_AND, WhereItem::TYPE_OR], true)) {
+            return false;
+        }
+
+        if (!is_array($item->getValue())) {
+            return false;
+        }
+
+        foreach ($item->getItemList() as $subItem) {
+            if ($this->whereItemHasNumber($subItem)) {
                 return true;
             }
         }

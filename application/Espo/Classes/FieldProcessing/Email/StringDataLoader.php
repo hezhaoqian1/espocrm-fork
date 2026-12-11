@@ -193,7 +193,7 @@ class StringDataLoader implements Loader, BatchLoader
             $list = [];
 
             foreach ($idList as $emailAddressId) {
-                if (!is_string($emailAddressId) && !is_int($emailAddressId)) {
+                if ((!is_string($emailAddressId) && !is_int($emailAddressId)) || $emailAddressId === '') {
                     continue;
                 }
 
@@ -425,7 +425,9 @@ class StringDataLoader implements Loader, BatchLoader
 
                 if (
                     (!is_string($rawEmailId) && !is_int($rawEmailId)) ||
-                    (!is_string($rawId) && !is_int($rawId))
+                    (!is_string($rawId) && !is_int($rawId)) ||
+                    $rawEmailId === '' ||
+                    $rawId === ''
                 ) {
                     continue;
                 }

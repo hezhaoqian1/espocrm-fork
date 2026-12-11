@@ -2132,4 +2132,115 @@ class StringDataLoaderTest extends TestCase
         $this->assertSame(['toEmailAddresses'], $calledFields);
         $this->assertSame('To: custom-key@test.com', $sentEmail->get('personStringData'));
     }
+
+    public function testProcessBatchSkipsEmptyStringInToEmailAddressesIdsAndPreservesNumericZero(): void
+    {
+        $emailRaw = $this->rawDefsMap['Email'];
+        $emailRaw['attributes']['toEmailAddressesTypes'] = [
+            'type' => AttributeType::JSON_OBJECT,
+            'notStorable' => true,
+        ];
+        $this->rebuildDefs(['Email' => $emailRaw]);
+
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $capturedEeaIds = [];
+        $this->mockRankedEntityEmailAddressPdo(
+            rows: [
+                ['email_address_id' => 'ea1', 'entity_type' => 'Contact', 'entity_id' => 'c1'],
+            ],
+            onExecute: function (array $params) use (&$capturedEeaIds): void {
+                $capturedEeaIds = $params;
+            },
+        );
+
+        $contactBuilder = $this->createMock(RDBSelectBuilder::class);
+        $contactBuilder->expects($this->once())->method('where')->with(['id' => ['c1']])->willReturnSelf();
+        $contactBuilder->expects($this->once())->method('sth')->willReturnSelf();
+        $contactBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Contact', 'c1', 'Alice Smith'),
+        ], 'Contact'));
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($contactBuilder);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => $type === 'Contact');
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->with('Contact')
+            ->willReturn($contactRepo);
+
+        $calledFields = [];
+        $sentEmail = $this->createLoadLinkMultipleSpyEmail(
+            'e1',
+            ['fromEmailAddressId' => 'userEa1'],
+            ['', '0', 'ea1'],
+            ['0' => 'zero@test.com', 'ea1' => 'alice@test.com'],
+            $calledFields,
+        );
+
+        $this->loader->processBatch([$sentEmail], Params::create());
+
+        $this->assertSame(['toEmailAddresses'], $calledFields);
+        $this->assertSame(['0', 'ea1'], $capturedEeaIds);
+        $this->assertSame('To: zero@test.com, Alice Smith', $sentEmail->get('personStringData'));
+    }
+
+    public function testBatchLoadToEmailAddressesSkipsEmptyStringIdsFromSqlAndPreservesNumericZero(): void
+    {
+        $this->mockUserEmailAddresses(['userEa1'], expectedCalls: 1);
+
+        $sentEmail = $this->createEmail('0', ['fromEmailAddressId' => 'userEa1']);
+
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($this->createStatement([
+                ['__emailId' => '0', 'id' => '', 'name' => 'empty-id@test.com'],
+                ['__emailId' => '', 'id' => 'eaOrphan', 'name' => 'empty-email@test.com'],
+                ['__emailId' => '0', 'id' => '0', 'name' => 'zero@test.com'],
+                ['__emailId' => '0', 'id' => 'ea1', 'name' => 'alice@test.com'],
+            ]));
+
+        $capturedEeaIds = [];
+        $this->mockRankedEntityEmailAddressPdo(
+            rows: [
+                ['email_address_id' => 'ea1', 'entity_type' => 'Contact', 'entity_id' => 'c1'],
+            ],
+            onExecute: function (array $params) use (&$capturedEeaIds): void {
+                $capturedEeaIds = $params;
+            },
+        );
+
+        $contactBuilder = $this->createMock(RDBSelectBuilder::class);
+        $contactBuilder->expects($this->once())->method('where')->with(['id' => ['c1']])->willReturnSelf();
+        $contactBuilder->expects($this->once())->method('sth')->willReturnSelf();
+        $contactBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Contact', 'c1', 'Alice Smith'),
+        ], 'Contact'));
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($contactBuilder);
+
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturnCallback(fn (string $type): bool => $type === 'Contact');
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->with('Contact')
+            ->willReturn($contactRepo);
+
+        $this->loader->processBatch([$sentEmail], Params::create());
+
+        $this->assertSame(['0', 'ea1'], $capturedEeaIds);
+        $this->assertSame(['0', 'ea1'], $sentEmail->get('toEmailAddressesIds'));
+        $this->assertEquals(
+            (object) ['0' => 'zero@test.com', 'ea1' => 'alice@test.com'],
+            $sentEmail->get('toEmailAddressesNames'),
+        );
+        $this->assertSame('To: zero@test.com, Alice Smith', $sentEmail->get('personStringData'));
+    }
 }

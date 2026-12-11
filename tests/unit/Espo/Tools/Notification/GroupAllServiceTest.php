@@ -92,8 +92,7 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(['n1', 'n2', 'n3'], $this->extractIds($result));
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
         $this->assertSame([['n1', 'n2', 'n3']], $preparedIdLists);
-        $this->assertCount(1, $updateQueries);
-        $this->assertSame(['n1', 'n2', 'n3'], $this->extractMarkedIds($updateQueries[0]));
+        $this->assertCount(0, $updateQueries);
     }
 
     public function testGetAllReadWithMoreRowsPreservesTotalHasMoreInSingleQuery(): void
@@ -126,8 +125,7 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(['n1', 'n2'], $this->extractIds($result));
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
         $this->assertSame([['n1', 'n2']], $preparedIdLists);
-        $this->assertCount(1, $updateQueries);
-        $this->assertSame(['n1', 'n2'], $this->extractMarkedIds($updateQueries[0]));
+        $this->assertCount(0, $updateQueries);
     }
 
     public function testGetAllUnreadRunsSingleQueryWithoutDuplicateFetch(): void
@@ -269,7 +267,8 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result1->getTotal());
         $this->assertSame([['u1', 'r1', 'u2']], $preparedIdLists1);
         $this->assertCount(1, $updateQueries1);
-        $this->assertSame(['u1', 'r1', 'u2'], $this->extractMarkedIds($updateQueries1[0]));
+        $this->assertSame(['u1', 'u2'], $this->extractMarkedIds($updateQueries1[0]));
+        $this->assertFalse($this->findWhereValue($updateQueries1[0]->getWhere()?->getRaw() ?? [], Notification::ATTR_READ));
 
         // Case 2: [R1, U1] -> starts with read, followed by unread -> prevents trimming.
         $selectQueries2 = [];
@@ -296,7 +295,8 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(['r1', 'u1'], $this->extractIds($result2));
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result2->getTotal());
         $this->assertCount(1, $updateQueries2);
-        $this->assertSame(['r1', 'u1'], $this->extractMarkedIds($updateQueries2[0]));
+        $this->assertSame(['u1'], $this->extractMarkedIds($updateQueries2[0]));
+        $this->assertFalse($this->findWhereValue($updateQueries2[0]->getWhere()?->getRaw() ?? [], Notification::ATTR_READ));
     }
 
     public function testGetWithBeforeNumberSkipsTrimmingAndRunsSingleQuery(): void
@@ -339,7 +339,8 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(['u1', 'r1', 'r2'], $this->extractIds($result));
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
         $this->assertCount(1, $updateQueries);
-        $this->assertSame(['u1', 'r1', 'r2'], $this->extractMarkedIds($updateQueries[0]));
+        $this->assertSame(['u1'], $this->extractMarkedIds($updateQueries[0]));
+        $this->assertFalse($this->findWhereValue($updateQueries[0]->getWhere()?->getRaw() ?? [], Notification::ATTR_READ));
     }
 
     public function testGetEmailReceivedWithNullMaxSizeTrimsUnreadPrefixInSingleQuery(): void
@@ -520,6 +521,215 @@ class GroupAllServiceTest extends TestCase
         );
     }
 
+    public function testGetWithRootLeafWhereItemHandlesNumberAndNonNumberWithoutThrowing(): void
+    {
+        // Case A: root leaf WhereItem with attribute = 'number' -> skips trimming without throwing.
+        $notifications1 = [
+            $this->createNotification('u1', false),
+            $this->createNotification('r1', true),
+            $this->createNotification('r2', true),
+        ];
+
+        $selectQueries1 = [];
+        $updateQueries1 = [];
+        $preparedIdLists1 = [];
+
+        $service1 = $this->createService(
+            notifications: $notifications1,
+            selectQueries: $selectQueries1,
+            updateQueries: $updateQueries1,
+            preparedIdLists: $preparedIdLists1,
+        );
+
+        $leafNumberParams = $this->createMock(SearchParams::class);
+        $leafNumberParams->method('getMaxSize')->willReturn(5);
+        $leafNumberParams->method('getOffset')->willReturn(null);
+        $leafNumberParams->method('withMaxSize')->willReturnSelf();
+        $leafNumberParams->method('getWhere')->willReturn(
+            WhereItem::fromRaw([
+                'type' => WhereItem\Type::LESS_THAN,
+                'attribute' => Notification::ATTR_NUMBER,
+                'value' => 100,
+            ])
+        );
+
+        $result1 = $service1->get(
+            Notification::GROUP_TYPE_RECORD,
+            'Record_Account_acc-1',
+            $leafNumberParams,
+        );
+
+        $this->assertSame(['u1', 'r1', 'r2'], $this->extractIds($result1));
+        $this->assertCount(1, $updateQueries1);
+        $this->assertSame(['u1'], $this->extractMarkedIds($updateQueries1[0]));
+
+        // Case B: root leaf WhereItem with non-number attribute -> does NOT throw, still trims unread prefix.
+        $notifications2 = [
+            $this->createNotification('u1', false),
+            $this->createNotification('r1', true),
+        ];
+
+        $selectQueries2 = [];
+        $updateQueries2 = [];
+        $preparedIdLists2 = [];
+
+        $service2 = $this->createService(
+            notifications: $notifications2,
+            selectQueries: $selectQueries2,
+            updateQueries: $updateQueries2,
+            preparedIdLists: $preparedIdLists2,
+        );
+
+        $leafOtherParams = $this->createMock(SearchParams::class);
+        $leafOtherParams->method('getMaxSize')->willReturn(5);
+        $leafOtherParams->method('getOffset')->willReturn(null);
+        $leafOtherParams->method('withMaxSize')->willReturnSelf();
+        $leafOtherParams->method('getWhere')->willReturn(
+            WhereItem::fromRaw([
+                'type' => WhereItem\Type::EQUALS,
+                'attribute' => Notification::FIELD_TYPE,
+                'value' => Notification::TYPE_NOTE,
+            ])
+        );
+
+        $result2 = $service2->get(
+            Notification::GROUP_TYPE_RECORD,
+            'Record_Account_acc-1',
+            $leafOtherParams,
+        );
+
+        $this->assertSame(['u1'], $this->extractIds($result2));
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result2->getTotal());
+    }
+
+    public function testGetWithNestedDepth2AndOrBeforeNumberSkipsTrimming(): void
+    {
+        $notifications = [
+            $this->createNotification('u1', false),
+            $this->createNotification('r1', true),
+            $this->createNotification('r2', true),
+        ];
+
+        $selectQueries = [];
+        $updateQueries = [];
+        $preparedIdLists = [];
+
+        $service = $this->createService(
+            notifications: $notifications,
+            selectQueries: $selectQueries,
+            updateQueries: $updateQueries,
+            preparedIdLists: $preparedIdLists,
+        );
+
+        // Depth-2/3 nested AND -> OR -> AND -> number < 100
+        $searchParams = SearchParams::create()
+            ->withMaxSize(5)
+            ->withWhere(
+                WhereItem::fromRaw([
+                    'type' => WhereItem::TYPE_OR,
+                    'value' => [
+                        [
+                            'type' => WhereItem::TYPE_AND,
+                            'value' => [
+                                [
+                                    'type' => WhereItem\Type::LESS_THAN,
+                                    'attribute' => Notification::ATTR_NUMBER,
+                                    'value' => 100,
+                                ],
+                            ],
+                        ],
+                    ],
+                ])
+            );
+
+        $result = $service->get(
+            Notification::GROUP_TYPE_RECORD,
+            'Record_Account_acc-1',
+            $searchParams,
+        );
+
+        $this->assertSame(['u1', 'r1', 'r2'], $this->extractIds($result));
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
+        $this->assertCount(1, $updateQueries);
+        $this->assertSame(['u1'], $this->extractMarkedIds($updateQueries[0]));
+        $this->assertFalse($this->findWhereValue($updateQueries[0]->getWhere()?->getRaw() ?? [], Notification::ATTR_READ));
+    }
+
+    public function testMarkAsReadByIdsEmitsReadFalseWhereAndChunksOver500UnreadIds(): void
+    {
+        $notifications = [];
+
+        for ($i = 1; $i <= 505; $i++) {
+            $notifications[] = $this->createNotification('u' . $i, false);
+        }
+
+        $selectQueries = [];
+        $updateQueries = [];
+        $preparedIdLists = [];
+
+        $service = $this->createService(
+            notifications: $notifications,
+            selectQueries: $selectQueries,
+            updateQueries: $updateQueries,
+            preparedIdLists: $preparedIdLists,
+        );
+
+        $result = $service->get(
+            Notification::GROUP_TYPE_EMAIL_RECEIVED,
+            Notification::GROUP_TYPE_EMAIL_RECEIVED,
+            SearchParams::create(),
+        );
+
+        $this->assertCount(505, $this->extractIds($result));
+        $this->assertCount(2, $updateQueries);
+
+        $chunk1Ids = $this->extractMarkedIds($updateQueries[0]);
+        $chunk2Ids = $this->extractMarkedIds($updateQueries[1]);
+
+        $this->assertCount(500, $chunk1Ids);
+        $this->assertCount(5, $chunk2Ids);
+        $this->assertSame('u1', $chunk1Ids[0]);
+        $this->assertSame('u500', $chunk1Ids[499]);
+        $this->assertSame(['u501', 'u502', 'u503', 'u504', 'u505'], $chunk2Ids);
+
+        foreach ($updateQueries as $updateQuery) {
+            $rawWhere = $updateQuery->getWhere()?->getRaw() ?? [];
+            $this->assertSame('user-1', $this->findWhereValue($rawWhere, Notification::ATTR_USER_ID));
+            $this->assertFalse($this->findWhereValue($rawWhere, Notification::ATTR_READ));
+        }
+    }
+
+    public function testMarkAsReadPreservesNumericZeroIdAndSkipsEmptyOrNullIds(): void
+    {
+        $notifications = [
+            $this->createNotification('0', false),
+            $this->createNotification('', false),
+            $this->createNotification(null, false),
+            $this->createNotification('r1', true),
+        ];
+
+        $selectQueries = [];
+        $updateQueries = [];
+        $preparedIdLists = [];
+
+        $service = $this->createService(
+            notifications: $notifications,
+            selectQueries: $selectQueries,
+            updateQueries: $updateQueries,
+            preparedIdLists: $preparedIdLists,
+        );
+
+        $service->get(
+            Notification::GROUP_TYPE_RECORD,
+            'Record_Account_acc-1',
+            SearchParams::create()->withMaxSize(10),
+        );
+
+        $this->assertCount(1, $updateQueries);
+        $this->assertSame(['0'], $this->extractMarkedIds($updateQueries[0]));
+        $this->assertFalse($this->findWhereValue($updateQueries[0]->getWhere()?->getRaw() ?? [], Notification::ATTR_READ));
+    }
+
     /**
      * @param list<Notification> $notifications
      * @param list<Select> $selectQueries
@@ -608,7 +818,14 @@ class GroupAllServiceTest extends TestCase
 
                     $items = [...$collection];
                     $preparedIdLists[] = array_values(
-                        array_map(static fn (Notification $n): string => $n->getId(), $items)
+                        array_map(
+                            static function (Notification $n): string {
+                                $id = $n->get('id');
+
+                                return is_string($id) ? $id : '';
+                            },
+                            $items
+                        )
                     );
 
                     return new EntityCollection($items, Notification::ENTITY_TYPE);
@@ -687,7 +904,7 @@ class GroupAllServiceTest extends TestCase
     }
 
     private function createNotification(
-        string $id,
+        ?string $id,
         bool $read,
         string $type = Notification::TYPE_NOTE,
     ): Notification {
@@ -705,11 +922,16 @@ class GroupAllServiceTest extends TestCase
             $defs,
             $this->createMock(EntityManager::class),
         );
-        $notification->set([
-            'id' => $id,
+        $data = [
             'read' => $read,
             'type' => $type,
-        ]);
+        ];
+
+        if ($id !== null) {
+            $data['id'] = $id;
+        }
+
+        $notification->set($data);
 
         return $notification;
     }

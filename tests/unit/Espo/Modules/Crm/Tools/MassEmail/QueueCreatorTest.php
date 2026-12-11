@@ -553,7 +553,7 @@ class QueueCreatorTest extends TestCase
         $this->assertSame(['01', '1', 'c-4'], $targetIds);
     }
 
-    public function testFirstRowWinsForDuplicateEmailAddressRows(): void
+    public function testDuplicateEmailAddressRowsConservativelyOrMergeOptOutAndInvalid(): void
     {
         $targetList = $this->createTargetList('tl-dup-row');
         $massEmail = $this->createMassEmail('me-dup-row', MassEmail::STATUS_PENDING, null, [$targetList]);
@@ -561,13 +561,22 @@ class QueueCreatorTest extends TestCase
         $env = $this->createEnvironment(
             relationMap: [
                 'tl-dup-row:contacts' => [
-                    $this->createTargetEntity('Contact', 'c-1', 'dup@example.com'),
+                    $this->createTargetEntity('Contact', 'c-optout-second', 'dup-optout@example.com'),
+                    $this->createTargetEntity('Contact', 'c-invalid-second', 'dup-invalid@example.com'),
+                    $this->createTargetEntity('Contact', 'c-optout-first', 'dup-first@example.com'),
+                    $this->createTargetEntity('Contact', 'c-clean', 'dup-clean@example.com'),
                 ],
             ],
             rawEmailAddressRowsSequence: [
                 [
-                    ['lower' => 'dup@example.com', 'optOut' => 0, 'invalid' => 0],
-                    ['lower' => 'dup@example.com', 'optOut' => 1, 'invalid' => 1],
+                    ['lower' => 'dup-optout@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'dup-optout@example.com', 'optOut' => 1, 'invalid' => 0],
+                    ['lower' => 'dup-invalid@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'dup-invalid@example.com', 'optOut' => 0, 'invalid' => 1],
+                    ['lower' => 'dup-first@example.com', 'optOut' => 1, 'invalid' => 0],
+                    ['lower' => 'dup-first@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'dup-clean@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'dup-clean@example.com', 'optOut' => 0, 'invalid' => 0],
                 ],
             ],
             targetLinkList: ['contacts'],
@@ -577,8 +586,123 @@ class QueueCreatorTest extends TestCase
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['massInsertBatches']);
-        $this->assertCount(1, $env['massInsertBatches'][0]);
-        $this->assertSame('c-1', $env['massInsertBatches'][0][0]->get('targetId'));
+        $targetIds = array_map(
+            static fn (Entity $e): string => (string) $e->get('targetId'),
+            $env['massInsertBatches'][0]
+        );
+        $this->assertSame(['c-clean'], $targetIds);
+    }
+
+    public function testUtf8EmailAddressesMatchLowercaseOptOutInvalidAndDeduplication(): void
+    {
+        $excludingTl = $this->createTargetList('tl-utf8-excl');
+        $targetList = $this->createTargetList('tl-utf8');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail(
+            'me-utf8',
+            MassEmail::STATUS_PENDING,
+            $campaign,
+            [$targetList],
+            [$excludingTl],
+        );
+
+        $env = $this->createEnvironment(
+            relationMap: [
+                'tl-utf8-excl:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-excl', 'EXKLUDIERTÜ@EXAMPLE.COM'),
+                ],
+                'tl-utf8:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-excluded-match', 'exkludiertü@example.com'),
+                    $this->createTargetEntity('Contact', 'c-optout', 'MÜLLER@EXAMPLE.COM'),
+                    $this->createTargetEntity('Contact', 'c-invalid', 'BJÖRN@EXAMPLE.COM'),
+                    $this->createTargetEntity('Contact', 'c-ok', 'JÜRGEN@EXAMPLE.COM'),
+                    $this->createTargetEntity('Contact', 'c-ok-dup', 'jürgen@example.com'),
+                    $this->createTargetEntity('Contact', 'c-db-case-dup', 'ÅSA@EXAMPLE.COM'),
+                ],
+            ],
+            rawEmailAddressRowsSequence: [
+                [
+                    ['lower' => 'müller@example.com', 'optOut' => 1, 'invalid' => 0],
+                    ['lower' => 'björn@example.com', 'optOut' => 0, 'invalid' => 1],
+                    ['lower' => 'jürgen@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'ÅSA@EXAMPLE.COM', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'åsa@example.com', 'optOut' => 1, 'invalid' => 0],
+                ],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['selectQueries']);
+        $this->assertSame(
+            [
+                'müller@example.com',
+                'mÜller@example.com',
+                'björn@example.com',
+                'bjÖrn@example.com',
+                'jürgen@example.com',
+                'jÜrgen@example.com',
+                'åsa@example.com',
+                'Åsa@example.com',
+            ],
+            $env['selectQueries'][0]->getRaw()['whereClause']['lower'] ?? null,
+        );
+
+        $this->assertCount(1, $env['massInsertBatches']);
+        $targetIds = array_map(
+            static fn (Entity $e): string => (string) $e->get('targetId'),
+            $env['massInsertBatches'][0]
+        );
+        $this->assertSame(['c-ok'], $targetIds);
+    }
+
+    public function testNonAsciiEmailQueriesBothMbLowerAndAsciiLowerVariantsForPostgresqlParity(): void
+    {
+        $targetList = $this->createTargetList('tl-pg-utf8');
+        $massEmail = $this->createMassEmail('me-pg-utf8', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: [
+                'tl-pg-utf8:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-pg-optout', 'ÜBER@example.com'),
+                    $this->createTargetEntity('Contact', 'c-pg-invalid', 'ÖL@EXAMPLE.COM'),
+                    $this->createTargetEntity('Contact', 'c-ascii-ok', 'Alice@Example.com'),
+                ],
+            ],
+            rawEmailAddressRowsSequence: [
+                [
+                    // As persisted by Repositories\EmailAddress using ASCII strtolower() on PG 17:
+                    ['lower' => 'Über@example.com', 'optOut' => 't', 'invalid' => 'f'],
+                    ['lower' => 'Öl@example.com', 'optOut' => 'f', 'invalid' => 't'],
+                    ['lower' => 'alice@example.com', 'optOut' => 'f', 'invalid' => 'f'],
+                ],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator->create($massEmail);
+
+        $this->assertCount(1, $env['selectQueries']);
+        $this->assertSame(
+            [
+                'über@example.com',
+                'Über@example.com',
+                'öl@example.com',
+                'Öl@example.com',
+                'alice@example.com',
+            ],
+            $env['selectQueries'][0]->getRaw()['whereClause']['lower'] ?? null,
+        );
+
+        $this->assertCount(1, $env['massInsertBatches']);
+        $targetIds = array_map(
+            static fn (Entity $e): string => (string) $e->get('targetId'),
+            $env['massInsertBatches'][0]
+        );
+        $this->assertSame(['c-ascii-ok'], $targetIds);
     }
 
     public function testThreeArgConstructorUsesDefaultRecordIdGeneratorWithHexAndUuid(): void
