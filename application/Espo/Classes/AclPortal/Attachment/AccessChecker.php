@@ -39,10 +39,12 @@ use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\Core\Acl\AccessEntityCREDChecker;
 use Espo\Core\Acl\ScopeData;
+use Espo\Core\Di\MetadataAware;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Portal\Acl\DefaultAccessChecker;
 use Espo\Core\Portal\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\Portal\AclManager;
+use Espo\Core\Utils\Metadata;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
@@ -51,9 +53,11 @@ use Espo\Tools\Stream\Service as StreamService;
 /**
  * @implements AccessEntityCREDChecker<Attachment>
  */
-class AccessChecker implements AccessEntityCREDChecker
+class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 {
     use DefaultAccessCheckerDependency;
+
+    private ?Metadata $metadata = null;
 
     public function __construct(
         DefaultAccessChecker $defaultAccessChecker,
@@ -63,6 +67,11 @@ class AccessChecker implements AccessEntityCREDChecker
     ) {
         $this->defaultAccessChecker = $defaultAccessChecker;
         unset($streamService);
+    }
+
+    public function setMetadata(Metadata $metadata): void
+    {
+        $this->metadata = $metadata;
     }
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
@@ -390,8 +399,18 @@ class AccessChecker implements AccessEntityCREDChecker
             return false;
         }
 
+        if ($this->hasMandatoryAccessControlFilter($relatedType)) {
+            return false;
+        }
+
         return $this->aclManager->tryCheck($user, $relatedType, Table::ACTION_READ) &&
             $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) === Table::LEVEL_ALL;
+    }
+
+    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    {
+        return $this->metadata !== null &&
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
     }
 
     private function isValidRdbEntityType(string $entityType): bool

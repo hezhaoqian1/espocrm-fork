@@ -167,6 +167,8 @@ class RecordService
 
         $builder->where($where);
 
+        $this->filterInaccessibleDataEmailIdNotesForStream($builder);
+
         $builder
             ->limit(0, self::PINNED_MAX_SIZE)
             ->order('number', 'DESC');
@@ -199,6 +201,8 @@ class RecordService
         bool $isAuditUpdates = false
     ): RecordCollection {
         $builder = $this->prepareSelectBuilder($scope, $id, $searchParams, $isAuditUpdates);
+
+        $this->filterInaccessibleDataEmailIdNotesForStream($builder);
 
         $offset = $searchParams->getOffset();
         $maxSize = $searchParams->getMaxSize();
@@ -626,6 +630,7 @@ class RecordService
             !$this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE)
         ) {
             $noteBuilder->where($this->queryHelper->buildExcludeEmailNoteTypesWhere());
+            $this->excludeDataEmailIdNotesForAttachments($noteBuilder);
         } else {
             $verifiedReadableEmailNoteIds = $this->filterAccessibleEmailNotesForAttachments($noteBuilder);
         }
@@ -707,19 +712,7 @@ class RecordService
             ->limit(null, null)
             ->build();
 
-        $noEmailIdDataGuard = OrGroup::create(
-            Expression::isNull(Expression::column(Note::FIELD_DATA)),
-            AndGroup::create(
-                Condition::equal(
-                    Expression::binary(Expression::replace(Expression::column(Note::FIELD_DATA), 'emailId', '')),
-                    Expression::binary(Expression::column(Note::FIELD_DATA))
-                ),
-                Condition::equal(
-                    Expression::binary(Expression::replace(Expression::column(Note::FIELD_DATA), '\\u', '')),
-                    Expression::binary(Expression::column(Note::FIELD_DATA))
-                )
-            )
-        );
+        $noEmailIdDataGuard = $this->buildNoEmailIdDataGuard();
 
         $attachmentNoteSubquery = SelectBuilder::create()
             ->from(Attachment::ENTITY_TYPE)
@@ -930,6 +923,388 @@ class RecordService
         }
 
         return $verifiedReadableEmailNoteIds;
+    }
+
+    private function buildNoEmailIdDataGuard(): OrGroup
+    {
+        $dataExpr = Expression::column(Note::FIELD_DATA);
+
+        return OrGroup::create(
+            Expression::isNull($dataExpr),
+            AndGroup::create(
+                Condition::equal(
+                    Expression::binary(Expression::replace($dataExpr, 'emailId', '')),
+                    Expression::binary($dataExpr)
+                ),
+                Condition::equal(
+                    Expression::binary(Expression::replace($dataExpr, '\\u', '')),
+                    Expression::binary($dataExpr)
+                )
+            )
+        );
+    }
+
+    private function buildSafeEmailDataGuard(): OrGroup
+    {
+        $dataExpr = Expression::column(Note::FIELD_DATA);
+        $idExpr = Expression::column('relatedId');
+        $safeId = AndGroup::create(
+            Condition::equal(Expression::binary(Expression::replace($idExpr, '"', '')), Expression::binary($idExpr)),
+            Condition::equal(Expression::binary(Expression::replace($idExpr, '\\', '')), Expression::binary($idExpr))
+        );
+        $exactJson = Expression::concat('{"emailId":"', $idExpr, '"}');
+        $prefixComma = Expression::concat('{"emailId":"', $idExpr, '",');
+        $remainder = Expression::replace($dataExpr, $prefixComma, '');
+
+        return OrGroup::create(
+            Expression::isNull($dataExpr),
+            AndGroup::create(
+                Condition::equal(Expression::binary(Expression::replace($dataExpr, 'emailId', '')), Expression::binary($dataExpr)),
+                Condition::equal(Expression::binary(Expression::replace($dataExpr, '\\u', '')), Expression::binary($dataExpr))
+            ),
+            AndGroup::create(
+                $safeId,
+                Condition::equal(Expression::binary($dataExpr), Expression::binary($exactJson))
+            ),
+            AndGroup::create(
+                $safeId,
+                Condition::equal(Expression::binary($dataExpr), Expression::binary(Expression::concat($prefixComma, $remainder))),
+                Condition::equal(Expression::binary(Expression::replace($remainder, 'emailId', '')), Expression::binary($remainder)),
+                Condition::equal(Expression::binary(Expression::replace($remainder, '\\u', '')), Expression::binary($remainder))
+            )
+        );
+    }
+
+    /**
+     * Exclude non-Email-typed notes carrying data->emailId (including \u-escaped keys) when
+     * Email READ=no or Email.attachments is forbidden, while preserving plain Post notes that
+     * merely mention 'emailId' in non-emailId JSON fields.
+     */
+    private function excludeDataEmailIdNotesForAttachments(SelectBuilder $noteBuilder): void
+    {
+        $noEmailIdDataGuard = $this->buildNoEmailIdDataGuard();
+
+        if (!$this->entityManager->hasRepository(Note::ENTITY_TYPE)) {
+            $noteBuilder->where($noEmailIdDataGuard);
+
+            return;
+        }
+
+        $attachmentNoteSubquery = SelectBuilder::create()
+            ->from(Attachment::ENTITY_TYPE)
+            ->select(['parentId'])
+            ->where([
+                'parentType' => Note::ENTITY_TYPE,
+                'parentId!=' => null,
+            ])
+            ->build();
+
+        $candidateBase = clone $noteBuilder;
+        $candidateBase
+            ->where(
+                AndGroup::create(
+                    Expression::isNotNull(Expression::column(Note::FIELD_DATA)),
+                    Condition::not($noEmailIdDataGuard)
+                )
+            )
+            ->where(
+                Condition::in(
+                    Expression::column(Attribute::ID),
+                    $attachmentNoteSubquery
+                )
+            );
+
+        $noteRepo = $this->entityManager->getRDBRepositoryByClass(Note::class);
+
+        $verifiedNonEmailNoteIds = [];
+        $deniedEmailNoteIds = [];
+        $batchSize = 200;
+        $lastId = null;
+
+        while (true) {
+            $pageBuilder = clone $candidateBase;
+            $pageBuilder
+                ->distinct()
+                ->select([Attribute::ID])
+                ->order(Attribute::ID, 'ASC')
+                ->limit(0, $batchSize);
+
+            if ($lastId !== null) {
+                $pageBuilder->where([Attribute::ID . '>' => $lastId]);
+            }
+
+            $idRows = [...$noteRepo->clone($pageBuilder->build())->find()];
+
+            if ($idRows === []) {
+                break;
+            }
+
+            $batchNoteIds = [];
+
+            foreach ($idRows as $row) {
+                $rowId = $row->getId();
+
+                if ($rowId !== '') {
+                    $batchNoteIds[$rowId] = true;
+                    $lastId = $rowId;
+                }
+            }
+
+            $batchNoteIdList = array_map('strval', array_keys($batchNoteIds));
+
+            if ($batchNoteIdList === []) {
+                break;
+            }
+
+            $loadedNotes = [...$noteRepo
+                ->select([Attribute::ID, Note::FIELD_TYPE, 'relatedType', 'relatedId', Note::FIELD_DATA])
+                ->where([Attribute::ID => $batchNoteIdList])
+                ->find()];
+
+            $loadedNotesById = [];
+
+            foreach ($loadedNotes as $note) {
+                $loadedNotesById[$note->getId()] = $note;
+            }
+
+            foreach ($batchNoteIdList as $candidateId) {
+                $note = $loadedNotesById[$candidateId] ?? null;
+
+                if ($note instanceof Note && $this->extractEmailNoteReferencedIds($note) === []) {
+                    $verifiedNonEmailNoteIds[$candidateId] = true;
+                } else {
+                    $deniedEmailNoteIds[$candidateId] = true;
+                }
+            }
+
+            if (count($idRows) < $batchSize) {
+                break;
+            }
+        }
+
+        if ($deniedEmailNoteIds === []) {
+            return;
+        }
+
+        if ($verifiedNonEmailNoteIds === []) {
+            $noteBuilder->where($noEmailIdDataGuard);
+        } elseif (
+            count($deniedEmailNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
+            count($verifiedNonEmailNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+        ) {
+            $noteBuilder->where(
+                OrGroup::create(
+                    $noEmailIdDataGuard,
+                    Condition::in(
+                        Expression::column(Attribute::ID),
+                        array_map('strval', array_keys($verifiedNonEmailNoteIds))
+                    )
+                )
+            );
+        } else {
+            foreach (array_chunk(array_map('strval', array_keys($deniedEmailNoteIds)), 500) as $chunk) {
+                $noteBuilder->where([Attribute::ID . '!=' => $chunk]);
+            }
+        }
+    }
+
+    /**
+     * Pre-filter notes carrying unchecked data->emailId (such as Post notes with data->emailId,
+     * divergent/escaped Email note data, or soft-deleted Email targets) before find() and count()
+     * so totals and pagination remain exact while normal Email notes stay O(1) in SQL.
+     */
+    private function filterInaccessibleDataEmailIdNotesForStream(SelectBuilder $builder): void
+    {
+        if (
+            $this->user->isEffectiveAdmin() &&
+            !$this->user->isPortal() &&
+            $this->acl->checkAdmin()
+        ) {
+            return;
+        }
+
+        $canReadEmailScope = false;
+
+        try {
+            $canReadEmailScope = $this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            $canReadEmailScope = false;
+        }
+
+        $hasValidEmailRepo = $this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE);
+        $noEmailIdDataGuard = $this->buildNoEmailIdDataGuard();
+
+        $safeBranches = [$noEmailIdDataGuard];
+
+        $emailAlreadySqlVerified = false;
+
+        if ($canReadEmailScope && $hasValidEmailRepo) {
+            $emailAlreadySqlVerified = $this->user->isPortal()
+                ? in_array(Email::ENTITY_TYPE, $this->helper->getNotAllEntityTypeList($this->user), true)
+                : $this->queryHelper->isEmailReadRestricted($this->user);
+
+            $safeEmailParts = [
+                Expression::isNotNull(Expression::column('relatedType')),
+                Condition::equal(Expression::column('relatedType'), Expression::value(Email::ENTITY_TYPE)),
+                Expression::isNotNull(Expression::column('relatedId')),
+                $this->buildSafeEmailDataGuard(),
+            ];
+
+            if (!$emailAlreadySqlVerified) {
+                $safeEmailParts[] = Condition::in(
+                    Expression::column('relatedId'),
+                    SelectBuilder::create()
+                        ->from(Email::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->build()
+                );
+            }
+
+            $safeBranches[] = AndGroup::create(...$safeEmailParts);
+        }
+
+        $safeAlreadyVerifiedGuard = count($safeBranches) === 1
+            ? $safeBranches[0]
+            : OrGroup::create(...$safeBranches);
+
+        $candidateBase = clone $builder;
+        $candidateBase->where(Condition::not($safeAlreadyVerifiedGuard));
+
+        $noteRepo = $this->entityManager->getRDBRepositoryByClass(Note::class);
+        $emailRepo = ($canReadEmailScope && $hasValidEmailRepo)
+            ? $this->entityManager->getRDBRepository(Email::ENTITY_TYPE)
+            : null;
+
+        $verifiedNoteIds = [];
+        $deniedNoteIds = [];
+        $batchSize = 200;
+        $lastId = null;
+
+        while (true) {
+            $pageBuilder = clone $candidateBase;
+            $pageBuilder
+                ->distinct()
+                ->select([Attribute::ID])
+                ->order(Attribute::ID, 'ASC')
+                ->limit(0, $batchSize);
+
+            if ($lastId !== null) {
+                $pageBuilder->where([Attribute::ID . '>' => $lastId]);
+            }
+
+            $idRows = [...$noteRepo->clone($pageBuilder->build())->find()];
+
+            if ($idRows === []) {
+                break;
+            }
+
+            $batchNoteIds = [];
+
+            foreach ($idRows as $row) {
+                $rowId = $row->getId();
+
+                if ($rowId !== '') {
+                    $batchNoteIds[$rowId] = true;
+                    $lastId = $rowId;
+                }
+            }
+
+            $batchNoteIdList = array_map('strval', array_keys($batchNoteIds));
+
+            if ($batchNoteIdList === []) {
+                break;
+            }
+
+            $loadedNotes = [...$noteRepo
+                ->select([Attribute::ID, Note::FIELD_TYPE, 'relatedType', 'relatedId', Note::FIELD_DATA])
+                ->where([Attribute::ID => $batchNoteIdList])
+                ->find()];
+
+            $loadedNotesById = [];
+            $batchEmailIds = [];
+
+            foreach ($loadedNotes as $note) {
+                $loadedNotesById[$note->getId()] = $note;
+
+                foreach ($this->extractEmailNoteReferencedIds($note) as $emId) {
+                    $batchEmailIds[$emId] = true;
+                }
+            }
+
+            /** @var array<string, Entity> $emailMap */
+            $emailMap = [];
+
+            if ($batchEmailIds !== [] && $emailRepo !== null) {
+                foreach ($emailRepo->where([Attribute::ID => array_map('strval', array_keys($batchEmailIds))])->find() as $email) {
+                    $emailMap[$email->getId()] = $email;
+                }
+            }
+
+            foreach ($batchNoteIdList as $candidateId) {
+                $note = $loadedNotesById[$candidateId] ?? null;
+
+                if (!$note instanceof Note) {
+                    $deniedNoteIds[$candidateId] = true;
+
+                    continue;
+                }
+
+                $referencedEmailIds = $this->extractEmailNoteReferencedIds($note);
+
+                if ($referencedEmailIds === []) {
+                    $noteType = $note->getType();
+                    $isExplicitEmailNote =
+                        $noteType === Note::TYPE_EMAIL_RECEIVED ||
+                        $noteType === Note::TYPE_EMAIL_SENT ||
+                        $note->getRelatedType() === Email::ENTITY_TYPE;
+
+                    if (!$isExplicitEmailNote) {
+                        $verifiedNoteIds[$candidateId] = true;
+                    } elseif ($canReadEmailScope && !$emailAlreadySqlVerified) {
+                        $verifiedNoteIds[$candidateId] = true;
+                    } else {
+                        $deniedNoteIds[$candidateId] = true;
+                    }
+
+                    continue;
+                }
+
+                if ($canReadEmailScope && $hasValidEmailRepo && $this->canReadLiveEmailNote($note, $emailMap)) {
+                    $verifiedNoteIds[$candidateId] = true;
+                } else {
+                    $deniedNoteIds[$candidateId] = true;
+                }
+            }
+
+            if (count($idRows) < $batchSize) {
+                break;
+            }
+        }
+
+        if ($deniedNoteIds === []) {
+            return;
+        }
+
+        if ($verifiedNoteIds === []) {
+            $builder->where($safeAlreadyVerifiedGuard);
+        } elseif (
+            count($deniedNoteIds) > self::MAX_EMAIL_NOTE_FILTER_IDS &&
+            count($verifiedNoteIds) <= self::MAX_EMAIL_NOTE_FILTER_IDS
+        ) {
+            $builder->where(
+                OrGroup::create(
+                    $safeAlreadyVerifiedGuard,
+                    Condition::in(
+                        Expression::column(Attribute::ID),
+                        array_map('strval', array_keys($verifiedNoteIds))
+                    )
+                )
+            );
+        } else {
+            foreach (array_chunk(array_map('strval', array_keys($deniedNoteIds)), 500) as $chunk) {
+                $builder->where([Attribute::ID . '!=' => $chunk]);
+            }
+        }
     }
 
     /**

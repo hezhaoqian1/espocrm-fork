@@ -284,7 +284,12 @@ class GlobalRecordService
     {
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
-        $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true);
+        $rawEmailId = $note->getData()->emailId ?? null;
+        $hasDataEmailId = is_string($rawEmailId) && $rawEmailId !== '';
+        $isEmailNote =
+            in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true) ||
+            $relatedType === Email::ENTITY_TYPE ||
+            $hasDataEmailId;
 
         if ($isEmailNote) {
             if (!$this->canReadScope(Email::ENTITY_TYPE)) {
@@ -297,18 +302,16 @@ class GlobalRecordService
                 $emailIdList[] = $relatedId;
             }
 
-            $rawEmailId = $note->getData()->emailId ?? null;
-
-            if (is_string($rawEmailId) && $rawEmailId !== '' && !in_array($rawEmailId, $emailIdList, true)) {
+            if ($hasDataEmailId && !in_array($rawEmailId, $emailIdList, true)) {
                 $emailIdList[] = $rawEmailId;
             }
 
             if ($emailIdList === []) {
-                if (!$this->hasAllReadLevel(Email::ENTITY_TYPE)) {
+                if (!$this->canReadMissingRelatedScope(Email::ENTITY_TYPE)) {
                     return false;
                 }
             } elseif (!$this->isValidRdbEntityType(Email::ENTITY_TYPE)) {
-                if (!$this->hasAllReadLevel(Email::ENTITY_TYPE)) {
+                if (!$this->isEffectiveCrmAdmin()) {
                     return false;
                 }
             } else {
@@ -316,7 +319,7 @@ class GlobalRecordService
                     $email = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $emailId);
 
                     if (!$email) {
-                        if (!$this->hasAllReadLevel(Email::ENTITY_TYPE)) {
+                        if (!$this->isEffectiveCrmAdmin()) {
                             return false;
                         }
 
@@ -334,7 +337,7 @@ class GlobalRecordService
             return true;
         }
 
-        if ($isEmailNote && $relatedType === Email::ENTITY_TYPE) {
+        if ($relatedType === Email::ENTITY_TYPE) {
             return true;
         }
 
@@ -377,20 +380,67 @@ class GlobalRecordService
         }
 
         if ($relatedId === null || $relatedId === '') {
-            return $this->hasAllReadLevel($relatedType);
+            return $this->canReadMissingRelatedScope($relatedType);
         }
 
         if (!$this->isValidRdbEntityType($relatedType)) {
-            return $this->hasAllReadLevel($relatedType);
+            return $this->canReadMissingRelatedScope($relatedType);
         }
 
         $related = $this->entityManager->getEntityById($relatedType, $relatedId);
 
-        if (!$related) {
-            return $this->hasAllReadLevel($relatedType);
+        if ($related) {
+            return $this->acl->tryCheck($related, Acl\Table::ACTION_READ);
         }
 
-        return $this->acl->tryCheck($related, Acl\Table::ACTION_READ);
+        $repo = $this->entityManager->getRepository($relatedType);
+
+        if ($repo instanceof RDBRepository) {
+            $deletedRelated = $repo
+                ->clone(
+                    SelectBuilder::create()
+                        ->from($relatedType)
+                        ->where([Attribute::ID => $relatedId])
+                        ->withDeleted()
+                        ->build()
+                )
+                ->findOne();
+
+            if ($deletedRelated) {
+                return $this->acl->tryCheck($deletedRelated, Acl\Table::ACTION_READ);
+            }
+        }
+
+        return $this->canReadMissingRelatedScope($relatedType);
+    }
+
+    private function isEffectiveCrmAdmin(): bool
+    {
+        return $this->user->isEffectiveAdmin() &&
+            !$this->user->isPortal() &&
+            $this->acl->checkAdmin();
+    }
+
+    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    {
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+    }
+
+    private function canReadMissingRelatedScope(string $scope): bool
+    {
+        if ($this->isEffectiveCrmAdmin()) {
+            return true;
+        }
+
+        if (!$this->hasAllReadLevel($scope)) {
+            return false;
+        }
+
+        if ($this->hasMandatoryAccessControlFilter($scope)) {
+            return false;
+        }
+
+        return true;
     }
 
     private function hasAllReadLevel(string $scope): bool
