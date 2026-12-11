@@ -2562,7 +2562,9 @@ class Finder
     private function whereClauseMayMultiplyRows(
         array $clause,
         EntityDefs $entityDefs,
-        int $depth = 0
+        int $depth = 0,
+        bool $hasBoundValue = false,
+        mixed $boundValue = null
     ): bool {
         if ($depth > self::MAX_WHERE_INSPECTION_DEPTH) {
             return true;
@@ -2570,9 +2572,13 @@ class Finder
 
         foreach ($clause as $key => $value) {
             if (is_int($key)) {
+                if ($value instanceof WhereItem) {
+                    $value = $value->getRaw();
+                }
+
                 if (
                     !is_array($value) ||
-                    $this->whereClauseMayMultiplyRows($value, $entityDefs, $depth + 1)
+                    $this->whereClauseMayMultiplyRows($value, $entityDefs, $depth + 1, $hasBoundValue, $boundValue)
                 ) {
                     return true;
                 }
@@ -2581,9 +2587,13 @@ class Finder
             }
 
             if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if ($value instanceof WhereItem) {
+                    $value = $value->getRaw();
+                }
+
                 if (
                     !is_array($value) ||
-                    $this->whereClauseMayMultiplyRows($value, $entityDefs, $depth + 1)
+                    $this->whereClauseMayMultiplyRows($value, $entityDefs, $depth + 1, $hasBoundValue, $boundValue)
                 ) {
                     return true;
                 }
@@ -2612,7 +2622,17 @@ class Finder
 
             $attrDefs = $entityDefs->getAttribute($expr);
 
-            if ($this->attributeConditionMayMultiplyRows($attrDefs, $opOrm, $value, $entityDefs, $depth)) {
+            if (
+                $this->attributeConditionMayMultiplyRows(
+                    $attrDefs,
+                    $opOrm,
+                    $value,
+                    $entityDefs,
+                    $depth,
+                    $hasBoundValue,
+                    $boundValue
+                )
+            ) {
                 return true;
             }
         }
@@ -2625,30 +2645,55 @@ class Finder
         string $opOrm,
         mixed $value,
         EntityDefs $entityDefs,
-        int $depth
+        int $depth,
+        bool $hasBoundValue = false,
+        mixed $boundValue = null
     ): bool {
         $customWhere = $attrDefs->getParam('where');
 
+        if ($customWhere !== null && !is_array($customWhere)) {
+            return true;
+        }
+
         if (is_array($customWhere)) {
-            $operatorKey = $this->resolveWhereOperatorKey($opOrm, $value, $this->getAttributeType($attrDefs));
+            $effectiveValue = ($hasBoundValue && $value === '{value}') ? $boundValue : $value;
+            $operatorKey = $this->resolveWhereOperatorKey($opOrm, $effectiveValue, $this->getAttributeType($attrDefs));
             $whereDef = $customWhere[$operatorKey] ?? null;
 
-            if (
-                !is_array($whereDef) ||
-                !empty($whereDef['joins']) ||
-                !empty($whereDef['leftJoins']) ||
-                !empty($whereDef['customJoin']) ||
-                !empty($whereDef['sql']) ||
-                !isset($whereDef['whereClause']) ||
-                !is_array($whereDef['whereClause'])
-            ) {
-                return true;
-            }
-
-            return $this->whereClauseMayMultiplyRows($whereDef['whereClause'], $entityDefs, $depth + 1);
+            return $this->customWhereDefMayMultiplyRows($whereDef, $entityDefs, $depth, $effectiveValue);
         }
 
         return $attrDefs->isNotStorable() || $this->getAttributeType($attrDefs) === Entity::FOREIGN;
+    }
+
+    private function customWhereDefMayMultiplyRows(
+        mixed $whereDef,
+        EntityDefs $entityDefs,
+        int $depth,
+        mixed $boundValue = null
+    ): bool {
+        if (
+            !is_array($whereDef) ||
+            !empty($whereDef['joins']) ||
+            !empty($whereDef['leftJoins']) ||
+            !empty($whereDef['customJoin']) ||
+            !empty($whereDef['sql']) ||
+            !isset($whereDef['whereClause'])
+        ) {
+            return true;
+        }
+
+        $nestedWhere = $whereDef['whereClause'];
+
+        if ($nestedWhere instanceof WhereItem) {
+            $nestedWhere = $nestedWhere->getRaw();
+        }
+
+        if (!is_array($nestedWhere)) {
+            return true;
+        }
+
+        return $this->whereClauseMayMultiplyRows($nestedWhere, $entityDefs, $depth + 1, true, $boundValue);
     }
 
     private function getAttributeType(AttributeDefs $attrDefs): ?string
@@ -2757,16 +2802,35 @@ class Finder
         }
 
         foreach ($clause as $key => $value) {
-            if (is_int($key)) {
-                if (is_array($value) && $this->isNonEmptyWhereArray($value)) {
-                    return true;
-                }
+            $isGroupKey = is_int($key);
 
-                continue;
+            if (!$isGroupKey) {
+                $trimmedKey = trim($key);
+                $isGroupKey = $trimmedKey === 'AND' || $trimmedKey === 'OR' || $trimmedKey === 'NOT';
             }
 
-            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
-                if (is_array($value) && $this->isNonEmptyWhereArray($value)) {
+            if ($isGroupKey) {
+                if ($value instanceof WhereItem) {
+                    $value = $value->getRaw();
+                }
+
+                if (is_array($value)) {
+                    if ($this->isNonEmptyWhereArray($value)) {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if (is_string($value)) {
+                    if (trim($value) !== '') {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if ($value !== null) {
                     return true;
                 }
 

@@ -163,10 +163,12 @@ class RecordService
                 $groupedEntities[] = $entity;
             }
 
-            if ($entity->getActionId() && $this->isActionGroupingEnabled() && !$isGroupingEnabled) {
-                $actionIds[] = $entity->getActionId();
+            $actionId = $entity->getActionId();
 
-                $groupedCount = $groupedCountMap[$entity->getActionId()] ?? 0;
+            if ($actionId !== null && $actionId !== '' && $this->isActionGroupingEnabled() && !$isGroupingEnabled) {
+                $actionIds[] = $actionId;
+
+                $groupedCount = $groupedCountMap[$actionId] ?? 0;
             }
 
             $entity->setGroupedCount($groupedCount);
@@ -864,7 +866,9 @@ class RecordService
 
                 if (
                     (!is_string($rawOwnerId) && !is_int($rawOwnerId)) ||
-                    (!is_string($rawId) && !is_int($rawId))
+                    $rawOwnerId === '' ||
+                    (!is_string($rawId) && !is_int($rawId)) ||
+                    $rawId === ''
                 ) {
                     continue;
                 }
@@ -1292,7 +1296,7 @@ class RecordService
         foreach ($collection as $notification) {
             $actionId = $notification->getActionId();
 
-            if ($actionId) {
+            if ($actionId !== null && $actionId !== '') {
                 $actionIdMap[$actionId] = $actionId;
             }
         }

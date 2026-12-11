@@ -62,6 +62,7 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use RuntimeException;
 
 class FinderTest extends TestCase
@@ -4232,5 +4233,313 @@ class FinderTest extends TestCase
                 "R2 case #$i must emit PostgreSQL outer LEFT JOIN account"
             );
         }
+    }
+
+    public function testNestedCustomWherePlaceholderValueKeepsDistinctWhenAnyOperatorMultipliesRows(): void
+    {
+        $rawMeta = $this->createOrmMetadataRaw([
+            'outerAlias' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    'IN' => [
+                        'whereClause' => [
+                            'innerAlias=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'innerAlias' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => [
+                            'firstName=' => '{value}',
+                        ],
+                    ],
+                    'IN' => [
+                        'leftJoins' => [['teams', 'teams']],
+                        'whereClause' => [
+                            'teams.name=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'outerEmptyInner' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => [
+                            'emptyCustomInner=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'emptyCustomInner' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [],
+            ],
+            'outerMalformedInner' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => [
+                            'malformedCustomInner=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'malformedCustomInner' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => 'not-an-array',
+            ],
+            'outerMultiplyingWhereItem' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    'IN' => [
+                        'whereClause' => [
+                            'innerMultiplyingWhereItem=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'innerMultiplyingWhereItem' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => WhereClause::fromRaw(['firstName=' => '{value}']),
+                    ],
+                    'IN' => [
+                        'whereClause' => WhereClause::fromRaw(['teams.name=' => '{value}']),
+                    ],
+                ],
+            ],
+            'outerSafeWhereItem' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    'IN' => [
+                        'whereClause' => [
+                            'innerSafeWhereItem=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'innerSafeWhereItem' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => WhereClause::fromRaw(['firstName=' => '{value}']),
+                    ],
+                    'IN' => [
+                        'whereClause' => WhereClause::fromRaw(['lastName=' => '{value}']),
+                    ],
+                ],
+            ],
+            // R2 Repros A/B/C: notStorable inner attribute with custom where ONLY for '=' (missing operators fall back to notStorable -> fail closed with DISTINCT).
+            'innerOnlyEq' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => ['firstName=' => '{value}'],
+                    ],
+                ],
+            ],
+            'outerOpMismatch' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => ['innerOnlyEq!=' => '{value}'],
+                    ],
+                ],
+            ],
+            'outerInMissing' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    'IN' => [
+                        'whereClause' => ['innerOnlyEq=' => '{value}'],
+                    ],
+                ],
+            ],
+            // Precision check: scalar '=' delegating to inner attribute whose '=' is safe (only 'IN' joins).
+            'outerScalarSafe' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => ['innerSafeEqMultiplyingIn=' => '{value}'],
+                    ],
+                ],
+            ],
+            'innerSafeEqMultiplyingIn' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => ['firstName=' => '{value}'],
+                    ],
+                    'IN' => [
+                        'leftJoins' => [['teams', 'teams']],
+                        'whereClause' => ['teams.name=' => '{value}'],
+                    ],
+                ],
+            ],
+        ]);
+
+        $provider = $this->createMock(MetadataDataProvider::class);
+        $provider->method('get')->willReturn($rawMeta);
+        $metadata = new Metadata($provider);
+
+        $cases = [
+            ['outerAlias=' => ['Sales', 'Support'], 'expectedDistinct' => true, 'label' => 'nested {value} with multiplying IN leftJoins'],
+            ['outerEmptyInner=' => 'x', 'expectedDistinct' => true, 'label' => 'nested {value} with empty customWhere'],
+            ['outerMalformedInner=' => 'x', 'expectedDistinct' => true, 'label' => 'nested {value} with non-array customWhere'],
+            ['outerMultiplyingWhereItem=' => ['Sales', 'Support'], 'expectedDistinct' => true, 'label' => 'nested {value} with multiplying WhereItem'],
+            ['outerSafeWhereItem=' => ['Alice', 'Bob'], 'expectedDistinct' => false, 'label' => 'nested {value} with all-safe WhereItem'],
+            ['outerOpMismatch=' => 'Sales', 'expectedDistinct' => true, 'label' => 'Repro A: outer = delegates to inner != absent from custom where'],
+            ['outerInMissing=' => ['Sales', 'Support'], 'expectedDistinct' => true, 'label' => 'Repro B: outer IN delegates to inner = missing IN custom where'],
+            ['innerOnlyEq!=' => '{value}', 'expectedDistinct' => true, 'label' => 'Repro C: direct literal {value} on missing != operator fails closed'],
+            ['outerScalarSafe=' => 'Alice', 'expectedDistinct' => false, 'label' => 'Precision: scalar = delegates to inner = (safe) without false-positive DISTINCT from IN'],
+        ];
+
+        foreach ($cases as $case) {
+            $captured = [];
+            $repo = $this->createRecordingRepository($captured, [
+                0 => new EntityCollection([]),
+                1 => new EntityCollection([]),
+            ]);
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getDefs')->willReturn($metadata->getDefs());
+            $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+            $finder = new Finder(
+                $em,
+                $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+                $this->createMock(WhereBuilderFactory::class),
+            );
+
+            $attrKey = array_key_first($case);
+            $this->assertIsString($attrKey);
+
+            $where = OrGroup::createBuilder()
+                ->add(WhereClause::fromRaw([$attrKey => $case[$attrKey]]))
+                ->add(Cond::equal(Cond::column('code'), 'C-1'))
+                ->build();
+
+            $finder->findByWhere($this->createStubEntity('Contact'), $where);
+
+            $this->assertCount(2, $captured, $case['label']);
+
+            // Find the branch query containing $attrKey (order depends on indexability).
+            $targetQuery = null;
+
+            foreach ($captured as $query) {
+                $rawWhere = $query->getWhere()?->getRaw() ?? [];
+                $encodedWhere = json_encode($rawWhere, JSON_THROW_ON_ERROR);
+
+                if (str_contains($encodedWhere, '"' . $attrKey . '"')) {
+                    $targetQuery = $query;
+
+                    break;
+                }
+            }
+
+            $this->assertNotNull($targetQuery, 'Expected branch query for ' . $case['label']);
+            $this->assertSame($case['expectedDistinct'], $targetQuery->isDistinct(), $case['label']);
+        }
+    }
+
+    public function testIsNonEmptyWhereArrayRecognizesRawStringAndWhereItemPredicates(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        // 1. Behavioral test: OR with indexed firstName + AND containing raw SQL string predicate must split into 2 queries.
+        $capturedRawSql = [];
+        $repoRawSql = $this->createRecordingRepository($capturedRawSql, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+
+        $emRawSql = $this->createMock(EntityManager::class);
+        $emRawSql->method('getDefs')->willReturn($metadata->getDefs());
+        $emRawSql->method('getRDBRepository')->with('Contact')->willReturn($repoRawSql);
+
+        $finderRawSql = new Finder(
+            $emRawSql,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $whereWithRawSql = WhereClause::fromRaw([
+            'OR' => [
+                'firstName=' => 'Alice',
+                'AND' => ["contact.last_name = 'Smith'"],
+            ],
+        ]);
+
+        $finderRawSql->findByWhere($this->createStubEntity('Contact'), $whereWithRawSql);
+        $this->assertCount(2, $capturedRawSql, 'Raw SQL string predicate under AND must not be misclassified as empty');
+
+        // 2. Behavioral test: OR with indexed firstName + AND containing WhereItem value must split into 2 queries.
+        $capturedWhereItem = [];
+        $repoWhereItem = $this->createRecordingRepository($capturedWhereItem, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+
+        $emWhereItem = $this->createMock(EntityManager::class);
+        $emWhereItem->method('getDefs')->willReturn($metadata->getDefs());
+        $emWhereItem->method('getRDBRepository')->with('Contact')->willReturn($repoWhereItem);
+
+        $finderWhereItem = new Finder(
+            $emWhereItem,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $whereWithWhereItem = WhereClause::fromRaw([
+            'OR' => [
+                'firstName=' => 'Alice',
+                'AND' => [Cond::equal(Cond::column('lastName'), 'Smith')],
+            ],
+        ]);
+
+        $finderWhereItem->findByWhere($this->createStubEntity('Contact'), $whereWithWhereItem);
+        $this->assertCount(2, $capturedWhereItem, 'WhereItem predicate under AND must not be misclassified as empty');
+
+        // 3. Direct edge-case matrix for isNonEmptyWhereArray().
+        $method = new ReflectionMethod(Finder::class, 'isNonEmptyWhereArray');
+        $method->setAccessible(true);
+
+        $this->assertTrue($method->invoke($finderRawSql, ["contact.first_name = 'Alice'"]));
+        $this->assertTrue($method->invoke($finderRawSql, ['AND' => ["contact.first_name = 'Alice'"]]));
+        $this->assertTrue($method->invoke($finderRawSql, [WhereClause::fromRaw(['firstName=' => 'Alice'])]));
+        $this->assertTrue($method->invoke($finderRawSql, ['AND' => WhereClause::fromRaw(['firstName=' => 'Alice'])]));
+        $this->assertTrue($method->invoke($finderRawSql, ['  OR ' => WhereClause::fromRaw(['firstName=' => 'Alice'])]));
+        $this->assertTrue($method->invoke($finderRawSql, [Expression::create('1=1')]));
+        $this->assertTrue($method->invoke($finderRawSql, ['NOT' => Expression::create('1=1')]));
+
+        $this->assertFalse($method->invoke($finderRawSql, []));
+        $this->assertFalse($method->invoke($finderRawSql, ['   ']));
+        $this->assertFalse($method->invoke($finderRawSql, [null]));
+        $this->assertFalse($method->invoke($finderRawSql, ['AND' => null]));
+        $this->assertFalse($method->invoke($finderRawSql, ['  AND ' => []]));
+        $this->assertFalse($method->invoke($finderRawSql, ['  OR ' => [WhereClause::fromRaw([])]]));
+        $this->assertFalse($method->invoke($finderRawSql, ['NOT' => WhereClause::fromRaw([])]));
+        $this->assertFalse($method->invoke($finderRawSql, ['AND' => '   ']));
+        $this->assertFalse($method->invoke($finderRawSql, ['OR' => '']));
+        $this->assertFalse($method->invoke($finderRawSql, ['NOT' => '   ']));
     }
 }

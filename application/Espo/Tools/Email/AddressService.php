@@ -235,7 +235,7 @@ class AddressService
             ->from($entityType)
             ->withAccessControlFilter();
 
-        if ($textFilter) {
+        if ($textFilter !== null && $textFilter !== '') {
             $selectBuilder->withTextFilter($textFilter);
         }
 
@@ -323,7 +323,7 @@ class AddressService
                         continue;
                     }
 
-                    if (!empty($item->invalid)) {
+                    if (!empty($item->invalid) || !empty($item->optOut)) {
                         $skipPrimaryEmailAddress = true;
                     }
                 }

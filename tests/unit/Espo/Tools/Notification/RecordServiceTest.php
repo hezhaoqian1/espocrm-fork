@@ -2680,4 +2680,138 @@ class RecordServiceTest extends TestCase
             $fallbackFields,
         );
     }
+
+    public function testPrepareCollectionSkipsEmptyStringIdsInLinkMultipleBatchRowsWithoutCrash(): void
+    {
+        $user = $this->createUser();
+        $note = $this->createNote('note-empty-row', ['type' => Note::TYPE_POST, 'isGlobal' => true]);
+        $notif = $this->createNotification('notif-empty-row', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note-empty-row',
+        ]);
+
+        $noteStats = [];
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-empty-row' => $note], $noteStats);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+
+                if ($query->getFrom() === Attachment::ENTITY_TYPE) {
+                    return $this->createStatementFromRows([
+                        [
+                            '__ownerId' => 'note-empty-row',
+                            'id' => '',
+                            'name' => 'Broken Empty Id',
+                            'type' => 'text/plain',
+                        ],
+                        [
+                            '__ownerId' => '',
+                            'id' => 'att-empty-owner',
+                            'name' => 'Broken Empty Owner',
+                            'type' => 'text/plain',
+                        ],
+                        [
+                            '__ownerId' => 'note-empty-row',
+                            'id' => '0',
+                            'name' => 'Zero Id Attachment',
+                            'type' => 'text/plain',
+                        ],
+                        [
+                            '__ownerId' => 'note-empty-row',
+                            'id' => 'att-valid',
+                            'name' => 'Valid Attachment',
+                            'type' => 'image/png',
+                        ],
+                    ]);
+                }
+
+                return $this->createStatementFromRows([]);
+            });
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection([$notif], Notification::ENTITY_TYPE),
+            $user,
+        );
+
+        $this->assertCount(1, $result);
+        /** @var stdClass $noteData */
+        $noteData = $notif->get('noteData');
+        $this->assertSame(['0', 'att-valid'], $noteData->attachmentsIds);
+        $this->assertEquals((object) ['0' => 'Zero Id Attachment', 'att-valid' => 'Valid Attachment'], $noteData->attachmentsNames);
+        $this->assertEquals((object) ['0' => 'text/plain', 'att-valid' => 'image/png'], $noteData->attachmentsTypes);
+    }
+
+    public function testGetHandlesZeroStringActionIdForGroupedCountsAndMarkAsRead(): void
+    {
+        $user = $this->createUser('u-zero-act');
+
+        $this->preferencesProvider->method('tryGet')->willReturn(null);
+        $this->config->method('get')->with('notificationGrouping')->willReturn(true);
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')->willReturn(SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        $notifZero = $this->createNotification('n-zero', ['type' => Notification::TYPE_ASSIGN, 'actionId' => '0']);
+        $notifEmpty = $this->createNotification('n-empty', ['type' => Notification::TYPE_ASSIGN, 'actionId' => '']);
+
+        $notifSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $notifSelectBuilder->method('find')->willReturn(
+            new EntityCollection([$notifZero, $notifEmpty], Notification::ENTITY_TYPE),
+        );
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo->method('clone')->willReturn($notifSelectBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(Notification::class)
+            ->willReturn($notifRepo);
+
+        $selectQueries = [];
+        $updateQueries = [];
+
+        $this->queryExecutor
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$selectQueries, &$updateQueries): PDOStatement {
+                if ($query instanceof Select) {
+                    $selectQueries[] = $query;
+                    $this->assertCompilesForMysqlAndPostgres($query);
+
+                    return $this->createStatementFromRows([
+                        ['actionId' => '0', 'count' => '3'],
+                    ]);
+                }
+
+                if ($query instanceof Update) {
+                    $updateQueries[] = $query;
+
+                    return $this->createStatementFromRows([]);
+                }
+
+                throw new \RuntimeException('Unexpected query: ' . $query::class);
+            });
+
+        $recordCollection = $this->service->get($user, SearchParams::create()->withMaxSize(10));
+        $items = [...$recordCollection->getCollection()];
+
+        $this->assertCount(1, $selectQueries, 'Action grouped count query must be executed for actionId "0"');
+        /** @var array<string, mixed> $selectWhere */
+        $selectWhere = $selectQueries[0]->getRaw()['whereClause'] ?? [];
+        $this->assertSame(['0'], $selectWhere[Notification::ATTR_ACTION_ID] ?? null);
+
+        $this->assertSame(3, $items[0]->get('groupedCount'));
+        $this->assertNull($items[1]->get('groupedCount'));
+
+        $this->assertCount(1, $updateQueries);
+        $rawUpdateWhere = $updateQueries[0]->getRaw()['whereClause'] ?? [];
+        $this->assertStringContainsString('"0"', json_encode($rawUpdateWhere, JSON_THROW_ON_ERROR));
+    }
 }

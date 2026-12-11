@@ -272,6 +272,7 @@ class AddressServiceTest extends TestCase
     ): AddressService {
         $state['clonedQueriesByType'] = [];
         $state['inboundEmailQueries'] = 0;
+        $state['textFiltersByType'] = [];
 
         $config = $this->createMock(Config::class);
         $config->method('get')->willReturnCallback(
@@ -316,7 +317,7 @@ class AddressServiceTest extends TestCase
 
         $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
         $selectBuilderFactory->method('create')->willReturnCallback(
-            function (): CoreSelectBuilder {
+            function () use (&$state): CoreSelectBuilder {
                 $entityType = '';
 
                 $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
@@ -328,7 +329,13 @@ class AddressServiceTest extends TestCase
                     }
                 );
                 $coreSelectBuilder->method('withAccessControlFilter')->willReturnSelf();
-                $coreSelectBuilder->method('withTextFilter')->willReturnSelf();
+                $coreSelectBuilder->method('withTextFilter')->willReturnCallback(
+                    static function (string $textFilter) use (&$entityType, &$state, $coreSelectBuilder): CoreSelectBuilder {
+                        $state['textFiltersByType'][$entityType][] = $textFilter;
+
+                        return $coreSelectBuilder;
+                    }
+                );
                 $coreSelectBuilder->method('buildQueryBuilder')->willReturnCallback(
                     static function () use (&$entityType): OrmSelectBuilder {
                         return OrmSelectBuilder::create()->from($entityType);
@@ -1274,5 +1281,102 @@ class AddressServiceTest extends TestCase
                 'entityId' => 'inb-null',
             ],
         ], $result);
+    }
+
+    public function testOnlyActualSkipsOptedOutPrimaryEmailEvenWhenEmailAddressIsOptedOutNotSelected(): void
+    {
+        $entityDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'emailAddress' => ['type' => AttributeType::VARCHAR],
+                'emailAddressIsOptedOut' => ['type' => AttributeType::BOOL],
+            ],
+            'relations' => [],
+        ];
+
+        // Mimic real ORM fetch with select(['id', 'emailAddress', 'name']): emailAddressIsOptedOut is NOT populated (null).
+        $entity = new BaseEntity(Contact::ENTITY_TYPE, $entityDefs);
+        $entity->set('id', 'c-optout-unselected');
+        $entity->set('name', 'Opted Out Contact');
+        $entity->set('emailAddress', 'primary-optout@example.com');
+        $this->assertNull($entity->get('emailAddressIsOptedOut'));
+
+        $dataMap = [
+            'c-optout-unselected' => [
+                (object) [
+                    'emailAddress' => 'primary-optout@example.com',
+                    'lower' => 'primary-optout@example.com',
+                    'primary' => true,
+                    'optOut' => true,
+                    'invalid' => false,
+                ],
+                (object) [
+                    'emailAddress' => 'secondary-active@example.com',
+                    'lower' => 'secondary-active@example.com',
+                    'primary' => false,
+                    'optOut' => false,
+                    'invalid' => false,
+                ],
+            ],
+        ];
+
+        $repoActual = $this->createMock(EmailAddressRepository::class);
+        $repoActual->expects($this->never())->method('getEmailAddressData');
+        $repoActual->expects($this->once())
+            ->method('getEmailAddressDataByEntityIdList')
+            ->with(Contact::ENTITY_TYPE, ['c-optout-unselected'])
+            ->willReturn($dataMap);
+
+        $serviceActual = $this->buildAddressService(
+            emailAddressRepository: $repoActual,
+            entitiesByType: [Contact::ENTITY_TYPE => [$entity]],
+            lookupEntityTypeList: [Contact::ENTITY_TYPE],
+        );
+
+        $onlyActualResults = $serviceActual->searchInAddressBook('example', 20, true);
+        $this->assertSame(
+            ['secondary-active@example.com'],
+            array_column($onlyActualResults, 'emailAddress')
+        );
+
+        $repoAll = $this->createMock(EmailAddressRepository::class);
+        $repoAll->expects($this->never())->method('getEmailAddressData');
+        $repoAll->expects($this->once())
+            ->method('getEmailAddressDataByEntityIdList')
+            ->with(Contact::ENTITY_TYPE, ['c-optout-unselected'])
+            ->willReturn($dataMap);
+
+        $serviceAll = $this->buildAddressService(
+            emailAddressRepository: $repoAll,
+            entitiesByType: [Contact::ENTITY_TYPE => [$entity]],
+            lookupEntityTypeList: [Contact::ENTITY_TYPE],
+        );
+
+        $allResults = $serviceAll->searchInAddressBook('example', 20, false);
+        $this->assertSame(
+            ['primary-optout@example.com', 'secondary-active@example.com'],
+            array_column($allResults, 'emailAddress')
+        );
+    }
+
+    public function testSearchInEntityTypeAppliesZeroStringTextFilter(): void
+    {
+        $emailAddressRepository = $this->createMock(EmailAddressRepository::class);
+        $emailAddressRepository->expects($this->never())->method('getEmailAddressData');
+        $emailAddressRepository->expects($this->never())->method('getEmailAddressDataByEntityIdList');
+
+        $state = [];
+        $service = $this->buildAddressService(
+            emailAddressRepository: $emailAddressRepository,
+            entitiesByType: [Contact::ENTITY_TYPE => []],
+            state: $state,
+        );
+
+        $service->searchInEntityType(Contact::ENTITY_TYPE, '0', 10);
+        $service->searchInEntityType(Contact::ENTITY_TYPE, 'abc', 10);
+        $service->searchInEntityType(Contact::ENTITY_TYPE, '', 10);
+
+        $this->assertSame(['0', 'abc'], $state['textFiltersByType'][Contact::ENTITY_TYPE] ?? []);
     }
 }
