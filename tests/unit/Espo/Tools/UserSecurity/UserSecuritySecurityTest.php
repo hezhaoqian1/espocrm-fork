@@ -1455,7 +1455,7 @@ class UserSecuritySecurityTest extends TestCase
         }
     }
 
-    public function testPostPasswordChangeRequestRejectsInvalidUrlTypeAndUntrimmedCredentials(): void
+    public function testPostPasswordChangeRequestRejectsInvalidTypesEmptyAndControlChars(): void
     {
         $service = $this->createMock(RecoveryService::class);
         $service->expects($this->never())->method('request');
@@ -1465,10 +1465,21 @@ class UserSecuritySecurityTest extends TestCase
             (object) ['userName' => 'alice', 'emailAddress' => 'alice@example.com', 'url' => ['evil']],
             (object) ['userName' => 'alice', 'emailAddress' => 'alice@example.com', 'url' => 123],
             (object) ['userName' => 'alice', 'emailAddress' => 'alice@example.com', 'url' => true],
-            (object) ['userName' => 'alice ', 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => null, 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => 123, 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => ['alice'], 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => '', 'emailAddress' => 'alice@example.com'],
             (object) ['userName' => '   ', 'emailAddress' => 'alice@example.com'],
-            (object) ['userName' => 'alice', 'emailAddress' => ' alice@example.com'],
+            (object) ['userName' => 'alice', 'emailAddress' => null],
+            (object) ['userName' => 'alice', 'emailAddress' => 456],
+            (object) ['userName' => 'alice', 'emailAddress' => ['alice@example.com']],
+            (object) ['userName' => 'alice', 'emailAddress' => ''],
             (object) ['userName' => 'alice', 'emailAddress' => '   '],
+            (object) ['userName' => "ali\nce", 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => "alice\r\n", 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => "alice\0", 'emailAddress' => 'alice@example.com'],
+            (object) ['userName' => 'alice', 'emailAddress' => "alice@example.com\r\nBcc: evil@example.com"],
+            (object) ['userName' => 'alice', 'emailAddress' => "alice@exa\0mple.com"],
         ];
 
         foreach ($badBodies as $i => $body) {
@@ -1485,6 +1496,152 @@ class UserSecuritySecurityTest extends TestCase
 
             $this->assertTrue($thrown, "Expected BadRequest for PostPasswordChangeRequest payload #{$i}");
         }
+    }
+
+    public function testPostPasswordChangeRequestTrimsCredentialsAndPreservesStrictUrl(): void
+    {
+        $capturedCalls = [];
+
+        $service = $this->createMock(RecoveryService::class);
+        $service->expects($this->exactly(2))
+            ->method('request')
+            ->willReturnCallback(function (string $emailAddress, string $userName, ?string $url) use (&$capturedCalls): bool {
+                $capturedCalls[] = [
+                    'emailAddress' => $emailAddress,
+                    'userName' => $userName,
+                    'url' => $url,
+                ];
+
+                return true;
+            });
+
+        $action = new PostPasswordChangeRequest($service);
+
+        $request1 = $this->createMock(Request::class);
+        $request1->method('getParsedBody')->willReturn((object) [
+            'userName' => '  alice  ',
+            'emailAddress' => ' alice@example.com ',
+            'url' => 'https://my-site.com/',
+        ]);
+        $response1 = $action->process($request1);
+        $this->assertSame(200, $response1->getStatusCode());
+
+        // Url must NOT be trimmed so UrlValidator strictly rejects padded URLs.
+        $request2 = $this->createMock(Request::class);
+        $request2->method('getParsedBody')->willReturn((object) [
+            'userName' => "\talice ",
+            'emailAddress' => " alice@example.com\t",
+            'url' => ' https://my-site.com/',
+        ]);
+        $response2 = $action->process($request2);
+        $this->assertSame(200, $response2->getStatusCode());
+
+        $this->assertSame(
+            [
+                [
+                    'emailAddress' => 'alice@example.com',
+                    'userName' => 'alice',
+                    'url' => 'https://my-site.com/',
+                ],
+                [
+                    'emailAddress' => 'alice@example.com',
+                    'userName' => 'alice',
+                    'url' => ' https://my-site.com/',
+                ],
+            ],
+            $capturedCalls
+        );
+    }
+
+    public function testChangePasswordByRecoverySucceedsForAdminCreatedRequestWhenPasswordRecoveryDisabled(): void
+    {
+        $requestEntity = $this->createPasswordChangeRequestMock(
+            'req-admin-1',
+            'u1',
+            'admin-created-token',
+            DateTime::createNow()->toString(),
+            'https://my-site.com/'
+        );
+        $user = $this->createUserMock('u1', User::TYPE_REGULAR, true);
+
+        $pcrSelect = $this->createMock(RDBSelectBuilder::class);
+        $pcrSelect->expects($this->once())->method('forUpdate')->willReturnSelf();
+        $pcrSelect->method('findOne')->willReturn($requestEntity);
+        $pcrSelect->method('find')->willReturn(new EntityCollection());
+
+        $pcrRepo = $this->createMock(RDBRepository::class);
+        $pcrRepo->method('where')->willReturn($pcrSelect);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('u1')->willReturn($user);
+
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(fn (Closure $fn): mixed => $fn());
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($transactionManager);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->willReturnCallback(fn (string $class) => match ($class) {
+                PasswordChangeRequest::class => $pcrRepo,
+                User::class => $userRepo,
+                default => $this->createMock(RDBRepository::class),
+            });
+        $entityManager->method('getRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $entityManager->expects($this->once())->method('saveEntity')->with($user);
+        $entityManager->expects($this->once())->method('removeEntity')->with($requestEntity);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(fn (string $key): mixed => match ($key) {
+            'passwordRecoveryDisabled' => true,
+            default => null,
+        });
+
+        $revokeService = $this->createMock(RevokeAuthenticationTokensService::class);
+        $revokeService->expects($this->once())->method('revokeAll')->with('u1');
+
+        $recoveryService = $this->createRecoveryService(
+            entityManager: $entityManager,
+            config: $config,
+        );
+        $passwordService = $this->createPasswordService(
+            currentUser: $this->createUserMock('system', User::TYPE_SYSTEM, true),
+            config: $config,
+            entityManager: $entityManager,
+            recoveryService: $recoveryService,
+            revokeService: $revokeService,
+        );
+
+        $url = $passwordService->changePasswordByRecovery('admin-created-token', 'StrongPass123!');
+
+        $this->assertSame('https://my-site.com/', $url);
+    }
+
+    public function testRecoveryServiceRequestStillThrowsForbiddenWhenPasswordRecoveryDisabled(): void
+    {
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(fn (string $key): mixed => match ($key) {
+            'passwordRecoveryDisabled' => true,
+            default => null,
+        });
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+
+        $emailSender = $this->createMock(EmailSender::class);
+        $emailSender->expects($this->never())->method('create');
+
+        $service = $this->createRecoveryService(
+            entityManager: $entityManager,
+            config: $config,
+            emailSender: $emailSender,
+        );
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Disabled');
+
+        $service->request('alice@example.com', 'alice', null);
     }
 
     public function testPostPasswordRecoveryRejectsInvalidIdInputs(): void

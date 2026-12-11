@@ -53,13 +53,18 @@ class PostPasswordChangeRequest implements Action
 
         if (
             !is_string($userName) ||
-            $userName === '' ||
-            trim($userName) !== $userName ||
             !is_string($emailAddress) ||
-            $emailAddress === '' ||
-            trim($emailAddress) !== $emailAddress ||
-            ($url !== null && !is_string($url))
+            ($url !== null && !is_string($url)) ||
+            preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $userName) === 1 ||
+            preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $emailAddress) === 1
         ) {
+            throw new BadRequest();
+        }
+
+        $userName = trim($userName);
+        $emailAddress = trim($emailAddress);
+
+        if ($userName === '' || $emailAddress === '') {
             throw new BadRequest();
         }
 

@@ -1125,6 +1125,13 @@ class CaptureService
             $fieldAttributeList = $this->fieldUtil->getActualAttributeList(Lead::ENTITY_TYPE, $field);
 
             $attributeList = array_merge($attributeList, $fieldAttributeList);
+
+            if (
+                $field === Field::NAME ||
+                $this->fieldUtil->getFieldType(Lead::ENTITY_TYPE, $field) === 'personName'
+            ) {
+                $attributeList[] = $field;
+            }
         }
 
         foreach (array_keys(get_object_vars($data)) as $k) {

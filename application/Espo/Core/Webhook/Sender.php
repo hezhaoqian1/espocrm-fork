@@ -34,6 +34,7 @@ use Espo\Core\Api\Route\ContentType;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Json;
+use Espo\Core\Utils\Security\HostCheck;
 use Espo\Core\Utils\Security\UrlCheck;
 use Espo\Entities\Webhook;
 use Espo\Core\HttpClient;
@@ -50,6 +51,8 @@ class Sender
     private const int TIMEOUT = 10;
     private const int MAX_CONNECT_TIMEOUT = 30;
     private const int MAX_TIMEOUT = 60;
+
+    private ?HostCheck $hostCheck = null;
 
     public function __construct(
         private Config $config,
@@ -71,8 +74,8 @@ class Sender
         $url = $this->getUrl($webhook);
         $matchedAllowed = $this->getAddressUtil()->matchAllowedAddress($url);
 
-        if ($matchedAllowed === null && !$this->urlCheck->isUrlAndNotInternal($url)) {
-            throw new Error("Webhook URL host is not allowed.");
+        if ($matchedAllowed === null) {
+            $this->assertHostNotStaticallyInternal($url);
         }
 
         $payload = Json::encode($dataList);
@@ -119,13 +122,7 @@ class Sender
             throw new Error("Webhook request failed.", previous: $e);
         }
 
-        $code = $response->getStatusCode();
-
-        if ($code >= 300 && $code < 400) {
-            throw new Error("Webhook URL returned a redirect response ($code), which is not allowed.");
-        }
-
-        return $code;
+        return $response->getStatusCode();
     }
 
     private function buildSignature(Webhook $webhook, string $payload, #[SensitiveParameter] string $secretKey): string
@@ -165,6 +162,60 @@ class Sender
     private function getAddressUtil(): AddressUtil
     {
         return $this->addressUtil ??= new AddressUtil($this->config);
+    }
+
+    private function getHostCheck(): HostCheck
+    {
+        return $this->hostCheck ??= new HostCheck();
+    }
+
+    /**
+     * Zero-DNS pre-check blocking literal internal/special IP addresses, alternate numeric IP
+     * encodings, and localhost before creating the HTTP client. Public hostnames are left to
+     * HttpClient\Client's InternalHostRestriction for single-pass DNS validation and pinning.
+     *
+     * @throws Error
+     */
+    private function assertHostNotStaticallyInternal(string $url): void
+    {
+        $parsed = AddressUtil::parseValidUrl($url);
+
+        if ($parsed === null) {
+            throw new Error("Webhook URL is not valid.");
+        }
+
+        $host = $parsed['host'];
+        $hostCheck = $this->getHostCheck();
+
+        if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
+            $ip = substr($host, 1, -1);
+
+            if (filter_var($ip, FILTER_VALIDATE_IP) === false || !$hostCheck->ipAddressIsNotInternal($ip)) {
+                throw new Error("Webhook URL host is not allowed.");
+            }
+
+            return;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            if (!$hostCheck->ipAddressIsNotInternal($host)) {
+                throw new Error("Webhook URL host is not allowed.");
+            }
+
+            return;
+        }
+
+        $trimmedHost = rtrim($host, '.');
+
+        if (
+            $trimmedHost === '' ||
+            $trimmedHost === 'localhost' ||
+            str_ends_with($trimmedHost, '.localhost') ||
+            !$hostCheck->isDomainHost($host) ||
+            !$hostCheck->isDomainHost($trimmedHost)
+        ) {
+            throw new Error("Webhook URL host is not allowed.");
+        }
     }
 
     private function prepareRequest(

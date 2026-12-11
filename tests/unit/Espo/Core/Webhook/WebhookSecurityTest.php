@@ -196,7 +196,11 @@ class WebhookSecurityTest extends TestCase
             'hex ip loopback' => ['http://0x7f000001/hook'],
             'shorthand ip loopback' => ['http://127.1/hook'],
             'decimal ip loopback' => ['http://2130706433/hook'],
-            'unresolvable dns fails closed' => ['https://nonexistent.invalid.espocrm-test/hook'],
+            'octal ip loopback' => ['http://0177.0.0.1/hook'],
+            'trailing dot ip loopback' => ['http://127.0.0.1./hook'],
+            'localhost' => ['http://localhost/hook'],
+            'localhost trailing dot' => ['http://localhost./hook'],
+            'subdomain localhost' => ['http://api.localhost/hook'],
         ];
     }
 
@@ -350,7 +354,7 @@ class WebhookSecurityTest extends TestCase
     }
 
     #[DataProvider('redirectStatusCodeProvider')]
-    public function testSenderRejectsRedirectResponseCodes(int $statusCode): void
+    public function testSenderDisablesRedirectsAndReturns3xxStatusCodeWithoutFollowing(int $statusCode): void
     {
         $config = $this->createMock(Config::class);
         $config->method('get')->willReturnCallback(
@@ -367,8 +371,16 @@ class WebhookSecurityTest extends TestCase
         $client = $this->createMock(HttpClient\Client::class);
         $client->expects($this->once())->method('send')->willReturn($response);
 
+        $capturedOptions = null;
+
         $clientFactory = $this->createMock(HttpClient\ClientFactory::class);
-        $clientFactory->method('create')->willReturn($client);
+        $clientFactory->expects($this->once())
+            ->method('create')
+            ->willReturnCallback(function (HttpClient\Options $options) use (&$capturedOptions, $client): HttpClient\Client {
+                $capturedOptions = $options;
+
+                return $client;
+            });
 
         $webhook = $this->createMock(Webhook::class);
         $webhook->method('isActive')->willReturn(true);
@@ -377,9 +389,119 @@ class WebhookSecurityTest extends TestCase
 
         $sender = new Sender($config, $urlCheck, $clientFactory);
 
-        $this->expectException(Error::class);
+        $code = $sender->send($webhook, [['id' => '1']]);
 
-        $sender->send($webhook, [['id' => '1']]);
+        $this->assertSame($statusCode, $code);
+        $this->assertInstanceOf(HttpClient\Options::class, $capturedOptions);
+        $this->assertFalse($capturedOptions->redirect->allow);
+    }
+
+    public function testSenderDelegatesHostnameDnsCheckToHttpClientWithoutRedundantPreCheck(): void
+    {
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(
+            fn (string $key, mixed $default = null): mixed => match ($key) {
+                'webhookAllowedAddressList' => [],
+                default => $default,
+            }
+        );
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrl')->willReturn(true);
+        $urlCheck->expects($this->never())->method('isUrlAndNotInternal');
+
+        $response = $this->createMock(ResponseInterface::class);
+        $response->method('getStatusCode')->willReturn(200);
+
+        $client = $this->createMock(HttpClient\Client::class);
+        $client->expects($this->once())->method('send')->willReturn($response);
+
+        $capturedOptions = null;
+
+        $clientFactory = $this->createMock(HttpClient\ClientFactory::class);
+        $clientFactory->expects($this->once())
+            ->method('create')
+            ->willReturnCallback(function (HttpClient\Options $options) use (&$capturedOptions, $client): HttpClient\Client {
+                $capturedOptions = $options;
+
+                return $client;
+            });
+
+        $webhook = $this->createMock(Webhook::class);
+        $webhook->method('isActive')->willReturn(true);
+        $webhook->method('getUrl')->willReturn('https://hooks.example.com/webhook');
+        $webhook->method('getId')->willReturn('wh1');
+
+        $sender = new Sender($config, $urlCheck, $clientFactory);
+        $code = $sender->send($webhook, [['id' => '1']]);
+
+        $this->assertSame(200, $code);
+        $this->assertInstanceOf(HttpClient\Options::class, $capturedOptions);
+        $this->assertTrue($capturedOptions->internalHostRestriction->restrict);
+        $this->assertSame([], $capturedOptions->internalHostRestriction->allowed);
+        $this->assertFalse($capturedOptions->redirect->allow);
+    }
+
+    public function testSenderFailsClosedViaHttpClientWhenHostnameUnresolvableOrResolvesToInternalIp(): void
+    {
+        $cases = [
+            'unresolvable dns' => ['https://nonexistent.invalid.espocrm-test/hook', []],
+            'dns resolves to loopback' => ['https://rebind.example.com/hook', ['127.0.0.1']],
+            'dns resolves to metadata ip' => ['https://rebind-meta.example.com/hook', ['169.254.169.254']],
+        ];
+
+        foreach ($cases as $label => [$url, $resolvedIps]) {
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturnCallback(
+                fn (string $key, mixed $default = null): mixed => match ($key) {
+                    'webhookAllowedAddressList' => [],
+                    default => $default,
+                }
+            );
+
+            $stubHostCheck = new class ($resolvedIps) extends HostCheck {
+                /**
+                 * @param string[] $ips
+                 */
+                public function __construct(private array $ips) {}
+
+                public function getHostIpAddresses(string $host): array
+                {
+                    return $this->ips;
+                }
+            };
+
+            $clientUrlCheck = new UrlCheck($stubHostCheck);
+
+            $senderUrlCheck = $this->createMock(UrlCheck::class);
+            $senderUrlCheck->method('isUrl')->willReturn(true);
+            $senderUrlCheck->expects($this->never())->method('isUrlAndNotInternal');
+
+            $clientFactory = $this->createMock(HttpClient\ClientFactory::class);
+            $clientFactory->expects($this->once())
+                ->method('create')
+                ->willReturnCallback(
+                    fn (HttpClient\Options $options): HttpClient\Client => new HttpClient\Client($options, $clientUrlCheck)
+                );
+
+            $webhook = $this->createMock(Webhook::class);
+            $webhook->method('isActive')->willReturn(true);
+            $webhook->method('getUrl')->willReturn($url);
+            $webhook->method('getId')->willReturn('wh1');
+
+            $sender = new Sender($config, $senderUrlCheck, $clientFactory);
+
+            $thrown = false;
+
+            try {
+                $sender->send($webhook, [['id' => '1']]);
+            } catch (Error $e) {
+                $thrown = true;
+                $this->assertSame('Webhook URL host is not allowed.', $e->getMessage(), "Case: $label");
+            }
+
+            $this->assertTrue($thrown, "Expected Error for case: $label");
+        }
     }
 
     public function testSenderReturns408OnConnectTimeoutException(): void
@@ -1026,6 +1148,80 @@ class WebhookSecurityTest extends TestCase
         $this->assertSame([], $deletedIds);
     }
 
+    public function testQueueWithRealSenderMarksItemFailedPermanentlyAndLogsResponseCodeOn3xx(): void
+    {
+        $webhook = $this->createWebhookMock('wh1', 'Account.create', 'Account', null);
+        $webhook->method('getUrl')->willReturn('https://93.184.216.34/hook');
+
+        $capturedStatus = null;
+        $item = $this->createMock(WebhookQueueItem::class);
+        $item->method('getId')->willReturn('qi1');
+        $item->method('getWebhookId')->willReturn('wh1');
+        $item->method('getTargetType')->willReturn('Account');
+        $item->method('getTargetId')->willReturn('acc1');
+        $item->method('getData')->willReturn((object) ['id' => 'acc1', 'name' => 'Acme']);
+        $item->method('getAttempts')->willReturn(0);
+        $item->method('setAttempts')->willReturnSelf();
+        $item->expects($this->once())
+            ->method('setStatus')
+            ->willReturnCallback(function (string $status) use ($item, &$capturedStatus): WebhookQueueItem {
+                $capturedStatus = $status;
+
+                return $item;
+            });
+        $item->method('setProcessedAt')->willReturnSelf();
+        $item->method('setProcessAt')->willReturnSelf();
+
+        $target = $this->createMock(Entity::class);
+
+        $senderConfig = $this->createMock(Config::class);
+        $senderConfig->method('get')->willReturnCallback(
+            fn (string $key, mixed $default = null): mixed => match ($key) {
+                'webhookAllowedAddressList' => [],
+                default => $default,
+            }
+        );
+
+        $response = $this->createMock(ResponseInterface::class);
+        $response->method('getStatusCode')->willReturn(302);
+
+        $client = $this->createMock(HttpClient\Client::class);
+        $client->expects($this->once())->method('send')->willReturn($response);
+
+        $capturedOptions = null;
+        $clientFactory = $this->createMock(HttpClient\ClientFactory::class);
+        $clientFactory->expects($this->once())
+            ->method('create')
+            ->willReturnCallback(function (HttpClient\Options $options) use (&$capturedOptions, $client): HttpClient\Client {
+                $capturedOptions = $options;
+
+                return $client;
+            });
+
+        $realSender = new Sender($senderConfig, new UrlCheck(new HostCheck()), $clientFactory);
+
+        $aclManager = $this->createAclManagerMock();
+        $aclManager->method('getScopeRestrictedAttributeList')->willReturn([]);
+
+        $log = $this->createMock(Log::class);
+        $log->expects($this->never())->method('error');
+        $log->expects($this->once())
+            ->method('debug')
+            ->with(
+                "Webhook Queue: Webhook '{id}' sent, response code: {code}.",
+                ['id' => 'wh1', 'code' => 302]
+            );
+
+        $deletedIds = [];
+        $queue = $this->createQueueForSending($realSender, $aclManager, $webhook, null, [$item], $target, $deletedIds, null, $log);
+        $queue->process();
+
+        $this->assertInstanceOf(HttpClient\Options::class, $capturedOptions);
+        $this->assertFalse($capturedOptions->redirect->allow);
+        $this->assertSame(WebhookQueueItem::STATUS_FAILED, $capturedStatus);
+        $this->assertSame([], $deletedIds);
+    }
+
     public function testQueueDropsUpdateItemWhenAllNonIdAttributesAreForbidden(): void
     {
         $user = $this->createMock(User::class);
@@ -1631,6 +1827,9 @@ class WebhookSecurityTest extends TestCase
         return $entity;
     }
 
+    /**
+     * @return Webhook&MockObject
+     */
     private function createWebhookMock(
         string $id,
         string $event,
@@ -1761,6 +1960,7 @@ class WebhookSecurityTest extends TestCase
         Entity $target,
         array &$deletedIds,
         ?Defs $ormDefs = null,
+        ?Log $log = null,
     ): Queue {
         $config = $this->createMock(Config::class);
         $config->method('get')->willReturnCallback(
@@ -1831,7 +2031,7 @@ class WebhookSecurityTest extends TestCase
             }
         );
 
-        $log = $this->createMock(Log::class);
+        $log ??= $this->createMock(Log::class);
 
         return new Queue($sender, $config, $entityManager, $aclManager, $log);
     }

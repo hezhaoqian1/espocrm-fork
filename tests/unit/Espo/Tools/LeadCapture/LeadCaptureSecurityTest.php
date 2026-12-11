@@ -54,6 +54,7 @@ use Espo\Entities\LeadCaptureLogRecord;
 use Espo\Entities\UniqueId;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Tools\Campaign\LogService as CampaignService;
+use Espo\ORM\Entity;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\TransactionManager;
@@ -2495,9 +2496,13 @@ class LeadCaptureSecurityTest extends TestCase
                 return $leadRepo;
             });
 
+        // Realistic EspoCRM FieldUtil::getActualAttributeList('Lead', 'name') for personName.
         $this->fieldUtil->method('getActualAttributeList')
             ->with(Lead::ENTITY_TYPE, Field::NAME)
-            ->willReturn([Field::NAME, 'firstName', 'lastName']);
+            ->willReturn(['salutationName', 'firstName', 'lastName', 'middleName']);
+        $this->fieldUtil->method('getFieldType')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn('personName');
 
         $recordService = $this->createMock(RecordService::class);
         $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
@@ -3086,6 +3091,131 @@ class LeadCaptureSecurityTest extends TestCase
         $this->service->capture('valid-api-key', (object) [
             'firstName' => '   ',
             'lastName' => " \t\xC2\xA0 ",
+        ]);
+    }
+
+    public function testCapturePreservesCombinedNameAttributeAndSplitsIntoFirstAndLastName(): void
+    {
+        $leadCapture = $this->createLeadCaptureMock([
+            'isActive' => true,
+            'optInConfirmation' => false,
+            'fieldList' => [Field::NAME],
+        ]);
+
+        $setAttributes = [];
+        $lead = $this->createLeadMock();
+        $lead->method('set')
+            ->willReturnCallback(function (string|array $attr, mixed $value = null) use ($lead, &$setAttributes): Lead {
+                if (is_array($attr)) {
+                    foreach ($attr as $k => $v) {
+                        $setAttributes[$k] = $v;
+                    }
+                } else {
+                    $setAttributes[$attr] = $value;
+                }
+
+                return $lead;
+            });
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $leadRepo->method('getNew')->willReturn($lead);
+
+        $lcSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $lcSelectBuilder->method('findOne')->willReturn($leadCapture);
+
+        $lcRepo = $this->createMock(RDBRepository::class);
+        $lcRepo->method('where')->willReturn($lcSelectBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->willReturnCallback(function (string $className) use ($lcRepo, $leadRepo) {
+                if ($className === LeadCapture::class) {
+                    return $lcRepo;
+                }
+
+                return $leadRepo;
+            });
+
+        // Realistic EspoCRM FieldUtil::getActualAttributeList('Lead', 'name') omits 'name'.
+        $this->fieldUtil->method('getActualAttributeList')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn(['salutationName', 'firstName', 'lastName', 'middleName']);
+        $this->fieldUtil->method('getFieldType')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn('personName');
+
+        $recordService = $this->createMock(RecordService::class);
+        $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
+
+        $logRecord = $this->createMock(LeadCaptureLogRecord::class);
+        $this->entityManager->method('getNewEntity')
+            ->with(LeadCaptureLogRecord::ENTITY_TYPE)
+            ->willReturn($logRecord);
+
+        $savedEntities = [];
+        $this->entityManager->expects($this->exactly(2))
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity) use (&$savedEntities): void {
+                $savedEntities[] = $entity;
+            });
+
+        $this->service->capture('valid-api-key', (object) [
+            Field::NAME => 'John Doe',
+            'assignedUserId' => 'evil-admin',
+        ]);
+
+        $this->assertSame(['firstName' => 'John', 'lastName' => 'Doe'], $setAttributes);
+        $this->assertCount(2, $savedEntities);
+        $this->assertSame($lead, $savedEntities[0]);
+    }
+
+    public function testCaptureValidatesCombinedNameTypeInsteadOfSilentlyStrippingIt(): void
+    {
+        $leadCapture = $this->createLeadCaptureMock([
+            'isActive' => true,
+            'optInConfirmation' => false,
+            'fieldList' => [Field::NAME],
+        ]);
+
+        $lead = $this->createLeadMock();
+        $lead->expects($this->never())->method('set');
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $leadRepo->method('getNew')->willReturn($lead);
+
+        $lcSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $lcSelectBuilder->method('findOne')->willReturn($leadCapture);
+
+        $lcRepo = $this->createMock(RDBRepository::class);
+        $lcRepo->method('where')->willReturn($lcSelectBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->willReturnCallback(function (string $className) use ($lcRepo, $leadRepo) {
+                if ($className === LeadCapture::class) {
+                    return $lcRepo;
+                }
+
+                return $leadRepo;
+            });
+
+        $this->fieldUtil->method('getActualAttributeList')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn(['salutationName', 'firstName', 'lastName', 'middleName']);
+        $this->fieldUtil->method('getFieldType')
+            ->with(Lead::ENTITY_TYPE, Field::NAME)
+            ->willReturn('personName');
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->never())->method('sanitizeInput');
+        $this->serviceContainer->method('getByClass')->with(Lead::class)->willReturn($recordService);
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(BadRequest::class);
+        $this->expectExceptionMessage('Invalid name.');
+
+        $this->service->capture('valid-api-key', (object) [
+            Field::NAME => ['evil'],
+            'firstName' => 'Alice',
         ]);
     }
 }

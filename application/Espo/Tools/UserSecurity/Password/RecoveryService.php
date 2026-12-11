@@ -86,7 +86,6 @@ class RecoveryService
     ) {}
 
     /**
-     * @throws Forbidden
      * @throws Error
      * @throws NotFound
      */
@@ -95,8 +94,6 @@ class RecoveryService
         bool $forUpdate = false,
         bool $checkExpired = true,
     ): PasswordChangeRequest {
-        $this->assertNotDisabled();
-
         if ($id === '' || trim($id) !== $id) {
             throw new NotFound("Password recovery: Request not found by ID.");
         }
