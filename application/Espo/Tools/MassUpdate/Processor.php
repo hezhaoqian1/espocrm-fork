@@ -47,17 +47,30 @@ use Espo\Core\Utils\Log;
 use Espo\Core\Utils\ObjectUtil;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
 use Espo\Core\ORM\Type\FieldType;
 
 use Exception;
+use ReflectionMethod;
 use RuntimeException;
 use stdClass;
 
 class Processor
 {
+    private const int BATCH_SIZE = 200;
+
+    /** @var array<string, ?Attachment> */
+    private array $sourceAttachmentCache = [];
+
+    /** @var array<string, bool> */
+    private array $sourceAttachmentReadAllowedCache = [];
+
+    /** @var array<string, true> */
+    private array $preloadedSourceAttachmentKeys = [];
+
     public function __construct(
         private ValueMapPreparator $valueMapPreparator,
         private QueryBuilder $queryBuilder,
@@ -105,16 +118,97 @@ class Processor
             ->sth()
             ->find();
 
+        $canBatchLoad = $this->canBatchLoadAdditionalFields($service);
+
         $ids = [];
         $count = 0;
 
-        foreach ($collection as $i => $entity) {
+        try {
+            /** @var Entity[] $chunk */
+            $chunk = [];
+            $chunkStartIndex = 0;
+            $globalIndex = 0;
+
+            foreach ($collection as $entity) {
+                $chunk[] = $entity;
+                $globalIndex++;
+
+                if (count($chunk) >= self::BATCH_SIZE) {
+                    $this->processChunk(
+                        chunk: $chunk,
+                        startIndex: $chunkStartIndex,
+                        data: $filteredData,
+                        fieldToCopyList: $copyFieldList,
+                        service: $service,
+                        canBatchLoad: $canBatchLoad,
+                        ids: $ids,
+                        count: $count,
+                    );
+
+                    $chunk = [];
+                    $chunkStartIndex = $globalIndex;
+                }
+            }
+
+            if ($chunk !== []) {
+                $this->processChunk(
+                    chunk: $chunk,
+                    startIndex: $chunkStartIndex,
+                    data: $filteredData,
+                    fieldToCopyList: $copyFieldList,
+                    service: $service,
+                    canBatchLoad: $canBatchLoad,
+                    ids: $ids,
+                    count: $count,
+                );
+            }
+        } finally {
+            $this->sourceAttachmentCache = [];
+            $this->sourceAttachmentReadAllowedCache = [];
+            $this->preloadedSourceAttachmentKeys = [];
+        }
+
+        return new Result($count, $ids);
+    }
+
+    /**
+     * @param Service<Entity> $service
+     */
+    private function canBatchLoadAdditionalFields(Service $service): bool
+    {
+        return (new ReflectionMethod($service, 'loadAdditionalFields'))
+            ->getDeclaringClass()
+            ->getName() === Service::class;
+    }
+
+    /**
+     * @param Entity[] $chunk
+     * @param string[] $fieldToCopyList
+     * @param Service<Entity> $service
+     * @param string[] $ids
+     */
+    private function processChunk(
+        array $chunk,
+        int $startIndex,
+        Data $data,
+        array $fieldToCopyList,
+        Service $service,
+        bool $canBatchLoad,
+        array &$ids,
+        int &$count,
+    ): void {
+        if ($canBatchLoad) {
+            $service->loadAdditionalFieldsForCollection($chunk);
+        }
+
+        foreach ($chunk as $offset => $entity) {
             $itemResult = $this->processEntity(
                 entity: $entity,
-                data: $filteredData,
-                i: $i,
-                fieldToCopyList: $copyFieldList,
+                data: $data,
+                i: $startIndex + $offset,
+                fieldToCopyList: $fieldToCopyList,
                 service: $service,
+                additionalFieldsPreloaded: $canBatchLoad,
             );
 
             if (!$itemResult) {
@@ -124,8 +218,6 @@ class Processor
             $ids[] = $entity->getId();
             $count++;
         }
-
-        return new Result($count, $ids);
     }
 
     /**
@@ -167,9 +259,11 @@ class Processor
         int $i,
         array $fieldToCopyList,
         Service $service,
+        bool $additionalFieldsPreloaded = false,
     ): bool {
-
-        $service->loadAdditionalFields($entity);
+        if (!$additionalFieldsPreloaded) {
+            $service->loadAdditionalFields($entity);
+        }
 
         if (!$this->acl->check($entity, Table::ACTION_EDIT)) {
             return false;
@@ -285,18 +379,14 @@ class Processor
 
         $id = $data->getValue($attribute);
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             return $data;
         }
 
-        $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
+        $attachment = $this->getSourceAttachment($id);
 
         if (!$attachment) {
             return $data->with($attribute, null);
-        }
-
-        if (!$this->acl->checkEntityRead($attachment)) {
-            throw new Forbidden("No access to attachment $id.");
         }
 
         /** @var AttachmentRepository $attachmentRepository */
@@ -324,20 +414,22 @@ class Processor
             return $data;
         }
 
+        $this->preloadUncachedSourceAttachments($ids);
+
         /** @var AttachmentRepository $attachmentRepository */
         $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
 
         $copiedIds = [];
 
         foreach ($ids as $id) {
-            $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
-
-            if (!$attachment) {
+            if (!is_string($id) || $id === '') {
                 continue;
             }
 
-            if (!$this->acl->checkEntityRead($attachment)) {
-                throw new Forbidden("No access to attachment $id.");
+            $attachment = $this->getSourceAttachment($id);
+
+            if (!$attachment) {
+                continue;
             }
 
             $copiedIds[] = $attachmentRepository
@@ -346,6 +438,99 @@ class Processor
         }
 
         return $data->with($attribute, $copiedIds);
+    }
+
+    /**
+     * @param mixed[] $ids
+     */
+    private function preloadUncachedSourceAttachments(array $ids): void
+    {
+        $uncachedIds = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $cacheKey = "\0" . $id;
+
+            if (
+                array_key_exists($cacheKey, $this->sourceAttachmentCache) ||
+                isset($this->preloadedSourceAttachmentKeys[$cacheKey]) ||
+                isset($seen[$cacheKey])
+            ) {
+                continue;
+            }
+
+            $seen[$cacheKey] = true;
+            $uncachedIds[] = $id;
+        }
+
+        if ($uncachedIds === []) {
+            return;
+        }
+
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->where([Attribute::ID => $uncachedIds])
+            ->find();
+
+        $hasReturnedRows = false;
+
+        foreach ($collection as $attachment) {
+            $attachmentId = $attachment->getId();
+
+            if ($attachmentId === '') {
+                continue;
+            }
+
+            $hasReturnedRows = true;
+            $this->sourceAttachmentCache["\0" . $attachmentId] = $attachment;
+        }
+
+        foreach ($uncachedIds as $id) {
+            $cacheKey = "\0" . $id;
+            $this->preloadedSourceAttachmentKeys[$cacheKey] = true;
+
+            // Only negative-cache directly when zero rows matched the batch; any remaining
+            // unreturned ID when rows were returned falls back at most once to native DB collation
+            // via getById(), avoiding false poisoning under MariaDB AI/CI/PAD-SPACE or ICU collations.
+            if (!$hasReturnedRows) {
+                $this->sourceAttachmentCache[$cacheKey] = null;
+            }
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function getSourceAttachment(string $id): ?Attachment
+    {
+        $cacheKey = "\0" . $id;
+
+        if (!array_key_exists($cacheKey, $this->sourceAttachmentCache)) {
+            $this->sourceAttachmentCache[$cacheKey] = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->getById($id);
+        }
+
+        $attachment = $this->sourceAttachmentCache[$cacheKey];
+
+        if (!$attachment) {
+            return null;
+        }
+
+        if (!array_key_exists($cacheKey, $this->sourceAttachmentReadAllowedCache)) {
+            $this->sourceAttachmentReadAllowedCache[$cacheKey] = $this->acl->checkEntityRead($attachment);
+        }
+
+        if (!$this->sourceAttachmentReadAllowedCache[$cacheKey]) {
+            throw new Forbidden("No access to attachment $id.");
+        }
+
+        return $attachment;
     }
 
     /**

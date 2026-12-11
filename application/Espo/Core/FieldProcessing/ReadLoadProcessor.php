@@ -35,6 +35,9 @@ use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Entities\User;
 use Espo\ORM\Defs;
 use Espo\ORM\Entity;
+use Espo\ORM\SthCollection;
+use Generator;
+use InvalidArgumentException;
 
 use Espo\Core\FieldProcessing\Loader\Params;
 use Espo\Core\InjectableFactory;
@@ -71,6 +74,47 @@ class ReadLoadProcessor
 
         foreach ($this->getLoaderList($entity->getEntityType()) as $processor) {
             $processor->process($entity, $params);
+        }
+    }
+
+    /**
+     * @param iterable<Entity> $collection
+     */
+    public function processCollection(iterable $collection, ?Params $params = null): void
+    {
+        if ($collection instanceof SthCollection || $collection instanceof Generator) {
+            throw new InvalidArgumentException(
+                'One-shot collections (SthCollection, Generator) are not supported by processCollection().'
+            );
+        }
+
+        if (!$params) {
+            $params = new Params();
+        }
+
+        /** @var array<string, Entity[]> $grouped */
+        $grouped = [];
+
+        foreach ($collection as $entity) {
+            $grouped[$entity->getEntityType()][] = $entity;
+        }
+
+        if ($grouped === []) {
+            return;
+        }
+
+        foreach ($grouped as $entityType => $entityList) {
+            foreach ($this->getLoaderList($entityType) as $processor) {
+                if ($processor instanceof BatchLoader) {
+                    $processor->processBatch($entityList, $params);
+
+                    continue;
+                }
+
+                foreach ($entityList as $entity) {
+                    $processor->process($entity, $params);
+                }
+            }
         }
     }
 

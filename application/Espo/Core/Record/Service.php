@@ -76,6 +76,7 @@ use Espo\Core\Di;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Collection;
@@ -133,6 +134,7 @@ class Service implements Crud,
     private ?StreamService $streamService = null;
 
     private ?ListLoadProcessor $listLoadProcessor = null;
+    private ?ReadLoadProcessor $readLoadProcessor = null;
     private ?DuplicateFinder $duplicateFinder = null;
     private ?LinkCheck $linkCheck = null;
     private ?ActionLogger $actionLogger = null;
@@ -293,9 +295,14 @@ class Service implements Crud,
         return $this->streamService;
     }
 
-    private function createReadLoadProcessor(): ReadLoadProcessor
+    private function getReadLoadProcessor(): ReadLoadProcessor
     {
-        return $this->injectableFactory->createWithBinding(ReadLoadProcessor::class, $this->createBinding());
+        if (!$this->readLoadProcessor) {
+            $this->readLoadProcessor =
+                $this->injectableFactory->createWithBinding(ReadLoadProcessor::class, $this->createBinding());
+        }
+
+        return $this->readLoadProcessor;
     }
 
     private function getListLoadProcessor(): ListLoadProcessor
@@ -313,9 +320,28 @@ class Service implements Crud,
      */
     public function loadAdditionalFields(Entity $entity): void
     {
-        $loadProcessor = $this->createReadLoadProcessor();
+        $this->getReadLoadProcessor()->process($entity);
+    }
 
-        $loadProcessor->process($entity);
+    /**
+     * Batch-loads read additional fields via `ReadLoadProcessor::processCollection()`.
+     *
+     * Note: bypasses subclass overrides of `loadAdditionalFields()`; callers handling
+     * arbitrary service subclasses should verify `loadAdditionalFields()` is not overridden.
+     *
+     * @param iterable<Entity> $collection
+     */
+    public function loadAdditionalFieldsForCollection(iterable $collection): void
+    {
+        if (is_array($collection) && $collection === []) {
+            return;
+        }
+
+        if ($collection instanceof EntityCollection && count($collection) === 0) {
+            return;
+        }
+
+        $this->getReadLoadProcessor()->processCollection($collection);
     }
 
     /**
