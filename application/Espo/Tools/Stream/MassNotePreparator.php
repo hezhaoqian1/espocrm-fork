@@ -42,10 +42,8 @@ use Espo\Entities\User;
 use Espo\Entities\UserReaction;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Query\Part\Condition;
-use Espo\ORM\Query\Part\Expression;
-use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\SelectBuilder;
+use PDO;
 use RuntimeException;
 
 /**
@@ -55,6 +53,7 @@ class MassNotePreparator
 {
     private const string FIELD_MY_REACTIONS = 'myReactions';
     private const string FIELD_REACTION_COUNTS = 'reactionCounts';
+    private const int USER_VISIBILITY_CHUNK_SIZE = 500;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -139,17 +138,9 @@ class MassNotePreparator
         $seen = [];
 
         foreach ($notes as $note) {
-            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
-                continue;
-            }
+            $id = $this->getPostNoteId($note);
 
-            try {
-                $id = $note->getId();
-            } catch (RuntimeException) {
-                continue;
-            }
-
-            if ($id === '' || isset($seen[$id])) {
+            if ($id === null || isset($seen[$id])) {
                 continue;
             }
 
@@ -167,11 +158,7 @@ class MassNotePreparator
      */
     private function prepareMyReactions(array $ids, array $notes, array $availableReactions): void
     {
-        try {
-            $userId = $this->user->hasId() ? $this->user->getId() : '';
-        } catch (RuntimeException) {
-            $userId = '';
-        }
+        $userId = $this->getCurrentUserId();
 
         if ($userId === '') {
             $this->setEmptyMyReactions($notes);
@@ -193,13 +180,9 @@ class MassNotePreparator
         $myUserReactions = iterator_to_array($myUserReactionCollection);
 
         foreach ($notes as $note) {
-            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
-                continue;
-            }
+            $noteId = $this->getPostNoteId($note);
 
-            try {
-                $noteId = $note->getId();
-            } catch (RuntimeException) {
+            if ($noteId === null) {
                 continue;
             }
 
@@ -230,14 +213,152 @@ class MassNotePreparator
      */
     private function prepareReactionCounts(array $ids, array $notes, array $availableReactions): void
     {
-        try {
-            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
-                $this->setEmptyReactionCounts($notes);
+        $reactionQuery = SelectBuilder::create()
+            ->from(UserReaction::ENTITY_TYPE)
+            ->select([
+                'parentId',
+                'type',
+                'userId',
+            ])
+            ->where([
+                'parentType' => Note::ENTITY_TYPE,
+                'parentId' => $ids,
+                'type' => $availableReactions,
+            ])
+            ->build();
 
-                return;
+        /** @var array<int, array{parentId?: mixed, type?: mixed, userId?: mixed}> $reactionRows */
+        $reactionRows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($reactionQuery)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($reactionRows === []) {
+            $this->setEmptyReactionCounts($notes);
+
+            return;
+        }
+
+        $currentUserId = $this->getCurrentUserId();
+
+        /** @var array<string, true> $visibleUserIdMap */
+        $visibleUserIdMap = [];
+
+        if ($currentUserId !== '') {
+            $visibleUserIdMap[$currentUserId] = true;
+        }
+
+        /** @var array<string, true> $otherUserIdSet */
+        $otherUserIdSet = [];
+        /** @var list<string> $otherUserIds */
+        $otherUserIds = [];
+
+        foreach ($reactionRows as $row) {
+            $reactorId = $row['userId'] ?? null;
+
+            if (!is_string($reactorId) || $reactorId === '' || $reactorId === $currentUserId) {
+                continue;
             }
 
-            $visibleUsersSubQuery = $this->selectBuilderFactory
+            if (isset($otherUserIdSet[$reactorId])) {
+                continue;
+            }
+
+            $otherUserIdSet[$reactorId] = true;
+            $otherUserIds[] = $reactorId;
+        }
+
+        if ($otherUserIds !== []) {
+            foreach ($this->resolveVisibleOtherUserIds($otherUserIds) as $visibleId) {
+                $visibleUserIdMap[$visibleId] = true;
+            }
+        }
+
+        /** @var array<string, array<string, int>> $countsByNoteId */
+        $countsByNoteId = [];
+
+        foreach ($reactionRows as $row) {
+            $reactorId = $row['userId'] ?? null;
+
+            if (!is_string($reactorId) || !isset($visibleUserIdMap[$reactorId])) {
+                continue;
+            }
+
+            $reactionType = $row['type'] ?? null;
+
+            if (!is_string($reactionType) || !in_array($reactionType, $availableReactions, true)) {
+                continue;
+            }
+
+            $parentId = $row['parentId'] ?? null;
+
+            if (!is_string($parentId) || $parentId === '') {
+                continue;
+            }
+
+            $countsByNoteId[$parentId][$reactionType] = ($countsByNoteId[$parentId][$reactionType] ?? 0) + 1;
+        }
+
+        foreach ($notes as $note) {
+            $noteId = $this->getPostNoteId($note);
+
+            if ($noteId === null) {
+                continue;
+            }
+
+            $note->set(self::FIELD_REACTION_COUNTS, $countsByNoteId[$noteId] ?? []);
+        }
+    }
+
+    /**
+     * @param list<string> $userIds
+     * @return list<string>
+     */
+    private function resolveVisibleOtherUserIds(array $userIds): array
+    {
+        if ($this->user->isPortal()) {
+            try {
+                $visibleIds = [];
+
+                foreach (array_chunk($userIds, self::USER_VISIBILITY_CHUNK_SIZE) as $chunk) {
+                    $query = SelectBuilder::create()
+                        ->from(User::ENTITY_TYPE)
+                        ->select([Attribute::ID])
+                        ->where([
+                            Attribute::ID => $chunk,
+                            'deleted' => false,
+                            User::ATTR_IS_ACTIVE => true,
+                            User::ATTR_TYPE => [User::TYPE_REGULAR, User::TYPE_ADMIN],
+                        ])
+                        ->build();
+
+                    /** @var array<int, array{id?: mixed}> $userRows */
+                    $userRows = $this->entityManager
+                        ->getQueryExecutor()
+                        ->execute($query)
+                        ->fetchAll(PDO::FETCH_ASSOC);
+
+                    foreach ($userRows as $userRow) {
+                        $id = $userRow['id'] ?? null;
+
+                        if (is_string($id) && $id !== '') {
+                            $visibleIds[] = $id;
+                        }
+                    }
+                }
+
+                return $visibleIds;
+            } catch (RuntimeException) {
+                return [];
+            }
+        }
+
+        try {
+            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+                return [];
+            }
+
+            $baseQuery = $this->selectBuilderFactory
                 ->create()
                 ->from(User::ENTITY_TYPE)
                 ->forUser($this->user)
@@ -245,66 +366,58 @@ class MassNotePreparator
                 ->buildQueryBuilder()
                 ->select([Attribute::ID])
                 ->build();
-        } catch (Forbidden|BadRequest|NotAvailable|NotImplemented|RuntimeException) {
-            $this->setEmptyReactionCounts($notes);
 
-            return;
-        }
+            $visibleIds = [];
 
-        $query = SelectBuilder::create()
-            ->from(UserReaction::ENTITY_TYPE)
-            ->select([
-                Selection::create(Expression::count(Expression::column('id')), 'count'),
-                'parentId',
-                'type',
-            ])
-            ->where([
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId' => $ids,
-                'type' => $availableReactions,
-            ])
-            ->where(
-                Condition::in(
-                    Expression::column('userId'),
-                    $visibleUsersSubQuery
-                )
-            )
-            ->group('parentId')
-            ->group('type')
-            ->build();
+            foreach (array_chunk($userIds, self::USER_VISIBILITY_CHUNK_SIZE) as $chunk) {
+                $query = SelectBuilder::create()
+                    ->clone($baseQuery)
+                    ->where([Attribute::ID => $chunk])
+                    ->build();
 
-        /** @var array<int, array{count: int|numeric-string, type: string, parentId: string}> $rows */
-        $rows = $this->entityManager
-            ->getQueryExecutor()
-            ->execute($query)
-            ->fetchAll();
+                /** @var array<int, array{id?: mixed}> $userRows */
+                $userRows = $this->entityManager
+                    ->getQueryExecutor()
+                    ->execute($query)
+                    ->fetchAll(PDO::FETCH_ASSOC);
 
-        foreach ($notes as $note) {
-            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
-                continue;
-            }
+                foreach ($userRows as $userRow) {
+                    $id = $userRow['id'] ?? null;
 
-            try {
-                $noteId = $note->getId();
-            } catch (RuntimeException) {
-                continue;
-            }
-
-            $counts = [];
-
-            foreach ($rows as $row) {
-                if (
-                    $row['parentId'] !== $noteId ||
-                    !in_array($row['type'], $availableReactions, true)
-                ) {
-                    continue;
+                    if (is_string($id) && $id !== '') {
+                        $visibleIds[] = $id;
+                    }
                 }
-
-                $counts[$row['type']] = (int) $row['count'];
             }
 
-            $note->set(self::FIELD_REACTION_COUNTS, $counts);
+            return $visibleIds;
+        } catch (Forbidden|BadRequest|NotAvailable|NotImplemented|RuntimeException) {
+            return [];
         }
+    }
+
+    private function getCurrentUserId(): string
+    {
+        try {
+            return $this->user->hasId() ? $this->user->getId() : '';
+        } catch (RuntimeException) {
+            return '';
+        }
+    }
+
+    private function getPostNoteId(Note $note): ?string
+    {
+        if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+            return null;
+        }
+
+        try {
+            $id = $note->getId();
+        } catch (RuntimeException) {
+            return null;
+        }
+
+        return $id !== '' ? $id : null;
     }
 
     /**
@@ -345,7 +458,7 @@ class MassNotePreparator
     private function setEmptyMyReactions(array $notes): void
     {
         foreach ($notes as $note) {
-            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+            if ($this->getPostNoteId($note) === null) {
                 continue;
             }
 
@@ -359,7 +472,7 @@ class MassNotePreparator
     private function setEmptyReactionCounts(array $notes): void
     {
         foreach ($notes as $note) {
-            if ($note->getType() !== Note::TYPE_POST || !$note->hasId()) {
+            if ($this->getPostNoteId($note) === null) {
                 continue;
             }
 

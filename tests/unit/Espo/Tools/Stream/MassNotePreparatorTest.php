@@ -53,6 +53,7 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Stream\MassNotePreparator;
 use Generator;
+use PDO;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -84,6 +85,7 @@ class MassNotePreparatorTest extends TestCase
 
         $this->user->method('hasId')->willReturn(true);
         $this->user->method('getId')->willReturn('user-1');
+        $this->user->method('isPortal')->willReturn(false);
 
         $this->preparator = new MassNotePreparator(
             $this->entityManager,
@@ -239,10 +241,14 @@ class MassNotePreparatorTest extends TestCase
 
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
-        $capturedCountQuery = null;
-        $this->setupVisibleUserSubQueryAndCountQuery(
-            $capturedCountQuery,
-            [['parentId' => 'note-1', 'type' => 'Like', 'count' => 2]],
+        $capturedQueries = [];
+        $this->setupTwoStepReactionQueries(
+            $capturedQueries,
+            [
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-2'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-3'],
+            ],
+            [['id' => 'user-2'], ['id' => 'user-3']],
         );
 
         $note = $this->createNote('note-1', Note::TYPE_POST);
@@ -253,7 +259,7 @@ class MassNotePreparatorTest extends TestCase
         $this->assertFalse($note->has('myReactions'));
         $this->assertNull($note->get('myReactions'));
         $this->assertEquals((object) ['Like' => 2], $note->get('reactionCounts'));
-        $this->assertInstanceOf(Select::class, $capturedCountQuery);
+        $this->assertCount(2, $capturedQueries);
     }
 
     public function testNoteMyReactionsInForbiddenAttributesClearsMyReactionsAndSkipsQuery(): void
@@ -275,10 +281,11 @@ class MassNotePreparatorTest extends TestCase
 
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
-        $capturedCountQuery = null;
-        $this->setupVisibleUserSubQueryAndCountQuery(
-            $capturedCountQuery,
-            [['parentId' => 'note-1', 'type' => 'Like', 'count' => 1]],
+        $capturedQueries = [];
+        $this->setupTwoStepReactionQueries(
+            $capturedQueries,
+            [['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-2']],
+            [['id' => 'user-2']],
         );
 
         $note = $this->createNote('note-1', Note::TYPE_POST);
@@ -361,7 +368,7 @@ class MassNotePreparatorTest extends TestCase
         $this->assertFalse($note->has('reactionCounts'));
     }
 
-    public function testUserScopeReadDeniedReturnsEmptyReactionCountsWithoutQuerying(): void
+    public function testUserScopeReadDeniedCountsOwnReactionAndExcludesOthers(): void
     {
         $this->config->method('get')
             ->with('availableReactions', [])
@@ -375,7 +382,6 @@ class MassNotePreparatorTest extends TestCase
             ->willReturn(false);
 
         $this->selectBuilderFactory->expects($this->never())->method('create');
-        $this->entityManager->expects($this->never())->method('getQueryExecutor');
 
         $capturedWhere = null;
         $this->setupMyReactionsRepository(
@@ -383,13 +389,116 @@ class MassNotePreparatorTest extends TestCase
             [$this->createReactionMock('note-1', 'Like')],
         );
 
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence(
+            $capturedQueries,
+            [
+                [
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-1'],
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-other'],
+                ],
+            ],
+        );
+
         $note = $this->createNote('note-1', Note::TYPE_POST);
         $note->set('reactionCounts', ['Like' => 10]);
 
         $this->preparator->prepare([$note]);
 
+        $this->assertCount(1, $capturedQueries);
         $this->assertSame(['Like'], $note->get('myReactions'));
+        $this->assertEquals((object) ['Like' => 1], $note->get('reactionCounts'));
+    }
+
+    public function testZeroReactionsFastPathSkipsUserVisibilityQuery(): void
+    {
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+
+        $this->acl->expects($this->never())->method('checkScope');
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository($capturedWhere, []);
+
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence($capturedQueries, [[]]);
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $emptyIdNote = $this->createNote('', Note::TYPE_POST);
+
+        $this->preparator->prepare([$note, $emptyIdNote]);
+
+        $this->assertCount(1, $capturedQueries);
+        $this->assertSame([], $note->get('myReactions'));
         $this->assertEquals((object) [], $note->get('reactionCounts'));
+        $this->assertFalse($emptyIdNote->has('myReactions'));
+        $this->assertFalse($emptyIdNote->has('reactionCounts'));
+    }
+
+    public function testPortalUserCountsSelfAndActiveSupportStaffOnly(): void
+    {
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('hasId')->willReturn(true);
+        $portalUser->method('getId')->willReturn('portal-1');
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $preparator = new MassNotePreparator(
+            $this->entityManager,
+            $portalUser,
+            $this->config,
+            $this->acl,
+            $this->selectBuilderFactory,
+        );
+
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+
+        $this->acl->expects($this->never())->method('checkScope');
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository(
+            $capturedWhere,
+            [$this->createReactionMock('note-1', 'Like')],
+        );
+
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence(
+            $capturedQueries,
+            [
+                [
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'portal-1'],
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'agent-1'],
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'portal-2'],
+                ],
+                [
+                    ['id' => 'agent-1'],
+                ],
+            ],
+        );
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $preparator->prepare([$note]);
+
+        $this->assertCount(2, $capturedQueries);
+        $userQuery = $capturedQueries[1];
+        $this->assertSame(User::ENTITY_TYPE, $userQuery->getFrom());
+        $userWhere = $userQuery->getWhere()?->getRaw();
+        $this->assertIsArray($userWhere);
+        $this->assertSame(['agent-1', 'portal-2'], $userWhere[Attribute::ID] ?? null);
+        $this->assertSame(false, $userWhere['deleted'] ?? null);
+        $this->assertSame(true, $userWhere[User::ATTR_IS_ACTIVE] ?? null);
+        $this->assertSame([User::TYPE_REGULAR, User::TYPE_ADMIN], $userWhere[User::ATTR_TYPE] ?? null);
+
+        $this->assertSame(['Like'], $note->get('myReactions'));
+        $this->assertEquals((object) ['Like' => 2], $note->get('reactionCounts'));
     }
 
     /**
@@ -440,7 +549,13 @@ class MassNotePreparatorTest extends TestCase
             ->method('create')
             ->willReturn($coreSelectBuilder);
 
-        $this->entityManager->expects($this->never())->method('getQueryExecutor');
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence(
+            $capturedQueries,
+            [
+                [['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-2']],
+            ],
+        );
 
         $capturedWhere = null;
         $this->setupMyReactionsRepository($capturedWhere, []);
@@ -450,14 +565,63 @@ class MassNotePreparatorTest extends TestCase
 
         $this->preparator->prepare([$note]);
 
+        $this->assertCount(1, $capturedQueries);
         $this->assertSame([], $note->get('myReactions'));
         $this->assertEquals((object) [], $note->get('reactionCounts'));
+    }
+
+    public function testInternalAccessControlExceptionStillPreservesOwnReaction(): void
+    {
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreSelectBuilder->method('from')->willReturnSelf();
+        $coreSelectBuilder->method('forUser')->willReturnSelf();
+        $coreSelectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $coreSelectBuilder->method('buildQueryBuilder')->willThrowException(new RuntimeException('ACL error'));
+
+        $this->selectBuilderFactory->expects($this->once())
+            ->method('create')
+            ->willReturn($coreSelectBuilder);
+
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence(
+            $capturedQueries,
+            [
+                [
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-1'],
+                    ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-2'],
+                ],
+            ],
+        );
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository(
+            $capturedWhere,
+            [$this->createReactionMock('note-1', 'Like')],
+        );
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $this->preparator->prepare([$note]);
+
+        $this->assertSame(['Like'], $note->get('myReactions'));
+        $this->assertEquals((object) ['Like' => 1], $note->get('reactionCounts'));
     }
 
     public function testUserWithoutIdSkipsMyReactionsQueryAndStillComputesCounts(): void
     {
         $userWithoutId = $this->createMock(User::class);
         $userWithoutId->method('hasId')->willReturn(false);
+        $userWithoutId->method('isPortal')->willReturn(false);
         $userWithoutId->expects($this->never())->method('getId');
 
         $preparator = new MassNotePreparator(
@@ -481,10 +645,11 @@ class MassNotePreparatorTest extends TestCase
 
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
-        $capturedCountQuery = null;
-        $this->setupVisibleUserSubQueryAndCountQuery(
-            $capturedCountQuery,
-            [['parentId' => 'note-1', 'type' => 'Like', 'count' => 1]],
+        $capturedQueries = [];
+        $this->setupTwoStepReactionQueries(
+            $capturedQueries,
+            [['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-2']],
+            [['id' => 'user-2']],
             $userWithoutId,
         );
 
@@ -496,7 +661,7 @@ class MassNotePreparatorTest extends TestCase
         $this->assertEquals((object) ['Like' => 1], $note->get('reactionCounts'));
     }
 
-    public function testNormalMappingFiltersAvailableReactionsAppliesUserSubQueryAndHandlesGenerator(): void
+    public function testNormalMappingFiltersAvailableReactionsUsesTwoStepUserFilterAndHandlesGenerator(): void
     {
         $this->config->method('get')
             ->with('availableReactions', [])
@@ -518,13 +683,20 @@ class MassNotePreparatorTest extends TestCase
             ],
         );
 
-        $capturedCountQuery = null;
-        $this->setupVisibleUserSubQueryAndCountQuery(
-            $capturedCountQuery,
+        $capturedQueries = [];
+        $this->setupTwoStepReactionQueries(
+            $capturedQueries,
             [
-                ['parentId' => 'note-1', 'type' => 'Like', 'count' => '3'],
-                ['parentId' => 'note-1', 'type' => 'Love', 'count' => 1],
-                ['parentId' => 'note-1', 'type' => 'RetiredType', 'count' => 5],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-1'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-2'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-3'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'user-hidden'],
+                ['parentId' => 'note-1', 'type' => 'Love', 'userId' => 'user-2'],
+                ['parentId' => 'note-1', 'type' => 'RetiredType', 'userId' => 'user-2'],
+            ],
+            [
+                ['id' => 'user-2'],
+                ['id' => 'user-3'],
             ],
         );
 
@@ -547,28 +719,26 @@ class MassNotePreparatorTest extends TestCase
             'type' => ['Like', 'Love'],
         ], $capturedWhere);
 
-        $this->assertInstanceOf(Select::class, $capturedCountQuery);
-        $this->assertSame(UserReaction::ENTITY_TYPE, $capturedCountQuery->getFrom());
-        $this->assertSame(['parentId', 'type'], array_map(
-            static fn ($expr): string => $expr->getValue(),
-            $capturedCountQuery->getGroup(),
-        ));
+        $this->assertCount(2, $capturedQueries);
 
-        $whereRaw = $capturedCountQuery->getWhere()?->getRaw();
-        $this->assertIsArray($whereRaw);
-        $this->assertSame(Note::ENTITY_TYPE, $whereRaw['parentType'] ?? null);
-        $this->assertSame(['note-1', 'note-2'], $whereRaw['parentId'] ?? null);
-        $this->assertSame(['Like', 'Love'], $whereRaw['type'] ?? null);
-        $this->assertArrayHasKey('userId=s', $whereRaw);
-        $this->assertInstanceOf(Select::class, $whereRaw['userId=s']);
-        /** @var Select $subQuery */
-        $subQuery = $whereRaw['userId=s'];
-        $this->assertSame(User::ENTITY_TYPE, $subQuery->getFrom());
+        $reactionQuery = $capturedQueries[0];
+        $this->assertSame(UserReaction::ENTITY_TYPE, $reactionQuery->getFrom());
+        $reactionWhere = $reactionQuery->getWhere()?->getRaw();
+        $this->assertIsArray($reactionWhere);
+        $this->assertSame(Note::ENTITY_TYPE, $reactionWhere['parentType'] ?? null);
+        $this->assertSame(['note-1', 'note-2'], $reactionWhere['parentId'] ?? null);
+        $this->assertSame(['Like', 'Love'], $reactionWhere['type'] ?? null);
+        $this->assertArrayNotHasKey('userId=s', $reactionWhere);
+
+        $userQuery = $capturedQueries[1];
+        $this->assertSame(User::ENTITY_TYPE, $userQuery->getFrom());
         $this->assertSame([Attribute::ID], array_map(
             static fn ($selection): string => $selection->getExpression()->getValue(),
-            $subQuery->getSelect(),
+            $userQuery->getSelect(),
         ));
-        $this->assertSame(['isActive' => true], $subQuery->getWhere()?->getRaw());
+        $userWhere = $userQuery->getWhere()?->getRaw();
+        $this->assertIsArray($userWhere);
+        $this->assertSame(['user-2', 'user-3', 'user-hidden'], $userWhere[Attribute::ID] ?? null);
 
         $this->assertSame(['Like'], $post1->get('myReactions'));
         $this->assertEquals((object) ['Like' => 3, 'Love' => 1], $post1->get('reactionCounts'));
@@ -580,6 +750,233 @@ class MassNotePreparatorTest extends TestCase
 
         $this->assertFalse($updateNote->has('myReactions'));
         $this->assertFalse($updateNote->has('reactionCounts'));
+    }
+
+    public function testNumericStringUserIdsStayStringsAndNullableColumnsAreSkipped(): void
+    {
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository($capturedWhere, []);
+
+        $capturedQueries = [];
+        $this->setupTwoStepReactionQueries(
+            $capturedQueries,
+            [
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => '1'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => '42'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => null],
+                ['parentId' => null, 'type' => 'Like', 'userId' => '1'],
+                ['parentId' => 'note-1', 'type' => null, 'userId' => '1'],
+            ],
+            [
+                ['id' => '1'],
+                ['id' => '42'],
+            ],
+        );
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $this->preparator->prepare([$note]);
+
+        $this->assertCount(2, $capturedQueries);
+        $userWhere = $capturedQueries[1]->getWhere()?->getRaw();
+        $this->assertIsArray($userWhere);
+        $this->assertSame(['1', '42'], $userWhere[Attribute::ID] ?? null);
+        $this->assertEquals((object) ['Like' => 2], $note->get('reactionCounts'));
+    }
+
+    public function testPortalUserQueryExceptionFailsClosedWhilePreservingOwnReaction(): void
+    {
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('hasId')->willReturn(true);
+        $portalUser->method('getId')->willReturn('portal-1');
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $preparator = new MassNotePreparator(
+            $this->entityManager,
+            $portalUser,
+            $this->config,
+            $this->acl,
+            $this->selectBuilderFactory,
+        );
+
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository(
+            $capturedWhere,
+            [$this->createReactionMock('note-1', 'Like')],
+        );
+
+        $reactionStmt = $this->createMock(PDOStatement::class);
+        $reactionStmt->expects($this->once())
+            ->method('fetchAll')
+            ->with(PDO::FETCH_ASSOC)
+            ->willReturn([
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => 'portal-1'],
+                ['parentId' => 'note-1', 'type' => 'Like', 'userId' => '1'],
+            ]);
+
+        $callCount = 0;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->exactly(2))
+            ->method('execute')
+            ->willReturnCallback(
+                static function (Query $query) use (&$callCount, $reactionStmt): PDOStatement {
+                    $callCount++;
+
+                    if ($callCount === 1) {
+                        return $reactionStmt;
+                    }
+
+                    throw new RuntimeException('DB failure');
+                }
+            );
+
+        $this->entityManager->expects($this->exactly(2))
+            ->method('getQueryExecutor')
+            ->willReturn($queryExecutor);
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $preparator->prepare([$note]);
+
+        $this->assertSame(['Like'], $note->get('myReactions'));
+        $this->assertEquals((object) ['Like' => 1], $note->get('reactionCounts'));
+    }
+
+    public function testInternalAndPortalChunkingOver500UsersBuildsBaseFilterOnce(): void
+    {
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository($capturedWhere, []);
+
+        $reactionRows = [];
+        $chunk1Visible = [];
+
+        for ($i = 1; $i <= 501; $i++) {
+            $uid = (string) $i;
+            $reactionRows[] = ['parentId' => 'note-1', 'type' => 'Like', 'userId' => $uid];
+
+            if ($i <= 500) {
+                $chunk1Visible[] = ['id' => $uid];
+            }
+        }
+
+        $ormBuilder = OrmSelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
+            ->where(['isActive' => true]);
+
+        $coreSelectBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreSelectBuilder->expects($this->once())->method('from')->with(User::ENTITY_TYPE)->willReturnSelf();
+        $coreSelectBuilder->expects($this->once())->method('forUser')->with($this->user)->willReturnSelf();
+        $coreSelectBuilder->expects($this->once())->method('withAccessControlFilter')->willReturnSelf();
+        $coreSelectBuilder->expects($this->once())->method('buildQueryBuilder')->willReturn($ormBuilder);
+
+        $this->selectBuilderFactory->expects($this->once())
+            ->method('create')
+            ->willReturn($coreSelectBuilder);
+
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence(
+            $capturedQueries,
+            [
+                $reactionRows,
+                $chunk1Visible,
+                [['id' => '501']],
+            ],
+        );
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $this->preparator->prepare([$note]);
+
+        $this->assertCount(3, $capturedQueries);
+        $chunk1Where = $capturedQueries[1]->getWhere()?->getRaw();
+        $chunk2Where = $capturedQueries[2]->getWhere()?->getRaw();
+        $this->assertIsArray($chunk1Where);
+        $this->assertIsArray($chunk2Where);
+        $this->assertCount(500, $chunk1Where[Attribute::ID] ?? []);
+        $this->assertSame('1', ($chunk1Where[Attribute::ID] ?? [])[0] ?? null);
+        $this->assertSame(['501'], $chunk2Where[Attribute::ID] ?? null);
+        $this->assertEquals((object) ['Like' => 501], $note->get('reactionCounts'));
+    }
+
+    public function testPortalChunkingOver500UsersExecutesTwoChunksWithStringIds(): void
+    {
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('hasId')->willReturn(true);
+        $portalUser->method('getId')->willReturn('portal-self');
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $preparator = new MassNotePreparator(
+            $this->entityManager,
+            $portalUser,
+            $this->config,
+            $this->acl,
+            $this->selectBuilderFactory,
+        );
+
+        $this->config->method('get')
+            ->with('availableReactions', [])
+            ->willReturn(['Like']);
+
+        $this->allowAllNoteFields();
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+
+        $capturedWhere = null;
+        $this->setupMyReactionsRepository($capturedWhere, []);
+
+        $reactionRows = [];
+
+        for ($i = 1; $i <= 501; $i++) {
+            $reactionRows[] = ['parentId' => 'note-1', 'type' => 'Like', 'userId' => (string) $i];
+        }
+
+        $capturedQueries = [];
+        $this->setupQueryExecutorSequence(
+            $capturedQueries,
+            [
+                $reactionRows,
+                [['id' => '1']],
+                [['id' => '501']],
+            ],
+        );
+
+        $note = $this->createNote('note-1', Note::TYPE_POST);
+        $preparator->prepare([$note]);
+
+        $this->assertCount(3, $capturedQueries);
+        $chunk1Where = $capturedQueries[1]->getWhere()?->getRaw();
+        $chunk2Where = $capturedQueries[2]->getWhere()?->getRaw();
+        $this->assertIsArray($chunk1Where);
+        $this->assertIsArray($chunk2Where);
+        $this->assertCount(500, $chunk1Where[Attribute::ID] ?? []);
+        $this->assertSame('1', ($chunk1Where[Attribute::ID] ?? [])[0] ?? null);
+        $this->assertSame(['501'], $chunk2Where[Attribute::ID] ?? null);
+        $this->assertEquals((object) ['Like' => 2], $note->get('reactionCounts'));
     }
 
     private function allowAllNoteFields(): void
@@ -660,12 +1057,48 @@ class MassNotePreparatorTest extends TestCase
     }
 
     /**
-     * @param ?Select $capturedCountQuery
-     * @param array<int, array{count: int|numeric-string, type: string, parentId: string}> $rows
+     * @param list<Select> $capturedQueries
+     * @param list<array<int, array<string, mixed>>> $resultSets
      */
-    private function setupVisibleUserSubQueryAndCountQuery(
-        ?Select &$capturedCountQuery,
-        array $rows,
+    private function setupQueryExecutorSequence(
+        array &$capturedQueries,
+        array $resultSets,
+    ): void {
+        $callIndex = 0;
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->exactly(count($resultSets)))
+            ->method('execute')
+            ->willReturnCallback(
+                function (Query $query) use (&$capturedQueries, $resultSets, &$callIndex): PDOStatement {
+                    $this->assertInstanceOf(Select::class, $query);
+                    $capturedQueries[] = $query;
+
+                    $statement = $this->createMock(PDOStatement::class);
+                    $statement->expects($this->once())
+                        ->method('fetchAll')
+                        ->with(PDO::FETCH_ASSOC)
+                        ->willReturn($resultSets[$callIndex] ?? []);
+                    $callIndex++;
+
+                    return $statement;
+                }
+            );
+
+        $this->entityManager->expects($this->exactly(count($resultSets)))
+            ->method('getQueryExecutor')
+            ->willReturn($queryExecutor);
+    }
+
+    /**
+     * @param list<Select> $capturedQueries
+     * @param array<int, array{parentId: ?string, type: ?string, userId: ?string}> $reactionRows
+     * @param array<int, array{id: string}> $visibleUserRows
+     */
+    private function setupTwoStepReactionQueries(
+        array &$capturedQueries,
+        array $reactionRows,
+        array $visibleUserRows,
         ?User $expectedUser = null,
     ): void {
         $ormBuilder = OrmSelectBuilder::create()
@@ -692,25 +1125,6 @@ class MassNotePreparatorTest extends TestCase
             ->method('create')
             ->willReturn($coreSelectBuilder);
 
-        $statement = $this->createMock(PDOStatement::class);
-        $statement->expects($this->once())
-            ->method('fetchAll')
-            ->willReturn($rows);
-
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->once())
-            ->method('execute')
-            ->willReturnCallback(
-                function (Query $query) use (&$capturedCountQuery, $statement): PDOStatement {
-                    $this->assertInstanceOf(Select::class, $query);
-                    $capturedCountQuery = $query;
-
-                    return $statement;
-                }
-            );
-
-        $this->entityManager->expects($this->once())
-            ->method('getQueryExecutor')
-            ->willReturn($queryExecutor);
+        $this->setupQueryExecutorSequence($capturedQueries, [$reactionRows, $visibleUserRows]);
     }
 }
