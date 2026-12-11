@@ -891,6 +891,76 @@ class FollowerAccessTest extends BaseTestCase
         $this->assertSame(['No access to user.'], array_values(array_unique($noPortalMessages)));
     }
 
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testBatchPostFollowersDoesNotPartiallySubscribeWhenLaterUserLacksStreamAccess(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            User::FIELD_USER_NAME => 'follower-atomic-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $hasStreamUser = $this->createUser([
+            User::FIELD_USER_NAME => 'follower-atomic-allowed',
+            'lastName' => 'Allowed',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $noStreamUser = $this->createUser([
+            User::FIELD_USER_NAME => 'follower-atomic-denied',
+            'lastName' => 'Denied',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Atomic Batch Account',
+        ]);
+
+        $this->authenticate('follower-atomic-admin');
+
+        $routeParams = [
+            'entityType' => Account::ENTITY_TYPE,
+            'id' => $account->getId(),
+        ];
+
+        $this->captureForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostFollowers::class)
+                ->process($this->createJsonRequest('POST', $routeParams, [
+                    'ids' => [$hasStreamUser->getId(), $noStreamUser->getId()],
+                ])),
+            'Batch PostFollowers must fail with 403 when any target user lacks stream access.'
+        );
+
+        /** @var StreamService $streamService */
+        $streamService = $this->getInjectableFactory()->create(StreamService::class);
+
+        $this->assertFalse(
+            $streamService->checkIsFollowed($account, $hasStreamUser->getId()),
+            'First target user must NOT be partially subscribed when a later user fails stream pre-check.'
+        );
+        $this->assertFalse(
+            $streamService->checkIsFollowed($account, $noStreamUser->getId()),
+            'Unauthorized target user must NOT be subscribed.'
+        );
+        $this->assertNotEmpty($admin->getId());
+    }
+
     private function createSubscription(string $userId, string $entityType, string $entityId): void
     {
         $this->getEntityManager()->createEntity(StreamSubscription::ENTITY_TYPE, [

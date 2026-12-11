@@ -79,6 +79,10 @@ class DeleteFollowers implements Action
             throw new BadRequest("No ids.");
         }
 
+        if (count($ids) > FollowerRecordService::MAX_BATCH_SIZE) {
+            throw new BadRequest("Too many ids.");
+        }
+
         foreach ($ids as $userId) {
             if (!is_string($userId) || $userId === '') {
                 throw new BadRequest("Bad id item.");

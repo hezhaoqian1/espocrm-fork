@@ -29,27 +29,35 @@
 
 namespace Espo\Tools\Stream;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error\Body as ErrorBody;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\Collection;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\SystemUser;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
-use Espo\Entities\User;
-use Espo\Core\Acl;
 
 class FollowerRecordService
 {
+    public const int MAX_BATCH_SIZE = 200;
+
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
         private Acl $acl,
         private Metadata $metadata,
-        private Service $service
+        private Service $service,
+        private UserAclManagerProvider $userAclManagerProvider,
+        private SystemUser $systemUser,
     ) {}
 
     /**
@@ -88,6 +96,7 @@ class FollowerRecordService
      * Add multiple users to followers atomically after validating access for every target user.
      *
      * @param string[] $userIds
+     * @throws BadRequest
      * @throws NotFound
      * @throws Forbidden
      */
@@ -98,13 +107,30 @@ class FollowerRecordService
         }
 
         $this->checkEditAccess($entityType);
+        $this->checkBatchSize($userIds);
 
         $entity = $this->getEntityForEdit($entityType, $id);
         $users = $this->resolveTargetUsers($userIds);
 
         foreach ($users as $user) {
-            $this->follow($entity, $user);
+            $this->assertTargetCanFollow($entity, $user);
         }
+
+        if ($users === []) {
+            return;
+        }
+
+        if (count($users) === 1) {
+            $this->follow($entity, $users[0]);
+
+            return;
+        }
+
+        $this->entityManager->getTransactionManager()->run(function () use ($entity, $users): void {
+            foreach ($users as $user) {
+                $this->follow($entity, $user);
+            }
+        });
     }
 
     /**
@@ -122,6 +148,7 @@ class FollowerRecordService
      * Remove multiple users from followers after validating access for every target user.
      *
      * @param string[] $userIds
+     * @throws BadRequest
      * @throws NotFound
      * @throws Forbidden
      */
@@ -132,12 +159,36 @@ class FollowerRecordService
         }
 
         $this->checkEditAccess($entityType);
+        $this->checkBatchSize($userIds);
 
         $entity = $this->getEntityForEdit($entityType, $id);
         $users = $this->resolveTargetUsers($userIds);
 
-        foreach ($users as $user) {
-            $this->service->unfollowEntity($entity, $user->getId());
+        if ($users === []) {
+            return;
+        }
+
+        if (count($users) === 1) {
+            $this->service->unfollowEntity($entity, $users[0]->getId());
+
+            return;
+        }
+
+        $this->entityManager->getTransactionManager()->run(function () use ($entity, $users): void {
+            foreach ($users as $user) {
+                $this->service->unfollowEntity($entity, $user->getId());
+            }
+        });
+    }
+
+    /**
+     * @param string[] $userIds
+     * @throws BadRequest
+     */
+    private function checkBatchSize(array $userIds): void
+    {
+        if (count($userIds) > self::MAX_BATCH_SIZE) {
+            throw new BadRequest("Too many ids.");
         }
     }
 
@@ -150,19 +201,96 @@ class FollowerRecordService
     {
         /** @var array<string, true> $seen */
         $seen = [];
-        /** @var list<User> $users */
-        $users = [];
+        /** @var list<string> $uniqueIds */
+        $uniqueIds = [];
 
         foreach ($userIds as $userId) {
-            if (isset($seen[$userId])) {
+            $key = 'k:' . $userId;
+
+            if (isset($seen[$key])) {
                 continue;
             }
 
-            $seen[$userId] = true;
-            $users[] = $this->getUser($userId);
+            $seen[$key] = true;
+            $uniqueIds[] = $userId;
+        }
+
+        if ($uniqueIds === []) {
+            return [];
+        }
+
+        $callerId = $this->user->getId();
+        $followerManagementLevel = $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT);
+        $portalLevel = $this->acl->getPermissionLevel(Acl\Permission::PORTAL);
+
+        if (
+            $followerManagementLevel === Acl\Table::LEVEL_NO &&
+            $portalLevel !== Acl\Table::LEVEL_YES
+        ) {
+            foreach ($uniqueIds as $userId) {
+                if ($callerId !== $userId) {
+                    throw new Forbidden("No 'followerManagement' permission.");
+                }
+            }
+        }
+
+        $usersByKey = $this->loadUsersByIds($uniqueIds);
+
+        /** @var list<User> $users */
+        $users = [];
+
+        foreach ($uniqueIds as $userId) {
+            $user = $usersByKey['k:' . $userId] ?? null;
+
+            if (!$user) {
+                throw new Forbidden("No access to user.");
+            }
+
+            $this->assertTargetUserAccess(
+                $user,
+                $callerId === $userId,
+                $followerManagementLevel,
+                $portalLevel
+            );
+
+            $users[] = $user;
         }
 
         return $users;
+    }
+
+    /**
+     * @param non-empty-list<string> $uniqueIds
+     * @return array<string, User>
+     */
+    private function loadUsersByIds(array $uniqueIds): array
+    {
+        $repository = $this->entityManager->getRDBRepositoryByClass(User::class);
+
+        if (count($uniqueIds) === 1) {
+            $user = $repository->getById($uniqueIds[0]);
+
+            if (!$user) {
+                return [];
+            }
+
+            return ['k:' . $user->getId() => $user];
+        }
+
+        $collection = $repository
+            ->where([
+                Attribute::ID => $uniqueIds,
+            ])
+            ->find();
+
+        /** @var array<string, User> $usersByKey */
+        $usersByKey = [];
+
+        foreach ($collection as $user) {
+            $usersByKey['k:' . $user->getId()] = $user;
+        }
+
+        return $usersByKey;
     }
 
     private function hasStream(string $entityType): bool
@@ -211,6 +339,30 @@ class FollowerRecordService
     /**
      * @throws Forbidden
      */
+    private function assertTargetCanFollow(Entity $entity, User $user): void
+    {
+        if ($user->getId() === $this->systemUser->getId() || $user->isSystem()) {
+            $this->throwCannotAddFollower($user);
+        }
+
+        if (!$user->isActive()) {
+            $this->throwCannotAddFollower($user);
+        }
+
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            $this->throwCannotAddFollower($user);
+        }
+
+        if (!$aclManager->tryCheck($user, $entity, Acl\Table::ACTION_STREAM)) {
+            $this->throwCannotAddFollower($user);
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
     private function follow(Entity $entity, User $user): void
     {
         $result = $this->service->followEntity($entity, $user->getId());
@@ -219,6 +371,14 @@ class FollowerRecordService
             return;
         }
 
+        $this->throwCannotAddFollower($user);
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function throwCannotAddFollower(User $user): never
+    {
         $canReadUserName =
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
             !in_array(
@@ -302,26 +462,12 @@ class FollowerRecordService
     /**
      * @throws Forbidden
      */
-    private function getUser(string $userId): User
-    {
-        $isSelf = $this->user->getId() === $userId;
-        $followerManagementLevel = $this->acl->getPermissionLevel(Acl\Permission::FOLLOWER_MANAGEMENT);
-        $portalLevel = $this->acl->getPermissionLevel(Acl\Permission::PORTAL);
-
-        if (
-            !$isSelf &&
-            $followerManagementLevel === Acl\Table::LEVEL_NO &&
-            $portalLevel !== Acl\Table::LEVEL_YES
-        ) {
-            throw new Forbidden("No 'followerManagement' permission.");
-        }
-
-        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
-
-        if (!$user) {
-            throw new Forbidden("No access to user.");
-        }
-
+    private function assertTargetUserAccess(
+        User $user,
+        bool $isSelf,
+        string $followerManagementLevel,
+        string $portalLevel,
+    ): void {
         if (!$this->acl->tryCheck($user, Acl\Table::ACTION_READ)) {
             throw new Forbidden("No access to user.");
         }
@@ -334,7 +480,7 @@ class FollowerRecordService
                 throw new Forbidden("No access to user.");
             }
 
-            return $user;
+            return;
         }
 
         if (
@@ -346,7 +492,5 @@ class FollowerRecordService
         ) {
             throw new Forbidden("No access to user.");
         }
-
-        return $user;
     }
 }

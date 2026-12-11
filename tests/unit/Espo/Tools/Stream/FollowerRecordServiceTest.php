@@ -29,22 +29,31 @@
 
 namespace tests\unit\Espo\Tools\Stream;
 
+use Closure;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Api\Request;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\SearchParamsFetcher;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\SystemUser;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\Repository\Repository;
+use Espo\ORM\TransactionManager;
 use Espo\Tools\Stream\Api\DeleteFollowers;
 use Espo\Tools\Stream\Api\GetFollowers;
 use Espo\Tools\Stream\Api\PostFollowers;
@@ -70,6 +79,19 @@ class FollowerRecordServiceTest extends TestCase
     private RDBRepository $userRepository;
     /** @var RDBRepository<Entity>&MockObject */
     private RDBRepository $entityRepository;
+    /** @var UserAclManagerProvider&MockObject */
+    private UserAclManagerProvider $userAclManagerProvider;
+    /** @var SystemUser&MockObject */
+    private SystemUser $systemUser;
+    /** @var AclManager&MockObject */
+    private AclManager $targetAclManager;
+    /** @var TransactionManager&MockObject */
+    private TransactionManager $transactionManager;
+    /** @var ?Closure(User): AclManager */
+    private ?Closure $aclManagerResolver = null;
+    /** @var ?Closure(User, Entity, ?string): bool */
+    private ?Closure $targetStreamAccessResolver = null;
+    private int $transactionRunCount = 0;
     private FollowerRecordService $service;
 
     protected function setUp(): void
@@ -79,6 +101,13 @@ class FollowerRecordServiceTest extends TestCase
         $this->acl = $this->createMock(Acl::class);
         $this->metadata = $this->createMock(Metadata::class);
         $this->streamService = $this->createMock(StreamService::class);
+        $this->userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $this->systemUser = $this->createMock(SystemUser::class);
+        $this->targetAclManager = $this->createMock(AclManager::class);
+        $this->transactionManager = $this->createMock(TransactionManager::class);
+        $this->aclManagerResolver = null;
+        $this->targetStreamAccessResolver = null;
+        $this->transactionRunCount = 0;
 
         /** @var RDBRepository<User>&MockObject $userRepository */
         $userRepository = $this->createMock(RDBRepository::class);
@@ -89,6 +118,34 @@ class FollowerRecordServiceTest extends TestCase
         $this->entityRepository = $entityRepository;
 
         $this->caller->method('getId')->willReturn('caller-1');
+        $this->systemUser->method('getId')->willReturn('system');
+
+        $this->targetAclManager->method('tryCheck')
+            ->willReturnCallback(function (User $user, mixed $subject, ?string $action = null): bool {
+                if ($this->targetStreamAccessResolver !== null && $subject instanceof Entity) {
+                    return ($this->targetStreamAccessResolver)($user, $subject, $action);
+                }
+
+                return $action === Table::ACTION_STREAM;
+            });
+
+        $this->userAclManagerProvider->method('get')
+            ->willReturnCallback(function (User $user): AclManager {
+                if ($this->aclManagerResolver !== null) {
+                    return ($this->aclManagerResolver)($user);
+                }
+
+                return $this->targetAclManager;
+            });
+
+        $this->transactionManager->method('run')
+            ->willReturnCallback(function (Closure $fn): mixed {
+                $this->transactionRunCount++;
+
+                return $fn();
+            });
+
+        $this->entityManager->method('getTransactionManager')->willReturn($this->transactionManager);
 
         $this->service = new FollowerRecordService(
             $this->entityManager,
@@ -96,6 +153,8 @@ class FollowerRecordServiceTest extends TestCase
             $this->acl,
             $this->metadata,
             $this->streamService,
+            $this->userAclManagerProvider,
+            $this->systemUser,
         );
     }
 
@@ -531,15 +590,11 @@ class FollowerRecordServiceTest extends TestCase
                 }
             );
 
-        $this->entityManager->method('getRDBRepositoryByClass')
-            ->with(User::class)
-            ->willReturn($this->userRepository);
-
-        $this->userRepository->method('getById')
-            ->willReturnMap([
-                ['u-valid', $validTarget],
-                ['u-forbidden', $forbiddenTarget],
-            ]);
+        $this->mockBatchUserLookup(
+            ['u-valid', 'u-forbidden'],
+            [$validTarget, $forbiddenTarget],
+            expectedCalls: 2
+        );
 
         $this->acl->method('getPermissionLevel')
             ->willReturnMap([
@@ -744,9 +799,405 @@ class FollowerRecordServiceTest extends TestCase
             'No access to user.',
             $this->captureForbidden(fn () => $this->service->link('Account', 'acc-1', 'u-portal-active'))->getMessage()
         );
+        $this->assertSame('No access to user.', $this->captureForbidden(
+            fn () => $this->service->unlink('Account', 'acc-1', 'u-portal-active')
+        )->getMessage());
+    }
+
+    public function testLinkMultipleDoesNotPartiallyFollowWhenLaterUserLacksStreamAccess(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $hasStreamUser = $this->createTargetUser('u-has-stream', isPortal: false, isActive: true);
+        $noStreamUser = $this->createTargetUser('u-no-stream', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
+            'u-has-stream' => true,
+            'u-no-stream' => true,
+        ]);
+        $this->mockBatchUserLookup(['u-has-stream', 'u-no-stream'], [$hasStreamUser, $noStreamUser]);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->acl->method('checkField')
+            ->with(User::ENTITY_TYPE, User::FIELD_USER_NAME)
+            ->willReturn(false);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn([]);
+
+        $this->targetStreamAccessResolver = static fn (User $user, Entity $targetEntity, ?string $action): bool =>
+            $targetEntity === $entity &&
+            $action === Table::ACTION_STREAM &&
+            $user->getId() === 'u-has-stream';
+
+        // Must pre-check all targets before writing: zero calls to followEntity and zero transactions.
+        $this->streamService->expects($this->never())->method('followEntity');
+
+        $err = $this->captureForbidden(
+            fn () => $this->service->linkMultiple('Account', 'acc-1', ['u-has-stream', 'u-no-stream'])
+        );
+
+        $body = json_decode((string) $err->getBody(), true);
+        $this->assertIsArray($body);
+        $this->assertSame('couldNotAddFollowerUserHasNoAccessToStream', $body['messageTranslation']['label'] ?? null);
+        $this->assertSame('', $body['messageTranslation']['data']['userName'] ?? null);
+        $this->assertSame(0, $this->transactionRunCount);
+    }
+
+    public function testLinkMultipleAdminRejectsInactiveAndSystemUserBeforeAnyWrite(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(true);
+
+        $entity = $this->createMock(Entity::class);
+        $activeUser = $this->createTargetUser('u-active', isPortal: false, isActive: true);
+        $inactiveUser = $this->createTargetUser('u-inactive', isPortal: false, isActive: false);
+        $systemUser = $this->createTargetUser('system', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
+            'u-active' => true,
+            'u-inactive' => true,
+            'system' => true,
+        ]);
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->with(User::class)
+            ->willReturn($this->userRepository);
+        $this->userRepository->expects($this->never())->method('getById');
+
+        /** @var RDBSelectBuilder<User, EntityCollection<User>>&MockObject $builder1 */
+        $builder1 = $this->createMock(RDBSelectBuilder::class);
+        /** @var EntityCollection<User> $collection1 */
+        $collection1 = new EntityCollection([$activeUser, $inactiveUser], User::ENTITY_TYPE);
+        $builder1->method('find')->willReturn($collection1);
+
+        /** @var RDBSelectBuilder<User, EntityCollection<User>>&MockObject $builder2 */
+        $builder2 = $this->createMock(RDBSelectBuilder::class);
+        /** @var EntityCollection<User> $collection2 */
+        $collection2 = new EntityCollection([$activeUser, $systemUser], User::ENTITY_TYPE);
+        $builder2->method('find')->willReturn($collection2);
+
+        $this->userRepository->expects($this->exactly(2))
+            ->method('where')
+            ->willReturnOnConsecutiveCalls($builder1, $builder2);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(true);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([User::FIELD_USER_NAME]);
+
+        $this->streamService->expects($this->never())->method('followEntity');
+
+        $inactiveErr = $this->captureForbidden(
+            fn () => $this->service->linkMultiple('Account', 'acc-1', ['u-active', 'u-inactive'])
+        );
+        $inactiveBody = json_decode((string) $inactiveErr->getBody(), true);
+        $this->assertIsArray($inactiveBody);
+        $this->assertSame('', $inactiveBody['messageTranslation']['data']['userName'] ?? null);
+
+        $systemErr = $this->captureForbidden(
+            fn () => $this->service->linkMultiple('Account', 'acc-1', ['u-active', 'system'])
+        );
+        $systemBody = json_decode((string) $systemErr->getBody(), true);
+        $this->assertIsArray($systemBody);
+        $this->assertSame('', $systemBody['messageTranslation']['data']['userName'] ?? null);
+        $this->assertSame(0, $this->transactionRunCount);
+    }
+
+    public function testLinkMultipleRejectsPortalUserWithoutActivePortalBeforeAnyWrite(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $activeUser = $this->createTargetUser('u-active', isPortal: false, isActive: true);
+        $orphanPortal = $this->createTargetUser('u-portal-orphan', isPortal: true, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
+            'u-active' => true,
+            'u-portal-orphan' => true,
+        ]);
+        $this->mockBatchUserLookup(['u-active', 'u-portal-orphan'], [$activeUser, $orphanPortal]);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(true);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $targetAclManager = $this->targetAclManager;
+        $this->aclManagerResolver = static function (User $user) use ($targetAclManager): AclManager {
+            if ($user->getId() === 'u-portal-orphan') {
+                throw new NotAvailable('No active portal.');
+            }
+
+            return $targetAclManager;
+        };
+
+        $this->streamService->expects($this->never())->method('followEntity');
+
+        $err = $this->captureForbidden(
+            fn () => $this->service->linkMultiple('Account', 'acc-1', ['u-active', 'u-portal-orphan'])
+        );
+        $body = json_decode((string) $err->getBody(), true);
+        $this->assertIsArray($body);
+        $this->assertSame('u-portal-orphan', $body['messageTranslation']['data']['userName'] ?? null);
+        $this->assertSame(0, $this->transactionRunCount);
+    }
+
+    public function testLinkMultipleRunsMultiUserWritesInsideTransaction(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $user1 = $this->createTargetUser('u-1', isPortal: false, isActive: true);
+        $user2 = $this->createTargetUser('u-2', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
+            'u-1' => true,
+            'u-2' => true,
+        ]);
+        $this->mockBatchUserLookup(['u-1', 'u-2'], [$user1, $user2]);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(true);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        // Simulate concurrent TOCTOU revocation during write phase: transaction catches & rolls back.
+        $this->streamService->expects($this->exactly(2))
+            ->method('followEntity')
+            ->willReturnOnConsecutiveCalls(true, false);
+
+        $this->captureForbidden(
+            fn () => $this->service->linkMultiple('Account', 'acc-1', ['u-1', 'u-2'])
+        );
+
+        $this->assertSame(1, $this->transactionRunCount);
+    }
+
+    public function testLinkAndUnlinkMultipleRejectBatchExceedingMaxSizeWithBadRequest(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->acl->method('tryCheck')->willReturn(true);
+        $this->allowStreamMetadata('Account');
+
+        $this->entityManager->expects($this->never())->method('hasRepository');
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $this->streamService->expects($this->never())->method('followEntity');
+        $this->streamService->expects($this->never())->method('unfollowEntity');
+
+        $ids = array_map(
+            static fn (int $i): string => 'u-' . $i,
+            range(1, FollowerRecordService::MAX_BATCH_SIZE + 1)
+        );
+
+        try {
+            $this->service->linkMultiple('Account', 'acc-1', $ids);
+            $this->fail('Expected BadRequest when linkMultiple exceeds batch limit.');
+        } catch (BadRequest $e) {
+            $this->assertSame('Too many ids.', $e->getMessage());
+        }
+
+        try {
+            $this->service->unlinkMultiple('Account', 'acc-1', $ids);
+            $this->fail('Expected BadRequest when unlinkMultiple exceeds batch limit.');
+        } catch (BadRequest $e) {
+            $this->assertSame('Too many ids.', $e->getMessage());
+        }
+    }
+
+    public function testPostAndDeleteFollowersEnforceMaxBatchSizeBoundary(): void
+    {
+        $internalUser = $this->createMock(User::class);
+        $internalUser->method('isPortal')->willReturn(false);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+
+        $tooManyIds = array_map(
+            static fn (int $i): string => 'u-' . $i,
+            range(1, FollowerRecordService::MAX_BATCH_SIZE + 1)
+        );
+        $maxIds = array_map(
+            static fn (int $i): string => 'u-' . $i,
+            range(1, FollowerRecordService::MAX_BATCH_SIZE)
+        );
+
+        $followerService = $this->createMock(FollowerRecordService::class);
+        $followerService->expects($this->once())
+            ->method('linkMultiple')
+            ->with('Account', 'acc-1', $maxIds);
+        $followerService->expects($this->once())
+            ->method('unlinkMultiple')
+            ->with('Account', 'acc-1', $maxIds);
+
+        $postAction = new PostFollowers($followerService, $acl, $internalUser);
+        $deleteAction = new DeleteFollowers($followerService, $acl, $internalUser);
+
+        $tooManyRequest = $this->createApiRequest('Account', 'acc-1', (object) ['ids' => $tooManyIds]);
+
+        try {
+            $postAction->process($tooManyRequest);
+            $this->fail('Expected BadRequest for PostFollowers exceeding batch limit.');
+        } catch (BadRequest $e) {
+            $this->assertSame('Too many ids.', $e->getMessage());
+        }
+
+        try {
+            $deleteAction->process($tooManyRequest);
+            $this->fail('Expected BadRequest for DeleteFollowers exceeding batch limit.');
+        } catch (BadRequest $e) {
+            $this->assertSame('Too many ids.', $e->getMessage());
+        }
+
+        $maxRequest = $this->createApiRequest('Account', 'acc-1', (object) ['ids' => $maxIds]);
+        $postAction->process($maxRequest);
+        $deleteAction->process($maxRequest);
+    }
+
+    public function testResolveTargetUsersBatchesMultiIdLookupAndPreservesNumericStringIdsAndOrder(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $user1 = $this->createTargetUser('1', isPortal: false, isActive: true);
+        $user2 = $this->createTargetUser('2', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
+            '1' => true,
+            '2' => true,
+        ]);
+        // Return users in reverse order from DB to verify original input order is preserved.
+        $this->mockBatchUserLookup(['1', '2'], [$user2, $user1], expectedCalls: 2);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+
+        $followedIds = [];
+        $this->streamService->expects($this->exactly(2))
+            ->method('followEntity')
+            ->willReturnCallback(static function (Entity $targetEntity, string $userId) use ($entity, &$followedIds): bool {
+                if ($targetEntity !== $entity) {
+                    return false;
+                }
+
+                $followedIds[] = $userId;
+
+                return true;
+            });
+
+        $unfollowedIds = [];
+        $this->streamService->expects($this->exactly(2))
+            ->method('unfollowEntity')
+            ->willReturnCallback(static function (Entity $targetEntity, string $userId) use ($entity, &$unfollowedIds): bool {
+                if ($targetEntity !== $entity) {
+                    return false;
+                }
+
+                $unfollowedIds[] = $userId;
+
+                return true;
+            });
+
+        $this->service->linkMultiple('Account', 'acc-1', ['1', '2', '1']);
+        $this->service->unlinkMultiple('Account', 'acc-1', ['1', '2', '1']);
+
+        $this->assertSame(['1', '2'], $followedIds);
+        $this->assertSame(['1', '2'], $unfollowedIds);
+        $this->assertSame(2, $this->transactionRunCount);
+    }
+
+    public function testBatchLookupRejectsMissingIdWithUniformForbiddenAndZeroWrites(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+        $this->caller->method('isEffectiveAdmin')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $user1 = $this->createTargetUser('1', isPortal: false, isActive: true);
+
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity, [
+            '1' => true,
+        ]);
+        $this->mockBatchUserLookup(['1', 'missing-2'], [$user1], expectedCalls: 2);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+
+        $this->streamService->expects($this->never())->method('followEntity');
+        $this->streamService->expects($this->never())->method('unfollowEntity');
+
         $this->assertSame(
             'No access to user.',
-            $this->captureForbidden(fn () => $this->service->unlink('Account', 'acc-1', 'u-portal-active'))->getMessage()
+            $this->captureForbidden(
+                fn () => $this->service->linkMultiple('Account', 'acc-1', ['1', 'missing-2'])
+            )->getMessage()
+        );
+        $this->assertSame(
+            'No access to user.',
+            $this->captureForbidden(
+                fn () => $this->service->unlinkMultiple('Account', 'acc-1', ['1', 'missing-2'])
+            )->getMessage()
+        );
+        $this->assertSame(0, $this->transactionRunCount);
+    }
+
+    public function testBatchWithSelfAndOtherUserRejectsBeforeUserDbQueryWhenNoFmAndNoPortal(): void
+    {
+        $this->caller->method('isPortal')->willReturn(false);
+
+        $entity = $this->createMock(Entity::class);
+        $this->allowEditableStreamEntity('Account', 'acc-1', $entity);
+
+        $this->acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_NO],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
+
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $this->streamService->expects($this->never())->method('followEntity');
+        $this->streamService->expects($this->never())->method('unfollowEntity');
+
+        $this->assertSame(
+            "No 'followerManagement' permission.",
+            $this->captureForbidden(
+                fn () => $this->service->linkMultiple('Account', 'acc-1', ['caller-1', 'other-2'])
+            )->getMessage()
+        );
+        $this->assertSame(
+            "No 'followerManagement' permission.",
+            $this->captureForbidden(
+                fn () => $this->service->unlinkMultiple('Account', 'acc-1', ['caller-1', 'other-2'])
+            )->getMessage()
         );
     }
 
@@ -870,7 +1321,7 @@ class FollowerRecordServiceTest extends TestCase
     }
 
     /**
-     * @param array<string, bool> $userReadById
+     * @param array<int|string, bool> $userReadById
      */
     private function allowEditableStreamEntity(
         string $entityType,
@@ -910,6 +1361,39 @@ class FollowerRecordServiceTest extends TestCase
         $this->userRepository->method('getById')
             ->with($userId)
             ->willReturn($user);
+    }
+
+    /**
+     * @param list<string> $expectedIds
+     * @param list<User> $returnedUsers
+     */
+    private function mockBatchUserLookup(array $expectedIds, array $returnedUsers, int $expectedCalls = 1): void
+    {
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->with(User::class)
+            ->willReturn($this->userRepository);
+
+        $this->userRepository->expects($this->never())->method('getById');
+
+        /** @var RDBSelectBuilder<User, EntityCollection<User>>&MockObject $selectBuilder */
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        /** @var EntityCollection<User> $collection */
+        $collection = new EntityCollection($returnedUsers, User::ENTITY_TYPE);
+
+        $selectBuilder->expects($this->exactly($expectedCalls))
+            ->method('find')
+            ->willReturn($collection);
+
+        $this->userRepository->expects($this->exactly($expectedCalls))
+            ->method('where')
+            ->with($this->callback(static function (mixed $clause) use ($expectedIds): bool {
+                if (!is_array($clause) || !isset($clause[Attribute::ID]) || !is_array($clause[Attribute::ID])) {
+                    return false;
+                }
+
+                return $clause[Attribute::ID] === $expectedIds;
+            }))
+            ->willReturn($selectBuilder);
     }
 
     /**
