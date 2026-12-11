@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -23027,6 +23027,274 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T93-AUDIT-5401' -Name 'AUDIT-5401 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T94: AUDIT-5501 Q55-01..Q55-05 (Reject nested <testsuites> & <testsuite> inside <testcase>, guard testcase class/line & fault type/message attrs across all 5 JUnit parsers, read fault message="..." attr in verify-repro/verify-change, harden Protect-QaSecretText for partial JSON_HEX_* subsets, urlencode + spaces & backtick boundaries, enforce single-bucket per-entry Test-QaLiveReproGate accounting, fix proxy-bypass docs + T94 count)
+try {
+    $t94Dir = Join-Path $tmpRoot ("qa-harness-t94-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t94Dir -Force | Out-Null
+    try {
+        $grPs94 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $vrPs94 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $rrPs94 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vcPs94 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $cmPs94 = Join-Path $PSScriptRoot 'common.ps1'
+        $hsPs94 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $utf8NoBom94 = [System.Text.UTF8Encoding]::new($false)
+
+        # Q55-01 & Q55-02: JUnit XML structural + extended attribute guards across all 5 parsers (6 functions) + fault message="..." extraction in verify-repro/verify-change
+        $q5501Fail = [System.Collections.Generic.List[string]]::new()
+        $q5502Fail = [System.Collections.Generic.List[string]]::new()
+
+        $nestedSuitesXml94 = Join-Path $t94Dir 'nested-testsuites.xml'
+        $suiteInTcXml94 = Join-Path $t94Dir 'suite-in-tc.xml'
+        $tcClassMixedXml94 = Join-Path $t94Dir 'tc-class-mixed.xml'
+        $tcLinePrefixXml94 = Join-Path $t94Dir 'tc-line-prefix.xml'
+        $faultTypeMixedXml94 = Join-Path $t94Dir 'fault-type-mixed.xml'
+        $faultMsgPrefixXml94 = Join-Path $t94Dir 'fault-msg-prefix.xml'
+        $skipMsgMixedXml94 = Join-Path $t94Dir 'skip-msg-mixed.xml'
+        $validAttrMsgXml94 = Join-Path $t94Dir 'valid-attr-msg.xml'
+        $validSuiteTypeXml94 = Join-Path $t94Dir 'valid-suite-type.xml'
+
+        [System.IO.File]::WriteAllText($nestedSuitesXml94, '<testsuites><testsuite name="Outer" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="FooTest" name="testOk" time="0.1"/><testsuites tests="999" failures="5" errors="3" time="-1"><error message="Hidden suite crash"/><failure message="Hidden suite fail"/></testsuites></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($suiteInTcXml94, '<testsuites><testsuite name="Outer" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="FooTest" name="testOk" time="0.1"><testsuite name="Inner" tests="0"/></testcase></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($tcClassMixedXml94, '<testsuites><testsuite name="S" tests="1"><testcase classname="T" Class="T" name="testX" time="0.1"/></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($tcLinePrefixXml94, '<testsuites xmlns:j="urn:j"><testsuite name="S" tests="1"><testcase classname="T" name="testX" j:line="9" time="0.1"/></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($faultTypeMixedXml94, '<testsuites><testsuite name="S" tests="1" errors="1"><testcase classname="T" name="testX" time="0.1"><error Type="RuntimeException">boom</error></testcase></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($faultMsgPrefixXml94, '<testsuites xmlns:j="urn:j"><testsuite name="S" tests="1" failures="1"><testcase classname="T" name="testX" time="0.1"><failure j:message="bad">body</failure></testcase></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($skipMsgMixedXml94, '<testsuites><testsuite name="S" tests="1" skipped="1"><testcase classname="T" name="testX" time="0.1"><skipped Message="why"/></testcase></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($validAttrMsgXml94, '<testsuites><testsuite name="S" tests="5" failures="1" errors="4"><testcase classname="T" class="T" line="12" name="testErrAttr" time="0.1"><error type="RuntimeException" message="Expected boom"/></testcase><testcase classname="T" name="testFailAttr" time="0.1"><failure type="AssertionFailed" message="FailAttr"/></testcase><testcase classname="T" name="testWarnAttr" time="0.1"><warning message="WarnAttr"/></testcase><testcase classname="T" name="testBoth" time="0.1"><error type="RuntimeException" message="AttrSummary">InnerTrace</error></testcase><testcase classname="T" name="testSame" time="0.1"><error type="RuntimeException" message="SameMsg">SameMsg</error></testcase></testsuite></testsuites>', $utf8NoBom94)
+        [System.IO.File]::WriteAllText($validSuiteTypeXml94, '<testsuites><testsuite name="S" type="unit" tests="1" time="0.1"><testcase classname="T" class="T" line="7" name="testOk" time="0.1"/></testsuite></testsuites>', $utf8NoBom94)
+
+        $vrFn94 = Get-AstFunctionDefinition -ScriptPath $vrPs94 -FunctionName 'Parse-QaJunitFile'
+        $rrFn94 = Get-AstFunctionDefinition -ScriptPath $rrPs94 -FunctionName 'Get-JunitSummary'
+        $vcFn94 = Get-AstFunctionDefinition -ScriptPath $vcPs94 -FunctionName 'Parse-VcJunitXml'
+        $cmTimFn94 = Get-AstFunctionDefinition -ScriptPath $cmPs94 -FunctionName 'Get-QaJunitFileTimings'
+        $cmResFn94 = Get-AstFunctionDefinition -ScriptPath $cmPs94 -FunctionName 'Resolve-QaLatestTimingBaselineJunit'
+
+        if ($null -eq $vrFn94 -or $null -eq $rrFn94 -or $null -eq $vcFn94 -or $null -eq $cmTimFn94 -or $null -eq $cmResFn94) {
+            $q5501Fail.Add('missing-junit-parser-fn')
+            $q5502Fail.Add('missing-junit-parser-fn')
+        }
+        else {
+            $jp94 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $vrFn94.Extent.Text
+                Invoke-Expression $rrFn94.Extent.Text
+                Invoke-Expression $vcFn94.Extent.Text
+                Invoke-Expression $cmTimFn94.Extent.Text
+                Invoke-Expression $cmResFn94.Extent.Text
+
+                $checkRejected94 = {
+                    param([string]$XmlPath, [string]$Tag, [System.Collections.Generic.List[string]]$ErrList)
+                    $rPath94 = Join-Path $t94Dir ("rpt94-$Tag.md")
+                    & $grPs94 -JunitFiles @($XmlPath) -OutputPath $rPath94 *> $null
+                    $rTxt94 = if (Test-Path -LiteralPath $rPath94) { Get-Content -LiteralPath $rPath94 -Raw -Encoding UTF8 } else { '' }
+                    if ($rTxt94 -notmatch 'Overall Status \| \*\*FAIL\*\*' -or $rTxt94 -match 'Overall Status \| \*\*PASS\*\*') { $ErrList.Add("gr:$Tag-accepted") }
+                    if ($Tag -match 'Mixed|Prefix' -and $rTxt94 -notmatch 'non-lowercase or namespace-prefixed JUnit attribute') { $ErrList.Add("gr:$Tag-missing-parseErr") }
+                    $rVr = Parse-QaJunitFile -JunitFile $XmlPath
+                    if (-not $rVr.ParseError) { $ErrList.Add("vr:$Tag-accepted") }
+                    $rRr = Get-JunitSummary -JunitFile $XmlPath
+                    if (-not $rRr.ParseError) { $ErrList.Add("rr:$Tag-accepted") }
+                    $rVc = Parse-VcJunitXml -Path $XmlPath
+                    if (-not $rVc.ParseError) { $ErrList.Add("vc:$Tag-accepted") }
+                    $rTim = Get-QaJunitFileTimings -JunitFiles @($XmlPath) -RepoRoot $repoRoot
+                    if ($rTim.SourceFiles.Count -gt 0 -or $rTim.Warnings.Count -lt 1) { $ErrList.Add("cm-timings:$Tag-accepted") }
+                    $subD = Join-Path $t94Dir ("res-$Tag-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
+                    New-Item -ItemType Directory -Path $subD -Force | Out-Null
+                    Copy-Item -LiteralPath $XmlPath -Destination (Join-Path $subD 'junit-integration.xml') -Force
+                    $rRes = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot $subD)
+                    if ($rRes.Count -gt 0) { $ErrList.Add("cm-resolve:$Tag-accepted") }
+                }
+
+                $f1 = [System.Collections.Generic.List[string]]::new()
+                $f2 = [System.Collections.Generic.List[string]]::new()
+                & $checkRejected94 $nestedSuitesXml94 'nestedTestsuites' $f1
+                & $checkRejected94 $suiteInTcXml94 'suiteInTc' $f1
+                & $checkRejected94 $tcClassMixedXml94 'tcClassMixed' $f2
+                & $checkRejected94 $tcLinePrefixXml94 'tcLinePrefix' $f2
+                & $checkRejected94 $faultTypeMixedXml94 'faultTypeMixed' $f2
+                & $checkRejected94 $faultMsgPrefixXml94 'faultMsgPrefix' $f2
+                & $checkRejected94 $skipMsgMixedXml94 'skipMsgMixed' $f2
+
+                # Positive control: valid suite with type="unit" and lowercase class/line
+                $rPathOk94 = Join-Path $t94Dir 'rpt94-validSuiteType.md'
+                & $grPs94 -JunitFiles @($validSuiteTypeXml94) -OutputPath $rPathOk94 *> $null
+                $rTxtOk94 = if (Test-Path -LiteralPath $rPathOk94) { Get-Content -LiteralPath $rPathOk94 -Raw -Encoding UTF8 } else { '' }
+                if ($rTxtOk94 -notmatch 'Overall Status \| \*\*PASS\*\*') { $f2.Add('gr:validSuiteType-rejected') }
+                $rVrOk = Parse-QaJunitFile -JunitFile $validSuiteTypeXml94
+                if ($rVrOk.ParseError) { $f2.Add('vr:validSuiteType-rejected') }
+                $rRrOk = Get-JunitSummary -JunitFile $validSuiteTypeXml94
+                if ($rRrOk.ParseError) { $f2.Add('rr:validSuiteType-rejected') }
+                $rVcOk = Parse-VcJunitXml -Path $validSuiteTypeXml94
+                if ($rVcOk.ParseError) { $f2.Add('vc:validSuiteType-rejected') }
+                $rTimOk = Get-QaJunitFileTimings -JunitFiles @($validSuiteTypeXml94) -RepoRoot $repoRoot
+                if ($rTimOk.SourceFiles.Count -ne 1) { $f2.Add('cm-timings:validSuiteType-rejected') }
+                $subDOk94 = Join-Path $t94Dir 'res-validSuiteType-ok'
+                New-Item -ItemType Directory -Path $subDOk94 -Force | Out-Null
+                Copy-Item -LiteralPath $validSuiteTypeXml94 -Destination (Join-Path $subDOk94 'junit-integration.xml') -Force
+                $rResOk = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot $subDOk94)
+                if ($rResOk.Count -ne 1) { $f2.Add('cm-resolve:validSuiteType-rejected') }
+
+                # Verify message="..." attribute extraction & equal-body dedup in verify-repro & verify-change
+                $vrMsg = Parse-QaJunitFile -JunitFile $validAttrMsgXml94
+                if ($vrMsg.ParseError) { $f2.Add('vr:validAttrMsg-parseErr') }
+                else {
+                    $vrMsgs = @($vrMsg.Failures | ForEach-Object { [string]$_.message })
+                    if ($vrMsgs -notcontains 'Expected boom') { $f2.Add('vr:missing-error-attr-msg') }
+                    if ($vrMsgs -notcontains 'FailAttr') { $f2.Add('vr:missing-failure-attr-msg') }
+                    if ($vrMsgs -notcontains 'WarnAttr') { $f2.Add('vr:missing-warning-attr-msg') }
+                    if (-not (@($vrMsgs | Where-Object { $_ -like '*AttrSummary*' -and $_ -like '*InnerTrace*' }).Count -ge 1)) { $f2.Add('vr:missing-combined-attr-and-body') }
+                    if ($vrMsgs -notcontains 'SameMsg') { $f2.Add('vr:missing-dedup-same-msg') }
+                }
+                $vcMsg = Parse-VcJunitXml -Path $validAttrMsgXml94
+                if ($vcMsg.ParseError) { $f2.Add('vc:validAttrMsg-parseErr') }
+                else {
+                    $vcMsgs = @($vcMsg.Failures | ForEach-Object { [string]$_.message })
+                    if ($vcMsgs -notcontains 'Expected boom') { $f2.Add('vc:missing-error-attr-msg') }
+                    if ($vcMsgs -notcontains 'FailAttr') { $f2.Add('vc:missing-failure-attr-msg') }
+                    if ($vcMsgs -notcontains 'WarnAttr') { $f2.Add('vc:missing-warning-attr-msg') }
+                    if (-not (@($vcMsgs | Where-Object { $_ -like '*AttrSummary*' -and $_ -like '*InnerTrace*' }).Count -ge 1)) { $f2.Add('vc:missing-combined-attr-and-body') }
+                    if ($vcMsgs -notcontains 'SameMsg') { $f2.Add('vc:missing-dedup-same-msg') }
+                }
+
+                return [PSCustomObject]@{ F1 = @($f1); F2 = @($f2) }
+            }
+            foreach ($x in @($jp94.F1)) { $q5501Fail.Add($x) }
+            foreach ($x in @($jp94.F2)) { $q5502Fail.Add($x) }
+        }
+        $q5501Ok = ($q5501Fail.Count -eq 0)
+        $q5502Ok = ($q5502Fail.Count -eq 0)
+
+        # Q55-03: Protect-QaSecretText partial JSON_HEX_* subsets, urlencode + spaces & backtick boundaries (O(N))
+        $q5503Fail = [System.Collections.Generic.List[string]]::new()
+        $hsRegFn94 = Get-AstFunctionDefinition -ScriptPath $hsPs94 -FunctionName 'Register-QaSecretValue'
+        $hsProFn94 = Get-AstFunctionDefinition -ScriptPath $hsPs94 -FunctionName 'Protect-QaSecretText'
+        if ($null -eq $hsRegFn94 -or $null -eq $hsProFn94) {
+            $q5503Fail.Add('missing-Protect-QaSecretText')
+        }
+        else {
+            $hsEval94 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $hsRegFn94.Extent.Text
+                Invoke-Expression $hsProFn94.Extent.Text
+                Register-QaSecretValue -Value "p<a's&>`"" -MinLength 4
+                Register-QaSecretValue -Value 'zzzz' -MinLength 4
+                Register-QaSecretValue -Value 'zzzz<a&b' -MinLength 4
+                Register-QaSecretValue -Value 'my secret pass' -MinLength 4
+                Register-QaSecretValue -Value 'my secret pass!' -MinLength 4
+                Register-QaSecretValue -Value '<&>' -MinLength 1
+                Register-QaSecretValue -Value 'a b' -MinLength 1
+                Register-QaSecretValue -Value 's3' -MinLength 1
+                $sw94 = [System.Diagnostics.Stopwatch]::StartNew()
+                $stress94 = ('a' * 40000) + 'password=nope'
+                $null = Protect-QaSecretText -Text $stress94
+                $sw94.Stop()
+                return [PSCustomObject]@{
+                    HexTagAmp       = Protect-QaSecretText -Text '{"password":"p\u003ca''s\u0026\u003e\""}'
+                    HexTagOnly      = Protect-QaSecretText -Text '{"password":"p\u003ca''s&\u003e\""}'
+                    HexAposQuot     = Protect-QaSecretText -Text '{"password":"p<a\u0027s&>\u0022"}'
+                    HexDblEsc       = Protect-QaSecretText -Text '{"err":"{\"password\":\"p\\u003ca''s\\u0026\\u003e\\\"\"}"}'
+                    HexDblOuterQuot = Protect-QaSecretText -Text '{"err":"\u0022p\\u003ca''s&\u003e\\\u0022\u0022"}'
+                    HexPrefixOrder  = Protect-QaSecretText -Text '{"password":"zzzz\u003ca&b"}'
+                    HexShortPartial = Protect-QaSecretText -Text '{"password":"\u003c&\u003e"}'
+                    FormPlusLong    = Protect-QaSecretText -Text 'POST body: password=my+secret+pass&ok=1'
+                    FormPlusBang    = Protect-QaSecretText -Text 'POST body: password=my+secret+pass%21&ok=1'
+                    FormPlusShort   = Protect-QaSecretText -Text 'POST body: password=a+b&ok=1'
+                    BacktickShort   = Protect-QaSecretText -Text 'Hint: `password=s3` failed'
+                    BacktickDot     = Protect-QaSecretText -Text 'Hint: `password=s3.` failed'
+                    BenignOut       = Protect-QaSecretText -Text "safe <tag> & 'q' + world ``ok`` password=s3x"
+                    Ms              = [int64]$sw94.ElapsedMilliseconds
+                }
+            }
+            $exp94Map = [ordered]@{
+                HexTagAmp       = '{"password":"[REDACTED]"}'
+                HexTagOnly      = '{"password":"[REDACTED]"}'
+                HexAposQuot     = '{"password":"[REDACTED]"}'
+                HexDblEsc       = '{"err":"{\"password\":\"[REDACTED]\"}"}'
+                HexDblOuterQuot = '{"err":"\u0022[REDACTED]\u0022"}'
+                HexPrefixOrder  = '{"password":"[REDACTED]"}'
+                HexShortPartial = '{"password":"[REDACTED]"}'
+                FormPlusLong    = 'POST body: password=[REDACTED]&ok=1'
+                FormPlusBang    = 'POST body: password=[REDACTED]&ok=1'
+                FormPlusShort   = 'POST body: password=[REDACTED]&ok=1'
+                BacktickShort   = 'Hint: `password=[REDACTED]` failed'
+                BacktickDot     = 'Hint: `password=[REDACTED].` failed'
+                BenignOut       = "safe <tag> & 'q' + world ``ok`` password=s3x"
+            }
+            foreach ($k94 in $exp94Map.Keys) {
+                if (-not [string]::Equals([string]$hsEval94.$k94, [string]$exp94Map[$k94], [System.StringComparison]::Ordinal)) {
+                    $q5503Fail.Add("${k94}(got=$($hsEval94.$k94))")
+                }
+            }
+            if ($hsEval94.Ms -ge 1000) { $q5503Fail.Add("redos-slow($($hsEval94.Ms)ms)") }
+        }
+        $q5503Ok = ($q5503Fail.Count -eq 0)
+
+        # Q55-04: Test-QaLiveReproGate single-bucket per-entry accounting (Reproduced + Fixed + Errors == Total)
+        $q5504Fail = [System.Collections.Generic.List[string]]::new()
+        $cmGateFn94 = Get-AstFunctionDefinition -ScriptPath $cmPs94 -FunctionName 'Test-QaLiveReproGate'
+        if ($null -eq $cmGateFn94) {
+            $q5504Fail.Add('cm:missing-gate')
+        }
+        else {
+            $ge94 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $cmGateFn94.Extent.Text
+                $c1 = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $false; summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 0; errors = 1 }
+                    results = @([PSCustomObject]@{ bugId = ' BUG-01 '; elapsedMs = -5; status = 'ERROR' })
+                })
+                $c2 = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $true; summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-01'; elapsedMs = -5; status = 'FIXED' })
+                })
+                $c3 = Test-QaLiveReproGate -PhpExitCode 0 -Report ([PSCustomObject]@{
+                    ok = $false; summary = [PSCustomObject]@{ total = 2; reproduced = 0; fixed = 1; errors = 1 }
+                    results = @(
+                        [PSCustomObject]@{ bugId = 'BUG-01'; status = 'FIXED' },
+                        [PSCustomObject]@{ bugId = 'BUG-01'; status = 'BOGUS' }
+                    )
+                })
+                return [PSCustomObject]@{ C1 = $c1; C2 = $c2; C3 = $c3 }
+            }
+            $c1Reasons94 = (@($ge94.C1.FailureReasons) -join ';')
+            $c3Reasons94 = (@($ge94.C3.FailureReasons) -join ';')
+            if ($ge94.C1.GatePassed -or $ge94.C1.Errors -ne 1 -or ($ge94.C1.Reproduced + $ge94.C1.Fixed + $ge94.C1.Errors) -ne $ge94.C1.Total -or $c1Reasons94 -notmatch 'untrimmed bugId' -or $c1Reasons94 -notmatch 'invalid elapsedMs') {
+                $q5504Fail.Add("c1(tot=$($ge94.C1.Total),rep=$($ge94.C1.Reproduced),fix=$($ge94.C1.Fixed),err=$($ge94.C1.Errors),r=$c1Reasons94)")
+            }
+            if ($ge94.C2.GatePassed -or $ge94.C2.Fixed -ne 0 -or $ge94.C2.Errors -ne 1 -or ($ge94.C2.Reproduced + $ge94.C2.Fixed + $ge94.C2.Errors) -ne $ge94.C2.Total) {
+                $q5504Fail.Add("c2(tot=$($ge94.C2.Total),rep=$($ge94.C2.Reproduced),fix=$($ge94.C2.Fixed),err=$($ge94.C2.Errors))")
+            }
+            if ($ge94.C3.GatePassed -or $ge94.C3.Fixed -ne 1 -or $ge94.C3.Errors -ne 1 -or ($ge94.C3.Reproduced + $ge94.C3.Fixed + $ge94.C3.Errors) -ne $ge94.C3.Total -or $c3Reasons94 -notmatch 'duplicate bugId' -or $c3Reasons94 -notmatch 'invalid status') {
+                $q5504Fail.Add("c3(tot=$($ge94.C3.Total),rep=$($ge94.C3.Reproduced),fix=$($ge94.C3.Fixed),err=$($ge94.C3.Errors),r=$c3Reasons94)")
+            }
+        }
+        $q5504Ok = ($q5504Fail.Count -eq 0)
+
+        # Q55-05: Accurate loopback proxy-bypass docs in docs/QA.md & docs/WINDOWS.md + T94 count parity
+        $q5505Fail = [System.Collections.Generic.List[string]]::new()
+        $qaDoc94 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc94 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($qaDoc94 -match '-NoProxy' -or $qaDoc94 -match 'stream_socket_client' -or $qaDoc94 -notmatch 'fsockopen' -or $qaDoc94 -notmatch 'UseProxy\s*=\s*\$false' -or $qaDoc94 -notmatch 'run-regression\.ps1[^\r\n]*HTTP_PROXY|HTTP_PROXY[^\r\n]*run-regression\.ps1') { $q5505Fail.Add('qa:proxy-doc-inaccurate') }
+        if ($winDoc94 -match '-NoProxy' -or $winDoc94 -notmatch 'UseProxy\s*=\s*\$false' -or $winDoc94 -notmatch 'run-regression\.ps1[^\r\n]*HTTP_PROXY|HTTP_PROXY[^\r\n]*run-regression\.ps1') { $q5505Fail.Add('win:proxy-doc-inaccurate') }
+        if ($qaDoc94 -notmatch '(?:9[4-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[4-9]|1[0-9]{2})`?' -or $qaDoc94 -match '93\s*项\s*`?T1\.\.T93`?') { $q5505Fail.Add('qa:t94-count') }
+        $q5505Ok = ($q5505Fail.Count -eq 0)
+
+        $ok94 = $q5501Ok -and $q5502Ok -and $q5503Ok -and $q5504Ok -and $q5505Ok
+        Add-HarnessTestResult `
+            -Id 'T94-AUDIT-5501' `
+            -Name 'AUDIT-5501 Q55-01..Q55-05 (reject nested <testsuites> & <testsuite>-in-<testcase>; guard testcase class/line & fault type/message attrs across all 5 parsers; extract fault message="..." in verify-repro/verify-change; partial JSON_HEX_* subsets, urlencode + spaces & backtick boundaries in http-smoke; single-bucket Test-QaLiveReproGate accounting; accurate proxy-bypass docs + T94 parity)' `
+            -Passed $ok94 `
+            -Detail "q5501=$q5501Ok([$($q5501Fail -join ';')]), q5502=$q5502Ok([$($q5502Fail -join ';')]), q5503=$q5503Ok([$($q5503Fail -join ';')]), q5504=$q5504Ok([$($q5504Fail -join ';')]), q5505=$q5505Ok([$($q5505Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t94Dir) { Remove-QaDirectorySafe -Path $t94Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T94-AUDIT-5501' -Name 'AUDIT-5501 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

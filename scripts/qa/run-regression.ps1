@@ -147,6 +147,7 @@ function Get-JunitSummary {
                     [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                 )
             ) {
+                $isTcEl = [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                 foreach ($aNode in @($elCheck.Attributes)) {
                     if ($null -eq $aNode) { continue }
                     $aLn = [string]$aNode.LocalName
@@ -160,7 +161,11 @@ function Get-JunitSummary {
                         [string]::Equals($aLower, 'time', [System.StringComparison]::Ordinal) -or
                         [string]::Equals($aLower, 'classname', [System.StringComparison]::Ordinal) -or
                         [string]::Equals($aLower, 'name', [System.StringComparison]::Ordinal) -or
-                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal)
+                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal) -or
+                        ($isTcEl -and (
+                            [string]::Equals($aLower, 'class', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($aLower, 'line', [System.StringComparison]::Ordinal)
+                        ))
                     ) {
                         if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
                             throw "JUnit XML '$JunitFile' contains non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'."
@@ -168,6 +173,34 @@ function Get-JunitSummary {
                     }
                 }
             }
+            elseif (
+                $elCheck.Attributes -and (
+                    [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                )
+            ) {
+                foreach ($aNode in @($elCheck.Attributes)) {
+                    if ($null -eq $aNode) { continue }
+                    $aLn = [string]$aNode.LocalName
+                    $aLower = $aLn.ToLowerInvariant()
+                    if (
+                        [string]::Equals($aLower, 'type', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'message', [System.StringComparison]::Ordinal)
+                    ) {
+                        if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
+                            throw "JUnit XML '$JunitFile' contains non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'."
+                        }
+                    }
+                }
+            }
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testsuites'][parent::*]")).Count -gt 0) {
+            throw "JUnit XML '$JunitFile' contains nested non-root <testsuites> element(s)."
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testsuite'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
+            throw "JUnit XML '$JunitFile' contains <testsuite> element(s) nested inside <testcase>."
         }
         if (@($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
             throw "JUnit XML '$JunitFile' contains nested <testcase> element(s) inside another <testcase>."

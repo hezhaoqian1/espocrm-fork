@@ -371,6 +371,7 @@ function Parse-VcJunitXml {
                     [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                 )
             ) {
+                $isTcEl = [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                 foreach ($aNode in @($elCheck.Attributes)) {
                     if ($null -eq $aNode) { continue }
                     $aLn = [string]$aNode.LocalName
@@ -384,7 +385,11 @@ function Parse-VcJunitXml {
                         [string]::Equals($aLower, 'time', [System.StringComparison]::Ordinal) -or
                         [string]::Equals($aLower, 'classname', [System.StringComparison]::Ordinal) -or
                         [string]::Equals($aLower, 'name', [System.StringComparison]::Ordinal) -or
-                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal)
+                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal) -or
+                        ($isTcEl -and (
+                            [string]::Equals($aLower, 'class', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($aLower, 'line', [System.StringComparison]::Ordinal)
+                        ))
                     ) {
                         if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
                             throw "JUnit XML contains non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'."
@@ -392,6 +397,34 @@ function Parse-VcJunitXml {
                     }
                 }
             }
+            elseif (
+                $elCheck.Attributes -and (
+                    [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                )
+            ) {
+                foreach ($aNode in @($elCheck.Attributes)) {
+                    if ($null -eq $aNode) { continue }
+                    $aLn = [string]$aNode.LocalName
+                    $aLower = $aLn.ToLowerInvariant()
+                    if (
+                        [string]::Equals($aLower, 'type', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'message', [System.StringComparison]::Ordinal)
+                    ) {
+                        if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
+                            throw "JUnit XML contains non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'."
+                        }
+                    }
+                }
+            }
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testsuites'][parent::*]")).Count -gt 0) {
+            throw 'JUnit XML contains nested non-root <testsuites> element(s).'
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testsuite'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
+            throw 'JUnit XML contains <testsuite> element(s) nested inside <testcase>.'
         }
         if (@($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
             throw 'JUnit XML contains nested <testcase> element(s) inside another <testcase>.'
@@ -487,6 +520,16 @@ function Parse-VcJunitXml {
             $warnNodes = @($tc.SelectNodes("*[local-name()='warning']"))
             $skipNode = $tc.SelectSingleNode("*[local-name()='skipped']")
 
+            $formatVcFaultMsg = {
+                param($faultNode)
+                $attrMsg = if ($faultNode.Attributes -and $faultNode.Attributes['message']) { ([string]$faultNode.Attributes['message'].Value).Trim() } else { '' }
+                $bodyMsg = ([string]$faultNode.InnerText).Trim()
+                if ($attrMsg -ne '' -and $bodyMsg -ne '' -and (-not [string]::Equals($attrMsg, $bodyMsg, [System.StringComparison]::Ordinal))) {
+                    return "$attrMsg`n$bodyMsg"
+                }
+                if ($attrMsg -ne '') { return $attrMsg }
+                return $bodyMsg
+            }
             if ($failNodes.Count -gt 0) {
                 $failed++
                 foreach ($failNode in $failNodes) {
@@ -494,7 +537,7 @@ function Parse-VcJunitXml {
                         test    = $fullName
                         kind    = 'failure'
                         type    = if ($failNode.Attributes['type']) { [string]$failNode.Attributes['type'].Value } else { 'Failure' }
-                        message = ([string]$failNode.InnerText).Trim()
+                        message = (& $formatVcFaultMsg $failNode)
                     })
                 }
             }
@@ -505,7 +548,7 @@ function Parse-VcJunitXml {
                         test    = $fullName
                         kind    = 'error'
                         type    = if ($errNode.Attributes['type']) { [string]$errNode.Attributes['type'].Value } else { 'Error' }
-                        message = ([string]$errNode.InnerText).Trim()
+                        message = (& $formatVcFaultMsg $errNode)
                     })
                 }
                 foreach ($warnNode in $warnNodes) {
@@ -513,7 +556,7 @@ function Parse-VcJunitXml {
                         test    = $fullName
                         kind    = 'error'
                         type    = if ($warnNode.Attributes['type']) { [string]$warnNode.Attributes['type'].Value } else { 'Warning' }
-                        message = ([string]$warnNode.InnerText).Trim()
+                        message = (& $formatVcFaultMsg $warnNode)
                     })
                 }
             }

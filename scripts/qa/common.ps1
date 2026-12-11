@@ -2923,6 +2923,7 @@ function Resolve-QaLatestTimingBaselineJunit {
                             [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                         )
                     ) {
+                        $isTcEl = [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                         foreach ($aNode in @($elCheck.Attributes)) {
                             if ($null -eq $aNode) { continue }
                             $aLn = [string]$aNode.LocalName
@@ -2936,7 +2937,35 @@ function Resolve-QaLatestTimingBaselineJunit {
                                 [string]::Equals($aLower, 'time', [System.StringComparison]::Ordinal) -or
                                 [string]::Equals($aLower, 'classname', [System.StringComparison]::Ordinal) -or
                                 [string]::Equals($aLower, 'name', [System.StringComparison]::Ordinal) -or
-                                [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal)
+                                [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal) -or
+                                ($isTcEl -and (
+                                    [string]::Equals($aLower, 'class', [System.StringComparison]::Ordinal) -or
+                                    [string]::Equals($aLower, 'line', [System.StringComparison]::Ordinal)
+                                ))
+                            ) {
+                                if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
+                                    $hasMixedCaseJunit = $true
+                                    break
+                                }
+                            }
+                        }
+                        if ($hasMixedCaseJunit) { break }
+                    }
+                    elseif (
+                        $elCheck.Attributes -and (
+                            [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                        )
+                    ) {
+                        foreach ($aNode in @($elCheck.Attributes)) {
+                            if ($null -eq $aNode) { continue }
+                            $aLn = [string]$aNode.LocalName
+                            $aLower = $aLn.ToLowerInvariant()
+                            if (
+                                [string]::Equals($aLower, 'type', [System.StringComparison]::Ordinal) -or
+                                [string]::Equals($aLower, 'message', [System.StringComparison]::Ordinal)
                             ) {
                                 if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
                                     $hasMixedCaseJunit = $true
@@ -2949,6 +2978,8 @@ function Resolve-QaLatestTimingBaselineJunit {
                 }
                 if (
                     $hasMixedCaseJunit -or
+                    @($doc.SelectNodes("//*[local-name()='testsuites'][parent::*]")).Count -gt 0 -or
+                    @($doc.SelectNodes("//*[local-name()='testsuite'][ancestor::*[local-name()='testcase']]")).Count -gt 0 -or
                     @($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0 -or
                     @($doc.SelectNodes("//*[local-name()='testcase'][*[local-name()='skipped'] and (*[local-name()='failure'] or *[local-name()='error'] or *[local-name()='warning'])]")).Count -gt 0
                 ) {
@@ -3056,6 +3087,7 @@ function Get-QaJunitFileTimings {
                         [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                     )
                 ) {
+                    $isTcEl = [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                     foreach ($aNode in @($elCheck.Attributes)) {
                         if ($null -eq $aNode) { continue }
                         $aLn = [string]$aNode.LocalName
@@ -3069,7 +3101,35 @@ function Get-QaJunitFileTimings {
                             [string]::Equals($aLower, 'time', [System.StringComparison]::Ordinal) -or
                             [string]::Equals($aLower, 'classname', [System.StringComparison]::Ordinal) -or
                             [string]::Equals($aLower, 'name', [System.StringComparison]::Ordinal) -or
-                            [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal)
+                            [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal) -or
+                            ($isTcEl -and (
+                                [string]::Equals($aLower, 'class', [System.StringComparison]::Ordinal) -or
+                                [string]::Equals($aLower, 'line', [System.StringComparison]::Ordinal)
+                            ))
+                        ) {
+                            if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
+                                $badAttrMsg = "non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'"
+                                break
+                            }
+                        }
+                    }
+                    if ($null -ne $badAttrMsg) { break }
+                }
+                elseif (
+                    $elCheck.Attributes -and (
+                        [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                    )
+                ) {
+                    foreach ($aNode in @($elCheck.Attributes)) {
+                        if ($null -eq $aNode) { continue }
+                        $aLn = [string]$aNode.LocalName
+                        $aLower = $aLn.ToLowerInvariant()
+                        if (
+                            [string]::Equals($aLower, 'type', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($aLower, 'message', [System.StringComparison]::Ordinal)
                         ) {
                             if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
                                 $badAttrMsg = "non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'"
@@ -3086,6 +3146,14 @@ function Get-QaJunitFileTimings {
             }
             if ($null -ne $badAttrMsg) {
                 $warnings.Add("Skipped baseline JUnit file '$jf' with $badAttrMsg.")
+                continue
+            }
+            if (@($doc.SelectNodes("//*[local-name()='testsuites'][parent::*]")).Count -gt 0) {
+                $warnings.Add("Skipped baseline JUnit file '$jf' containing nested non-root <testsuites> element(s).")
+                continue
+            }
+            if (@($doc.SelectNodes("//*[local-name()='testsuite'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
+                $warnings.Add("Skipped baseline JUnit file '$jf' containing <testsuite> nested inside <testcase>.")
                 continue
             }
             if (@($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
@@ -3426,40 +3494,45 @@ function Test-QaLiveReproGate {
             $actualErrors++
             continue
         }
+        $entryHasError = $false
         $rawBugId = if ($entry.PSObject.Properties['bugId'] -and ($entry.bugId -is [string])) { $entry.bugId } else { $null }
         $bugIdVal = if ($null -ne $rawBugId) { $rawBugId.Trim() } else { '' }
         if ([string]::IsNullOrWhiteSpace($bugIdVal)) {
             $reasons.Add('report.results contains an entry with missing/non-string bugId')
-            $actualErrors++
+            $entryHasError = $true
         }
         elseif (-not [string]::Equals($rawBugId, $bugIdVal, [System.StringComparison]::Ordinal)) {
             $reasons.Add("report.results contains untrimmed bugId '$rawBugId'")
-            $actualErrors++
+            $entryHasError = $true
         }
         elseif (-not $seenIds.Add($bugIdVal)) {
             $reasons.Add("duplicate bugId '$bugIdVal' in report.results")
-            $actualErrors++
+            $entryHasError = $true
         }
         if ($entry.PSObject.Properties['elapsedMs']) {
             if (-not ((& $isStrictIntVal $entry.elapsedMs) -and ([long]$entry.elapsedMs -ge 0L))) {
                 $reasons.Add("invalid elapsedMs for bugId '$bugIdVal' (expected non-negative integer)")
-                $actualErrors++
+                $entryHasError = $true
             }
         }
 
         $statusVal = if ($entry.PSObject.Properties['status'] -and ($entry.status -is [string])) { $entry.status } else { '' }
-        if ([string]::Equals($statusVal, 'REPRODUCED', [System.StringComparison]::Ordinal)) {
+        $isStatusReproduced = [string]::Equals($statusVal, 'REPRODUCED', [System.StringComparison]::Ordinal)
+        $isStatusFixed = [string]::Equals($statusVal, 'FIXED', [System.StringComparison]::Ordinal)
+        $isStatusError = [string]::Equals($statusVal, 'ERROR', [System.StringComparison]::Ordinal)
+        if (-not ($isStatusReproduced -or $isStatusFixed -or $isStatusError)) {
+            $reasons.Add("invalid status '$statusVal' for bugId '$bugIdVal' (expected REPRODUCED|FIXED|ERROR)")
+            $entryHasError = $true
+        }
+
+        if ($entryHasError -or $isStatusError) {
+            $actualErrors++
+        }
+        elseif ($isStatusReproduced) {
             $actualReproduced++
         }
-        elseif ([string]::Equals($statusVal, 'FIXED', [System.StringComparison]::Ordinal)) {
-            $actualFixed++
-        }
-        elseif ([string]::Equals($statusVal, 'ERROR', [System.StringComparison]::Ordinal)) {
-            $actualErrors++
-        }
         else {
-            $reasons.Add("invalid status '$statusVal' for bugId '$bugIdVal' (expected REPRODUCED|FIXED|ERROR)")
-            $actualErrors++
+            $actualFixed++
         }
     }
 

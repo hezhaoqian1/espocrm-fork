@@ -593,6 +593,7 @@ function Parse-QaJunitFile {
                     [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                 )
             ) {
+                $isTcEl = [string]::Equals($elLnLower, 'testcase', [System.StringComparison]::Ordinal)
                 foreach ($aNode in @($elCheck.Attributes)) {
                     if ($null -eq $aNode) { continue }
                     $aLn = [string]$aNode.LocalName
@@ -606,7 +607,11 @@ function Parse-QaJunitFile {
                         [string]::Equals($aLower, 'time', [System.StringComparison]::Ordinal) -or
                         [string]::Equals($aLower, 'classname', [System.StringComparison]::Ordinal) -or
                         [string]::Equals($aLower, 'name', [System.StringComparison]::Ordinal) -or
-                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal)
+                        [string]::Equals($aLower, 'file', [System.StringComparison]::Ordinal) -or
+                        ($isTcEl -and (
+                            [string]::Equals($aLower, 'class', [System.StringComparison]::Ordinal) -or
+                            [string]::Equals($aLower, 'line', [System.StringComparison]::Ordinal)
+                        ))
                     ) {
                         if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
                             throw "JUnit XML '$JunitFile' contains non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'."
@@ -614,6 +619,34 @@ function Parse-QaJunitFile {
                     }
                 }
             }
+            elseif (
+                $elCheck.Attributes -and (
+                    [string]::Equals($elLnLower, 'failure', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'error', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'warning', [System.StringComparison]::Ordinal) -or
+                    [string]::Equals($elLnLower, 'skipped', [System.StringComparison]::Ordinal)
+                )
+            ) {
+                foreach ($aNode in @($elCheck.Attributes)) {
+                    if ($null -eq $aNode) { continue }
+                    $aLn = [string]$aNode.LocalName
+                    $aLower = $aLn.ToLowerInvariant()
+                    if (
+                        [string]::Equals($aLower, 'type', [System.StringComparison]::Ordinal) -or
+                        [string]::Equals($aLower, 'message', [System.StringComparison]::Ordinal)
+                    ) {
+                        if ((-not [string]::Equals($aLn, $aLower, [System.StringComparison]::Ordinal)) -or (-not [string]::IsNullOrEmpty([string]$aNode.Prefix))) {
+                            throw "JUnit XML '$JunitFile' contains non-lowercase or namespace-prefixed JUnit attribute '$($aNode.Name)' on '<$elLn>'."
+                        }
+                    }
+                }
+            }
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testsuites'][parent::*]")).Count -gt 0) {
+            throw "JUnit XML '$JunitFile' contains nested non-root <testsuites> element(s)."
+        }
+        if (@($doc.SelectNodes("//*[local-name()='testsuite'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
+            throw "JUnit XML '$JunitFile' contains <testsuite> element(s) nested inside <testcase>."
         }
         if (@($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0) {
             throw "JUnit XML '$JunitFile' contains nested <testcase> element(s) inside another <testcase>."
@@ -715,6 +748,16 @@ function Parse-QaJunitFile {
             $wNodes = @($tc.SelectNodes("*[local-name()='warning']"))
             $sNode = $tc.SelectSingleNode("*[local-name()='skipped']")
 
+            $formatFaultMsg = {
+                param($faultNode)
+                $attrMsg = if ($faultNode.Attributes -and $faultNode.Attributes['message']) { ([string]$faultNode.Attributes['message'].Value).Trim() } else { '' }
+                $bodyMsg = ([string]$faultNode.InnerText).Trim()
+                if ($attrMsg -ne '' -and $bodyMsg -ne '' -and (-not [string]::Equals($attrMsg, $bodyMsg, [System.StringComparison]::Ordinal))) {
+                    return "$attrMsg`n$bodyMsg"
+                }
+                if ($attrMsg -ne '') { return $attrMsg }
+                return $bodyMsg
+            }
             if ($fNodes.Count -gt 0) {
                 $failed++
                 foreach ($fNode in $fNodes) {
@@ -722,7 +765,7 @@ function Parse-QaJunitFile {
                         test    = "${cls}::${name}"
                         kind    = 'failure'
                         type    = if ($fNode.Attributes['type']) { [string]$fNode.Attributes['type'].Value } else { '' }
-                        message = ([string]$fNode.InnerText).Trim()
+                        message = (& $formatFaultMsg $fNode)
                     })
                 }
             }
@@ -733,7 +776,7 @@ function Parse-QaJunitFile {
                         test    = "${cls}::${name}"
                         kind    = 'error'
                         type    = if ($eNode.Attributes['type']) { [string]$eNode.Attributes['type'].Value } else { '' }
-                        message = ([string]$eNode.InnerText).Trim()
+                        message = (& $formatFaultMsg $eNode)
                     })
                 }
                 foreach ($wNode in $wNodes) {
@@ -741,7 +784,7 @@ function Parse-QaJunitFile {
                         test    = "${cls}::${name}"
                         kind    = 'error'
                         type    = if ($wNode.Attributes['type']) { [string]$wNode.Attributes['type'].Value } else { 'Warning' }
-                        message = ([string]$wNode.InnerText).Trim()
+                        message = (& $formatFaultMsg $wNode)
                     })
                 }
             }
