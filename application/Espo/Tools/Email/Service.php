@@ -35,12 +35,15 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
 use Espo\Tools\Attachment\FieldData;
 
 class Service
 {
+    private const int ATTACHMENT_BATCH_SIZE = 200;
+
     private EntityManager $entityManager;
     private AttachmentAccessChecker $attachmentAccessChecker;
     private ServiceContainer $serviceContainer;
@@ -78,38 +81,99 @@ class Service
 
         $this->attachmentAccessChecker->check($fieldData);
 
+        $attachmentIdList = $this->normalizeAttachmentIdList($entity->getAttachmentIdList());
+
+        if ($attachmentIdList === []) {
+            return [];
+        }
+
+        $attachmentMap = $this->loadAttachmentsById($attachmentIdList);
+
         $list = [];
 
-        foreach ($entity->getAttachmentIdList() as $attachmentId) {
-            $attachment = $this->copyAttachment($attachmentId, $fieldData);
+        foreach ($attachmentIdList as $attachmentId) {
+            $attachment = $attachmentMap["\0" . $attachmentId] ?? null;
 
-            if ($attachment) {
-                $list[] = $attachment;
+            if (!$attachment) {
+                continue;
             }
+
+            $list[] = $this->copyAttachmentEntity($attachment, $fieldData);
         }
 
         return $list;
     }
 
-    private function copyAttachment(string $attachmentId, FieldData $fieldData): ?Attachment
+    /**
+     * @param array<mixed> $attachmentIdList
+     * @return list<string>
+     */
+    private function normalizeAttachmentIdList(array $attachmentIdList): array
     {
-        /** @var ?Attachment $attachment */
-        $attachment = $this->entityManager
-            ->getRDBRepositoryByClass(Attachment::class)
-            ->getById($attachmentId);
+        $normalized = [];
 
-        if (!$attachment) {
-            return null;
+        foreach ($attachmentIdList as $attachmentId) {
+            if (!is_string($attachmentId) || $attachmentId === '') {
+                continue;
+            }
+
+            $normalized[] = $attachmentId;
         }
 
-        $copied = $this->getAttachmentRepository()->getCopiedAttachment($attachment);
+        return $normalized;
+    }
+
+    /**
+     * @param list<string> $attachmentIdList
+     * @return array<string, Attachment>
+     */
+    private function loadAttachmentsById(array $attachmentIdList): array
+    {
+        /** @var array<string, string> $uniqueIdMap */
+        $uniqueIdMap = [];
+
+        foreach ($attachmentIdList as $attachmentId) {
+            $uniqueIdMap["\0" . $attachmentId] = $attachmentId;
+        }
+
+        if ($uniqueIdMap === []) {
+            return [];
+        }
+
+        $repository = $this->getAttachmentRepository();
+
+        /** @var array<string, Attachment> $attachmentMap */
+        $attachmentMap = [];
+
+        foreach (array_chunk(array_values($uniqueIdMap), self::ATTACHMENT_BATCH_SIZE) as $chunk) {
+            $collection = $repository
+                ->where([Attribute::ID => $chunk])
+                ->find();
+
+            foreach ($collection as $attachment) {
+                if (!$attachment->hasId()) {
+                    continue;
+                }
+
+                $attachmentMap["\0" . $attachment->getId()] = $attachment;
+            }
+        }
+
+        return $attachmentMap;
+    }
+
+    private function copyAttachmentEntity(Attachment $attachment, FieldData $fieldData): Attachment
+    {
+        $repository = $this->getAttachmentRepository();
+
+        $copied = $repository->getCopiedAttachment($attachment);
 
         $copied->set('parentType', $fieldData->getParentType());
         $copied->set('relatedType', $fieldData->getRelatedType());
         $copied->setTargetField($fieldData->getField());
         $copied->setRole(Attachment::ROLE_ATTACHMENT);
 
-        $this->getAttachmentRepository()->save($copied);
+        $repository->save($copied);
 
         return $copied;
     }

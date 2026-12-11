@@ -60,16 +60,19 @@ use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Modules\Crm\Entities\MassEmail;
 use Espo\Modules\Crm\Tools\Campaign\LogService as CampaignService;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\EmailTemplate\Data as TemplateData;
 use Espo\Tools\EmailTemplate\Params as TemplateParams;
 use Espo\Tools\EmailTemplate\Processor as TemplateProcessor;
 
 use Exception;
+use PDO;
 
 class SendingProcessor
 {
     private const int MAX_ATTEMPT_COUNT = 3;
     private const int MAX_PER_HOUR_COUNT = 10000;
+    private const int BATCH_SIZE = 200;
 
     public function __construct(
         private Config $config,
@@ -92,7 +95,9 @@ class SendingProcessor
      */
     public function process(MassEmail $massEmail, bool $isTest = false): void
     {
-        if ($this->toSkipAsInactive($massEmail, $isTest)) {
+        $campaign = !$isTest ? $massEmail->getCampaign() : null;
+
+        if ($this->toSkipAsInactive($campaign, $isTest)) {
             $this->log->notice("Skipping mass email {id} queue for inactive campaign.", [
                 'id' => $massEmail->getId(),
             ]);
@@ -114,16 +119,62 @@ class SendingProcessor
             return;
         }
 
+        if ($isTest) {
+            $campaign = $massEmail->getCampaign();
+        }
+
         $attachmentList = $emailTemplate->getAttachments();
         [$smtpParams, $senderParams] = $this->getSenderParams($massEmail);
         $queueItemList = $this->getQueueItems($massEmail, $isTest, $maxSize);
 
+        /** @var ?list<CampaignTrackingUrl> $trackingUrlList */
+        $trackingUrlList = null;
+        /** @var ?string[] $campaignTeamIdList */
+        $campaignTeamIdList = null;
+
+        /** @var list<EmailQueueItem> $chunk */
+        $chunk = [];
+
         foreach ($queueItemList as $queueItem) {
-            $this->sendQueueItem(
-                queueItem: $queueItem,
+            $chunk[] = $queueItem;
+
+            if (count($chunk) >= self::BATCH_SIZE) {
+                if ($trackingUrlList === null) {
+                    $trackingUrlList = $this->getTrackingUrls($campaign);
+                    $campaignTeamIdList = $campaign?->getLinkMultipleIdList(Field::TEAMS);
+                }
+
+                $this->processChunk(
+                    chunk: $chunk,
+                    massEmail: $massEmail,
+                    campaign: $campaign,
+                    emailTemplate: $emailTemplate,
+                    attachmentList: $attachmentList,
+                    trackingUrlList: $trackingUrlList,
+                    campaignTeamIdList: $campaignTeamIdList,
+                    isTest: $isTest,
+                    smtpParams: $smtpParams,
+                    senderParams: $senderParams,
+                );
+
+                $chunk = [];
+            }
+        }
+
+        if ($chunk !== []) {
+            if ($trackingUrlList === null) {
+                $trackingUrlList = $this->getTrackingUrls($campaign);
+                $campaignTeamIdList = $campaign?->getLinkMultipleIdList(Field::TEAMS);
+            }
+
+            $this->processChunk(
+                chunk: $chunk,
                 massEmail: $massEmail,
+                campaign: $campaign,
                 emailTemplate: $emailTemplate,
                 attachmentList: $attachmentList,
+                trackingUrlList: $trackingUrlList,
+                campaignTeamIdList: $campaignTeamIdList,
                 isTest: $isTest,
                 smtpParams: $smtpParams,
                 senderParams: $senderParams,
@@ -142,11 +193,199 @@ class SendingProcessor
     }
 
     /**
+     * @param list<EmailQueueItem> $chunk
+     * @param EntityCollection<Attachment> $attachmentList
+     * @param list<CampaignTrackingUrl> $trackingUrlList
+     * @param ?string[] $campaignTeamIdList
+     */
+    private function processChunk(
+        array $chunk,
+        MassEmail $massEmail,
+        ?Campaign $campaign,
+        EmailTemplate $emailTemplate,
+        EntityCollection $attachmentList,
+        array $trackingUrlList,
+        ?array $campaignTeamIdList,
+        bool $isTest,
+        ?SmtpParams $smtpParams,
+        SenderParams $senderParams,
+    ): void {
+        [$targetMap, $preloadedTargetTypes] = $this->preloadTargets($chunk);
+        $emailAddressStatusMap = $this->preloadEmailAddressStatusMap($targetMap);
+
+        foreach ($chunk as $queueItem) {
+            $this->sendQueueItem(
+                queueItem: $queueItem,
+                massEmail: $massEmail,
+                campaign: $campaign,
+                emailTemplate: $emailTemplate,
+                attachmentList: $attachmentList,
+                trackingUrlList: $trackingUrlList,
+                campaignTeamIdList: $campaignTeamIdList,
+                targetMap: $targetMap,
+                preloadedTargetTypes: $preloadedTargetTypes,
+                emailAddressStatusMap: $emailAddressStatusMap,
+                isTest: $isTest,
+                smtpParams: $smtpParams,
+                senderParams: $senderParams,
+            );
+        }
+    }
+
+    /**
+     * @param list<EmailQueueItem> $chunk
+     * @return array{array<string, array<string, Entity>>, array<string, true>}
+     */
+    private function preloadTargets(array $chunk): array
+    {
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        foreach ($chunk as $queueItem) {
+            $targetType = $queueItem->get('targetType');
+            $targetId = $queueItem->get('targetId');
+
+            if (!is_string($targetType) || $targetType === '' || !is_string($targetId) || $targetId === '') {
+                continue;
+            }
+
+            $idsByType[$targetType]["\0" . $targetId] = $targetId;
+        }
+
+        /** @var array<string, array<string, Entity>> $targetMap */
+        $targetMap = [];
+        /** @var array<string, true> $preloadedTargetTypes */
+        $preloadedTargetTypes = [];
+
+        foreach ($idsByType as $targetType => $idMap) {
+            if (!$this->entityManager->hasRepository($targetType)) {
+                continue;
+            }
+
+            $preloadedTargetTypes[$targetType] = true;
+
+            $collection = $this->entityManager
+                ->getRDBRepository($targetType)
+                ->where([Attribute::ID => array_values($idMap)])
+                ->find();
+
+            foreach ($collection as $entity) {
+                if (!$entity->hasId()) {
+                    continue;
+                }
+
+                $targetMap[$targetType]["\0" . $entity->getId()] = $entity;
+            }
+        }
+
+        return [$targetMap, $preloadedTargetTypes];
+    }
+
+    /**
+     * @param array<string, array<string, Entity>> $targetMap
+     * @return array<string, array{invalid: bool, optOut: bool}>
+     */
+    private function preloadEmailAddressStatusMap(array $targetMap): array
+    {
+        /** @var array<string, string> $uniqueLowerMap */
+        $uniqueLowerMap = [];
+
+        foreach ($targetMap as $entitiesById) {
+            foreach ($entitiesById as $target) {
+                $emailAddress = $target->get(Field::EMAIL_ADDRESS);
+
+                if (!is_string($emailAddress) || !$emailAddress) {
+                    continue;
+                }
+
+                $lower = mb_strtolower($emailAddress, 'UTF-8');
+                $uniqueLowerMap["\0" . $lower] = $lower;
+
+                $asciiLower = strtolower($emailAddress);
+
+                if ($asciiLower !== $lower) {
+                    $uniqueLowerMap["\0" . $asciiLower] = $asciiLower;
+                }
+            }
+        }
+
+        if ($uniqueLowerMap === []) {
+            return [];
+        }
+
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(EmailAddress::ENTITY_TYPE)
+            ->select(['lower', 'invalid', 'optOut'])
+            ->where([
+                'lower' => array_values($uniqueLowerMap),
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        /** @var array<string, array{invalid: bool, optOut: bool}> $statusMap */
+        $statusMap = [];
+
+        while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+            $rowLower = $row['lower'] ?? null;
+
+            if (!is_scalar($rowLower)) {
+                continue;
+            }
+
+            $lower = mb_strtolower((string) $rowLower, 'UTF-8');
+
+            if ($lower === '') {
+                continue;
+            }
+
+            $key = "\0" . $lower;
+            $rowInvalid = self::normalizeBool($row['invalid'] ?? false);
+            $rowOptOut = self::normalizeBool($row['optOut'] ?? false);
+
+            if (isset($statusMap[$key])) {
+                $statusMap[$key]['invalid'] = $statusMap[$key]['invalid'] || $rowInvalid;
+                $statusMap[$key]['optOut'] = $statusMap[$key]['optOut'] || $rowOptOut;
+
+                continue;
+            }
+
+            $statusMap[$key] = [
+                'invalid' => $rowInvalid,
+                'optOut' => $rowOptOut,
+            ];
+        }
+
+        return $statusMap;
+    }
+
+    private static function normalizeBool(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return $value !== 0;
+        }
+
+        if (is_string($value)) {
+            return in_array(strtolower(trim($value)), ['1', 'true', 't'], true);
+        }
+
+        return (bool) $value;
+    }
+
+    /**
      * @param iterable<CampaignTrackingUrl> $trackingUrlList
      */
     private function getPreparedEmail(
         EmailQueueItem $queueItem,
         MassEmail $massEmail,
+        ?Campaign $campaign,
         EmailTemplate $emailTemplate,
         Entity $target,
         iterable $trackingUrlList = []
@@ -167,7 +406,7 @@ class SendingProcessor
                 ->withParent($target)
         );
 
-        $body = $this->prepareBody($massEmail, $queueItem, $emailData, $trackingUrlList);
+        $body = $this->prepareBody($campaign, $queueItem, $emailData, $trackingUrlList);
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getNew();
 
@@ -223,27 +462,42 @@ class SendingProcessor
 
         $this->entityManager->saveEntity($massEmail);
 
-        $queueItemList = $this->entityManager
-            ->getRDBRepositoryByClass(EmailQueueItem::class)
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(EmailQueueItem::ENTITY_TYPE)
+            ->set([
+                'status' => EmailQueueItem::STATUS_FAILED,
+            ])
             ->where([
                 'status' => EmailQueueItem::STATUS_PENDING,
                 'massEmailId' => $massEmail->getId(),
+                Attribute::DELETED => false,
             ])
-            ->find();
+            ->build();
 
-        foreach ($queueItemList as $queueItem) {
-            $this->setItemFailed($queueItem);
-        }
+        $this->entityManager->getQueryExecutor()->execute($update);
     }
 
     /**
      * @param EntityCollection<Attachment> $attachmentList
+     * @param list<CampaignTrackingUrl> $trackingUrlList
+     * @param ?string[] $campaignTeamIdList
+     * @param array<string, array<string, Entity>> $targetMap
+     * @param array<string, true> $preloadedTargetTypes
+     * @param array<string, array{invalid: bool, optOut: bool}> $emailAddressStatusMap
      */
     private function sendQueueItem(
         EmailQueueItem $queueItem,
         MassEmail $massEmail,
+        ?Campaign $campaign,
         EmailTemplate $emailTemplate,
         EntityCollection $attachmentList,
+        array $trackingUrlList,
+        ?array $campaignTeamIdList,
+        array $targetMap,
+        array $preloadedTargetTypes,
+        array $emailAddressStatusMap,
         bool $isTest,
         ?SmtpParams $smtpParams,
         SenderParams $senderParams,
@@ -255,13 +509,20 @@ class SendingProcessor
 
         $this->setItemSending($queueItem);
 
-        $target = $this->entityManager->getEntityById($queueItem->getTargetType(), $queueItem->getTargetId());
+        $targetType = $queueItem->getTargetType();
+        $targetId = $queueItem->getTargetId();
+        $targetPreloaded = $targetType !== '' && $targetId !== '' && isset($preloadedTargetTypes[$targetType]);
+
+        $target = $targetPreloaded
+            ? ($targetMap[$targetType]["\0" . $targetId] ?? null)
+            : $this->entityManager->getEntityById($targetType, $targetId);
 
         $emailAddress = $target?->get(Field::EMAIL_ADDRESS);
 
         if (
             !$target ||
             !$target->hasId() ||
+            !is_string($emailAddress) ||
             !$emailAddress
         ) {
             $this->setItemFailed($queueItem);
@@ -269,38 +530,60 @@ class SendingProcessor
             return;
         }
 
-        $emailAddressRecord = $this->getEmailAddressRepository()->getByAddress($emailAddress);
+        if ($targetPreloaded) {
+            $emailAddressStatus = $emailAddressStatusMap["\0" . mb_strtolower($emailAddress, 'UTF-8')] ?? null;
 
-        if ($emailAddressRecord) {
-            if ($emailAddressRecord->isInvalid()) {
-                $this->setItemFailed($queueItem);
+            if ($emailAddressStatus !== null) {
+                if ($emailAddressStatus['invalid']) {
+                    $this->setItemFailed($queueItem);
 
-                return;
+                    return;
+                }
+
+                if (
+                    $emailAddressStatus['optOut'] &&
+                    $campaign?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
+                ) {
+                    $this->setItemFailed($queueItem);
+
+                    return;
+                }
             }
+        } else {
+            $emailAddressRecord = $this->getEmailAddressRepository()->getByAddress($emailAddress);
 
-            if (
-                $emailAddressRecord->isOptedOut() &&
-                $massEmail->getCampaign()?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
-            ) {
-                $this->setItemFailed($queueItem);
+            if ($emailAddressRecord) {
+                if ($emailAddressRecord->isInvalid()) {
+                    $this->setItemFailed($queueItem);
 
-                return;
+                    return;
+                }
+
+                if (
+                    $emailAddressRecord->isOptedOut() &&
+                    $campaign?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
+                ) {
+                    $this->setItemFailed($queueItem);
+
+                    return;
+                }
             }
         }
 
         $email = $this->getPreparedEmail(
             queueItem: $queueItem,
             massEmail: $massEmail,
+            campaign: $campaign,
             emailTemplate: $emailTemplate,
             target: $target,
-            trackingUrlList: $this->getTrackingUrls($massEmail->getCampaign()),
+            trackingUrlList: $trackingUrlList,
         );
 
         if (!$email) {
             return;
         }
 
-        $senderParams = $this->prepareItemSenderParams($email, $senderParams, $massEmail);
+        $senderParams = $this->prepareItemSenderParams($email, $senderParams, $massEmail, $campaignTeamIdList);
 
         $queueItem->incrementAttemptCount();
 
@@ -333,8 +616,8 @@ class SendingProcessor
 
         $this->setItemSent($queueItem, $emailAddress);
 
-        if ($massEmail->getCampaign()) {
-            $this->campaignService->logSent($massEmail->getCampaign()->getId(), $queueItem, $emailObject);
+        if ($campaign) {
+            $this->campaignService->logSent($campaign->getId(), $queueItem, $emailObject);
         }
     }
 
@@ -506,34 +789,44 @@ class SendingProcessor
     }
 
     /**
-     * @return iterable<CampaignTrackingUrl>
+     * @return list<CampaignTrackingUrl>
      */
-    private function getTrackingUrls(?Campaign $campaign): iterable
+    private function getTrackingUrls(?Campaign $campaign): array
     {
         if (!$campaign || $campaign->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL) {
             return [];
         }
 
-        /** @var Collection<CampaignTrackingUrl> */
-        return $this->entityManager
+        /** @var Collection<CampaignTrackingUrl> $collection */
+        $collection = $this->entityManager
             ->getRelation($campaign, 'trackingUrls')
             ->find();
+
+        $list = [];
+
+        foreach ($collection as $item) {
+            $list[] = $item;
+        }
+
+        return $list;
     }
 
+    /**
+     * @param ?string[] $campaignTeamIdList
+     */
     private function prepareItemSenderParams(
         Email $email,
         SenderParams $senderParams,
-        MassEmail $massEmail
+        MassEmail $massEmail,
+        ?array $campaignTeamIdList,
     ): SenderParams {
-
-        $campaign = $massEmail->getCampaign();
 
         if ($email->get('replyToAddress')) { // @todo Revise.
             $senderParams = $senderParams->withReplyToAddress(null);
         }
 
-        if ($campaign) {
-            $email->setLinkMultipleIdList(Field::TEAMS, $campaign->getLinkMultipleIdList(Field::TEAMS));
+        if ($campaignTeamIdList !== null) {
+            $email->setLinkMultipleIdList(Field::TEAMS, $campaignTeamIdList);
         }
 
         $senderParams = $senderParams->withFromAddress(
@@ -564,7 +857,7 @@ class SendingProcessor
         return "<a href=\"$optOutUrl\">$label</a>";
     }
 
-    private function getTrackUrl(mixed $trackingUrl, EmailQueueItem $queueItem): string
+    private function getTrackUrl(CampaignTrackingUrl $trackingUrl, EmailQueueItem $queueItem): string
     {
         $siteUrl = $this->getSiteUrl();
 
@@ -578,14 +871,14 @@ class SendingProcessor
      * @param iterable<CampaignTrackingUrl> $trackingUrlList
      */
     private function prepareBody(
-        MassEmail $massEmail,
+        ?Campaign $campaign,
         EmailQueueItem $queueItem,
         Result $emailData,
         iterable $trackingUrlList,
     ): string {
 
         $body = $this->addBodyLinks(
-            massEmail: $massEmail,
+            campaign: $campaign,
             queueItem: $queueItem,
             emailData: $emailData,
             body: $emailData->getBody(),
@@ -593,25 +886,25 @@ class SendingProcessor
         );
 
         return $this->addBodyTracking(
-            massEmail: $massEmail,
+            campaign: $campaign,
             queueItem: $queueItem,
             emailData: $emailData,
             body: $body,
         );
     }
 
-    private function toSkipAsInactive(MassEmail $massEmail, bool $isTest): bool
+    private function toSkipAsInactive(?Campaign $campaign, bool $isTest): bool
     {
         return !$isTest &&
-            $massEmail->getCampaign() &&
-            $massEmail->getCampaign()->getStatus() === Campaign::STATUS_INACTIVE;
+            $campaign &&
+            $campaign->getStatus() === Campaign::STATUS_INACTIVE;
     }
 
     /**
      * @param iterable<CampaignTrackingUrl> $trackingUrlList
      */
     private function addBodyLinks(
-        MassEmail $massEmail,
+        ?Campaign $campaign,
         EmailQueueItem $queueItem,
         Result $emailData,
         string $body,
@@ -621,7 +914,7 @@ class SendingProcessor
         $optOutUrl = $this->getOptOutUrl($queueItem);
         $optOutLink = $this->getOptOutLink($optOutUrl);
 
-        if (!$this->isInformational($massEmail)) {
+        if (!$this->isInformational($campaign)) {
             $body = str_replace('{optOutUrl}', $optOutUrl, $body);
             $body = str_replace('{optOutLink}', $optOutLink, $body);
         }
@@ -634,11 +927,11 @@ class SendingProcessor
             $body = str_replace($trackingUrl->getUrlToUse(), $url, $body);
         }
 
-        return $this->addMandatoryBodyOptOutLink($massEmail, $queueItem, $emailData, $body);
+        return $this->addMandatoryBodyOptOutLink($campaign, $queueItem, $emailData, $body);
     }
 
     private function addMandatoryBodyOptOutLink(
-        MassEmail $massEmail,
+        ?Campaign $campaign,
         EmailQueueItem $queueItem,
         Result $emailData,
         string $body,
@@ -648,7 +941,7 @@ class SendingProcessor
             return $body;
         }
 
-        if ($this->isInformational($massEmail)) {
+        if ($this->isInformational($campaign)) {
             return $body;
         }
 
@@ -669,17 +962,17 @@ class SendingProcessor
     }
 
     private function addBodyTracking(
-        MassEmail $massEmail,
+        ?Campaign $campaign,
         EmailQueueItem $queueItem,
         Result $emailData,
         string $body
     ): string {
 
-        if (!$massEmail->getCampaign()) {
+        if (!$campaign) {
             return $body;
         }
 
-        if ($massEmail->getCampaign()->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL) {
+        if ($campaign->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL) {
             return $body;
         }
 
@@ -703,8 +996,8 @@ class SendingProcessor
         return $body;
     }
 
-    private function isInformational(MassEmail $massEmail): bool
+    private function isInformational(?Campaign $campaign): bool
     {
-        return $massEmail->getCampaign()?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
+        return $campaign?->getType() === Campaign::TYPE_INFORMATIONAL_EMAIL;
     }
 }
