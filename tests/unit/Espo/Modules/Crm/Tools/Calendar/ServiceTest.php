@@ -1140,6 +1140,7 @@ class ServiceTest extends TestCase
 
         $userRepo = $this->createUserRepositoryMock(['u1' => $u1, 'uForbidden' => $uForbidden]);
         $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $this->acl->method('check')->with('Calendar')->willReturn(true);
         $this->acl->method('checkUserPermission')->willReturnCallback(fn (User $u): bool => $u->getId() === 'u1');
 
         $workingCalendarUsers = [];
@@ -1461,6 +1462,7 @@ class ServiceTest extends TestCase
         $userRepo = $this->createUserRepositoryMock(['uForbidden' => $uForbidden]);
 
         $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $this->acl->method('check')->with('Calendar')->willReturn(true);
         $this->acl->method('checkUserPermission')->willReturn(false);
         $this->workingCalendarFactory->expects($this->never())->method('createForUser');
         $this->queryExecutor->expects($this->never())->method('execute');

@@ -36,6 +36,7 @@ use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Di;
 
 use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 
 /**
  * @extends Database<AttachmentEntity>
@@ -85,10 +86,14 @@ class Attachment extends Database implements
     }
 
     /**
-     * Copy an attachment record (to reuse the same file w/o copying it in the storage).
+     * Build an unsaved copy of an attachment record (preserving storage backend and custom storageFilePath).
      */
-    public function getCopiedAttachment(AttachmentEntity $entity, ?string $role = null): AttachmentEntity
+    public function buildCopiedAttachment(AttachmentEntity $entity, ?string $role = null): AttachmentEntity
     {
+        if ($entity->isBeingUploaded()) {
+            throw new RuntimeException("Cannot copy an attachment that is still being uploaded.");
+        }
+
         $new = $this->getNew();
 
         $new
@@ -96,11 +101,28 @@ class Attachment extends Database implements
             ->setName($entity->getName())
             ->setType($entity->getType())
             ->setSize($entity->getSize())
-            ->setRole($entity->getRole());
+            ->setRole($entity->getRole())
+            ->setStorage($entity->getStorage() ?: EspoUploadDir::NAME);
+
+        $storageFilePath = $entity->get('storageFilePath');
+
+        if (is_string($storageFilePath) && $storageFilePath !== '') {
+            $new->set('storageFilePath', $storageFilePath);
+        }
 
         if ($role) {
             $new->setRole($role);
         }
+
+        return $new;
+    }
+
+    /**
+     * Copy an attachment record (to reuse the same file w/o copying it in the storage).
+     */
+    public function getCopiedAttachment(AttachmentEntity $entity, ?string $role = null): AttachmentEntity
+    {
+        $new = $this->buildCopiedAttachment($entity, $role);
 
         $this->save($new);
 

@@ -49,13 +49,13 @@ class EmailReceivedNotificationItemView extends BaseNotificationItemView {
 
         this.messageData['entityType'] = this.translateEntityType(data.entityType);
 
-        if (data.personEntityId) {
+        if (data.personEntityType && data.personEntityId) {
             this.messageData['from'] =
                 $('<a>')
                     .attr('href', '#' + data.personEntityType + '/view/' + data.personEntityId)
                     .attr('data-id', data.personEntityId)
                     .attr('data-scope', data.personEntityType)
-                    .text(data.personEntityName);
+                    .text(data.personEntityName ?? '');
         }
         else {
             const text = data.fromString || this.translate('empty address');

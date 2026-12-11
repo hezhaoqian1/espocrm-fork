@@ -29,12 +29,15 @@
 
 namespace tests\unit\Espo\Modules\Crm\Jobs;
 
+use Espo\Core\AclManager;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Log;
 use Espo\Core\WebSocket\ConfigDataProvider;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Call;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Reminder;
@@ -99,7 +102,9 @@ class SubmitPopupRemindersTest extends TestCase
         $wsConfig = $this->createMock(ConfigDataProvider::class);
         $wsConfig->method('isEnabled')->willReturn(false);
 
-        $job = new SubmitPopupReminders($entityManager, $config, $wsSubmission, $log, $wsConfig);
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+
+        $job = new SubmitPopupReminders($entityManager, $config, $wsSubmission, $log, $wsConfig, $userAclManagerProvider);
         $job->run();
     }
 
@@ -113,6 +118,7 @@ class SubmitPopupRemindersTest extends TestCase
 
         $harness['job']->run();
 
+        $this->assertSame([], $harness['userBatchLoadCalls']);
         $this->assertSame([], $harness['batchLoadCalls']);
         $this->assertSame([], $harness['getEntityByIdCalls']);
         $this->assertSame([], $harness['selectQueries']);
@@ -209,7 +215,13 @@ class SubmitPopupRemindersTest extends TestCase
         $this->assertSame([], $harness['saveEntityCalls']);
         $this->assertSame([], $harness['deleteFromDbCalls']);
 
-        // 1 batch load per valid entity type.
+        // 1 batch load for users (deduplicated) + 1 batch load per valid entity type.
+        $this->assertSame(
+            [
+                ['ids' => ['u1', 'u2'], 'sth' => true],
+            ],
+            $harness['userBatchLoadCalls'],
+        );
         $this->assertSame(
             [
                 ['entityType' => Meeting::ENTITY_TYPE, 'ids' => ['m1', 'm-missing', 'm2'], 'sth' => true],
@@ -245,7 +257,7 @@ class SubmitPopupRemindersTest extends TestCase
         $this->assertCount(1, $harness['deleteQueries']);
         $this->assertSame(Reminder::ENTITY_TYPE, $harness['deleteQueries'][0]->getFrom());
         $this->assertSame(
-            [Attribute::ID => ['r7', 'r8', 'r2', 'r6']],
+            [Attribute::ID => ['r7', 'r8', 'r6', 'r2']],
             $this->canonicalizeIdListWhere($harness['deleteQueries'][0]->getRaw()['whereClause'], ['r2', 'r6', 'r7', 'r8']),
         );
 
@@ -497,6 +509,10 @@ class SubmitPopupRemindersTest extends TestCase
 
         $allHandsHarness['job']->run();
 
+        $this->assertSame(
+            [200, 200, 50],
+            array_map(fn (array $c) => count($c['ids']), $allHandsHarness['userBatchLoadCalls']),
+        );
         $this->assertCount(1, $allHandsHarness['batchLoadCalls']);
         $this->assertSame(
             [200, 200, 50],
@@ -871,6 +887,7 @@ class SubmitPopupRemindersTest extends TestCase
      * @param (\Closure(string): void)|null $onDefsGetEntity
      * @return array{
      *     job: SubmitPopupReminders,
+     *     userBatchLoadCalls: list<array{ids: list<string>, sth: bool}>,
      *     batchLoadCalls: list<array{entityType: string, ids: list<string>, sth: bool}>,
      *     getEntityByIdCalls: list<array{string, string}>,
      *     selectQueries: list<Select>,
@@ -891,6 +908,7 @@ class SubmitPopupRemindersTest extends TestCase
         ?string $wsThrowForUserId = null,
         ?\Closure $onDefsGetEntity = null,
     ): array {
+        $userBatchLoadCalls = [];
         $batchLoadCalls = [];
         $getEntityByIdCalls = [];
         $selectQueries = [];
@@ -939,6 +957,63 @@ class SubmitPopupRemindersTest extends TestCase
         $reminderRepo->method('deleteFromDb')->willReturnCallback(
             function (string $id) use (&$deleteFromDbCalls): void {
                 $deleteFromDbCalls[] = $id;
+            }
+        );
+
+        $userIndex = [];
+        foreach ($reminders as $reminder) {
+            $uid = $reminder->getUserId();
+
+            if ($uid === null || $uid === '') {
+                continue;
+            }
+
+            $uKey = "\0" . $uid;
+
+            if (!isset($userIndex[$uKey])) {
+                $user = $this->createMock(User::class);
+                $user->method('getId')->willReturn($uid);
+                $user->method('isActive')->willReturn(true);
+                $user->method('isPortal')->willReturn(false);
+                $userIndex[$uKey] = $user;
+            }
+        }
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('where')->willReturnCallback(
+            function (array $where) use ($userIndex, &$userBatchLoadCalls): RDBSelectBuilder {
+                $ids = $where[Attribute::ID] ?? [];
+                /** @var list<string> $idList */
+                $idList = is_array($ids) ? array_values($ids) : [(string) $ids];
+
+                $useSth = false;
+
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('sth')->willReturnCallback(function () use (&$useSth, $builder): RDBSelectBuilder {
+                    $useSth = true;
+
+                    return $builder;
+                });
+                $builder->method('find')->willReturnCallback(
+                    function () use ($idList, $userIndex, &$userBatchLoadCalls, &$useSth): EntityCollection {
+                        $userBatchLoadCalls[] = [
+                            'ids' => $idList,
+                            'sth' => $useSth,
+                        ];
+
+                        $found = [];
+                        foreach ($idList as $id) {
+                            $key = "\0" . $id;
+                            if (isset($userIndex[$key])) {
+                                $found[] = $userIndex[$key];
+                            }
+                        }
+
+                        return new EntityCollection($found, User::ENTITY_TYPE);
+                    }
+                );
+
+                return $builder;
             }
         );
 
@@ -1120,8 +1195,13 @@ class SubmitPopupRemindersTest extends TestCase
         $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getRDBRepositoryByClass')
-            ->with(Reminder::class)
-            ->willReturn($reminderRepo);
+            ->willReturnCallback(
+                static fn (string $className): RDBRepository => match ($className) {
+                    Reminder::class => $reminderRepo,
+                    User::class => $userRepo,
+                    default => throw new LogicException("Unexpected RDB repository class: $className"),
+                }
+            );
         $entityManager->method('hasRepository')
             ->willReturnCallback(fn (string $type): bool => isset($repoMap[$type]));
         $entityManager->method('getRepository')
@@ -1164,10 +1244,18 @@ class SubmitPopupRemindersTest extends TestCase
             }
         }
 
-        $job = new SubmitPopupReminders($entityManager, $config, $wsSubmission, $log, $wsConfig);
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->method('get')->willReturn($aclManager);
+
+        $job = new SubmitPopupReminders($entityManager, $config, $wsSubmission, $log, $wsConfig, $userAclManagerProvider);
 
         return [
             'job' => $job,
+            'userBatchLoadCalls' => &$userBatchLoadCalls,
             'batchLoadCalls' => &$batchLoadCalls,
             'getEntityByIdCalls' => &$getEntityByIdCalls,
             'selectQueries' => &$selectQueries,

@@ -38,6 +38,7 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity as OrmEntity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 
@@ -111,7 +112,12 @@ class Entity extends BaseEntity
 
         $toSetFetched = !$this->isNew() && !$this->isAttributeChanged($idAttribute);
 
-        if (!$parentId || !$parentType) {
+        if (
+            $parentId === null ||
+            $parentId === '' ||
+            $parentType === null ||
+            $parentType === ''
+        ) {
             $this->set($nameAttribute, null);
 
             if ($toSetFetched) {
@@ -121,7 +127,13 @@ class Entity extends BaseEntity
             return;
         }
 
-        if (!$this->entityManager->hasRepository($parentType)) {
+        if (
+            !is_string($parentType) ||
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->entityManager->getRepository($parentType) instanceof RDBRepository ||
+            !$this->entityManager->getDefs()->hasEntity($parentType) ||
+            $this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild')
+        ) {
             return;
         }
 

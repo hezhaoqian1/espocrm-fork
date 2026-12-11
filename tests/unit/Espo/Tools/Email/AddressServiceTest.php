@@ -292,6 +292,10 @@ class AddressServiceTest extends TestCase
         $acl->method('checkField')->willReturnCallback(
             static fn (string $scope, string $field): bool => $fieldAcl[$scope . '.' . $field] ?? true
         );
+        $acl->method('getPermissionLevel')->willReturn(\Espo\Core\Acl\Table::LEVEL_ALL);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
@@ -365,6 +369,7 @@ class AddressServiceTest extends TestCase
                     $selectBuilder = $this->createMock(RDBSelectBuilder::class);
                     $selectBuilder->method('where')->willReturnSelf();
                     $selectBuilder->method('order')->willReturnSelf();
+                    $selectBuilder->method('limit')->willReturnSelf();
                     $selectBuilder->method('find')->willReturnCallback(
                         static function () use ($inboundEmails, &$state): EntityCollection {
                             $state['inboundEmailQueries']++;
@@ -624,8 +629,31 @@ class AddressServiceTest extends TestCase
         $batchCalls = [];
 
         $emailAddressRepository = $this->createMock(EmailAddressRepository::class);
-        $emailAddressRepository->expects($this->never())->method('getEmailAddressData');
-        $emailAddressRepository->expects($this->exactly(2))
+        $emailAddressRepository->expects($this->once())
+            ->method('getEmailAddressData')
+            ->willReturnCallback(static function (Entity $entity): array {
+                if ($entity->getEntityType() === Contact::ENTITY_TYPE && $entity->getId() === 'con-1') {
+                    return [
+                        (object) [
+                            'emailAddress' => 'jane@example.com',
+                            'lower' => 'jane@example.com',
+                            'primary' => true,
+                            'optOut' => false,
+                            'invalid' => false,
+                        ],
+                        (object) [
+                            'emailAddress' => 'jane.alt@example.com',
+                            'lower' => 'jane.alt@example.com',
+                            'primary' => false,
+                            'optOut' => false,
+                            'invalid' => false,
+                        ],
+                    ];
+                }
+
+                return [];
+            });
+        $emailAddressRepository->expects($this->once())
             ->method('getEmailAddressDataByEntityIdList')
             ->willReturnCallback(
                 static function (string $entityType, array $entityIdList) use (&$batchCalls): array {
@@ -654,27 +682,6 @@ class AddressServiceTest extends TestCase
                                     'emailAddress' => 'beta@example.com',
                                     'lower' => 'beta@example.com',
                                     'primary' => true,
-                                    'optOut' => false,
-                                    'invalid' => false,
-                                ],
-                            ],
-                        ];
-                    }
-
-                    if ($entityType === Contact::ENTITY_TYPE) {
-                        return [
-                            'con-1' => [
-                                (object) [
-                                    'emailAddress' => 'jane@example.com',
-                                    'lower' => 'jane@example.com',
-                                    'primary' => true,
-                                    'optOut' => false,
-                                    'invalid' => false,
-                                ],
-                                (object) [
-                                    'emailAddress' => 'jane.alt@example.com',
-                                    'lower' => 'jane.alt@example.com',
-                                    'primary' => false,
                                     'optOut' => false,
                                     'invalid' => false,
                                 ],
@@ -716,7 +723,6 @@ class AddressServiceTest extends TestCase
 
         $this->assertSame([
             [Account::ENTITY_TYPE, ['acc-1', 'acc-2']],
-            [Contact::ENTITY_TYPE, ['con-1']],
         ], $batchCalls);
 
         $this->assertSame([
@@ -896,24 +902,19 @@ class AddressServiceTest extends TestCase
     public function testSearchInAddressBookDeduplicationAtPrefixSortAndInboundEmail(): void
     {
         $emailAddressRepository = $this->createMock(EmailAddressRepository::class);
-        $emailAddressRepository->expects($this->never())->method('getEmailAddressData');
-        $emailAddressRepository->method('getEmailAddressDataByEntityIdList')
-            ->willReturnCallback(static function (string $entityType): array {
-                if ($entityType === Account::ENTITY_TYPE) {
+        $emailAddressRepository->method('getEmailAddressData')
+            ->willReturnCallback(static function (Entity $entity): array {
+                if ($entity->getEntityType() === Account::ENTITY_TYPE) {
                     return [
-                        'a-1' => [
-                            (object) ['emailAddress' => 'shared@corp.test', 'lower' => 'shared@corp.test', 'primary' => true, 'optOut' => false, 'invalid' => false],
-                            (object) ['emailAddress' => 'team.alice@corp.test', 'lower' => 'team.alice@corp.test', 'primary' => false, 'optOut' => false, 'invalid' => false],
-                        ],
+                        (object) ['emailAddress' => 'shared@corp.test', 'lower' => 'shared@corp.test', 'primary' => true, 'optOut' => false, 'invalid' => false],
+                        (object) ['emailAddress' => 'team.alice@corp.test', 'lower' => 'team.alice@corp.test', 'primary' => false, 'optOut' => false, 'invalid' => false],
                     ];
                 }
 
-                if ($entityType === Contact::ENTITY_TYPE) {
+                if ($entity->getEntityType() === Contact::ENTITY_TYPE) {
                     return [
-                        'c-1' => [
-                            (object) ['emailAddress' => 'shared@corp.test', 'lower' => 'shared@corp.test', 'primary' => true, 'optOut' => false, 'invalid' => false],
-                            (object) ['emailAddress' => 'alice@corp.test', 'lower' => 'alice@corp.test', 'primary' => false, 'optOut' => false, 'invalid' => false],
-                        ],
+                        (object) ['emailAddress' => 'shared@corp.test', 'lower' => 'shared@corp.test', 'primary' => true, 'optOut' => false, 'invalid' => false],
+                        (object) ['emailAddress' => 'alice@corp.test', 'lower' => 'alice@corp.test', 'primary' => false, 'optOut' => false, 'invalid' => false],
                     ];
                 }
 
@@ -996,20 +997,18 @@ class AddressServiceTest extends TestCase
 
     public function testSearchInAddressBookSupportsCustomPersonAndCompanyScopesAndAclChecks(): void
     {
-        $batchCalls = [];
+        $singleCalls = [];
 
         $emailAddressRepository = $this->createMock(EmailAddressRepository::class);
-        $emailAddressRepository->expects($this->never())->method('getEmailAddressData');
-        $emailAddressRepository->method('getEmailAddressDataByEntityIdList')
-            ->willReturnCallback(static function (string $entityType, array $ids) use (&$batchCalls): array {
-                $batchCalls[] = [$entityType, $ids];
+        $emailAddressRepository->method('getEmailAddressData')
+            ->willReturnCallback(static function (Entity $entity) use (&$singleCalls): array {
+                $singleCalls[] = [$entity->getEntityType(), $entity->getId()];
 
                 return [
-                    'cp-1' => [
-                        (object) ['emailAddress' => 'person@custom.test', 'lower' => 'person@custom.test', 'primary' => true, 'optOut' => false, 'invalid' => false],
-                    ],
+                    (object) ['emailAddress' => 'person@custom.test', 'lower' => 'person@custom.test', 'primary' => true, 'optOut' => false, 'invalid' => false],
                 ];
             });
+        $emailAddressRepository->expects($this->never())->method('getEmailAddressDataByEntityIdList');
 
         $service = $this->buildAddressService(
             emailAddressRepository: $emailAddressRepository,
@@ -1043,7 +1042,7 @@ class AddressServiceTest extends TestCase
 
         $results = $service->searchInAddressBook('custom', 20);
 
-        $this->assertSame([['CustomPerson', ['cp-1']]], $batchCalls);
+        $this->assertSame([['CustomPerson', 'cp-1']], $singleCalls);
         $this->assertSame(['person@custom.test'], array_column($results, 'emailAddress'));
     }
 
@@ -1261,6 +1260,7 @@ class AddressServiceTest extends TestCase
 
         $result = $service->searchInAddressBook('alice', 20);
 
+        // Hardening skips InboundEmail rows with null or empty emailAddress.
         $this->assertSame([
             [
                 'emailAddress' => 'Alice@example.com',
@@ -1273,12 +1273,6 @@ class AddressServiceTest extends TestCase
                 'entityName' => 'Lower Alice 1',
                 'entityType' => Contact::ENTITY_TYPE,
                 'entityId' => 'c-2',
-            ],
-            [
-                'emailAddress' => null,
-                'entityName' => 'Null Inbox',
-                'entityType' => InboundEmail::ENTITY_TYPE,
-                'entityId' => 'inb-null',
             ],
         ], $result);
     }
@@ -1322,11 +1316,11 @@ class AddressServiceTest extends TestCase
         ];
 
         $repoActual = $this->createMock(EmailAddressRepository::class);
-        $repoActual->expects($this->never())->method('getEmailAddressData');
         $repoActual->expects($this->once())
-            ->method('getEmailAddressDataByEntityIdList')
-            ->with(Contact::ENTITY_TYPE, ['c-optout-unselected'])
-            ->willReturn($dataMap);
+            ->method('getEmailAddressData')
+            ->with($entity)
+            ->willReturn($dataMap['c-optout-unselected']);
+        $repoActual->expects($this->never())->method('getEmailAddressDataByEntityIdList');
 
         $serviceActual = $this->buildAddressService(
             emailAddressRepository: $repoActual,
@@ -1341,11 +1335,11 @@ class AddressServiceTest extends TestCase
         );
 
         $repoAll = $this->createMock(EmailAddressRepository::class);
-        $repoAll->expects($this->never())->method('getEmailAddressData');
         $repoAll->expects($this->once())
-            ->method('getEmailAddressDataByEntityIdList')
-            ->with(Contact::ENTITY_TYPE, ['c-optout-unselected'])
-            ->willReturn($dataMap);
+            ->method('getEmailAddressData')
+            ->with($entity)
+            ->willReturn($dataMap['c-optout-unselected']);
+        $repoAll->expects($this->never())->method('getEmailAddressDataByEntityIdList');
 
         $serviceAll = $this->buildAddressService(
             emailAddressRepository: $repoAll,

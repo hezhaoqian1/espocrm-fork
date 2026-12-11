@@ -37,7 +37,7 @@ class AuthToken extends Record
 {
     protected function checkAccess(): bool
     {
-        return $this->user->isEffectiveAdmin();
+        return $this->acl->checkAdmin();
     }
 
     public function postActionCreateLink(Request $request): bool
@@ -46,6 +46,11 @@ class AuthToken extends Record
     }
 
     public function deleteActionRemoveLink(Request $request): bool
+    {
+        throw new Forbidden();
+    }
+
+    public function postActionRestoreDeleted(Request $request): bool
     {
         throw new Forbidden();
     }

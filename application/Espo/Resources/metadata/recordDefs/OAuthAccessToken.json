@@ -7,5 +7,6 @@
             "allowed": true,
             "implementationClassName": "Espo\\Tools\\OAuthServer\\Record\\MassActions\\RevokeMassAction"
         }
-    }
+    },
+    "exportDisabled": true
 }

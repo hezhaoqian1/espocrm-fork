@@ -41,9 +41,11 @@ use Espo\Entities\EmailFolder;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\Email\InboxService as EmailService;
+use Exception;
 use RuntimeException;
 
 class MoveToFolder implements MassAction
@@ -125,6 +127,25 @@ class MoveToFolder implements MassAction
             ->find();
 
         $count = 0;
+
+        if ($this->entityManager->getTransactionManager()->isStarted()) {
+            foreach ($collection as $email) {
+                try {
+                    $this->service->moveToFolder($email->getId(), $folderId, $this->user->getId());
+                } catch (Exception $e) {
+                    if ($e instanceof DeadlockException) {
+                        throw $e;
+                    }
+
+                    continue;
+                }
+
+                $count++;
+            }
+
+            return new Result($count);
+        }
+
         /** @var list<string> $buffer */
         $buffer = [];
 

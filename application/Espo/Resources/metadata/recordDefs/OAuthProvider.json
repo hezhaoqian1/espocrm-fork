@@ -1,4 +1,5 @@
 {
+    "exportDisabled": true,
     "readLoaderClassNameList": [
         "Espo\\Classes\\FieldProcessing\\OAuthProvider\\AuthorizationRedirectUriLoader"
     ],

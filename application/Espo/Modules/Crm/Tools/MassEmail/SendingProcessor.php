@@ -29,12 +29,22 @@
 
 namespace Espo\Modules\Crm\Tools\MassEmail;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Binding\Attributes\Qualify;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Tools\MassEmail\MessagePreparator\Headers;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Mail\ConfigDataProvider;
 use Espo\ORM\EntityCollection;
 use Espo\Core\Name\Field;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\EmailTemplate\Result;
 use Espo\Core\Mail\Account\GroupAccount\AccountFactory;
 use Espo\Core\Mail\Exceptions\NoSmtp;
@@ -51,6 +61,7 @@ use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Sender;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Log;
 use Espo\Entities\Email;
@@ -60,20 +71,22 @@ use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Modules\Crm\Entities\MassEmail;
 use Espo\Modules\Crm\Tools\Campaign\LogService as CampaignService;
 use Espo\ORM\Entity;
-use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\EmailTemplate\Data as TemplateData;
 use Espo\Tools\EmailTemplate\Params as TemplateParams;
 use Espo\Tools\EmailTemplate\Processor as TemplateProcessor;
 
-use Exception;
 use PDO;
+use RuntimeException;
+use Throwable;
 
-class SendingProcessor
+class SendingProcessor implements InjectableFactoryAware
 {
     private const int MAX_ATTEMPT_COUNT = 3;
     private const int MAX_PER_HOUR_COUNT = 10000;
     private const int BATCH_SIZE = 200;
+
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private Config $config,
@@ -88,14 +101,26 @@ class SendingProcessor
         private TemplateProcessor $templateProcessor,
         private ConfigDataProvider $configDataProvider,
         private Config\ApplicationConfig $applicationConfig,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
 
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
+
     /**
+     * @param ?string[] $queueItemIdList
      * @throws Error
+     * @throws Forbidden
      * @throws NoSmtp
      */
-    public function process(MassEmail $massEmail, bool $isTest = false): void
-    {
+    public function process(
+        MassEmail $massEmail,
+        bool $isTest = false,
+        ?User $user = null,
+        ?array $queueItemIdList = null,
+    ): void {
         $campaign = !$isTest ? $massEmail->getCampaign() : null;
 
         if ($this->toSkipAsInactive($campaign, $isTest)) {
@@ -115,7 +140,9 @@ class SendingProcessor
         $emailTemplate = $massEmail->getEmailTemplate();
 
         if (!$emailTemplate) {
-            $this->setFailed($massEmail);
+            if (!$isTest) {
+                $this->setFailed($massEmail);
+            }
 
             return;
         }
@@ -124,9 +151,31 @@ class SendingProcessor
             $campaign = $massEmail->getCampaign();
         }
 
+        $actorContext = $this->resolveAuthorizedActor($massEmail, $emailTemplate, $campaign, $user);
+
+        if ($actorContext === null) {
+            if ($isTest) {
+                throw new Forbidden("Mass email sending is not allowed for the current user.");
+            }
+
+            $this->log->warning("Mass Email {id} sending blocked: acting user is missing, inactive, or lacks required ACL.", [
+                'id' => $massEmail->getId(),
+            ]);
+
+            $this->setFailed($massEmail);
+
+            return;
+        }
+
+        [$actingUser, $aclManager] = $actorContext;
+
+        if ($queueItemIdList === []) {
+            return;
+        }
+
         $attachmentList = $emailTemplate->getAttachments();
         [$smtpParams, $senderParams] = $this->getSenderParams($massEmail);
-        $queueItemList = $this->getQueueItems($massEmail, $isTest, $maxSize);
+        $queueItemList = $this->getQueueItems($massEmail, $isTest, $maxSize, $queueItemIdList);
 
         /** @var ?list<CampaignTrackingUrl> $trackingUrlList */
         $trackingUrlList = null;
@@ -156,6 +205,8 @@ class SendingProcessor
                     isTest: $isTest,
                     smtpParams: $smtpParams,
                     senderParams: $senderParams,
+                    actingUser: $actingUser,
+                    aclManager: $aclManager,
                 );
 
                 $chunk = [];
@@ -179,6 +230,8 @@ class SendingProcessor
                 isTest: $isTest,
                 smtpParams: $smtpParams,
                 senderParams: $senderParams,
+                actingUser: $actingUser,
+                aclManager: $aclManager,
             );
         }
 
@@ -210,6 +263,8 @@ class SendingProcessor
         bool $isTest,
         ?SmtpParams $smtpParams,
         SenderParams $senderParams,
+        User $actingUser,
+        AclManager $aclManager,
     ): void {
         $pendingChunk = $this->filterPendingChunk($chunk);
 
@@ -235,6 +290,8 @@ class SendingProcessor
                 isTest: $isTest,
                 smtpParams: $smtpParams,
                 senderParams: $senderParams,
+                actingUser: $actingUser,
+                aclManager: $aclManager,
             );
         }
     }
@@ -466,6 +523,76 @@ class SendingProcessor
     }
 
     /**
+     * @return ?array{User, AclManager}
+     */
+    private function resolveAuthorizedActor(
+        MassEmail $massEmail,
+        EmailTemplate $emailTemplate,
+        ?Campaign $campaign,
+        ?User $explicitUser,
+    ): ?array {
+        $user = $explicitUser;
+
+        if (!$user) {
+            $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
+            $modifiedById = $massEmail->get('modifiedById');
+
+            if (is_string($modifiedById) && $modifiedById !== '') {
+                $modifierQuery = $this->entityManager
+                    ->getQueryBuilder()
+                    ->select()
+                    ->from(User::ENTITY_TYPE)
+                    ->withDeleted()
+                    ->where([Attribute::ID => $modifiedById])
+                    ->build();
+
+                $modifier = $userRepository->clone($modifierQuery)->findOne();
+
+                if ($modifier && $modifier->isSystem()) {
+                    $modifiedById = null;
+                } elseif ($modifier && !$modifier->get(Attribute::DELETED)) {
+                    $user = $modifier;
+                } else {
+                    return null;
+                }
+            }
+
+            if (!$user && (!is_string($modifiedById) || $modifiedById === '')) {
+                $createdById = $massEmail->get('createdById');
+
+                if (!is_string($createdById) || $createdById === '') {
+                    return null;
+                }
+
+                $user = $userRepository->getById($createdById);
+            }
+        }
+
+        if (!$user || !$user->isActive() || $user->isPortal()) {
+            return null;
+        }
+
+        try {
+            $aclManager = $this->getUserAclManagerProvider()->get($user);
+
+            if (
+                !$aclManager->checkEntityRead($user, $massEmail) ||
+                !$aclManager->checkEntityRead($user, $emailTemplate)
+            ) {
+                return null;
+            }
+
+            if ($campaign && !$aclManager->checkEntityRead($user, $campaign)) {
+                return null;
+            }
+        } catch (NotAvailable|NotImplemented) {
+            return null;
+        }
+
+        return [$user, $aclManager];
+    }
+
+    /**
      * @param iterable<CampaignTrackingUrl> $trackingUrlList
      */
     private function getPreparedEmail(
@@ -474,6 +601,7 @@ class SendingProcessor
         ?Campaign $campaign,
         EmailTemplate $emailTemplate,
         Entity $target,
+        User $actingUser,
         iterable $trackingUrlList = []
     ): ?Email {
 
@@ -486,10 +614,11 @@ class SendingProcessor
         $emailData = $this->templateProcessor->process(
             $emailTemplate,
             TemplateParams::create()
-                ->withApplyAcl(false) // Has access to all fields.
-                ->withCopyAttachments(false), // @todo Revise.
+                ->withApplyAcl(true)
+                ->withCopyAttachments(false),
             TemplateData::create()
                 ->withParent($target)
+                ->withUser($actingUser)
         );
 
         $body = $this->prepareBody($campaign, $queueItem, $emailData, $trackingUrlList);
@@ -542,11 +671,24 @@ class SendingProcessor
         }
     }
 
+    private function getUserAclManagerProvider(): UserAclManagerProvider
+    {
+        if ($this->userAclManagerProvider === null) {
+            if ($this->injectableFactory === null) {
+                throw new RuntimeException('UserAclManagerProvider is not initialized.');
+            }
+
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        return $this->userAclManagerProvider;
+    }
+
     private function setFailed(MassEmail $massEmail): void
     {
-        $massEmail->setStatus(MassEmail::STATUS_FAILED);
-
-        $this->entityManager->saveEntity($massEmail);
+        if (!$this->transitionMassEmailStatus($massEmail, MassEmail::STATUS_FAILED)) {
+            return;
+        }
 
         $update = $this->entityManager
             ->getQueryBuilder()
@@ -587,96 +729,124 @@ class SendingProcessor
         bool $isTest,
         ?SmtpParams $smtpParams,
         SenderParams $senderParams,
+        User $actingUser,
+        AclManager $aclManager,
     ): void {
 
-        if ($this->isNotPending($queueItem)) {
+        if (!$this->claimQueueItem($queueItem)) {
             return;
         }
 
-        $this->setItemSending($queueItem);
+        $emailAddress = null;
+        $email = null;
 
-        $targetType = $queueItem->get('targetType');
-        $targetId = $queueItem->get('targetId');
+        try {
+            $targetType = $queueItem->get('targetType');
+            $targetId = $queueItem->get('targetId');
 
-        if (!is_string($targetType) || $targetType === '' || !is_string($targetId) || $targetId === '') {
-            $this->setItemFailed($queueItem);
+            if (!is_string($targetType) || $targetType === '' || !is_string($targetId) || $targetId === '') {
+                $this->setItemFailed($queueItem);
 
-            return;
-        }
+                return;
+            }
 
-        $targetPreloaded = isset($preloadedTargetTypes[$targetType]);
+            $targetPreloaded = isset($preloadedTargetTypes[$targetType]);
 
-        $target = $targetPreloaded
-            ? ($targetMap[$targetType]["\0" . $targetId] ?? null)
-            : $this->entityManager->getEntityById($targetType, $targetId);
+            $target = $targetPreloaded
+                ? ($targetMap[$targetType]["\0" . $targetId] ?? null)
+                : ($this->entityManager->hasRepository($targetType)
+                    ? $this->entityManager->getEntityById($targetType, $targetId)
+                    : null);
 
-        $emailAddress = $target?->get(Field::EMAIL_ADDRESS);
+            $emailAddress = $target?->get(Field::EMAIL_ADDRESS);
 
-        if (
-            !$target ||
-            !$target->hasId() ||
-            !is_string($emailAddress) ||
-            !$emailAddress
-        ) {
-            $this->setItemFailed($queueItem);
+            if (
+                !$target ||
+                !$target->hasId() ||
+                !is_string($emailAddress) ||
+                $emailAddress === ''
+            ) {
+                $this->setItemFailed($queueItem);
 
-            return;
-        }
+                return;
+            }
 
-        if ($targetPreloaded) {
-            $emailAddressStatus = $emailAddressStatusMap["\0" . mb_strtolower($emailAddress, 'UTF-8')] ?? null;
+            try {
+                $canReadTarget = $aclManager->checkEntityRead($actingUser, $target) &&
+                    $aclManager->checkField($actingUser, $target->getEntityType(), Field::EMAIL_ADDRESS, Table::ACTION_READ);
+            } catch (NotImplemented) {
+                $canReadTarget = false;
+            }
 
-            if ($emailAddressStatus !== null) {
-                if ($emailAddressStatus['invalid']) {
-                    $this->setItemFailed($queueItem);
+            if (!$canReadTarget) {
+                $this->setItemFailed($queueItem);
 
-                    return;
+                return;
+            }
+
+            if ($targetPreloaded) {
+                $emailAddressStatus = $emailAddressStatusMap["\0" . mb_strtolower($emailAddress, 'UTF-8')] ?? null;
+
+                if ($emailAddressStatus !== null) {
+                    if ($emailAddressStatus['invalid']) {
+                        $this->setItemFailed($queueItem);
+
+                        return;
+                    }
+
+                    if (
+                        $emailAddressStatus['optOut'] &&
+                        $campaign?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
+                    ) {
+                        $this->setItemFailed($queueItem);
+
+                        return;
+                    }
                 }
+            } else {
+                $emailAddressRecord = $this->getEmailAddressRepository()->getByAddress($emailAddress);
 
-                if (
-                    $emailAddressStatus['optOut'] &&
-                    $campaign?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
-                ) {
-                    $this->setItemFailed($queueItem);
+                if ($emailAddressRecord) {
+                    if ($emailAddressRecord->isInvalid()) {
+                        $this->setItemFailed($queueItem);
 
-                    return;
+                        return;
+                    }
+
+                    if (
+                        $emailAddressRecord->isOptedOut() &&
+                        $campaign?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
+                    ) {
+                        $this->setItemFailed($queueItem);
+
+                        return;
+                    }
                 }
             }
-        } else {
-            $emailAddressRecord = $this->getEmailAddressRepository()->getByAddress($emailAddress);
 
-            if ($emailAddressRecord) {
-                if ($emailAddressRecord->isInvalid()) {
-                    $this->setItemFailed($queueItem);
+            $email = $this->getPreparedEmail(
+                queueItem: $queueItem,
+                massEmail: $massEmail,
+                campaign: $campaign,
+                emailTemplate: $emailTemplate,
+                target: $target,
+                actingUser: $actingUser,
+                trackingUrlList: $trackingUrlList,
+            );
 
-                    return;
-                }
+            if (!$email) {
+                $this->setItemFailed($queueItem);
 
-                if (
-                    $emailAddressRecord->isOptedOut() &&
-                    $campaign?->getType() !== Campaign::TYPE_INFORMATIONAL_EMAIL
-                ) {
-                    $this->setItemFailed($queueItem);
-
-                    return;
-                }
+                return;
             }
-        }
 
-        $email = $this->getPreparedEmail(
-            queueItem: $queueItem,
-            massEmail: $massEmail,
-            campaign: $campaign,
-            emailTemplate: $emailTemplate,
-            target: $target,
-            trackingUrlList: $trackingUrlList,
-        );
+            $senderParams = $this->prepareItemSenderParams($email, $senderParams, $massEmail, $campaignTeamIdList);
+        } catch (Throwable $e) {
+            $this->setItemFailed($queueItem);
+            $this->log->error("Mass Email, prepare item: {$e->getCode()}, {$e->getMessage()}");
 
-        if (!$email) {
             return;
         }
-
-        $senderParams = $this->prepareItemSenderParams($email, $senderParams, $massEmail, $campaignTeamIdList);
 
         $queueItem->incrementAttemptCount();
 
@@ -693,24 +863,34 @@ class SendingProcessor
                 ->withParams($senderParams)
                 ->withAttachments($attachmentList)
                 ->send($email);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $this->processException($queueItem, $e);
 
             return;
         }
 
+        // Persist Sent status immediately after SMTP delivery so any post-send DB/log error
+        // cannot strand the item in Sending or cause a duplicate send.
+        $this->setItemSent($queueItem, $emailAddress);
+
         $emailObject = $emailTemplate;
 
         if ($massEmail->storeSentEmails() && !$isTest) {
-            $this->entityManager->saveEntity($email);
+            try {
+                $this->entityManager->saveEntity($email);
 
-            $emailObject = $email;
+                $emailObject = $email;
+            } catch (Throwable $e) {
+                $this->log->error("Mass Email, store sent email: {$e->getCode()}, {$e->getMessage()}");
+            }
         }
 
-        $this->setItemSent($queueItem, $emailAddress);
-
         if ($campaign) {
-            $this->campaignService->logSent($campaign->getId(), $queueItem, $emailObject);
+            try {
+                $this->campaignService->logSent($campaign->getId(), $queueItem, $emailObject);
+            } catch (Throwable $e) {
+                $this->log->error("Mass Email, log sent campaign record: {$e->getCode()}, {$e->getMessage()}");
+            }
         }
     }
 
@@ -761,18 +941,21 @@ class SendingProcessor
         return $this->entityManager
             ->getRDBRepositoryByClass(EmailQueueItem::class)
             ->where([
-                'status' => EmailQueueItem::STATUS_PENDING,
+                'status' => [
+                    EmailQueueItem::STATUS_PENDING,
+                    EmailQueueItem::STATUS_SENDING,
+                ],
                 'massEmailId' => $massEmail->getId(),
                 'isTest' => false,
             ])
             ->count();
     }
 
-    private function processException(EmailQueueItem $queueItem, Exception $e): void
+    private function processException(EmailQueueItem $queueItem, Throwable $e): void
     {
         $maxAttemptCount = $this->config->get('massEmailMaxAttemptCount', self::MAX_ATTEMPT_COUNT);
 
-        $queueItem->getAttemptCount() >= $maxAttemptCount ?
+        ($queueItem->get('isTest') || $queueItem->getAttemptCount() >= $maxAttemptCount) ?
             $queueItem->setStatus(EmailQueueItem::STATUS_FAILED) :
             $queueItem->setStatus(EmailQueueItem::STATUS_PENDING);
 
@@ -787,31 +970,59 @@ class SendingProcessor
         return $this->entityManager->getRepository(EmailAddress::ENTITY_TYPE);
     }
 
-    private function isNotPending(EmailQueueItem $queueItem): bool
+    private function claimQueueItem(EmailQueueItem $queueItem): bool
     {
-        /** @var ?EmailQueueItem $queueItemFetched */
-        $queueItemFetched = $this->entityManager->getEntityById(EmailQueueItem::ENTITY_TYPE, $queueItem->getId());
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(EmailQueueItem::ENTITY_TYPE)
+            ->set(['status' => EmailQueueItem::STATUS_SENDING])
+            ->where([
+                Attribute::ID => $queueItem->getId(),
+                'status' => EmailQueueItem::STATUS_PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
 
-        if (!$queueItemFetched) {
-            return true;
+        $claimed = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($claimQuery)
+            ->rowCount();
+
+        if ($claimed !== 1) {
+            return false;
         }
 
-        return $queueItemFetched->getStatus() !== EmailQueueItem::STATUS_PENDING;
+        $queueItem->setFetched('status', EmailQueueItem::STATUS_SENDING);
+        $queueItem->setStatus(EmailQueueItem::STATUS_SENDING);
+
+        return true;
     }
 
     /**
+     * @param ?string[] $queueItemIdList
      * @return Collection<EmailQueueItem>
      */
-    private function getQueueItems(MassEmail $massEmail, bool $isTest, int $maxSize): Collection
-    {
+    private function getQueueItems(
+        MassEmail $massEmail,
+        bool $isTest,
+        int $maxSize,
+        ?array $queueItemIdList = null,
+    ): Collection {
+        $where = [
+            'status' => EmailQueueItem::STATUS_PENDING,
+            'massEmailId' => $massEmail->getId(),
+            'isTest' => $isTest,
+        ];
+
+        if ($queueItemIdList !== null) {
+            $where[Attribute::ID] = $queueItemIdList;
+        }
+
         return $this->entityManager
             ->getRDBRepositoryByClass(EmailQueueItem::class)
             ->sth()
-            ->where([
-                'status' => EmailQueueItem::STATUS_PENDING,
-                'massEmailId' => $massEmail->getId(),
-                'isTest' => $isTest,
-            ])
+            ->where($where)
             ->limit(0, $maxSize)
             ->find();
     }
@@ -853,16 +1064,39 @@ class SendingProcessor
 
     private function setComplete(MassEmail $massEmail): void
     {
-        $massEmail->setStatus(MassEmail::STATUS_COMPLETE);
-
-        $this->entityManager->saveEntity($massEmail);
+        $this->transitionMassEmailStatus($massEmail, MassEmail::STATUS_COMPLETE);
     }
 
-    private function setItemSending(EmailQueueItem $queueItem): void
+    private function transitionMassEmailStatus(MassEmail $massEmail, string $newStatus): bool
     {
-        $queueItem->setStatus(EmailQueueItem::STATUS_SENDING);
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(MassEmail::ENTITY_TYPE)
+            ->set([
+                'status' => $newStatus,
+                'modifiedAt' => DateTimeUtil::getSystemNowString(),
+            ])
+            ->where([
+                Attribute::ID => $massEmail->getId(),
+                'status' => MassEmail::STATUS_IN_PROCESS,
+                Attribute::DELETED => false,
+            ])
+            ->build();
 
-        $this->entityManager->saveEntity($queueItem);
+        $updated = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->rowCount();
+
+        if ($updated === 1) {
+            $massEmail->setFetched('status', $newStatus);
+            $massEmail->setStatus($newStatus);
+
+            return true;
+        }
+
+        return false;
     }
 
     private function setItemFailed(EmailQueueItem $queueItem): void

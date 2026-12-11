@@ -129,6 +129,14 @@ class MetadataProvider
             ->hasAttribute($attribute);
     }
 
+    public function tryGetAttributeType(string $entityType, string $attribute): ?string
+    {
+        return $this->ormDefs
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute)
+            ?->getType();
+    }
+
     public function getFieldType(string $entityType, string $field): ?string
     {
         $entityDefs = $this->ormDefs->getEntity($entityType);
@@ -144,9 +152,9 @@ class MetadataProvider
     {
         $relationDefs = $this->ormDefs
             ->getEntity($entityType)
-            ->getRelation($link);
+            ->tryGetRelation($link);
 
-        if (!$relationDefs->hasForeignEntityType()) {
+        if (!$relationDefs || !$relationDefs->hasForeignEntityType()) {
             return null;
         }
 
@@ -159,5 +167,22 @@ class MetadataProvider
             ->getEntity($entityType)
             ->getAttribute($attribute)
             ->getParam(AttributeParam::RELATION);
+    }
+
+    /**
+     * @return string|string[]|null
+     */
+    public function getAttributeForeignParam(string $entityType, string $attribute): string|array|null
+    {
+        $value = $this->ormDefs
+            ->getEntity($entityType)
+            ->tryGetAttribute($attribute)
+            ?->getParam(AttributeParam::FOREIGN);
+
+        if (is_string($value) || is_array($value)) {
+            return $value;
+        }
+
+        return null;
     }
 }

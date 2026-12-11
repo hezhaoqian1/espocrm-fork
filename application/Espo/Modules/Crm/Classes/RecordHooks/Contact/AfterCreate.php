@@ -30,6 +30,7 @@
 namespace Espo\Modules\Crm\Classes\RecordHooks\Contact;
 
 use Espo\Core\Acl;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Core\Utils\Config;
 use Espo\Entities\Email;
@@ -76,6 +77,8 @@ class AfterCreate implements SaveHook
             ]);
         }
 
-        $this->entityManager->saveEntity($email);
+        $this->entityManager->saveEntity($email, [
+            SaveOption::SKIP_MODIFIED_BY => true,
+        ]);
     }
 }

@@ -38,6 +38,7 @@ use Espo\Entities\Preferences;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\Core\Acl;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Preferences as PreferencesRepository;
@@ -48,10 +49,17 @@ class Service
     private const int BATCH_SIZE = 500;
 
     private EntityManager $entityManager;
+    private ?User $user;
+    private ?Acl $acl;
 
-    public function __construct(EntityManager $entityManager)
-    {
+    public function __construct(
+        EntityManager $entityManager,
+        ?User $user = null,
+        ?Acl $acl = null,
+    ) {
         $this->entityManager = $entityManager;
+        $this->user = $user;
+        $this->acl = $acl;
     }
 
     /**
@@ -61,10 +69,12 @@ class Service
      */
     public function deployTemplateToUsers(string $id, array $userIdList, bool $append = false): void
     {
+        $this->assertAdminAccess();
+
         /** @var ?DashboardTemplate $template */
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -93,39 +103,66 @@ class Service
             /** @var ?User $user */
             $user = $this->isValidId($userId) ? ($userMap["\0" . $userId] ?? null) : null;
 
-            if (!$user) {
+            if (!$user || $user->getId() !== $userId) {
                 throw new NotFound("User not found.");
             }
 
-            if ($user->isPortal() || $user->isApi()) {
+            if (!$this->isTargetUserAllowed($user)) {
                 throw new Forbidden("Not allowed user type.");
             }
         }
 
-        $this->deployToUserIdList($template, $userIdList, $append);
+        $sortedUserIdList = array_values(array_unique($userIdList));
+        sort($sortedUserIdList, SORT_STRING);
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($sortedUserIdList, $template, $append): void {
+                $preferencesRepository = $this->entityManager->getRepository(Preferences::ENTITY_TYPE);
+
+                foreach ($sortedUserIdList as $userId) {
+                    if ($preferencesRepository instanceof PreferencesRepository) {
+                        $preferencesRepository->clearCache($userId);
+                        $preferences = $preferencesRepository->getByIdForUpdate($userId);
+                    } else {
+                        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+                    }
+
+                    if (!$preferences) {
+                        continue;
+                    }
+
+                    $this->applyTemplate($preferences, $template, $append);
+
+                    $this->entityManager->saveEntity($preferences);
+                }
+            }
+        );
     }
 
     /**
+     * @throws Forbidden
      * @throws NotFound
      */
     public function deployTemplateToTeam(string $id, string $teamId, bool $append = false): void
     {
+        $this->assertAdminAccess();
+
         /** @var ?DashboardTemplate $template */
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $id) {
             throw new NotFound();
         }
 
         $team = $this->entityManager->getEntityById(Team::ENTITY_TYPE, $teamId);
 
-        if (!$team) {
+        if (!$team || $team->getId() !== $teamId) {
             throw new NotFound();
         }
 
         $userList = $this->entityManager
             ->getRDBRepository(User::ENTITY_TYPE)
-            ->select([Attribute::ID])
+            ->select([Attribute::ID, User::ATTR_TYPE])
             ->join(Field::TEAMS)
             ->distinct()
             ->where([
@@ -133,68 +170,77 @@ class Service
             ])
             ->find();
 
-        $userIdList = [];
+        /** @var list<string> $targetUserIds */
+        $targetUserIds = [];
 
         foreach ($userList as $user) {
-            $userIdList[] = $user->getId();
-        }
-
-        $this->deployToUserIdList($template, $userIdList, $append);
-    }
-
-    /**
-     * @param string[] $userIdList
-     */
-    private function deployToUserIdList(DashboardTemplate $template, array $userIdList, bool $append): void
-    {
-        if ($userIdList === []) {
-            return;
-        }
-
-        $preferencesMap = $this->getPreferencesMap($userIdList);
-
-        foreach ($userIdList as $userId) {
-            $preferences = $preferencesMap[$userId] ?? null;
-
-            if (!$preferences) {
+            if (!$user instanceof User || !$this->isTargetUserAllowed($user)) {
                 continue;
             }
 
-            $this->applyTemplate($preferences, $template, $append);
-
-            $this->entityManager->saveEntity($preferences);
+            $targetUserIds[] = $user->getId();
         }
+
+        $targetUserIds = array_values(array_unique($targetUserIds));
+        sort($targetUserIds, SORT_STRING);
+
+        if ($targetUserIds === []) {
+            return;
+        }
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($targetUserIds, $template, $append): void {
+                $preferencesRepository = $this->entityManager->getRepository(Preferences::ENTITY_TYPE);
+
+                foreach ($targetUserIds as $userId) {
+                    if ($preferencesRepository instanceof PreferencesRepository) {
+                        $preferencesRepository->clearCache($userId);
+                        $preferences = $preferencesRepository->getByIdForUpdate($userId);
+                    } else {
+                        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+                    }
+
+                    if (!$preferences) {
+                        continue;
+                    }
+
+                    $this->applyTemplate($preferences, $template, $append);
+
+                    $this->entityManager->saveEntity($preferences);
+                }
+            }
+        );
     }
 
     /**
-     * @param string[] $userIdList
-     * @return array<string, Entity>
+     * @throws Forbidden
      */
-    private function getPreferencesMap(array $userIdList): array
+    private function assertAdminAccess(): void
     {
-        $uniqueUserIdList = $this->getUniqueIdList($userIdList);
-
-        if ($uniqueUserIdList === []) {
-            return [];
-        }
-
-        $repository = $this->entityManager->getRepository(Preferences::ENTITY_TYPE);
-
-        if ($repository instanceof PreferencesRepository) {
-            return $repository->getByIdList($uniqueUserIdList);
-        }
-
-        $map = [];
-
-        foreach ($uniqueUserIdList as $userId) {
-            $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
-
-            if ($preferences) {
-                $map[$userId] = $preferences;
+        if ($this->acl !== null) {
+            if (!$this->acl->checkAdmin()) {
+                throw new Forbidden();
             }
+
+            return;
         }
 
-        return $map;
+        if ($this->user !== null && !$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+    }
+
+    private function isTargetUserAllowed(User $user): bool
+    {
+        if ($user->isPortal() || $user->isApi() || $user->isSystem()) {
+            return false;
+        }
+
+        if ($user->isSuperAdmin() && $this->user !== null && !$this->user->isSuperAdmin()) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -249,35 +295,45 @@ class Service
                 $dashletsOptions = ObjectUtil::clone($dashletsOptions);
             } elseif (is_array($dashletsOptions)) {
                 $dashletsOptions = ObjectUtil::clone((object) $dashletsOptions);
+            } elseif (is_object($dashletsOptions)) {
+                $dashletsOptions = clone $dashletsOptions;
             } else {
                 $dashletsOptions = (object) [];
             }
 
             $dashboardLayout = $preferences->get('dashboardLayout');
 
-            if (!$dashboardLayout) {
+            if (!is_array($dashboardLayout)) {
                 $dashboardLayout = [];
             }
 
-            foreach ($template->get('layout') ?? [] as $item) {
-                $exists = false;
+            $templateLayout = $template->get('layout');
 
-                foreach ($dashboardLayout as $k => $item2) {
-                    if (isset($item->id) && isset($item2->id)) {
-                        if ($item->id === $item2->id) {
-                            $exists = true;
-                            $dashboardLayout[$k] = $item;
+            if (is_array($templateLayout)) {
+                foreach ($templateLayout as $item) {
+                    $exists = false;
+
+                    foreach ($dashboardLayout as $k => $item2) {
+                        if (isset($item->id) && isset($item2->id)) {
+                            if ($item->id === $item2->id) {
+                                $exists = true;
+                                $dashboardLayout[$k] = $item;
+                            }
                         }
                     }
-                }
 
-                if (!$exists) {
-                    $dashboardLayout[] = $item;
+                    if (!$exists) {
+                        $dashboardLayout[] = $item;
+                    }
                 }
             }
 
-            foreach ($template->get('dashletsOptions') ?? [] as $id => $item) {
-                $dashletsOptions->$id = $item;
+            $templateDashletsOptions = $template->get('dashletsOptions');
+
+            if (is_object($templateDashletsOptions)) {
+                foreach (get_object_vars($templateDashletsOptions) as $id => $item) {
+                    $dashletsOptions->$id = $item;
+                }
             }
 
             $preferences->setMultiple([

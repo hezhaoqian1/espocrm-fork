@@ -260,8 +260,24 @@ class DefaultTable implements Table
         }
 
         if ($this->isAdmin()) {
+            $isAllowedAdmin = $this->isAllowedAdmin();
+            $scopedAdminDeniedPermissionList = [
+                'portalPermission',
+                'dataPrivacyPermission',
+                'groupEmailAccountPermission',
+            ];
+
             foreach ($this->valuePermissionList as $permissionKey) {
                 $permission = $this->normalizePermissionName($permissionKey);
+
+                if (
+                    !$isAllowedAdmin &&
+                    in_array($permissionKey, $scopedAdminDeniedPermissionList, true)
+                ) {
+                    $this->data->permissions->$permission = self::LEVEL_NO;
+
+                    continue;
+                }
 
                 $highestLevel = $this->metadata
                     ->get(['app', $this->type, 'valuePermissionHighestLevels', $permissionKey]);
@@ -290,14 +306,22 @@ class DefaultTable implements Table
 
     private function applyHighest(stdClass $table): void
     {
+        $isAllowedAdmin = $this->isAllowedAdmin();
+
         foreach ($this->getScopeList() as $scope) {
-            if ($this->getAclMetaValue($scope) === ScopeDataType::BOOLEAN) {
+            $aclMetaValue = $this->getAclMetaValue($scope);
+
+            if ($aclMetaValue === ScopeDataType::BOOLEAN) {
                 $table->$scope = true;
 
                 continue;
             }
 
             if (!$this->metadata->get(['scopes', $scope, 'entity'])) {
+                continue;
+            }
+
+            if (!$isAllowedAdmin && !$aclMetaValue) {
                 continue;
             }
 
@@ -698,11 +722,15 @@ class DefaultTable implements Table
         return $this->metadata->get("scopes.$scope.$this->type");
     }
 
+    private function isAllowedAdmin(): bool
+    {
+        return $this->user->getScopes() === null ||
+            in_array(Scope::ADMIN, $this->user->getScopes(), true);
+    }
+
     private function applyAdminMandatoryGeneral(stdClass $aclTable, stdClass $fieldTable): void
     {
-        $isAllowedAdmin = $this->user->getScopes() === null || in_array(Scope::ADMIN, $this->user->getScopes());
-
-        if ($isAllowedAdmin) {
+        if ($this->isAllowedAdmin()) {
             $this->applyAdminMandatory($aclTable, $fieldTable);
         } else {
             $this->applyMandatory($aclTable, $fieldTable);
@@ -717,19 +745,33 @@ class DefaultTable implements Table
 
         $map = array_fill_keys($this->user->getScopes(), true);
 
-        if (array_key_exists(Scope::GLOBAL, $map)) {
+        if ($this->isAdmin() && array_key_exists(Scope::ADMIN, $map)) {
+            // Grant an effective admin access to everything.
             return;
         }
 
-        if ($this->isAdmin() && array_key_exists(Scope::ADMIN, $map)) {
-            // Grant an effective admin access to everything.
+        if (array_key_exists(Scope::GLOBAL, $map)) {
+            if ($this->isAdmin()) {
+                foreach ($this->getScopeList() as $scope) {
+                    if ($this->getAclMetaValue($scope)) {
+                        continue;
+                    }
+
+                    if (isset($table->$scope)) {
+                        $table->$scope = false;
+                    }
+
+                    unset($fieldTable->$scope);
+                }
+            }
+
             return;
         }
 
         foreach ($this->getScopeList() as $scope) {
             $value = $this->getAclMetaValue($scope);
 
-            if (!$value || array_key_exists($scope, $map)) {
+            if ($value && array_key_exists($scope, $map)) {
                 continue;
             }
 

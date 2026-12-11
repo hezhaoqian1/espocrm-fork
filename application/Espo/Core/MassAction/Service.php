@@ -71,6 +71,8 @@ class Service
             throw new ForbiddenSilent();
         }
 
+        $this->factory->check($action, $entityType);
+
         $params = $serviceParams->getParams();
 
         if ($serviceParams->isIdle()) {

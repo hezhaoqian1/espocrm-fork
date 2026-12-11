@@ -35,6 +35,8 @@ use Espo\Core\Name\Field;
 use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
+use Espo\Entities\EmailTemplate;
+use Espo\Entities\Preferences;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 
@@ -44,6 +46,14 @@ use Espo\ORM\Name\Attribute;
 class BodyCheck
 {
     private const string FIELD_BODY = 'body';
+    private const int MAX_REPLY_ANCESTOR_HOPS = 20;
+
+    /** @var string[] */
+    private const array REUSABLE_INLINE_OWNER_TYPE_LIST = [
+        EmailTemplate::ENTITY_TYPE,
+        Preferences::ENTITY_TYPE,
+        'KnowledgeBaseArticle',
+    ];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -77,8 +87,8 @@ class BodyCheck
             return;
         }
 
-        $ids = InlineAttachmentUtil::extractIds($contents);
-        $previousIds = InlineAttachmentUtil::extractIds($previousContents ?? '');
+        $ids = InlineAttachmentUtil::extractDecodedIds($contents);
+        $previousIds = InlineAttachmentUtil::extractAttributeIds($previousContents ?? '');
         $repliedIds = $this->getRepliedEmailAttachmentIds($email);
 
         foreach (array_diff($ids, $previousIds, $repliedIds) as $id) {
@@ -88,12 +98,50 @@ class BodyCheck
                 continue;
             }
 
+            if ($attachment->getId() !== $id) {
+                throw new Forbidden("Not allowed inline attachment '$id'.");
+            }
+
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Attachment is still being uploaded.");
+            }
+
             if ($attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT) {
                 throw new Forbidden("Not allowed inline attachment '$id'. Not inline attachment record.");
             }
 
             if (!$this->acl->checkEntityRead($attachment)) {
                 throw new Forbidden("No access to inline attachment '$id'.");
+            }
+
+            $emailId = $email->hasId() ? $email->getId() : null;
+
+            $parentType = self::normalizeNullableString($attachment->getParentType());
+            $parentId = self::normalizeNullableString($attachment->getParentId());
+            $relatedType = self::normalizeNullableString($attachment->getRelatedType());
+            $relatedId = self::normalizeNullableString($attachment->getRelatedId());
+
+            $boundToOtherEmail =
+                (
+                    $parentType === Email::ENTITY_TYPE &&
+                    $parentId !== null &&
+                    $parentId !== $emailId
+                ) ||
+                (
+                    $relatedType === Email::ENTITY_TYPE &&
+                    $relatedId !== null &&
+                    $relatedId !== $emailId
+                );
+
+            if ($boundToOtherEmail) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Already bound to another email.");
+            }
+
+            if (
+                !self::isAllowedOwnerSide($parentType, $parentId) ||
+                !self::isAllowedOwnerSide($relatedType, $relatedId)
+            ) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Already bound to another record.");
             }
         }
     }
@@ -104,51 +152,232 @@ class BodyCheck
     private function getRepliedEmailAttachmentIds(Email $email): array
     {
         $replied = $email->getReplied();
+        $repliedIdRaw = $email->get('repliedId');
 
-        if (!$replied || !$replied->isHtml()) {
+        if (
+            !$replied ||
+            !is_string($repliedIdRaw) ||
+            $replied->getId() !== $repliedIdRaw ||
+            !$replied->isHtml() ||
+            (bool) $replied->get('isSystem') ||
+            !$this->acl->checkEntityRead($replied)
+        ) {
             return [];
         }
 
-        $ids = InlineAttachmentUtil::extractIds($replied->getBody() ?? '');
-
-        if (!$replied->isImported()) {
-            // If the reply is originated from Espo, its attachments are already passed the body check on save.
-            return $ids;
-        }
+        $ids = InlineAttachmentUtil::extractAttributeIds($replied->getBody() ?? '');
 
         if (!$ids) {
             return [];
         }
 
-        $map = array_fill_keys($ids, true);
+        $requestedIdMap = array_fill_keys($ids, true);
+        $repliedId = $replied->getId();
 
         $attachments = $this->entityManager
             ->getRDBRepositoryByClass(Attachment::class)
-            ->select([
-                Attribute::ID,
-                Attachment::FIELD_RELATED . 'Id',
-                Attachment::FIELD_RELATED . 'Type',
-                Attachment::FIELD_PARENT . 'Id',
-                Attachment::FIELD_PARENT . 'Type',
-            ])
             ->where([Attribute::ID => $ids])
             ->find();
 
-        foreach ($attachments as $attachment) {
-            $isRelated =
-                $attachment->getRelatedType() === Email::ENTITY_TYPE &&
-                $attachment->getRelatedId() === $replied->getId() ||
-                // Attachments could be wrongly imported as not inline.
-                $attachment->getParentType() === Email::ENTITY_TYPE &&
-                $attachment->getParentId() === $replied->getId();
+        $allowedIds = [];
+        /** @var array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache */
+        $ancestorCache = [];
 
-            if (!$isRelated) {
-                // Any attachment that is not related to the replied email should be checked.
-                // Hence, they are excluded from the exclusion.
-                unset($map[$attachment->getId()]);
+        foreach ($attachments as $attachment) {
+            $attId = $attachment->getId();
+
+            if (!isset($requestedIdMap[$attId]) || $attachment->isBeingUploaded()) {
+                continue;
+            }
+
+            $parentType = self::normalizeNullableString($attachment->getParentType());
+            $parentId = self::normalizeNullableString($attachment->getParentId());
+            $relatedType = self::normalizeNullableString($attachment->getRelatedType());
+            $relatedId = self::normalizeNullableString($attachment->getRelatedId());
+
+            $ownerEmailId = self::resolveSingleEmailOwnerId($parentType, $parentId, $relatedType, $relatedId);
+
+            if ($ownerEmailId !== null) {
+                $isValidRole = in_array(
+                    $attachment->getRole(),
+                    [Attachment::ROLE_INLINE_ATTACHMENT, Attachment::ROLE_ATTACHMENT],
+                    true
+                );
+
+                if (!$isValidRole || !$this->acl->checkEntityRead($attachment)) {
+                    continue;
+                }
+
+                if ($ownerEmailId === $repliedId) {
+                    $allowedIds[] = $attId;
+
+                    continue;
+                }
+
+                if (!$replied->isImported()) {
+                    $nextRaw = $replied->get('repliedId');
+                    $nextRepliedId = is_string($nextRaw) && $nextRaw !== '' ? $nextRaw : null;
+
+                    if (
+                        $nextRepliedId !== null &&
+                        $this->isReadableEmailAncestorReferencingAttachment(
+                            $ownerEmailId,
+                            $attId,
+                            $nextRepliedId,
+                            $repliedId,
+                            $ancestorCache
+                        )
+                    ) {
+                        $allowedIds[] = $attId;
+                    }
+                }
+
+                continue;
+            }
+
+            if (
+                !$replied->isImported() &&
+                $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT &&
+                self::isReusableTemplateOrSignatureOwner($parentType, $parentId, $relatedType, $relatedId)
+            ) {
+                $allowedIds[] = $attId;
             }
         }
 
-        return array_keys($map);
+        return $allowedIds;
+    }
+
+    /**
+     * Resolve the unique Email ID owning $attachment if and only if at least one side is bound to an Email
+     * and the other side is either empty (null/null) or bound to the exact same Email ID.
+     */
+    private static function resolveSingleEmailOwnerId(
+        ?string $parentType,
+        ?string $parentId,
+        ?string $relatedType,
+        ?string $relatedId,
+    ): ?string {
+        $parentIsEmail = $parentType === Email::ENTITY_TYPE && $parentId !== null;
+        $relatedIsEmail = $relatedType === Email::ENTITY_TYPE && $relatedId !== null;
+
+        if (!$parentIsEmail && !$relatedIsEmail) {
+            return null;
+        }
+
+        if ($parentIsEmail && $relatedIsEmail) {
+            return $parentId === $relatedId ? $parentId : null;
+        }
+
+        if ($parentIsEmail) {
+            return ($relatedType === null && $relatedId === null) ? $parentId : null;
+        }
+
+        return ($parentType === null && $parentId === null) ? $relatedId : null;
+    }
+
+    /**
+     * @param array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache
+     */
+    private function isReadableEmailAncestorReferencingAttachment(
+        string $ownerEmailId,
+        string $attachmentId,
+        string $startAncestorId,
+        string $rootRepliedId,
+        array &$ancestorCache,
+    ): bool {
+        $currentId = $startAncestorId;
+        /** @var array<string, true> $visited */
+        $visited = [$rootRepliedId => true];
+
+        while (
+            $currentId !== null &&
+            count($visited) < self::MAX_REPLY_ANCESTOR_HOPS &&
+            !isset($visited[$currentId])
+        ) {
+            $visited[$currentId] = true;
+
+            if (!array_key_exists($currentId, $ancestorCache)) {
+                $hop = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $currentId);
+
+                if (
+                    $hop instanceof Email &&
+                    $hop->getId() === $currentId &&
+                    !(bool) $hop->get('isSystem') &&
+                    $hop->isHtml() &&
+                    $this->acl->checkEntityRead($hop)
+                ) {
+                    $nextRaw = $hop->get('repliedId');
+                    $nextId = is_string($nextRaw) && $nextRaw !== '' ? $nextRaw : null;
+
+                    $ancestorCache[$currentId] = [
+                        'valid' => true,
+                        'inlineIds' => array_fill_keys(
+                            InlineAttachmentUtil::extractAttributeIds($hop->getBody() ?? ''),
+                            true
+                        ),
+                        'nextRepliedId' => $nextId,
+                    ];
+                } else {
+                    $ancestorCache[$currentId] = [
+                        'valid' => false,
+                        'inlineIds' => [],
+                        'nextRepliedId' => null,
+                    ];
+                }
+            }
+
+            $entry = $ancestorCache[$currentId];
+
+            if (!$entry['valid'] || !isset($entry['inlineIds'][$attachmentId])) {
+                return false;
+            }
+
+            if ($currentId === $ownerEmailId) {
+                return true;
+            }
+
+            $currentId = $entry['nextRepliedId'];
+        }
+
+        return false;
+    }
+
+    private static function normalizeNullableString(?string $value): ?string
+    {
+        return $value !== null && $value !== '' ? $value : null;
+    }
+
+    private static function isAllowedOwnerSide(?string $type, ?string $id): bool
+    {
+        if ($type === null) {
+            return $id === null;
+        }
+
+        return $type === Email::ENTITY_TYPE || in_array($type, self::REUSABLE_INLINE_OWNER_TYPE_LIST, true);
+    }
+
+    private static function isReusableTemplateOrSignatureOwner(
+        ?string $parentType,
+        ?string $parentId,
+        ?string $relatedType,
+        ?string $relatedId,
+    ): bool {
+        $parentReusable =
+            $parentType !== null &&
+            $parentId !== null &&
+            in_array($parentType, self::REUSABLE_INLINE_OWNER_TYPE_LIST, true);
+        $relatedReusable =
+            $relatedType !== null &&
+            $relatedId !== null &&
+            in_array($relatedType, self::REUSABLE_INLINE_OWNER_TYPE_LIST, true);
+
+        if (!$parentReusable && !$relatedReusable) {
+            return false;
+        }
+
+        $parentOk = $parentReusable || ($parentType === null && $parentId === null);
+        $relatedOk = $relatedReusable || ($relatedType === null && $relatedId === null);
+
+        return $parentOk && $relatedOk;
     }
 }

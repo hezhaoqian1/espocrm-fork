@@ -33,6 +33,8 @@ use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\AclManager;
 use Espo\Core\Job\Job\Data;
 use Espo\Core\ORM\Helper as OrmHelper;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
@@ -60,12 +62,13 @@ class ControlFollowersTest extends TestCase
         $this->entityManager = $this->createMock(EntityManager::class);
     }
 
-    private function createJob(): ControlFollowers
+    private function createJob(?UserAclManagerProvider $userAclManagerProvider = null): ControlFollowers
     {
         return new ControlFollowers(
             $this->streamService,
             $this->aclManager,
             $this->entityManager,
+            $userAclManagerProvider,
         );
     }
 
@@ -76,6 +79,12 @@ class ControlFollowersTest extends TestCase
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
         $this->streamService->expects($this->never())->method('unfollowEntity');
         $this->streamService->expects($this->never())->method('unfollowEntityMass');
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
 
         $this->entityManager
             ->expects($this->once())
@@ -98,20 +107,52 @@ class ControlFollowersTest extends TestCase
         $entity = $this->createTargetEntity('Account', 'acc-1');
 
         $this->entityManager
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
             ->method('getEntityById')
             ->with('Account', 'acc-1')
             ->willReturn($entity);
 
         /** @var array<int, mixed> $invalidFollowerIds */
         $invalidFollowerIds = ['', null, 0, false, 1.5, [], new stdClass()];
+        $invalidSubscriptions = array_map(
+            fn (mixed $uid): StreamSubscription => $this->createSubscription($uid),
+            $invalidFollowerIds,
+        );
 
-        $this->streamService
+        $subBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subBuilder
             ->expects($this->exactly(2))
-            ->method('getEntityFollowerIdList')
-            ->with($entity)
-            ->willReturnOnConsecutiveCalls([], $invalidFollowerIds);
+            ->method('where')
+            ->with([
+                'entityType' => 'Account',
+                'entityId' => 'acc-1',
+            ])
+            ->willReturnSelf();
+        $subBuilder
+            ->expects($this->exactly(2))
+            ->method('find')
+            ->willReturnOnConsecutiveCalls(
+                new EntityCollection([]),
+                new EntityCollection($invalidSubscriptions),
+            );
 
-        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo
+            ->expects($this->exactly(2))
+            ->method('select')
+            ->with(['userId'])
+            ->willReturn($subBuilder);
+
+        $this->entityManager
+            ->expects($this->exactly(2))
+            ->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
+
         $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
         $this->streamService->expects($this->never())->method('unfollowEntity');
         $this->streamService->expects($this->never())->method('unfollowEntityMass');
@@ -127,6 +168,12 @@ class ControlFollowersTest extends TestCase
 
         $this->entityManager
             ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
             ->method('getEntityById')
             ->with('Account', '0')
             ->willReturn($entity);
@@ -138,7 +185,7 @@ class ControlFollowersTest extends TestCase
         // '0' (active regular, ACL denied -> unfollow)
         // '00123' (inactive regular -> unfollow, no ACL check)
         // '123' (inactive portal -> unfollow, no ACL check)
-        // 'active-portal' (active portal -> keep, no ACL check)
+        // 'active-portal' (active portal, portal ACL allowed -> keep)
         // 'allowed-user' (active regular, ACL true -> keep)
         // 'not-impl-user' (active regular, AclNotImplemented -> unfollow)
         // 'u-7' .. 'u-1005' (active regular; odd -> ACL false -> unfollow; even -> ACL true -> keep)
@@ -167,11 +214,37 @@ class ControlFollowersTest extends TestCase
         $rawFollowerIds[] = '00123';
         $rawFollowerIds[] = 'u-1005';
 
-        $this->streamService
+        $subscriptions = array_map(
+            fn (mixed $uid): StreamSubscription => $this->createSubscription($uid),
+            $rawFollowerIds,
+        );
+
+        $subBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subBuilder
             ->expects($this->once())
-            ->method('getEntityFollowerIdList')
-            ->with($entity)
-            ->willReturn($rawFollowerIds);
+            ->method('where')
+            ->with([
+                'entityType' => 'Account',
+                'entityId' => '0',
+            ])
+            ->willReturnSelf();
+        $subBuilder
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($subscriptions));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo
+            ->expects($this->once())
+            ->method('select')
+            ->with(['userId'])
+            ->willReturn($subBuilder);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
 
         /** @var array<int, list<mixed>> $userQueryChunks */
         $userQueryChunks = [];
@@ -219,7 +292,7 @@ class ControlFollowersTest extends TestCase
                 $this->assertSame($entity, $e);
                 $id = $user->getId();
 
-                // Inactive users and active portal users must never hit ACL!
+                // Inactive users and portal users must never hit regular AclManager!
                 $this->assertNotSame('00123', $id);
                 $this->assertNotSame('123', $id);
                 $this->assertNotSame('active-portal', $id);
@@ -245,6 +318,31 @@ class ControlFollowersTest extends TestCase
                 return true;
             });
 
+        $this->aclManager
+            ->method('checkEntityRead')
+            ->willReturnCallback(function (User $user, Entity $e) use ($entity): bool {
+                $this->assertSame($entity, $e);
+
+                return true;
+            });
+
+        $portalAclManager = $this->createMock(AclManager::class);
+        $portalAclManager
+            ->expects($this->once())
+            ->method('checkEntityStream')
+            ->willReturn(true);
+        $portalAclManager
+            ->expects($this->once())
+            ->method('checkEntityRead')
+            ->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider
+            ->method('get')
+            ->willReturnCallback(
+                fn (User $u): AclManager => $u->isPortal() ? $portalAclManager : $this->aclManager
+            );
+
         /** @var list<string> $unfollowedIds */
         $unfollowedIds = [];
         $this->streamService
@@ -257,7 +355,7 @@ class ControlFollowersTest extends TestCase
                 return true;
             });
 
-        $this->createJob()->run(Data::create([
+        $this->createJob($userAclManagerProvider)->run(Data::create([
             'entityType' => 'Account',
             'entityId' => '0',
         ]));
@@ -290,15 +388,45 @@ class ControlFollowersTest extends TestCase
 
         $this->entityManager
             ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
             ->method('getEntityById')
             ->with('Account', 'acc-1')
             ->willReturn($entity);
 
-        $this->streamService
+        $subBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subBuilder
             ->expects($this->once())
-            ->method('getEntityFollowerIdList')
-            ->with($entity)
-            ->willReturn(['u-1', 'u-portal']);
+            ->method('where')
+            ->with([
+                'entityType' => 'Account',
+                'entityId' => 'acc-1',
+            ])
+            ->willReturnSelf();
+        $subBuilder
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([
+                $this->createSubscription('u-1'),
+                $this->createSubscription('u-portal'),
+            ]));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo
+            ->expects($this->once())
+            ->method('select')
+            ->with(['userId'])
+            ->willReturn($subBuilder);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
 
         $builder = $this->createMock(RDBSelectBuilder::class);
         $builder->expects($this->once())->method('find')->willReturn(new EntityCollection([
@@ -319,14 +447,45 @@ class ControlFollowersTest extends TestCase
             ->expects($this->once())
             ->method('checkEntityStream')
             ->willReturn(true);
+        $this->aclManager
+            ->expects($this->once())
+            ->method('checkEntityRead')
+            ->willReturn(true);
+
+        $portalAclManager = $this->createMock(AclManager::class);
+        $portalAclManager
+            ->expects($this->once())
+            ->method('checkEntityStream')
+            ->willReturn(true);
+        $portalAclManager
+            ->expects($this->once())
+            ->method('checkEntityRead')
+            ->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider
+            ->method('get')
+            ->willReturnCallback(
+                fn (User $u): AclManager => $u->isPortal() ? $portalAclManager : $this->aclManager
+            );
 
         $this->streamService->expects($this->never())->method('unfollowEntity');
         $this->streamService->expects($this->never())->method('unfollowEntityMass');
 
-        $this->createJob()->run(Data::create([
+        $this->createJob($userAclManagerProvider)->run(Data::create([
             'entityType' => 'Account',
             'entityId' => 'acc-1',
         ]));
+    }
+
+    private function createSubscription(mixed $userId): StreamSubscription
+    {
+        $sub = $this->createMock(StreamSubscription::class);
+        $sub->method('get')
+            ->with('userId')
+            ->willReturn($userId);
+
+        return $sub;
     }
 
     private function createTargetEntity(string $entityType, string $id): BaseEntity

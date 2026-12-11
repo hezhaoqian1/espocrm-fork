@@ -29,9 +29,11 @@
 
 namespace Espo\Core\Formula;
 
+use Espo\Core\Acl;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 
 use stdClass;
@@ -65,9 +67,14 @@ class Manager
      *
      * @throws Exceptions\Error
      */
-    public function run(string $script, ?Entity $entity = null, ?stdClass $variables = null) : mixed
-    {
-        return $this->evaluator->process($script, $entity, $variables);
+    public function run(
+        string $script,
+        ?Entity $entity = null,
+        ?stdClass $variables = null,
+        ?User $user = null,
+        ?Acl $acl = null,
+    ): mixed {
+        return $this->evaluator->process($script, $entity, $variables, $user, $acl);
     }
 
     /**
@@ -77,9 +84,14 @@ class Manager
      * @since 8.3.0
      * @internal
      */
-    public function runSafe(string $script, ?Entity $entity = null, ?stdClass $variables = null): mixed
-    {
-        return $this->evaluator->processSafe($script, $entity, $variables);
+    public function runSafe(
+        string $script,
+        ?Entity $entity = null,
+        ?stdClass $variables = null,
+        ?User $user = null,
+        ?Acl $acl = null,
+    ): mixed {
+        return $this->evaluator->processSafe($script, $entity, $variables, $user, $acl);
     }
 
     /**

@@ -29,6 +29,8 @@
 
 namespace Espo\Services;
 
+use Closure;
+use Espo\Core\Acl;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\ORM\Type\FieldType;
@@ -39,17 +41,21 @@ use Espo\Entities\Integration as IntegrationEntity;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use PDOException;
 
 use stdClass;
 
 class Integration
 {
+    private const int MAX_DUPLICATE_KEY_ATTEMPTS = 4;
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
         private Config $config,
         private ConfigWriter $configWriter,
         private Metadata $metadata,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -58,7 +64,11 @@ class Integration
      */
     protected function processAccessCheck()
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if (!$isAdmin) {
             throw new Forbidden();
         }
     }
@@ -70,11 +80,12 @@ class Integration
     public function read(string $id): Entity
     {
         $this->processAccessCheck();
+        $this->assertCanonicalIntegrationId($id);
 
         /** @var ?IntegrationEntity $entity */
         $entity = $this->entityManager->getEntityById(IntegrationEntity::ENTITY_TYPE, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -90,32 +101,191 @@ class Integration
     public function update(string $id, stdClass $data): Entity
     {
         $this->processAccessCheck();
+        $this->assertCanonicalIntegrationId($id);
 
-        /** @var ?IntegrationEntity $entity */
-        $entity = $this->entityManager->getEntityById(IntegrationEntity::ENTITY_TYPE, $id);
+        $data = clone $data;
 
-        if (!$entity) {
-            throw new NotFound();
+        if (property_exists($data, Attribute::ID)) {
+            if (!is_string($data->id) || $data->id !== $id) {
+                throw new Forbidden();
+            }
+
+            unset($data->id);
         }
 
-        $entity->set($data);
+        unset($data->deleted, $data->data);
 
-        $this->entityManager->saveEntity($entity);
+        /** @var IntegrationEntity $entity */
+        $entity = $this->runWithDuplicateKeyRetry(
+            fn (): IntegrationEntity => $this->entityManager->getTransactionManager()->run(
+                function () use ($id, $data): IntegrationEntity {
+                    $repository = $this->entityManager->getRDBRepositoryByClass(IntegrationEntity::class);
 
-        $configData = $this->config->get('integrations') ?? (object) [];
+                    $entity = $this->lockIntegrationWithDeleted($id);
 
-        if (!$configData instanceof stdClass) {
-            $configData = (object) [];
-        }
+                    if ($entity !== null && $entity->getId() !== $id) {
+                        throw new NotFound();
+                    }
 
-        $configData->$id = $entity->get('enabled');
+                    if ($entity === null) {
+                        $entity = $repository->getNew();
+                        $entity->set(Attribute::ID, $id);
+                    } else if ((bool) $entity->get(Attribute::DELETED)) {
+                        $this->restoreDeletedIntegration($id);
+                        $entity = $this->lockIntegrationWithDeleted($id);
 
-        $this->configWriter->set('integrations', $configData);
-        $this->configWriter->save();
+                        if ($entity === null || $entity->getId() !== $id) {
+                            throw new NotFound();
+                        }
+                    }
+
+                    $entity->set($data);
+                    $entity->set(Attribute::ID, $id);
+
+                    $this->entityManager->saveEntity($entity);
+
+                    $this->entityManager->getTransactionManager()->addAfterCommitCallback(
+                        fn () => $this->syncIntegrationsConfig()
+                    );
+
+                    return $entity;
+                }
+            )
+        );
 
         $this->prepareEntity($entity);
 
         return $entity;
+    }
+
+    private function syncIntegrationsConfig(): void
+    {
+        $this->configWriter->runWithLock(function (): void {
+            $this->config->update();
+
+            $existingConfigData = $this->config->get('integrations');
+            $configData = $existingConfigData instanceof stdClass ?
+                clone $existingConfigData :
+                (object) [];
+
+            $canonicalMap = $this->metadata->get(['integrations']);
+            $canonicalIds = is_array($canonicalMap) ? array_keys($canonicalMap) : [];
+
+            $dbRows = $this->entityManager
+                ->getRDBRepositoryByClass(IntegrationEntity::class)
+                ->select([Attribute::ID, 'enabled'])
+                ->where([Attribute::DELETED => false])
+                ->find();
+
+            $seenIds = [];
+
+            foreach ($dbRows as $row) {
+                $rowId = $row->getId();
+
+                if ($canonicalIds !== [] && !in_array($rowId, $canonicalIds, true)) {
+                    continue;
+                }
+
+                $configData->$rowId = (bool) $row->get('enabled');
+                $seenIds[$rowId] = true;
+            }
+
+            foreach ($canonicalIds as $canonicalId) {
+                if (!isset($seenIds[$canonicalId]) && property_exists($configData, $canonicalId)) {
+                    $configData->$canonicalId = false;
+                }
+            }
+
+            $this->configWriter->set('integrations', $configData);
+            $this->configWriter->save();
+        });
+    }
+
+    private function lockIntegrationWithDeleted(string $id): ?IntegrationEntity
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(IntegrationEntity::ENTITY_TYPE)
+            ->where([Attribute::ID => $id])
+            ->forUpdate()
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(IntegrationEntity::class)
+            ->clone($query)
+            ->findOne();
+    }
+
+    private function restoreDeletedIntegration(string $id): void
+    {
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(IntegrationEntity::ENTITY_TYPE)
+            ->set([
+                Attribute::DELETED => false,
+                'data' => null,
+                'enabled' => false,
+            ])
+            ->where([Attribute::ID => $id])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
+    }
+
+    /**
+     * @template T
+     * @param Closure(): T $callback
+     * @return T
+     */
+    private function runWithDuplicateKeyRetry(Closure $callback): mixed
+    {
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+
+            try {
+                return $callback();
+            } catch (PDOException $e) {
+                if (
+                    !$this->isDuplicateKeyException($e) ||
+                    $attempt >= self::MAX_DUPLICATE_KEY_ATTEMPTS
+                ) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    private function isDuplicateKeyException(PDOException $e): bool
+    {
+        $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+
+        return ($sqlState === '23000' && $driverCode === 1062) || $sqlState === '23505';
+    }
+
+    /**
+     * Reject non-ASCII/padded/dot-path/unknown or case-variant IDs that would match
+     * MariaDB/MySQL case-insensitively or PAD SPACE while missing case-sensitive
+     * PHP metadata lookups (leaking FieldType::PASSWORD attributes or polluting config.php).
+     *
+     * @throws NotFound
+     */
+    private function assertCanonicalIntegrationId(string $id): void
+    {
+        if (preg_match('/\A[A-Za-z0-9_-]+\z/', $id) !== 1) {
+            throw new NotFound();
+        }
+
+        $allIntegrations = $this->metadata->get('integrations') ?? [];
+
+        if (!is_array($allIntegrations) || !array_key_exists($id, $allIntegrations)) {
+            throw new NotFound();
+        }
     }
 
     private function prepareEntity(IntegrationEntity $entity): void

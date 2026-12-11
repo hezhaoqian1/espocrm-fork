@@ -184,8 +184,15 @@ class Service
                         continue;
                     }
 
+                    $aclManager = $this->getUserAclManager($user);
+
+                    if (!$aclManager) {
+                        continue;
+                    }
+
                     try {
-                        $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
+                        $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                            $aclManager->checkEntityRead($user, $entity);
                     } catch (AclNotImplemented) {
                         $hasAccess = false;
                     }
@@ -299,13 +306,17 @@ class Service
         $seenIds = [];
 
         foreach ($entities as $entity) {
-            if (
-                !$skipAclCheck &&
-                $user !== null &&
-                $aclManager !== null &&
-                !$aclManager->check($user, $entity, Table::ACTION_STREAM)
-            ) {
-                continue;
+            if (!$skipAclCheck && $user !== null && $aclManager !== null) {
+                try {
+                    $hasAccess = $aclManager->check($user, $entity, Table::ACTION_STREAM) &&
+                        $aclManager->check($user, $entity, Table::ACTION_READ);
+                } catch (AclNotImplemented) {
+                    $hasAccess = false;
+                }
+
+                if (!$hasAccess) {
+                    continue;
+                }
             }
 
             $entityId = $entity->getId();
@@ -512,7 +523,7 @@ class Service
                 ->getRDBRepositoryByClass(User::class)
                 ->where([
                     Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE,
+                    User::ATTR_IS_ACTIVE => true,
                 ])
                 ->findOne();
 
@@ -526,7 +537,14 @@ class Service
                 return false;
             }
 
-            if (!$aclManager->check($user, $entity, Table::ACTION_STREAM)) {
+            try {
+                $hasAccess = $aclManager->check($user, $entity, Table::ACTION_STREAM) &&
+                    $aclManager->check($user, $entity, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
                 return false;
             }
         }
@@ -799,7 +817,7 @@ class Service
         $this->updateStreamUpdatedAt($entity);
     }
 
-    public function noteEmailSent(Entity $entity, Email $email): void
+    public function noteEmailSent(Entity $entity, Email $email, ?User $user = null): void
     {
         $entityType = $entity->getEntityType();
 
@@ -828,12 +846,12 @@ class Service
             $data['attachmentsIds'] = $email->getAttachmentIdList();
         }
 
-        $user = $this->user;
+        $actorUser = $user ?? $this->user;
 
         $person = null;
 
-        if (!$user->isSystem()) {
-            $person = $user;
+        if (!$actorUser->isSystem()) {
+            $person = $actorUser;
         } else {
             $createdBy = $email->getCreatedBy();
 
@@ -858,7 +876,13 @@ class Service
 
         $note->setData($data);
 
-        $this->entityManager->saveEntity($note);
+        $saveOptions = [];
+
+        if (!$actorUser->isSystem() && $actorUser->hasId()) {
+            $saveOptions[SaveOption::CREATED_BY_ID] = $actorUser->getId();
+        }
+
+        $this->entityManager->saveEntity($note, $saveOptions);
 
         // @todo Also for the super-parent.
         $this->updateStreamUpdatedAt($entity);

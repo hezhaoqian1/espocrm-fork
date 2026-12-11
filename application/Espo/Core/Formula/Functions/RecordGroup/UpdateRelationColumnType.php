@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula\Functions\RecordGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\ArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
@@ -36,6 +37,9 @@ use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Functions\BaseFunction;
 
 use Espo\Core\Di;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Name\Attribute;
 
 class UpdateRelationColumnType extends BaseFunction implements
     Di\EntityManagerAware,
@@ -97,11 +101,77 @@ class UpdateRelationColumnType extends BaseFunction implements
             return null;
         }
 
+        $restriction = $this->injectableFactory->create(SystemRestriction::class);
+
+        try {
+            $restriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        $relationDefs = $em->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link);
+
+        try {
+            $restriction->assertRelationOperation($entity, $link, [$foreignId], isRelate: false);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        $this->assertAllowedRelationColumn($entityType, $link, $relationDefs, $column);
+
         $em->getRDBRepository($entityType)
             ->getRelation($entity, $link)
             ->updateColumnsById($foreignId, [$column => $value]);
 
         return true;
+    }
+
+    /**
+     * @throws NotAllowedUsage
+     */
+    private function assertAllowedRelationColumn(
+        string $entityType,
+        string $link,
+        ?RelationDefs $relationDefs,
+        string $column
+    ): void {
+        if ($relationDefs === null) {
+            throw new NotAllowedUsage("Cannot write relation column '$column' on unknown relation '$entityType.$link'.");
+        }
+
+        $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
+
+        if (!is_array($additionalColumns)) {
+            $additionalColumns = [];
+        }
+
+        $forbiddenColumns = [
+            Attribute::ID,
+            Attribute::DELETED,
+        ];
+
+        if ($relationDefs->isManyToMany()) {
+            foreach (array_keys($relationDefs->getConditions()) as $condCol) {
+                $forbiddenColumns[] = (string) $condCol;
+            }
+
+            if ($relationDefs->hasMidKey()) {
+                $forbiddenColumns[] = $relationDefs->getMidKey();
+            }
+
+            if ($relationDefs->hasForeignMidKey()) {
+                $forbiddenColumns[] = $relationDefs->getForeignMidKey();
+            }
+        }
+
+        if (
+            !array_key_exists($column, $additionalColumns) ||
+            in_array($column, $forbiddenColumns, true)
+        ) {
+            throw new NotAllowedUsage("Cannot write relation column '$column' on '$entityType.$link'.");
+        }
     }
 
     /**

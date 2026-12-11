@@ -30,17 +30,24 @@
 namespace tests\unit\Espo\Tools\Import;
 
 use Closure;
+use Espo\Core\Acl;
+use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerManager;
+use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentCheckerHelper;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\AclManager;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\PhoneNumber\Sanitizer as PhoneNumberSanitizer;
+use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
+use Espo\Core\Select\SelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
@@ -66,10 +73,12 @@ use Espo\ORM\Mapper\Mapper;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Delete;
 use Espo\ORM\Query\Query;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\Update;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\TransactionManager;
+use Espo\Tools\Import\CsvRowReader;
 use Espo\Tools\Import\Import;
 use Espo\Tools\Import\Params;
 use PDOException;
@@ -100,7 +109,27 @@ class ImportTest extends TestCase
             $overrides['phoneNumberSanitizer'] ?? $this->createMock(PhoneNumberSanitizer::class),
             $overrides['currencyConfig'] ?? $this->createMock(CurrencyConfig::class),
             $overrides['systemRestriction'] ?? $this->createMock(SystemRestriction::class),
+            $overrides['assignmentCheckerManager'] ?? $this->createMock(AssignmentCheckerManager::class),
+            $overrides['assignmentCheckerHelper'] ?? $this->createMock(AssignmentCheckerHelper::class),
+            $overrides['injectableFactory'] ?? $this->createMock(InjectableFactory::class),
+            $overrides['selectBuilderFactory'] ?? $this->createSelectBuilderFactoryMock(),
         );
+    }
+
+    private function createSelectBuilderFactoryMock(): SelectBuilderFactory
+    {
+        $selectQuery = $this->createMock(Select::class);
+
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('forUser')->willReturnSelf();
+        $selectBuilder->method('from')->willReturnSelf();
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($selectQuery);
+
+        $factory = $this->createMock(SelectBuilderFactory::class);
+        $factory->method('create')->willReturn($selectBuilder);
+
+        return $factory;
     }
 
     /**
@@ -113,21 +142,15 @@ class ImportTest extends TestCase
         string $enclosure = '"',
         ?int &$finalOffset = null,
     ): array {
-        $prepared = str_replace(["\r\n", "\r"], "\n", $csv);
+        $prepared = CsvRowReader::prepareContents($csv);
         $length = strlen($prepared);
         $offset = 0;
 
-        $method = new ReflectionMethod(Import::class, 'readCsvRow');
         $rows = [];
 
-        while (true) {
-            /** @var string[] $row */
-            $row = $method->invokeArgs($import, [$prepared, $length, &$offset, $separator, $enclosure]);
-
-            if ($row === []) {
-                break;
-            }
-
+        while (
+            ($row = CsvRowReader::readRow($prepared, $offset, $length, $separator, $enclosure)) !== null
+        ) {
             $rows[] = $row;
         }
 
@@ -155,12 +178,14 @@ class ImportTest extends TestCase
             '"hello, world","line1',
             'line2","say ""hi"""',
             '"""","a"b,"plain"',
+            '"""",a"b,"plain"',
         ]);
 
         $rows = $this->parseAllCsvRows($import, $csv);
 
         $this->assertSame([
             ['hello, world', "line1\nline2", 'say "hi"'],
+            ['"', 'ab', 'plain'],
             ['"', 'a"b', 'plain'],
         ], $rows);
     }
@@ -185,8 +210,8 @@ class ImportTest extends TestCase
             ['', 'b'],
             ['', 'b'],
             ['a', '', 'c'],
-            ['a', 'b'],
-            ['a', 'b'],
+            ['a', 'b', ''],
+            ['a', 'b', ''],
         ], $rows);
     }
 
@@ -209,7 +234,12 @@ class ImportTest extends TestCase
         $csv = "a,b\n\nc,d\n";
         $rows = $this->parseAllCsvRows($import, $csv);
 
-        $this->assertSame([['a', 'b']], $rows);
+        $this->assertSame([['a', 'b'], [''], ['c', 'd']], $rows);
+
+        $isEmptyRow = new ReflectionMethod(Import::class, 'isEmptyRow');
+        $this->assertFalse($isEmptyRow->invoke($import, $rows[0]));
+        $this->assertTrue($isEmptyRow->invoke($import, $rows[1]));
+        $this->assertFalse($isEmptyRow->invoke($import, $rows[2]));
     }
 
     public function testReadCsvRowMultibyteUtf8(): void
@@ -301,10 +331,12 @@ class ImportTest extends TestCase
         );
 
         $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('clone')->willReturn($selectBuilder);
         $accountRepo->method('select')->willReturn($selectBuilder);
 
         $entityDefs = $this->createMock(EntityDefs::class);
         $entityDefs->method('tryGetField')->willReturn(null);
+        $entityDefs->method('getFieldList')->willReturn([]);
 
         $defs = $this->createMock(Defs::class);
         $defs->method('getEntity')->willReturn($entityDefs);
@@ -312,8 +344,23 @@ class ImportTest extends TestCase
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
         $entityManager->method('getDefs')->willReturn($defs);
+        $entityManager->method('getEntityById')->willReturnCallback(
+            function (string $entityType, string $id): ?Entity {
+                $entity = $this->createMock(CoreEntity::class);
+                $entity->method('getId')->willReturn($id);
 
-        $import = $this->createImport(['entityManager' => $entityManager]);
+                return $entity;
+            }
+        );
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('tryCheck')->willReturn(true);
+
+        $import = $this->createImport([
+            'aclManager' => $aclManager,
+            'entityManager' => $entityManager,
+        ]);
         $import->setEntityType('Contact');
         $import->setParams(Params::create()->withSilentMode());
 
@@ -408,10 +455,12 @@ class ImportTest extends TestCase
         );
 
         $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('clone')->willReturn($selectBuilder);
         $accountRepo->method('select')->willReturn($selectBuilder);
 
         $entityDefs = $this->createMock(EntityDefs::class);
         $entityDefs->method('tryGetField')->willReturn(null);
+        $entityDefs->method('getFieldList')->willReturn([]);
 
         $defs = $this->createMock(Defs::class);
         $defs->method('getEntity')->willReturn($entityDefs);
@@ -419,8 +468,23 @@ class ImportTest extends TestCase
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
         $entityManager->method('getDefs')->willReturn($defs);
+        $entityManager->method('getEntityById')->willReturnCallback(
+            function (string $entityType, string $id): ?Entity {
+                $entity = $this->createMock(CoreEntity::class);
+                $entity->method('getId')->willReturn($id);
 
-        $import = $this->createImport(['entityManager' => $entityManager]);
+                return $entity;
+            }
+        );
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('tryCheck')->willReturn(true);
+
+        $import = $this->createImport([
+            'aclManager' => $aclManager,
+            'entityManager' => $entityManager,
+        ]);
         $import->setEntityType('Account');
         $import->setParams(Params::create()->withSilentMode());
 
@@ -472,6 +536,8 @@ class ImportTest extends TestCase
 
         $cacheProp = new ReflectionProperty(Import::class, 'foreignIdCache');
         $this->assertSame([], $cacheProp->getValue($import));
+        $chunkCacheProp = new ReflectionProperty(Import::class, 'chunkForeignIdCache');
+        $this->assertSame([], $chunkCacheProp->getValue($import));
     }
 
     public function testRunChunksMassInsertBatchesLastIndexAndClearsForeignCache(): void
@@ -1342,9 +1408,11 @@ class ImportTest extends TestCase
                 default => throw new \RuntimeException("Unexpected field: $field"),
             }
         );
+        $entityDefs->method('getFieldList')->willReturn([]);
 
         $foreignDefs = $this->createMock(EntityDefs::class);
         $foreignDefs->method('tryGetField')->willReturn(null);
+        $foreignDefs->method('getFieldList')->willReturn([]);
 
         $defs = $this->createMock(Defs::class);
         $defs->method('getEntity')->willReturnCallback(
@@ -1366,42 +1434,48 @@ class ImportTest extends TestCase
                     return $targetRepo;
                 }
 
+                $makeForeignSelectBuilder = function () use ($repoEntityType, $foreignEntityMap, $foreignEntityLookup): RDBSelectBuilder {
+                    $capturedWhere = [];
+                    $sb = $this->createMock(RDBSelectBuilder::class);
+                    $sb->method('select')->willReturnSelf();
+                    $sb->method('where')->willReturnCallback(
+                        function (array $where) use (&$capturedWhere, $sb): RDBSelectBuilder {
+                            $capturedWhere = $where;
+
+                            return $sb;
+                        }
+                    );
+                    $sb->method('findOne')->willReturnCallback(
+                        function () use (&$capturedWhere, $repoEntityType, $foreignEntityMap, $foreignEntityLookup): ?CoreEntity {
+                            if ($foreignEntityLookup !== null) {
+                                $id = $foreignEntityLookup($repoEntityType, $capturedWhere);
+
+                                return $id !== null ? $this->createFakeEntity($repoEntityType, $id, false) : null;
+                            }
+
+                            $lookupValue = $capturedWhere['name'] ?? $capturedWhere['sicCode'] ?? null;
+
+                            if (is_string($lookupValue) && isset($foreignEntityMap[$repoEntityType][$lookupValue])) {
+                                return $this->createFakeEntity($repoEntityType, $foreignEntityMap[$repoEntityType][$lookupValue], false);
+                            }
+
+                            return null;
+                        }
+                    );
+
+                    return $sb;
+                };
+
                 $foreignRepo = $this->createMock(RDBRepository::class);
-                $foreignRepo->method('select')->willReturnCallback(
-                    function () use ($repoEntityType, $foreignEntityMap, $foreignEntityLookup): RDBSelectBuilder {
-                        $capturedWhere = [];
-                        $sb = $this->createMock(RDBSelectBuilder::class);
-                        $sb->method('where')->willReturnCallback(
-                            function (array $where) use (&$capturedWhere, $sb): RDBSelectBuilder {
-                                $capturedWhere = $where;
-
-                                return $sb;
-                            }
-                        );
-                        $sb->method('findOne')->willReturnCallback(
-                            function () use (&$capturedWhere, $repoEntityType, $foreignEntityMap, $foreignEntityLookup): ?CoreEntity {
-                                if ($foreignEntityLookup !== null) {
-                                    $id = $foreignEntityLookup($repoEntityType, $capturedWhere);
-
-                                    return $id !== null ? $this->createFakeEntity($repoEntityType, $id, false) : null;
-                                }
-
-                                $lookupValue = $capturedWhere['name'] ?? $capturedWhere['sicCode'] ?? null;
-
-                                if (is_string($lookupValue) && isset($foreignEntityMap[$repoEntityType][$lookupValue])) {
-                                    return $this->createFakeEntity($repoEntityType, $foreignEntityMap[$repoEntityType][$lookupValue], false);
-                                }
-
-                                return null;
-                            }
-                        );
-
-                        return $sb;
-                    }
-                );
+                $foreignRepo->method('clone')->willReturnCallback($makeForeignSelectBuilder);
+                $foreignRepo->method('select')->willReturnCallback($makeForeignSelectBuilder);
 
                 return $foreignRepo;
             }
+        );
+
+        $entityManager->method('getEntityById')->willReturnCallback(
+            fn (string $type, string $id): CoreEntity => $this->createFakeEntity($type, $id, false)
         );
 
         $entityManager->method('getNewEntity')->willReturnCallback(
@@ -1458,6 +1532,8 @@ class ImportTest extends TestCase
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('checkScope')->willReturn(true);
         $aclManager->method('checkEntityEdit')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('createUserAcl')->willReturn($this->createMock(Acl::class));
 
         $systemRestriction = $this->createMock(SystemRestriction::class);
         $systemRestriction->method('checkEntityTypeWrite')->willReturn(true);
@@ -1465,6 +1541,7 @@ class ImportTest extends TestCase
         $user = $this->createMock(User::class);
         $user->method('isEffectiveAdmin')->willReturn(true);
         $user->method('getId')->willReturn('user-1');
+        $user->method('hasId')->willReturn(true);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
         $fileStorageManager->method('getContents')->with($attachment)->willReturn($csv);
@@ -1477,6 +1554,24 @@ class ImportTest extends TestCase
         $fieldValidationManager->method('processAll')->willReturnCallback(
             fn (Entity $entity): array => $onValidate !== null ? $onValidate($entity) : []
         );
+
+        $linkCheck = $this->createMock(LinkCheck::class);
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            static fn (string $className): object => match ($className) {
+                FieldValidationManager::class => $fieldValidationManager,
+                LinkCheck::class => $linkCheck,
+                default => throw new \RuntimeException("Unexpected createWithBinding: $className"),
+            }
+        );
+
+        $assignmentCheckerManager = $this->createMock(AssignmentCheckerManager::class);
+        $assignmentCheckerManager->method('check')->willReturn(true);
+
+        $assignmentCheckerHelper = $this->createMock(AssignmentCheckerHelper::class);
+        $assignmentCheckerHelper->method('hasAssignedUsersField')->willReturn(false);
+        $assignmentCheckerHelper->method('hasAssignedUserField')->willReturn(false);
 
         $currencyConfig = $this->createMock(CurrencyConfig::class);
         $currencyConfig->method('getDefaultCurrency')->willReturn('USD');
@@ -1496,6 +1591,10 @@ class ImportTest extends TestCase
             'fieldValidationManager' => $fieldValidationManager,
             'currencyConfig' => $currencyConfig,
             'systemRestriction' => $systemRestriction,
+            'assignmentCheckerManager' => $assignmentCheckerManager,
+            'assignmentCheckerHelper' => $assignmentCheckerHelper,
+            'injectableFactory' => $injectableFactory,
+            'selectBuilderFactory' => $this->createSelectBuilderFactoryMock(),
         ]);
 
         $import

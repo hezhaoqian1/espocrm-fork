@@ -2763,7 +2763,7 @@ class MapperTest extends TestCase
             "SELECT COUNT(comment.id) AS `value` FROM `comment` AS `comment` " .
             "LEFT JOIN `post` AS `p` ON comment.post_id = p.id AND p.deleted = 0 " .
             "WHERE EXISTS (SELECT tag.id AS `id` FROM `tag` AS `tag` WHERE tag.deleted = 0 " .
-            "ORDER BY FIELD(p.name, 'a') DESC) AND comment.deleted = 0";
+            "ORDER BY FIELD(p.name, 'c', 'a:b') DESC) AND comment.deleted = 0";
 
         $select = SelectBuilder::create()
             ->from('Comment')

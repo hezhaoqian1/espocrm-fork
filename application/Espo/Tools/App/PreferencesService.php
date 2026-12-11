@@ -31,6 +31,7 @@ namespace Espo\Tools\App;
 
 use Espo\Core\Name\Field;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 use Espo\Repositories\Preferences as Repository;
 use Espo\Entities\Preferences;
@@ -43,6 +44,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Metadata;
 
 use stdClass;
@@ -77,10 +79,24 @@ class PreferencesService
      */
     protected function processAccessCheck(string $userId): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->acl->checkAdmin()) {
             if ($this->user->getId() !== $userId) {
                 throw new Forbidden();
             }
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    protected function processTargetUserAccessCheck(User $targetUser): void
+    {
+        if ($targetUser->isSystem()) {
+            throw new Forbidden();
+        }
+
+        if ($targetUser->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+            throw new Forbidden();
         }
     }
 
@@ -92,12 +108,23 @@ class PreferencesService
     {
         $this->processAccessCheck($userId);
 
-        /** @var ?Preferences $entity */
-        $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+        if ($this->acl->getLevel(Preferences::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_NO) {
+            throw new Forbidden();
+        }
+
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$entity || !$user) {
+        if (!$user || $user->getId() !== $userId) {
+            throw new NotFound();
+        }
+
+        $this->processTargetUserAccessCheck($user);
+
+        /** @var ?Preferences $entity */
+        $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+
+        if (!$entity) {
             throw new NotFound();
         }
 
@@ -130,6 +157,18 @@ class PreferencesService
             throw new Forbidden();
         }
 
+        $data = clone $data;
+
+        if (property_exists($data, Attribute::ID)) {
+            if (!is_string($data->id) || $data->id !== $userId) {
+                throw new Forbidden();
+            }
+
+            unset($data->id);
+        }
+
+        unset($data->{Field::NAME}, $data->isPortalUser);
+
         $forbiddenAttributeList = $this->acl
             ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
 
@@ -140,23 +179,47 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        /** @var ?Preferences $entity */
-        $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
-
-        if (!$entity || !$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
 
-        $entity->set($data);
+        $this->processTargetUserAccessCheck($user);
 
-        $this->fieldValidationManager->process($entity, $data);
+        /** @var Preferences $entity */
+        $entity = $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $data): Preferences {
+                $repository = $this->getRepository();
+                $repository->clearCache($userId);
 
-        $this->entityManager->saveEntity($entity);
+                $entity = $repository->getByIdForUpdate($userId);
+
+                if (!$entity) {
+                    throw new NotFound();
+                }
+
+                $entity->set($data);
+                $entity->set(Attribute::ID, $userId);
+
+                $this->fieldValidationManager->process($entity, $data);
+
+                $this->entityManager->saveEntity($entity);
+
+                return $entity;
+            }
+        );
 
         $entity->set(Field::NAME, $user->getName());
+        $entity->set('isPortalUser', $user->isPortal());
 
         // @todo Remove.
         $entity->clear('smtpPassword');
+
+        $forbiddenReadAttributeList = $this->acl
+            ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_READ);
+
+        foreach ($forbiddenReadAttributeList as $attribute) {
+            $entity->clear($attribute);
+        }
 
         return $entity;
     }
@@ -169,11 +232,94 @@ class PreferencesService
     {
         $this->processAccessCheck($userId);
 
-        $result = $this->getRepository()->resetToDefaults($userId);
+        if ($this->acl->getLevel(Preferences::ENTITY_TYPE, Table::ACTION_EDIT) === Table::LEVEL_NO) {
+            throw new Forbidden();
+        }
 
-        if (!$result) {
+        /** @var ?User $user */
+        $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
+
+        $this->processTargetUserAccessCheck($user);
+
+        $forbiddenAttributeList = $this->acl
+            ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
+
+        /** @var array<string, array<string, mixed>> $fields */
+        $fields = $this->metadata->get(['entityDefs', Preferences::ENTITY_TYPE, 'fields']) ?? [];
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $forbiddenAttributeList, $fields): void {
+                $repository = $this->getRepository();
+                $preservedValues = [];
+
+                if ($forbiddenAttributeList !== []) {
+                    $repository->clearCache($userId);
+
+                    $currentEntity = $repository->getByIdForUpdate($userId);
+
+                    if (!$currentEntity) {
+                        throw new NotFound();
+                    }
+
+                    foreach ($forbiddenAttributeList as $attribute) {
+                        if (
+                            $attribute === Attribute::ID ||
+                            $attribute === 'data' ||
+                            $attribute === Field::NAME ||
+                            $attribute === 'isPortalUser' ||
+                            $attribute === 'autoFollowEntityTypeList' ||
+                            !empty($fields[$attribute]['notStorable'])
+                        ) {
+                            continue;
+                        }
+
+                        if ($currentEntity->has($attribute)) {
+                            $preservedValues[$attribute] = $currentEntity->get($attribute);
+                        }
+                    }
+                }
+
+                $result = $repository->resetToDefaults($userId);
+
+                if (!$result) {
+                    throw new NotFound();
+                }
+
+                if ($preservedValues === []) {
+                    return;
+                }
+
+                /** @var ?Preferences $resetEntity */
+                $resetEntity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+
+                if (!$resetEntity) {
+                    return;
+                }
+
+                $needsRestore = false;
+
+                foreach ($preservedValues as $attribute => $value) {
+                    if (
+                        !$resetEntity->has($attribute) ||
+                        Json::encode($resetEntity->get($attribute)) !== Json::encode($value)
+                    ) {
+                        $needsRestore = true;
+
+                        break;
+                    }
+                }
+
+                if ($needsRestore) {
+                    $resetEntity->set($preservedValues);
+                    $resetEntity->set(Attribute::ID, $userId);
+                    $this->entityManager->saveEntity($resetEntity);
+                }
+            }
+        );
     }
 
     /**
@@ -191,11 +337,13 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
-
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
+
+        $this->processTargetUserAccessCheck($user);
+
+        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
 
         if (!$preferences) {
             throw new NotFound();
@@ -208,7 +356,10 @@ class PreferencesService
         $forbiddenAttributeList = $this->acl
             ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
 
-        if (in_array('dashboardLayout', $forbiddenAttributeList)) {
+        if (
+            in_array('dashboardLayout', $forbiddenAttributeList) ||
+            in_array('dashletsOptions', $forbiddenAttributeList)
+        ) {
             throw new Forbidden();
         }
 
@@ -224,12 +375,28 @@ class PreferencesService
             $dashletsOptions = $this->config->get('dashletsOptions');
         }
 
-        $preferences->set([
-            'dashboardLayout' => $dashboardLayout,
-            'dashletsOptions' => $dashletsOptions,
-        ]);
+        /** @var Preferences $preferences */
+        $preferences = $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $dashboardLayout, $dashletsOptions): Preferences {
+                $repository = $this->getRepository();
+                $repository->clearCache($userId);
 
-        $this->entityManager->saveEntity($preferences);
+                $preferences = $repository->getByIdForUpdate($userId);
+
+                if (!$preferences) {
+                    throw new NotFound();
+                }
+
+                $preferences->set([
+                    'dashboardLayout' => $dashboardLayout,
+                    'dashletsOptions' => $dashletsOptions,
+                ]);
+
+                $this->entityManager->saveEntity($preferences);
+
+                return $preferences;
+            }
+        );
 
         return (object) [
             'dashboardLayout' => $preferences->get('dashboardLayout'),

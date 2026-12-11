@@ -54,10 +54,10 @@ class CurrencyAttributeExtractor implements AttributeExtractor
             throw new InvalidArgumentException();
         }
 
-        $useString = $this->ormDefs
-            ->getEntity($this->entityType)
-            ->getField($field)
-            ->getType() === Entity::VARCHAR;
+        $entityDefs = $this->ormDefs->getEntity($this->entityType);
+
+        $useString = $entityDefs->hasAttribute($field) &&
+            $entityDefs->getAttribute($field)->getType() === Entity::VARCHAR;
 
         $amount = $useString ?
             $value->getAmountAsString() :

@@ -102,7 +102,7 @@ class AclManager extends InternalAclManager
 
     protected function getTable(User $user): Table
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $this->getUserCacheKey($user);
 
         if (!array_key_exists($key, $this->tableHashMap)) {
             $this->tableHashMap[$key] = $this->portalTableFactory->create($user, $this->getPortal());
@@ -113,7 +113,7 @@ class AclManager extends InternalAclManager
 
     protected function getMap(User $user): Map
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $this->getUserCacheKey($user);
 
         if (!array_key_exists($key, $this->mapHashMap)) {
             /** @var PortalTable $table */
@@ -238,7 +238,11 @@ class AclManager extends InternalAclManager
 
     public function checkUserPermission(User $user, $target, string $permissionType = Permission::USER): bool
     {
-        return $this->internalAclManager->checkUserPermission($user, $target, $permissionType);
+        if ($this->checkUserIsNotPortal($user)) {
+            return $this->internalAclManager->checkUserPermission($user, $target, $permissionType);
+        }
+
+        return parent::checkUserPermission($user, $target, $permissionType);
     }
 
     public function checkOwnershipOwn(User $user, Entity $entity): bool
@@ -364,10 +368,7 @@ class AclManager extends InternalAclManager
                 return;
             }
 
-            $userId = $event->userId;
-
-            unset($this->tableHashMap[$userId]);
-            unset($this->mapHashMap[$userId]);
+            $this->clearUserCache($event->userId);
         });
     }
 }

@@ -66,6 +66,25 @@ class ConfigFileManager
         if ($result === false) {
             throw new RuntimeException();
         }
+
+        $this->invalidatePath($path);
+    }
+
+    private function invalidatePath(string $path): void
+    {
+        clearstatcache(true);
+
+        if (!function_exists('opcache_invalidate')) {
+            return;
+        }
+
+        @opcache_invalidate($path, true);
+
+        $realPath = realpath($path);
+
+        if ($realPath !== false && $realPath !== $path) {
+            @opcache_invalidate($realPath, true);
+        }
     }
 
     /**

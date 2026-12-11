@@ -122,6 +122,9 @@ class ProcessorTest extends TestCase
             {
                 return true;
             }
+            public function processEarlyBeforeMassUpdate(Entity $entity): void {}
+            public function processBeforeMassUpdate(Entity $entity, stdClass $data): void {}
+            public function processAfterMassUpdate(Entity $entity, stdClass $data): void {}
             public function processActionHistoryRecord(string $action, Entity $entity): void {}
         };
 
@@ -150,6 +153,9 @@ class ProcessorTest extends TestCase
             {
                 return true;
             }
+            public function processEarlyBeforeMassUpdate(Entity $entity): void {}
+            public function processBeforeMassUpdate(Entity $entity, stdClass $data): void {}
+            public function processAfterMassUpdate(Entity $entity, stdClass $data): void {}
             public function processActionHistoryRecord(string $action, Entity $entity): void {}
         };
 
@@ -213,6 +219,9 @@ class ProcessorTest extends TestCase
             {
                 return true;
             }
+            public function processEarlyBeforeMassUpdate(Entity $entity): void {}
+            public function processBeforeMassUpdate(Entity $entity, stdClass $data): void {}
+            public function processAfterMassUpdate(Entity $entity, stdClass $data): void {}
             public function processActionHistoryRecord(string $action, Entity $entity): void {}
         };
     }

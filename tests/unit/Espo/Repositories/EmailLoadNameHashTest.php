@@ -371,7 +371,8 @@ class EmailLoadNameHashTest extends TestCase
         /** @var stdClass $idHash */
         $idHash = $email->get('idHash');
 
-        $this->assertSame(['fallback@example.com' => 'Fallback Name'], get_object_vars($nameHash));
+        // Hardening R34-F6: addressNameMap entries not matching any loaded address in $fieldList must not leak into nameHash.
+        $this->assertSame([], get_object_vars($nameHash));
         $this->assertSame([], get_object_vars($typeHash));
         $this->assertSame([], get_object_vars($idHash));
         $this->assertEquals($nameHash, $email->getFetched('nameHash'));

@@ -94,7 +94,7 @@ class Service
         foreach ($attachmentIdList as $attachmentId) {
             $attachment = $attachmentMap["\0" . $attachmentId] ?? null;
 
-            if (!$attachment) {
+            if (!$attachment || $attachment->isBeingUploaded()) {
                 continue;
             }
 

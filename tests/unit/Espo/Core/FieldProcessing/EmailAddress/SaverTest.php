@@ -291,6 +291,7 @@ class SaverTest extends TestCase
 
         $existing = $this->createEmailAddressEntity('ea-shared', 'Shared@Test.com', false, false);
         $user = $this->createMock(User::class);
+        $user->method('isActive')->willReturn(true);
 
         $this->emailAddressRepo
             ->expects($this->once())
@@ -305,6 +306,12 @@ class SaverTest extends TestCase
             ->method('checkEdit')
             ->with($user, $existing, $contact)
             ->willReturn(true);
+
+        $user = $this->createMock(User::class);
+        $user->method('isActive')->willReturn(true);
+        $this->applicationState->method('hasUser')->willReturn(true);
+        $this->applicationState->method('getUser')->willReturn($user);
+        $this->accessChecker->method('checkEdit')->willReturn(true);
 
         $this->entityManager
             ->expects($this->once())
@@ -422,6 +429,7 @@ class SaverTest extends TestCase
 
         $eaB = $this->createEmailAddressEntity('ea-b', 'b@test.com', false, false);
         $user = $this->createMock(User::class);
+        $user->method('isActive')->willReturn(true);
 
         $this->emailAddressRepo
             ->expects($this->once())
@@ -556,6 +564,12 @@ class SaverTest extends TestCase
             ->with(EmailAddress::class)
             ->willReturn($this->emailAddressRepo);
 
+        $user = $this->createMock(User::class);
+        $user->method('isActive')->willReturn(true);
+        $this->applicationState->method('hasUser')->willReturn(true);
+        $this->applicationState->method('getUser')->willReturn($user);
+        $this->accessChecker->method('checkEdit')->willReturn(true);
+
         $this->entityManager
             ->expects($this->once())
             ->method('saveEntity')
@@ -677,6 +691,7 @@ class SaverTest extends TestCase
 
         $existing = $this->createEmailAddressEntity('ea-shared', 'shared@test.com', true, true);
         $user = $this->createMock(User::class);
+        $user->method('isActive')->willReturn(true);
 
         $this->emailAddressRepo
             ->expects($this->once())
@@ -984,6 +999,12 @@ class SaverTest extends TestCase
         $contactRepo = $this->createMock(RDBRepository::class);
         $contactRepo->method('getRelation')->with($contact, 'emailAddresses')->willReturn($relation);
         $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+
+        $user = $this->createMock(User::class);
+        $user->method('isActive')->willReturn(true);
+        $this->applicationState->method('hasUser')->willReturn(true);
+        $this->applicationState->method('getUser')->willReturn($user);
+        $this->accessChecker->method('checkEdit')->willReturn(true);
 
         $this->entityManager->expects($this->once())->method('saveEntity')->with($eaShared);
         $this->entityManager

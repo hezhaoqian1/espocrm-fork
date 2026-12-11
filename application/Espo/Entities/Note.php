@@ -316,11 +316,27 @@ class Note extends Entity
             $this->loadAttachments();
         }
 
-        if ($this->getParentId() && $this->getParentType()) {
+        $parentId = $this->getParentId();
+        $parentType = $this->getParentType();
+
+        if (
+            $parentId !== null &&
+            $parentId !== '' &&
+            $parentType !== null &&
+            $parentType !== ''
+        ) {
             $this->loadParentNameField(Field::PARENT);
         }
 
-        if ($this->getRelatedId() && $this->getRelatedType()) {
+        $relatedId = $this->getRelatedId();
+        $relatedType = $this->getRelatedType();
+
+        if (
+            $relatedId !== null &&
+            $relatedId !== '' &&
+            $relatedType !== null &&
+            $relatedType !== ''
+        ) {
             $this->loadParentNameField('related');
         }
 

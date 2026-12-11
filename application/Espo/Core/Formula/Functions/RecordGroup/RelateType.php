@@ -29,12 +29,16 @@
 
 namespace Espo\Core\Formula\Functions\RecordGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\ArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
 use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Functions\BaseFunction;
 use Espo\Core\Di;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Name\Attribute;
 use stdClass;
 
 /**
@@ -97,10 +101,42 @@ class RelateType extends BaseFunction implements
             return null;
         }
 
+        $restriction = $this->injectableFactory->create(SystemRestriction::class);
+
+        try {
+            $restriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        $relationDefs = $em->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link);
+
+        if (is_array($columnData) && $columnData !== []) {
+            $this->assertAllowedRelationColumns($entityType, $link, $relationDefs, array_keys($columnData));
+        }
+
         $relation = $em->getRDBRepository($entityType)->getRelation($entity, $link);
 
         if (is_array($foreignId)) {
+            $foreignIdList = [];
+
             foreach ($foreignId as $itemId) {
+                if (!is_string($itemId)) {
+                    $this->throwError("foreignId item type is wrong.");
+                }
+
+                $foreignIdList[] = $itemId;
+            }
+
+            try {
+                $restriction->assertRelationOperation($entity, $link, $foreignIdList, isRelate: true);
+            } catch (Restricted $e) {
+                throw new NotAllowedUsage($e->getMessage(), previous: $e);
+            }
+
+            foreach ($foreignIdList as $itemId) {
                 $relation->relateById($itemId, $columnData);
             }
 
@@ -111,9 +147,64 @@ class RelateType extends BaseFunction implements
             $this->throwError("foreignId type is wrong.");
         }
 
+        try {
+            $restriction->assertRelationOperation($entity, $link, [$foreignId], isRelate: true);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
         $relation->relateById($foreignId, $columnData);
 
         return true;
+    }
+
+    /**
+     * @param string[] $columnNames
+     * @throws NotAllowedUsage
+     */
+    private function assertAllowedRelationColumns(
+        string $entityType,
+        string $link,
+        ?RelationDefs $relationDefs,
+        array $columnNames
+    ): void {
+        if ($relationDefs === null) {
+            throw new NotAllowedUsage("Cannot write relation columns on unknown relation '$entityType.$link'.");
+        }
+
+        $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
+
+        if (!is_array($additionalColumns)) {
+            $additionalColumns = [];
+        }
+
+        $forbiddenColumns = [
+            Attribute::ID,
+            Attribute::DELETED,
+        ];
+
+        if ($relationDefs->isManyToMany()) {
+            foreach (array_keys($relationDefs->getConditions()) as $condCol) {
+                $forbiddenColumns[] = (string) $condCol;
+            }
+
+            if ($relationDefs->hasMidKey()) {
+                $forbiddenColumns[] = $relationDefs->getMidKey();
+            }
+
+            if ($relationDefs->hasForeignMidKey()) {
+                $forbiddenColumns[] = $relationDefs->getForeignMidKey();
+            }
+        }
+
+        foreach ($columnNames as $col) {
+            if (
+                !array_key_exists($col, $additionalColumns) ||
+                in_array($col, $forbiddenColumns, true)
+            ) {
+                throw new NotAllowedUsage("Cannot write relation column '$col' on '$entityType.$link'.");
+            }
+        }
     }
 
     /**

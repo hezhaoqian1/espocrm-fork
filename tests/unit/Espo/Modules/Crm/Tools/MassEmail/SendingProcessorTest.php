@@ -29,12 +29,15 @@
 
 namespace tests\unit\Espo\Modules\Crm\Tools\MassEmail;
 
+use Espo\Core\AclManager;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Mail\Account\GroupAccount\AccountFactory;
 use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Sender;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Config\ApplicationConfig;
 use Espo\Core\Utils\Language;
@@ -43,6 +46,7 @@ use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\EmailTemplate;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Campaign;
 use Espo\Modules\Crm\Entities\CampaignTrackingUrl;
 use Espo\Modules\Crm\Entities\EmailQueueItem;
@@ -72,6 +76,8 @@ use Espo\ORM\Repository\Repository;
 use Espo\ORM\SthCollection;
 use Espo\ORM\Type\AttributeType;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
+use Espo\Tools\EmailTemplate\Data as TemplateData;
+use Espo\Tools\EmailTemplate\Params as TemplateParams;
 use Espo\Tools\EmailTemplate\Processor as TemplateProcessor;
 use Espo\Tools\EmailTemplate\Result as TemplateResult;
 use Generator;
@@ -133,6 +139,15 @@ class SendingProcessorTest extends TestCase
                     'id' => ['type' => AttributeType::ID],
                     'url' => ['type' => AttributeType::VARCHAR],
                     'campaignId' => ['type' => AttributeType::FOREIGN_ID],
+                ],
+                'relations' => [],
+            ],
+            MassEmail::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'status' => ['type' => AttributeType::VARCHAR],
+                    'modifiedAt' => ['type' => AttributeType::DATETIME],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
                 ],
                 'relations' => [],
             ],
@@ -268,7 +283,15 @@ class SendingProcessorTest extends TestCase
         // Campaign logSent called twice with campaign ID.
         $this->assertSame([['camp-1', 'qi-1'], ['camp-1', 'qi-5']], $state['campaignLogSentCalls']);
 
-        // MassEmail marked Complete when countLeft === 0.
+        // Template rendering enforced acting user ACL.
+        $this->assertCount(2, $state['templateProcessCalls']);
+        foreach ($state['templateProcessCalls'] as $tplCall) {
+            $this->assertTrue($tplCall['params']->applyAcl());
+            $this->assertNotNull($tplCall['data']->getUser());
+        }
+
+        // MassEmail marked Complete when countLeft === 0 via atomic transitionMassEmailStatus.
+        $this->assertCount(1, $state['massEmailStatusUpdateQueries']);
         $this->assertSame(MassEmail::STATUS_COMPLETE, $massEmail->getStatus());
     }
 
@@ -547,13 +570,26 @@ class SendingProcessorTest extends TestCase
 
         $processor->process($massEmail);
 
-        // Only qi-1 was sent; qi-2 and qi-3 were never mutated or saved!
+        // Only qi-1 was claimed & sent; qi-2 and qi-3 failed atomic claim and were never mutated or saved!
         $this->assertCount(1, $state['sentEmails']);
         $this->assertSame('one@example.com', $state['sentEmails'][0]->get('to'));
         $this->assertSame(EmailQueueItem::STATUS_SENT, $q1->getStatus());
         $this->assertSame(EmailQueueItem::STATUS_PENDING, $q2->getStatus());
         $this->assertSame(EmailQueueItem::STATUS_PENDING, $q3->getStatus());
-        $this->assertSame(['qi-1', 'qi-2', 'qi-3'], $state['isNotPendingCheckedIds']);
+        $this->assertSame(['qi-1', 'qi-2', 'qi-3'], $state['claimedIds']);
+        $this->assertCount(3, $state['claimQueries']);
+
+        $mysqlClaim = $this->createMysqlComposer()->compose($state['claimQueries'][0]);
+        $this->assertStringContainsString('UPDATE `email_queue_item`', $mysqlClaim);
+        $this->assertStringContainsString("SET email_queue_item.status = 'Sending'", $mysqlClaim);
+        $this->assertStringContainsString("email_queue_item.status = 'Pending'", $mysqlClaim);
+        $this->assertStringContainsString('email_queue_item.deleted = 0', $mysqlClaim);
+
+        $pgClaim = $this->createPostgresqlComposer()->compose($state['claimQueries'][0]);
+        $this->assertStringContainsString('UPDATE "email_queue_item"', $pgClaim);
+        $this->assertStringContainsString('SET "status" = \'Sending\'', $pgClaim);
+        $this->assertStringContainsString('"email_queue_item"."status" = \'Pending\'', $pgClaim);
+        $this->assertStringContainsString('"email_queue_item"."deleted" = false', $pgClaim);
     }
 
     public function testSetFailedUsesSingleBulkUpdateAndComposesOnMysqlAndPostgresql(): void
@@ -576,8 +612,9 @@ class SendingProcessorTest extends TestCase
 
         $processor->process($massEmail);
 
-        // MassEmail saved as Failed; ZERO EmailQueueItem find() or per-item saveEntity() calls!
+        // MassEmail transitioned to Failed atomically; ZERO EmailQueueItem find() or per-item saveEntity() calls!
         $this->assertSame(MassEmail::STATUS_FAILED, $massEmail->getStatus());
+        $this->assertCount(1, $state['massEmailStatusUpdateQueries']);
         $this->assertSame(0, $state['queueItemFindCalls']);
         $this->assertSame(0, $state['queueItemSaveCalls']);
 
@@ -790,8 +827,8 @@ class SendingProcessorTest extends TestCase
 
         // Contact was batch-fetched once; NonExistentType was NOT passed to getRDBRepository().
         $this->assertSame(['Contact'], array_keys($state['targetBatchQueries']));
-        // qi-valid sent & stored; qi-unk-skip skipped by isNotPending without fallback; qi-unk-pend fell back once and failed.
-        $this->assertSame(1, $state['targetGetByIdCalls']);
+        // qi-valid sent & stored; qi-unk-skip failed atomic claim; qi-unk-pend guarded by hasRepository() without calling getEntityById and marked Failed.
+        $this->assertSame(0, $state['targetGetByIdCalls']);
         $this->assertCount(1, $state['sentEmails']);
         $this->assertSame(1, $state['savedEmailCount']);
         $this->assertSame(EmailQueueItem::STATUS_SENT, $qValid->getStatus());
@@ -925,11 +962,11 @@ class SendingProcessorTest extends TestCase
 
         $processor->process($massEmail);
 
-        // 1 batch pending check query, 0 target SELECTs, 0 EmailAddress SELECTs, 0 per-item isNotPending calls!
+        // 1 batch pending check query, 0 target SELECTs, 0 EmailAddress SELECTs, 0 per-item claim UPDATEs!
         $this->assertCount(1, $state['pendingCheckQueries']);
         $this->assertSame([], $state['targetBatchQueries']);
         $this->assertCount(0, $state['selectQueries']);
-        $this->assertSame([], $state['isNotPendingCheckedIds']);
+        $this->assertSame([], $state['claimedIds']);
         $this->assertCount(0, $state['sentEmails']);
 
         // Verify MariaDB 11.4 and PostgreSQL 17 SQL parity for the batch pending check query.
@@ -973,9 +1010,80 @@ class SendingProcessorTest extends TestCase
         $this->assertSame([['c-1']], $statePartial['targetBatchQueries']['Contact'] ?? []);
         $this->assertCount(1, $statePartial['selectQueries']);
         $this->assertSame(['one@example.com'], $statePartial['selectQueries'][0]->getRaw()['whereClause']['lower'] ?? null);
-        $this->assertSame(['qi-p1'], $statePartial['isNotPendingCheckedIds']);
+        $this->assertSame(['qi-p1'], $statePartial['claimedIds']);
         $this->assertCount(1, $statePartial['sentEmails']);
         $this->assertSame('one@example.com', $statePartial['sentEmails'][0]->get('to'));
+    }
+
+    public function testPreloadedTargetDeniedByAclIsMarkedFailedWithoutSending(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-acl',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $qAllowed = $this->createQueueItem('qi-allow', 'me-acl', 'Contact', 'c-allow');
+        $qDenied = $this->createQueueItem('qi-deny', 'me-acl', 'Contact', 'c-deny');
+
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$qAllowed, $qDenied],
+            targetsByType: [
+                'Contact' => [
+                    "\0c-allow" => $this->createTarget('Contact', 'c-allow', 'allow@example.com'),
+                    "\0c-deny" => $this->createTarget('Contact', 'c-deny', 'deny@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'allow@example.com' => [['lower' => 'allow@example.com', 'invalid' => 0, 'optOut' => 0]],
+                'deny@example.com' => [['lower' => 'deny@example.com', 'invalid' => 0, 'optOut' => 0]],
+            ],
+            state: $state,
+            canReadEntityCallback: static fn (Entity $entity): bool => $entity->getId() !== 'c-deny',
+        );
+
+        $processor->process($massEmail);
+
+        // Both preloaded in 1 batch query, but ACL check still blocks c-deny and marks its queue item Failed.
+        $this->assertCount(1, $state['targetBatchQueries']['Contact'] ?? []);
+        $this->assertSame(0, $state['targetGetByIdCalls']);
+        $this->assertCount(1, $state['sentEmails']);
+        $this->assertSame('allow@example.com', $state['sentEmails'][0]->get('to'));
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qAllowed->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qDenied->getStatus());
+    }
+
+    public function testUnauthorizedActorFailsMassEmailInNormalModeAndThrowsForbiddenInTestMode(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-unauth',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$this->createQueueItem('qi-1', 'me-unauth', 'Contact', 'c-1')],
+            targetsByType: [],
+            emailAddressRowsByLower: [],
+            state: $state,
+            actingUserActive: false,
+        );
+
+        $processor->process($massEmail, false);
+
+        $this->assertSame(MassEmail::STATUS_FAILED, $massEmail->getStatus());
+        $this->assertCount(1, $state['massEmailStatusUpdateQueries']);
+        $this->assertCount(1, $state['updateQueries']);
+        $this->assertCount(0, $state['sentEmails']);
+
+        $this->expectException(Forbidden::class);
+        $processor->process($massEmail, true);
     }
 
     private function createCampaign(
@@ -1018,11 +1126,21 @@ class SendingProcessorTest extends TestCase
         ?EmailTemplate $emailTemplate,
         int &$campaignCallCounter,
         bool $storeSentEmails = false,
+        ?string $createdById = 'user-1',
+        ?string $modifiedById = null,
     ): MassEmail {
         $status = MassEmail::STATUS_IN_PROCESS;
 
         $massEmail = $this->createMock(MassEmail::class);
         $massEmail->method('getId')->willReturn($id);
+        $massEmail->method('get')->willReturnCallback(
+            static fn (string $attribute): mixed => match ($attribute) {
+                'createdById' => $createdById,
+                'modifiedById' => $modifiedById,
+                default => null,
+            }
+        );
+        $massEmail->method('setFetched')->willReturnSelf();
         $massEmail->method('getCampaign')->willReturnCallback(
             static function () use ($campaign, &$campaignCallCounter): ?Campaign {
                 $campaignCallCounter++;
@@ -1112,6 +1230,7 @@ class SendingProcessorTest extends TestCase
      * @param ?list<string> $chunkPendingIds
      * @param list<CampaignTrackingUrl> $trackingUrls
      * @param array<string, mixed> $state
+     * @param ?callable(Entity): bool $canReadEntityCallback
      */
     private function createProcessor(
         array $queueItems,
@@ -1125,6 +1244,8 @@ class SendingProcessorTest extends TestCase
         array &$state = [],
         array $nonRdbTargetsByType = [],
         ?array $chunkPendingIds = null,
+        bool $actingUserActive = true,
+        ?callable $canReadEntityCallback = null,
     ): SendingProcessor {
         $state = [
             'trackingUrlFindCalls' => 0,
@@ -1134,6 +1255,10 @@ class SendingProcessorTest extends TestCase
             'pendingCheckQueries' => [],
             'selectQueries' => [],
             'updateQueries' => [],
+            'claimQueries' => [],
+            'claimedIds' => [],
+            'massEmailStatusUpdateQueries' => [],
+            'templateProcessCalls' => [],
             'sentEmails' => [],
             'savedEmailCount' => 0,
             'queueItemFindCalls' => 0,
@@ -1202,8 +1327,19 @@ class SendingProcessorTest extends TestCase
         $headersPreparator = $this->createMock(MessageHeadersPreparator::class);
 
         $templateProcessor = $this->createMock(TemplateProcessor::class);
-        $templateProcessor->method('process')->willReturn(
-            new TemplateResult('Subject', $templateBody, true, [])
+        $templateProcessor->method('process')->willReturnCallback(
+            static function (
+                EmailTemplate $template,
+                TemplateParams $params,
+                TemplateData $data,
+            ) use ($templateBody, &$state): TemplateResult {
+                $state['templateProcessCalls'][] = [
+                    'params' => $params,
+                    'data' => $data,
+                ];
+
+                return new TemplateResult('Subject', $templateBody, true, []);
+            }
         );
 
         $configDataProvider = $this->createMock(ConfigDataProvider::class);
@@ -1232,11 +1368,48 @@ class SendingProcessorTest extends TestCase
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')->willReturnCallback(
-            function (Query $query) use ($emailAddressRowsByLower, $queueItemsById, $chunkPendingIdSet, &$state): PDOStatement {
+            function (Query $query) use ($emailAddressRowsByLower, $queueItemsById, $chunkPendingIdSet, &$freshMap, &$state): PDOStatement {
                 if ($query instanceof Update) {
+                    $raw = $query->getRaw();
+                    $from = $raw['from'] ?? null;
+                    $setStatus = $raw['set']['status'] ?? null;
+
+                    if ($from === MassEmail::ENTITY_TYPE) {
+                        $state['massEmailStatusUpdateQueries'][] = $query;
+
+                        $sth = $this->createMock(PDOStatement::class);
+                        $sth->method('rowCount')->willReturn(1);
+
+                        return $sth;
+                    }
+
+                    if ($from === EmailQueueItem::ENTITY_TYPE && $setStatus === EmailQueueItem::STATUS_SENDING) {
+                        $state['claimQueries'][] = $query;
+                        $id = $raw['whereClause'][Attribute::ID] ?? null;
+                        $claimed = 0;
+
+                        if (is_string($id)) {
+                            $state['claimedIds'][] = $id;
+                            $fresh = $freshMap[$id] ?? null;
+
+                            if ($fresh !== null && $fresh->getStatus() === EmailQueueItem::STATUS_PENDING) {
+                                $fresh->setStatus(EmailQueueItem::STATUS_SENDING);
+                                $claimed = 1;
+                            }
+                        }
+
+                        $sth = $this->createMock(PDOStatement::class);
+                        $sth->method('rowCount')->willReturn($claimed);
+
+                        return $sth;
+                    }
+
                     $state['updateQueries'][] = $query;
 
-                    return $this->createMock(PDOStatement::class);
+                    $sth = $this->createMock(PDOStatement::class);
+                    $sth->method('rowCount')->willReturn(1);
+
+                    return $sth;
                 }
 
                 if ($query instanceof Select) {
@@ -1437,11 +1610,35 @@ class SendingProcessorTest extends TestCase
         $entityManager->method('hasRepository')->willReturnCallback(
             static fn (string $entityType): bool => isset($targetsByType[$entityType]) || isset($nonRdbRepos[$entityType])
         );
+        $actingUser = $this->createMock(User::class);
+        $actingUser->method('getId')->willReturn('user-1');
+        $actingUser->method('isActive')->willReturn($actingUserActive);
+        $actingUser->method('isPortal')->willReturn(false);
+        $actingUser->method('isSystem')->willReturn(false);
+        $actingUser->method('get')->willReturnCallback(
+            static fn (string $attribute): mixed => match ($attribute) {
+                'deleted' => false,
+                default => null,
+            }
+        );
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->willReturn($actingUser);
+        $userRepo->method('clone')->willReturnCallback(
+            function () use ($actingUser): RDBSelectBuilder {
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('findOne')->willReturn($actingUser);
+
+                return $sb;
+            }
+        );
+
         $entityManager->method('getRDBRepositoryByClass')->willReturnCallback(
-            static function (string $className) use ($queueItemRepo, $emailRepo): RDBRepository {
+            static function (string $className) use ($queueItemRepo, $emailRepo, $userRepo): RDBRepository {
                 return match ($className) {
                     EmailQueueItem::class => $queueItemRepo,
                     Email::class => $emailRepo,
+                    User::class => $userRepo,
                     default => throw new \RuntimeException("Unexpected getRDBRepositoryByClass($className)"),
                 };
             }
@@ -1505,6 +1702,21 @@ class SendingProcessorTest extends TestCase
             }
         );
 
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturnCallback(
+            static function (User $user, Entity $entity) use ($canReadEntityCallback): bool {
+                if ($canReadEntityCallback !== null) {
+                    return $canReadEntityCallback($entity);
+                }
+
+                return true;
+            }
+        );
+        $aclManager->method('checkField')->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->method('get')->willReturn($aclManager);
+
         return new SendingProcessor(
             $config,
             $entityManager,
@@ -1517,6 +1729,7 @@ class SendingProcessorTest extends TestCase
             $templateProcessor,
             $configDataProvider,
             $applicationConfig,
+            $userAclManagerProvider,
         );
     }
 

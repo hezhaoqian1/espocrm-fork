@@ -29,23 +29,27 @@
 
 namespace Espo\Core\Formula\Functions\EnvGroup;
 
+use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\EvaluatedArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
 use Espo\Core\Formula\Exceptions\TooFewArguments;
 use Espo\Core\Formula\Func;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
 
 class UserAttributeType implements Func
 {
-    /** @var string[] */
-    private array $forbiddenAttributeList = [
-        'password',
-        'apiKey',
-        'secretKey',
+    /** @var list<string> */
+    private const array SENSITIVE_ATTRIBUTE_LIST = [
+        'apikey',
+        'secretkey',
+        'token',
+        'authtokenid',
     ];
 
     public function __construct(
-        private User $user
+        private User $user,
+        private SystemRestriction $systemRestriction,
     ) {}
 
     public function process(EvaluatedArgumentList $arguments): mixed
@@ -60,7 +64,13 @@ class UserAttributeType implements Func
             throw BadArgumentType::create(1, 'string');
         }
 
-        if (in_array($attribute, $this->forbiddenAttributeList)) {
+        $normalized = str_replace('_', '', strtolower($attribute));
+
+        if (
+            in_array($normalized, self::SENSITIVE_ATTRIBUTE_LIST, true) ||
+            !$this->systemRestriction->checkAttributeRead(User::ENTITY_TYPE, $attribute) ||
+            $this->user->getAttributeType($attribute) === Entity::PASSWORD
+        ) {
             return null;
         }
 

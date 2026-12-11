@@ -274,17 +274,35 @@ class Email extends Database implements
         $typeHash = (object) [];
         $idHash = (object) [];
 
+        $allowedAddressMap = [];
+        $populatedLower = [];
+
         if ($addressList !== []) {
-            $relatedByLower = $this->getEmailAddressRepository()->getEntityMapByAddressList($addressList);
+            $emailAddressRepository = $this->getEmailAddressRepository();
+
+            if (count($addressList) === 1) {
+                $singleAddress = $addressList[0];
+                $singleRelated = $emailAddressRepository->getEntityByAddress($singleAddress);
+                $relatedByLower = $singleRelated !== null
+                    ? [strtolower($singleAddress) => $singleRelated]
+                    : [];
+            } else {
+                $relatedByLower = $emailAddressRepository->getEntityMapByAddressList($addressList);
+            }
 
             /** @var array<string, string> $unmatchedLowerMap */
             $unmatchedLowerMap = [];
 
             foreach ($addressList as $address) {
                 $lower = strtolower($address);
+                $lowerKey = "\0" . $lower;
+
+                if (!isset($allowedAddressMap[$lowerKey])) {
+                    $allowedAddressMap[$lowerKey] = $address;
+                }
 
                 if (!array_key_exists($lower, $relatedByLower)) {
-                    $unmatchedLowerMap["\0" . $lower] = $lower;
+                    $unmatchedLowerMap[$lowerKey] = $lower;
                 }
             }
 
@@ -318,15 +336,17 @@ class Email extends Database implements
 
             foreach ($addressList as $address) {
                 $lower = strtolower($address);
+                $lowerKey = "\0" . $lower;
                 $related = $relatedByLower[$lower]
                     ?? $inboundByExact["\0" . $address]
-                    ?? $inboundByLower["\0" . $lower]
+                    ?? $inboundByLower[$lowerKey]
                     ?? null;
 
                 if ($related !== null) {
                     $nameHash->$address = $related->get(Field::NAME);
                     $typeHash->$address = $related->getEntityType();
                     $idHash->$address = $related->getId();
+                    $populatedLower[$lowerKey] = true;
                 }
             }
         }
@@ -335,8 +355,12 @@ class Email extends Database implements
 
         if (is_object($addressNameMap)) {
             foreach (get_object_vars($addressNameMap) as $key => $value) {
-                if (!isset($nameHash->$key)) {
-                    $nameHash->$key = $value;
+                $lowerKey = "\0" . strtolower((string) $key);
+
+                if (isset($allowedAddressMap[$lowerKey]) && !isset($populatedLower[$lowerKey])) {
+                    $canonicalAddress = $allowedAddressMap[$lowerKey];
+                    $nameHash->$canonicalAddress = $value;
+                    $populatedLower[$lowerKey] = true;
                 }
             }
         }
@@ -508,7 +532,9 @@ class Email extends Database implements
                     'parentType' => $entity->getParentType(),
                 ]);
 
-                $this->entityManager->saveEntity($reply);
+                $this->entityManager->saveEntity($reply, [
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
             }
         }
 
@@ -531,7 +557,10 @@ class Email extends Database implements
             ) {
                 $replied->setIsReplied();
 
-                $this->entityManager->saveEntity($replied, [SaveOption::SILENT => true]);
+                $this->entityManager->saveEntity($replied, [
+                    SaveOption::SILENT => true,
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
             }
         }
 

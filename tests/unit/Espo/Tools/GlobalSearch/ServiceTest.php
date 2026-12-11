@@ -203,8 +203,10 @@ class ServiceTest extends TestCase
         $config = $this->createMock(Config::class);
         $config
             ->method('get')
-            ->with('globalSearchEntityList')
-            ->willReturn($entityTypeList);
+            ->willReturnCallback(static fn (string $key): mixed => match ($key) {
+                'globalSearchEntityList' => $entityTypeList,
+                default => null,
+            });
 
         $applicationConfig = $this->createMock(ApplicationConfig::class);
         $applicationConfig
@@ -1084,9 +1086,9 @@ class ServiceTest extends TestCase
         $this->assertContains('name', $ticketRawSelect);
         $this->assertContains(['VALUE:', 'firstName'], $logRawSelect);
         $this->assertContains(['VALUE:', 'lastName'], $logRawSelect);
-        $this->assertNotContains(['status', 'status'], $logRawSelect);
+        $this->assertContains(['status', 'status'], $logRawSelect);
         $this->assertNotContains(['nonExistentStatus', 'status'], $ticketRawSelect);
-        $this->assertNotContains(['VALUE:', 'status'], $ticketRawSelect);
+        $this->assertContains(['VALUE:', 'status'], $ticketRawSelect);
         $this->assertSame(count($logRawSelect), count($ticketRawSelect));
     }
 
@@ -1110,6 +1112,9 @@ class ServiceTest extends TestCase
                     ],
                 ],
                 'Contact' => [
+                    'fields' => [
+                        'name' => ['type' => 'personName'],
+                    ],
                     'attributes' => [
                         'id' => ['type' => Entity::ID],
                         'firstName' => ['type' => Entity::VARCHAR],

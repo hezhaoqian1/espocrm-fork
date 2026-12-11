@@ -29,17 +29,23 @@
 
 namespace Espo\Modules\Crm\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\AclManager;
+use Espo\Core\Job\JobDataLess;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
-use Espo\Core\WebSocket\ConfigDataProvider;
-use Espo\Modules\Crm\Entities\Meeting;
-use Espo\Modules\Crm\Entities\Reminder;
-use Espo\Core\Job\JobDataLess;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Log;
+use Espo\Core\WebSocket\ConfigDataProvider;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
+use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Meeting;
+use Espo\Modules\Crm\Entities\Reminder;
+use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\Defs\Defs;
 use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Defs\Params\RelationParam;
@@ -72,6 +78,7 @@ class SubmitPopupReminders implements JobDataLess
         private WebSocketSubmission $webSocketSubmission,
         private Log $log,
         private ConfigDataProvider $webSocketConfig,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function run(): void
@@ -101,8 +108,8 @@ class SubmitPopupReminders implements JobDataLess
 
         /** @var list<array{reminderId: string, userId: string, entityType: string, entityId: string}> $entries */
         $entries = [];
-        /** @var array<string, array<string, string>> $targetIdsByType */
-        $targetIdsByType = [];
+        /** @var array<string, string> $userIdMap */
+        $userIdMap = [];
         /** @var array<string, string> $reminderIdsToDelete */
         $reminderIdsToDelete = [];
         /** @var array<string, bool> $hasRepositoryCache */
@@ -144,7 +151,7 @@ class SubmitPopupReminders implements JobDataLess
                 'entityId' => $entityId,
             ];
 
-            $targetIdsByType[$entityType]["\0" . $entityId] = $entityId;
+            $userIdMap["\0" . $userId] = $userId;
         }
 
         /** @var array<string, array{userId: string, list: list<array{id: string, data: \stdClass}>}> $submitDataByUserKey */
@@ -153,41 +160,58 @@ class SubmitPopupReminders implements JobDataLess
         $reminderIdsToSubmit = [];
 
         if ($entries !== []) {
-            $entitiesByType = $this->loadTargetEntities($targetIdsByType);
+            $usersByKey = $this->loadUsers($userIdMap);
 
+            /** @var list<array{reminderId: string, userId: string, entityType: string, entityId: string}> $activeEntries */
+            $activeEntries = [];
+            /** @var array<string, array<string, string>> $activeTargetIdsByType */
+            $activeTargetIdsByType = [];
+            /** @var array<string, ?AclManager> $aclManagerByUserKey */
+            $aclManagerByUserKey = [];
+
+            foreach ($entries as $entry) {
+                $userKey = "\0" . $entry['userId'];
+                $user = $usersByKey[$userKey] ?? null;
+
+                if (!$user || !$user->isActive() || $user->isPortal()) {
+                    $reminderIdsToDelete["\0" . $entry['reminderId']] = $entry['reminderId'];
+
+                    continue;
+                }
+
+                if (!array_key_exists($userKey, $aclManagerByUserKey)) {
+                    try {
+                        $aclManagerByUserKey[$userKey] = $this->userAclManagerProvider->get($user);
+                    } catch (NotAvailable) {
+                        $aclManagerByUserKey[$userKey] = null;
+                    }
+                }
+
+                if ($aclManagerByUserKey[$userKey] === null) {
+                    $reminderIdsToDelete["\0" . $entry['reminderId']] = $entry['reminderId'];
+
+                    continue;
+                }
+
+                $activeEntries[] = $entry;
+                $activeTargetIdsByType[$entry['entityType']]["\0" . $entry['entityId']] = $entry['entityId'];
+            }
+
+            $entitiesByType = $activeTargetIdsByType !== [] ?
+                $this->loadTargetEntities($activeTargetIdsByType) :
+                [];
+
+            /** @var list<array{reminderId: string, userId: string, user: User, aclManager: AclManager, entityType: string, entityId: string, entity: Entity}> $authorizedEntries */
+            $authorizedEntries = [];
             /** @var array<string, array<string, string>> $statusEntityIdsByType */
             $statusEntityIdsByType = [];
             /** @var array<string, array<string, array<string, string>>> $userIdsByEntityByType */
             $userIdsByEntityByType = [];
 
-            foreach ($entries as $entry) {
-                $entityType = $entry['entityType'];
-                $entityId = $entry['entityId'];
-                $entityKey = "\0" . $entityId;
-                $entity = $entitiesByType[$entityType][$entityKey] ?? null;
-
-                if (
-                    !$entity instanceof CoreEntity ||
-                    !$entity->hasLinkMultipleField(self::FIELD_USERS) ||
-                    !$entity->hasAttribute(self::ATTR_USERS_COLUMNS) ||
-                    $entity->has(self::ATTR_USERS_COLUMNS) ||
-                    $entity->isNew()
-                ) {
-                    continue;
-                }
-
-                $statusEntityIdsByType[$entityType][$entityKey] = $entityId;
-                $userIdsByEntityByType[$entityType][$entityKey]["\0" . $entry['userId']] = $entry['userId'];
-            }
-
-            $statusMapsByType = $this->loadUsersStatusMaps($statusEntityIdsByType, $userIdsByEntityByType);
-
-            /** @var array<string, string> $dateFieldCache */
-            $dateFieldCache = [];
-
-            foreach ($entries as $entry) {
+            foreach ($activeEntries as $entry) {
                 $reminderId = $entry['reminderId'];
                 $userId = $entry['userId'];
+                $userKey = "\0" . $userId;
                 $entityType = $entry['entityType'];
                 $entityId = $entry['entityId'];
                 $entityKey = "\0" . $entityId;
@@ -198,6 +222,63 @@ class SubmitPopupReminders implements JobDataLess
 
                     continue;
                 }
+
+                $user = $usersByKey[$userKey];
+                $aclManager = $aclManagerByUserKey[$userKey];
+
+                if ($aclManager === null) {
+                    $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
+
+                    continue;
+                }
+
+                try {
+                    $hasAccess = $aclManager->checkEntityRead($user, $entity);
+                } catch (NotImplemented) {
+                    $hasAccess = false;
+                }
+
+                if (!$hasAccess) {
+                    $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
+
+                    continue;
+                }
+
+                $authorizedEntries[] = [
+                    'reminderId' => $reminderId,
+                    'userId' => $userId,
+                    'user' => $user,
+                    'aclManager' => $aclManager,
+                    'entityType' => $entityType,
+                    'entityId' => $entityId,
+                    'entity' => $entity,
+                ];
+
+                if (
+                    $entity instanceof CoreEntity &&
+                    $entity->hasLinkMultipleField(self::FIELD_USERS) &&
+                    $entity->hasAttribute(self::ATTR_USERS_COLUMNS) &&
+                    !$entity->has(self::ATTR_USERS_COLUMNS) &&
+                    !$entity->isNew()
+                ) {
+                    $statusEntityIdsByType[$entityType][$entityKey] = $entityId;
+                    $userIdsByEntityByType[$entityType][$entityKey][$userKey] = $userId;
+                }
+            }
+
+            $statusMapsByType = $this->loadUsersStatusMaps($statusEntityIdsByType, $userIdsByEntityByType);
+
+            /** @var array<string, string> $dateFieldCache */
+            $dateFieldCache = [];
+
+            foreach ($authorizedEntries as $entry) {
+                $reminderId = $entry['reminderId'];
+                $userId = $entry['userId'];
+                $user = $entry['user'];
+                $aclManager = $entry['aclManager'];
+                $entityType = $entry['entityType'];
+                $entityId = $entry['entityId'];
+                $entity = $entry['entity'];
 
                 if (
                     $entity instanceof CoreEntity &&
@@ -222,6 +303,8 @@ class SubmitPopupReminders implements JobDataLess
                 }
 
                 $dateField = $this->resolveDateField($entityType, $dateFieldCache);
+                $canReadName = $aclManager->checkField($user, $entityType, Field::NAME);
+                $canReadDate = $aclManager->checkField($user, $entityType, $dateField);
 
                 $userKey = "\0" . $userId;
                 $submitDataByUserKey[$userKey] ??= [
@@ -234,11 +317,11 @@ class SubmitPopupReminders implements JobDataLess
                     'data' => (object) [
                         'id' => $entity->getId(),
                         'entityType' => $entityType,
-                        'name' => $entity->get(Field::NAME),
+                        'name' => $canReadName ? $entity->get(Field::NAME) : null,
                         'dateField' => $dateField,
                         'attributes' => (object) [
-                            $dateField => $entity->get($dateField),
-                            $dateField . 'Date' => $entity->get($dateField . 'Date'),
+                            $dateField => $canReadDate ? $entity->get($dateField) : null,
+                            $dateField . 'Date' => $canReadDate ? $entity->get($dateField . 'Date') : null,
                         ],
                     ],
                 ];
@@ -266,6 +349,34 @@ class SubmitPopupReminders implements JobDataLess
                 $this->log->error('Job SubmitPopupReminders: [' . $e->getCode() . '] ' . $e->getMessage());
             }
         }
+    }
+
+    /**
+     * @param array<string, string> $userIdMap
+     * @return array<string, User>
+     */
+    private function loadUsers(array $userIdMap): array
+    {
+        $usersByKey = [];
+
+        if ($userIdMap === []) {
+            return $usersByKey;
+        }
+
+        $repository = $this->entityManager->getRDBRepositoryByClass(User::class);
+
+        foreach (array_chunk(array_values($userIdMap), self::ENTITY_BATCH_SIZE) as $chunk) {
+            $collection = $repository
+                ->where([Attribute::ID => $chunk])
+                ->sth()
+                ->find();
+
+            foreach ($collection as $user) {
+                $usersByKey["\0" . $user->getId()] = $user;
+            }
+        }
+
+        return $usersByKey;
     }
 
     /**
@@ -626,7 +737,9 @@ class SubmitPopupReminders implements JobDataLess
             return $dateFieldCache[$entityType];
         }
 
-        $dateField = 'dateStart';
+        $dateField = $entityType === Task::ENTITY_TYPE ?
+            'dateEnd' :
+            'dateStart';
         $defs = $this->entityManager->getDefs();
 
         if ($defs->hasEntity($entityType)) {

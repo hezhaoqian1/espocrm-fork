@@ -31,8 +31,11 @@ namespace Espo\Modules\Crm\Tools\Activities;
 
 use DateInterval;
 use DateTime;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\User;
@@ -63,16 +66,11 @@ class PopupNotificationsProvider implements Provider
     private const string COLUMN_STATUS = 'status';
     private const string ATTR_USERS_COLUMNS = 'usersColumns';
 
-    private Config $config;
-    private EntityManager $entityManager;
-
     public function __construct(
-        Config $config,
-        EntityManager $entityManager
-    ) {
-        $this->config = $config;
-        $this->entityManager = $entityManager;
-    }
+        private Config $config,
+        private EntityManager $entityManager,
+        private UserAclManagerProvider $userAclManagerProvider,
+    ) {}
 
     /**
      * @return Item[]
@@ -80,6 +78,16 @@ class PopupNotificationsProvider implements Provider
      */
     public function get(User $user): array
     {
+        if (!$user->isActive() || $user->isPortal()) {
+            return [];
+        }
+
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return [];
+        }
+
         $userId = $user->getId();
 
         $dt = new DateTime();
@@ -112,6 +120,10 @@ class PopupNotificationsProvider implements Provider
         $entries = [];
         /** @var array<string, array<string, string>> $targetIdsByType */
         $targetIdsByType = [];
+        /** @var array<string, string> $reminderIdsToDelete */
+        $reminderIdsToDelete = [];
+        /** @var array<string, bool> $hasRepositoryCache */
+        $hasRepositoryCache = [];
 
         foreach ($reminderCollection as $reminder) {
             $reminderId = $reminder->getId();
@@ -124,6 +136,18 @@ class PopupNotificationsProvider implements Provider
                 $entityType === null ||
                 $entityType === ''
             ) {
+                $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
+
+                continue;
+            }
+
+            if (!array_key_exists($entityType, $hasRepositoryCache)) {
+                $hasRepositoryCache[$entityType] = $this->entityManager->hasRepository($entityType);
+            }
+
+            if (!$hasRepositoryCache[$entityType]) {
+                $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
+
                 continue;
             }
 
@@ -137,17 +161,32 @@ class PopupNotificationsProvider implements Provider
         }
 
         if ($entries === []) {
+            if ($reminderIdsToDelete !== []) {
+                $this->removeReminders(array_values($reminderIdsToDelete));
+            }
+
             return [];
         }
 
         $entitiesByType = $this->loadTargetEntities($targetIdsByType);
 
+        /** @var array<string, array<string, bool>> $accessByType */
+        $accessByType = [];
         /** @var array<string, array<string, string>> $statusTargetIdsByType */
         $statusTargetIdsByType = [];
 
         foreach ($entitiesByType as $entityType => $entityMap) {
             foreach ($entityMap as $entityKey => $entity) {
+                try {
+                    $hasAccess = $aclManager->checkEntityRead($user, $entity);
+                } catch (NotImplemented) {
+                    $hasAccess = false;
+                }
+
+                $accessByType[$entityType][$entityKey] = $hasAccess;
+
                 if (
+                    $hasAccess &&
                     $entity instanceof CoreEntity &&
                     $entity->hasLinkMultipleField(self::FIELD_USERS) &&
                     $entity->hasAttribute(self::ATTR_USERS_COLUMNS) &&
@@ -162,8 +201,6 @@ class PopupNotificationsProvider implements Provider
         $statusMapsByType = $this->loadUsersStatusMaps($statusTargetIdsByType, $userId);
 
         $resultList = [];
-        /** @var array<string, string> $reminderIdsToDelete */
-        $reminderIdsToDelete = [];
 
         foreach ($entries as $entry) {
             $reminderId = $entry['reminderId'];
@@ -172,9 +209,16 @@ class PopupNotificationsProvider implements Provider
             $entity = $entitiesByType[$entityType][$entityKey] ?? null;
 
             if ($entity === null) {
+                $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
+
                 continue;
             }
 
+            if (!($accessByType[$entityType][$entityKey] ?? false)) {
+                $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
+
+                continue;
+            }
             if (
                 $entity instanceof CoreEntity &&
                 $entity->hasLinkMultipleField(self::FIELD_USERS) &&
@@ -201,14 +245,25 @@ class PopupNotificationsProvider implements Provider
                 'dateEnd' :
                 'dateStart';
 
+            $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+            if ($entityDefs->hasField('reminders')) {
+                $dateField = $entityDefs
+                    ->getField('reminders')
+                    ->getParam('dateField') ?? $dateField;
+            }
+
+            $canReadName = $aclManager->checkField($user, $entityType, Field::NAME);
+            $canReadDate = $aclManager->checkField($user, $entityType, $dateField);
+
             $data = (object) [
                 'id' => $entity->getId(),
                 'entityType' => $entityType,
-                'name' => $entity->get(Field::NAME),
+                'name' => $canReadName ? $entity->get(Field::NAME) : null,
                 'dateField' => $dateField,
                 'attributes' => (object) [
-                    $dateField => $entity->get($dateField),
-                    $dateField . 'Date' => $entity->get($dateField . 'Date'),
+                    $dateField => $canReadDate ? $entity->get($dateField) : null,
+                    $dateField . 'Date' => $canReadDate ? $entity->get($dateField . 'Date') : null,
                 ],
             ];
 

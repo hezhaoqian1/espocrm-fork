@@ -96,7 +96,7 @@ class CreateNoteStreamView extends NoteStreamView {
         if (data.assignedUsers) {
             if (data.assignedUsers.length === 1) {
                 this.assignedUserId = data.assignedUsers[0].id;
-                this.assignedUserName = data.assignedUsers[0].name;
+                this.assignedUserName = data.assignedUsers[0].name ?? null;
             } else if (data.assignedUsers.length > 1) {
                 this.setupUsersDataMulti();
 

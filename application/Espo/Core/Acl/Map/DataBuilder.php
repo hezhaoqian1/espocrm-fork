@@ -30,12 +30,31 @@
 namespace Espo\Core\Acl\Map;
 
 use Espo\Core\Acl\Table;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Json;
+use Espo\Entities\Email;
 use stdClass;
 
 class DataBuilder
 {
+    /** @var array<string, array<string, string[]>> */
+    public const array SCOPE_DEPENDENT_FIELD_MAP = [
+        Email::ENTITY_TYPE => [
+            'name' => ['subject'],
+            'subject' => ['name'],
+            'body' => ['bodyPlain'],
+            'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy', 'personStringData'],
+            'to' => ['toEmailAddresses', 'addressNameMap', 'personStringData'],
+            'cc' => ['ccEmailAddresses', 'addressNameMap'],
+            'bcc' => ['bccEmailAddresses', 'addressNameMap'],
+            'replyTo' => ['replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses', 'addressNameMap'],
+        ],
+        'Opportunity' => [
+            'amount' => ['amountConverted', 'amountWeightedConverted'],
+            'probability' => ['amountWeightedConverted'],
+        ],
+    ];
     /** @var string[] */
     private $actionList = [
         Table::ACTION_READ,
@@ -138,6 +157,87 @@ class DataBuilder
                 Table::ACTION_READ => $data->getRead(),
                 Table::ACTION_EDIT => $data->getEdit(),
             ];
+        }
+
+        if (isset(self::SCOPE_DEPENDENT_FIELD_MAP[$scope])) {
+            foreach (self::SCOPE_DEPENDENT_FIELD_MAP[$scope] as $parentField => $dependentFieldList) {
+                if (!isset($rawData->$parentField)) {
+                    continue;
+                }
+
+                foreach ($this->fieldActionList as $action) {
+                    if (($rawData->$parentField->$action ?? null) !== Table::LEVEL_NO) {
+                        continue;
+                    }
+
+                    foreach ($dependentFieldList as $dependentField) {
+                        if (!isset($rawData->$dependentField)) {
+                            $depData = $table->getFieldData($scope, $dependentField);
+                            $rawData->$dependentField = (object) [
+                                Table::ACTION_READ => $depData->getRead(),
+                                Table::ACTION_EDIT => $depData->getEdit(),
+                            ];
+                        }
+
+                        $rawData->$dependentField->$action = Table::LEVEL_NO;
+                    }
+                }
+            }
+        }
+
+        // Dynamically propagate currency -> <field>Converted & <field>Currency LEVEL_NO for all entities
+        // (e.g. Lead.opportunityAmount -> opportunityAmountConverted, opportunityAmountCurrency).
+        $fieldSet = array_flip($fieldList);
+
+        foreach ($fieldList as $field) {
+            if (!isset($rawData->$field)) {
+                continue;
+            }
+
+            if ($this->fieldUtil->getFieldType($scope, $field) !== FieldType::CURRENCY) {
+                continue;
+            }
+
+            $dependentCurrencyFields = [];
+            $convertedField = $field . 'Converted';
+
+            if (
+                isset($fieldSet[$convertedField]) &&
+                $this->fieldUtil->getFieldType($scope, $convertedField) === FieldType::CURRENCY_CONVERTED
+            ) {
+                $dependentCurrencyFields[] = $convertedField;
+            }
+
+            $currencySubField = $field . 'Currency';
+
+            if (
+                isset($fieldSet[$currencySubField]) &&
+                $this->fieldUtil->getFieldType($scope, $currencySubField) === FieldType::ENUM
+            ) {
+                $dependentCurrencyFields[] = $currencySubField;
+            }
+
+            if ($dependentCurrencyFields === []) {
+                continue;
+            }
+
+            foreach ($this->fieldActionList as $action) {
+                if (($rawData->$field->$action ?? null) !== Table::LEVEL_NO) {
+                    continue;
+                }
+
+                foreach ($dependentCurrencyFields as $depCurrencyField) {
+                    if (!isset($rawData->$depCurrencyField)) {
+                        $depData = $table->getFieldData($scope, $depCurrencyField);
+                        $rawData->$depCurrencyField = (object) [
+                            Table::ACTION_READ => $depData->getRead(),
+                            Table::ACTION_EDIT => $depData->getEdit(),
+                        ];
+                    }
+
+                    $rawData->$depCurrencyField->$action = Table::LEVEL_NO;
+                }
+            }
         }
 
         return $rawData;

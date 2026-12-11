@@ -36,6 +36,7 @@ use Espo\ORM\EntityManager;
 use Espo\Core\FieldProcessing\Saver;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\Mail\Event\EventFactory;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 
 use ICal\ICal;
 
@@ -78,7 +79,9 @@ class SourceEmailSaver implements Saver
         $email->set('createdEventType', $entity->getEntityType());
         $email->set('icsEventUid', $espoEvent->getUid());
 
-        $this->entityManager->saveEntity($email);
+        $this->entityManager->saveEntity($email, [
+            SaveOption::SKIP_MODIFIED_BY => true,
+        ]);
     }
 
     private function getEmail(Meeting $entity): ?Email

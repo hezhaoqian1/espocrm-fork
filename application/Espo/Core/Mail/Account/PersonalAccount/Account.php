@@ -139,7 +139,9 @@ class Account implements AccountInterface
 
     public function isAvailableForFetching(): bool
     {
-        return $this->entity->isAvailableForFetching();
+        return $this->entity->isAvailableForFetching() &&
+            $this->user->isActive() &&
+            !$this->user->isPortal();
     }
 
     public function getEmailAddress(): ?string
@@ -265,7 +267,9 @@ class Account implements AccountInterface
 
     public function isAvailableForSending(): bool
     {
-        return $this->entity->isAvailableForSending();
+        return $this->user->isActive() &&
+            !$this->user->isPortal() &&
+            $this->entity->isAvailableForSending();
     }
 
     /**

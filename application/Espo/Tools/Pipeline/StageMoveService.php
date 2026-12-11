@@ -32,7 +32,13 @@ namespace Espo\Tools\Pipeline;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Entities\PipelineStage;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Type\AttributeType;
 use RuntimeException;
+use Throwable;
+use UnexpectedValueException;
+use WeakReference;
 
 class StageMoveService
 {
@@ -46,18 +52,7 @@ class StageMoveService
      */
     public function moveUp(PipelineStage $stage): void
     {
-        $columns = $this->getStages($stage);
-        $index = $this->getIndex($columns, $stage);
-
-        $anotherColumn = $columns[$index - 1] ?? null;
-
-        if (!$anotherColumn) {
-            throw new Conflict("Can't move first.");
-        }
-
-        $this->swapStages($anotherColumn, $stage);
-
-        $this->cacheClearer->clear();
+        $this->move($stage, -1);
     }
 
     /**
@@ -65,47 +60,288 @@ class StageMoveService
      */
     public function moveDown(PipelineStage $column): void
     {
-        $columns = $this->getStages($column);
-        $index = $this->getIndex($columns, $column);
-
-        $anotherColumn = $columns[$index + 1] ?? null;
-
-        if (!$anotherColumn) {
-            throw new Conflict("Can't move last.");
-        }
-
-        $this->swapStages($anotherColumn, $column);
+        $this->move($column, 1);
     }
 
     /**
      * @throws Conflict
      */
-    private function swapStages(PipelineStage $anotherColumn, PipelineStage $column): void
+    private function move(PipelineStage $stage, int $direction): void
     {
-        if ($anotherColumn->getMappedStatus() !== $column->getMappedStatus()) {
-            throw new Conflict("Can't break status order.");
-        }
+        $transactionManager = $this->entityManager->getTransactionManager();
 
-        $order = $column->getOrder();
-        $column->setOrder($anotherColumn->getOrder());
-        $anotherColumn->setOrder($order);
+        $transactionManager->run(function () use ($stage, $direction, $transactionManager): void {
+            $savedState = $stage->captureSaveState();
+            $stageRef = WeakReference::create($stage);
 
-        $this->entityManager->saveEntity($column);
-        $this->entityManager->saveEntity($anotherColumn);
+            $transactionManager->addAfterRollbackCallback(
+                static function () use ($stageRef, $savedState): void {
+                    $stageRef->get()?->restoreSaveState($savedState);
+                }
+            );
+
+            try {
+                $columns = $this->lockStagesForPipeline($stage);
+                $index = $this->getIndex($columns, $stage);
+
+                $liveStage = $columns[$index];
+                $anotherColumn = $columns[$index + $direction] ?? null;
+
+                if (!$anotherColumn) {
+                    throw new Conflict($direction < 0 ? "Can't move first." : "Can't move last.");
+                }
+
+                if ($anotherColumn->getMappedStatus() !== $liveStage->getMappedStatus()) {
+                    throw new Conflict("Can't break status order.");
+                }
+
+                $modified = $this->computeSwappedStages($columns, $index, $index + $direction);
+
+                usort(
+                    $modified,
+                    static fn (PipelineStage $a, PipelineStage $b): int => strcmp($a->getId(), $b->getId())
+                );
+
+                foreach ($modified as $item) {
+                    $this->entityManager->saveEntity($item);
+                }
+
+                $finalOrder = $liveStage->get(PipelineStage::FIELD_ORDER);
+                $stage->set(PipelineStage::FIELD_ORDER, $finalOrder);
+                $stage->setFetched(PipelineStage::FIELD_ORDER, $finalOrder);
+
+                $transactionManager->addAfterCommitCallback(fn () => $this->cacheClearer->clear());
+            } catch (Throwable $e) {
+                $stage->restoreSaveState($savedState);
+
+                throw $e;
+            }
+        });
     }
 
     /**
-     * @return PipelineStage[]
+     * @return list<PipelineStage>
      */
-    private function getStages(PipelineStage $stage): array
+    private function lockStagesForPipeline(PipelineStage $stage): array
     {
-        $collection = $this->entityManager
-            ->getRDBRepositoryByClass(PipelineStage::class)
-            ->where([PipelineStage::ATTR_PIPELINE_ID => $stage->getPipeline()->getId()])
-            ->order(PipelineStage::FIELD_ORDER)
-            ->find();
+        $pipelineId = $this->resolvePipelineId($stage);
 
-        return iterator_to_array($collection);
+        $columns = $pipelineId !== null && $pipelineId !== '' ?
+            $this->fetchLockedStagesByPipelineId($pipelineId) :
+            [];
+
+        if ($this->findIndex($columns, $stage->getId()) < 0) {
+            $lockedSelf = $this->fetchLockedStageById($stage->getId());
+
+            if (!$lockedSelf) {
+                throw new RuntimeException("Stage not found.");
+            }
+
+            $livePipelineId = $lockedSelf->get(PipelineStage::ATTR_PIPELINE_ID);
+
+            if (!is_string($livePipelineId) || $livePipelineId === '') {
+                throw new RuntimeException("Stage not found.");
+            }
+
+            $columns = $this->fetchLockedStagesByPipelineId($livePipelineId);
+        }
+
+        usort($columns, static function (PipelineStage $a, PipelineStage $b): int {
+            $aRaw = $a->get(PipelineStage::FIELD_ORDER);
+            $bRaw = $b->get(PipelineStage::FIELD_ORDER);
+            $aOrder = $aRaw === null ? null : (int) $aRaw;
+            $bOrder = $bRaw === null ? null : (int) $bRaw;
+
+            if ($aOrder === null && $bOrder === null) {
+                return strcmp($a->getId(), $b->getId());
+            }
+
+            if ($aOrder === null) {
+                return -1;
+            }
+
+            if ($bOrder === null) {
+                return 1;
+            }
+
+            if ($aOrder !== $bOrder) {
+                return $aOrder <=> $bOrder;
+            }
+
+            return strcmp($a->getId(), $b->getId());
+        });
+
+        return $columns;
+    }
+
+    private function resolvePipelineId(PipelineStage $stage): ?string
+    {
+        $raw = $stage->get(PipelineStage::ATTR_PIPELINE_ID);
+
+        if (is_string($raw) && $raw !== '') {
+            return $raw;
+        }
+
+        try {
+            return $stage->getPipeline()->getId();
+        } catch (UnexpectedValueException) {
+            return null;
+        }
+    }
+
+    /**
+     * @return list<PipelineStage>
+     */
+    private function fetchLockedStagesByPipelineId(string $pipelineId): array
+    {
+        $ownAttrs = $this->getOwnStorableAttributeList();
+        $builder = $this->entityManager
+            ->getRDBRepositoryByClass(PipelineStage::class)
+            ->where([PipelineStage::ATTR_PIPELINE_ID => $pipelineId])
+            ->order(Attribute::ID, Order::ASC)
+            ->forUpdate();
+
+        if ($ownAttrs !== []) {
+            $builder->select($ownAttrs);
+        }
+
+        return array_values(iterator_to_array($builder->find()));
+    }
+
+    private function fetchLockedStageById(string $id): ?PipelineStage
+    {
+        $ownAttrs = $this->getOwnStorableAttributeList();
+        $builder = $this->entityManager
+            ->getRDBRepositoryByClass(PipelineStage::class)
+            ->where([Attribute::ID => $id])
+            ->forUpdate();
+
+        if ($ownAttrs !== []) {
+            $builder->select($ownAttrs);
+        }
+
+        return $builder->findOne();
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getOwnStorableAttributeList(): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity(PipelineStage::ENTITY_TYPE);
+
+        if (!$entityDefs) {
+            return [];
+        }
+
+        $list = [];
+
+        foreach ($entityDefs->getAttributeList() as $attrDefs) {
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $source = $attrDefs->getParam('source');
+
+            if (is_string($source) && $source !== '' && $source !== 'db') {
+                continue;
+            }
+
+            $list[] = $attrDefs->getName();
+        }
+
+        return $list;
+    }
+
+    /**
+     * @param list<PipelineStage> $columns
+     * @return list<PipelineStage>
+     */
+    private function computeSwappedStages(array $columns, int $index, int $targetIndex): array
+    {
+        $liveStage = $columns[$index];
+        $anotherColumn = $columns[$targetIndex];
+
+        $liveRaw = $liveStage->get(PipelineStage::FIELD_ORDER);
+        $anotherRaw = $anotherColumn->get(PipelineStage::FIELD_ORDER);
+
+        if ($liveRaw !== null && $anotherRaw !== null && (int) $liveRaw !== (int) $anotherRaw) {
+            $liveOrder = (int) $liveRaw;
+            $anotherOrder = (int) $anotherRaw;
+            $hasCollision = false;
+
+            foreach ($columns as $i => $col) {
+                if ($i === $index || $i === $targetIndex) {
+                    continue;
+                }
+
+                $raw = $col->get(PipelineStage::FIELD_ORDER);
+
+                if ($raw !== null && ((int) $raw === $liveOrder || (int) $raw === $anotherOrder)) {
+                    $hasCollision = true;
+
+                    break;
+                }
+            }
+
+            if (!$hasCollision) {
+                $liveStage->setOrder($anotherOrder);
+                $anotherColumn->setOrder($liveOrder);
+
+                return [$liveStage, $anotherColumn];
+            }
+        }
+
+        // Duplicate or null order tie: swap in sorted order and renormalize sequentially
+        // so moving between equal/null orders is never a silent no-op.
+        $baseOrder = null;
+
+        foreach ($columns as $col) {
+            $raw = $col->get(PipelineStage::FIELD_ORDER);
+
+            if ($raw !== null) {
+                $val = (int) $raw;
+                $baseOrder = $baseOrder === null ? $val : min($baseOrder, $val);
+            }
+        }
+
+        $baseOrder ??= 0;
+
+        $reordered = $columns;
+        $reordered[$index] = $anotherColumn;
+        $reordered[$targetIndex] = $liveStage;
+
+        $modified = [];
+
+        foreach ($reordered as $pos => $col) {
+            $desiredOrder = $baseOrder + $pos;
+            $currentRaw = $col->get(PipelineStage::FIELD_ORDER);
+
+            if ($currentRaw === null || (int) $currentRaw !== $desiredOrder) {
+                $col->setOrder($desiredOrder);
+                $modified[] = $col;
+            }
+        }
+
+        return $modified;
+    }
+
+    /**
+     * @param PipelineStage[] $columns
+     */
+    private function findIndex(array $columns, string $id): int
+    {
+        foreach ($columns as $i => $it) {
+            if ($it->getId() === $id) {
+                return $i;
+            }
+        }
+
+        return -1;
     }
 
     /**
@@ -113,15 +349,7 @@ class StageMoveService
      */
     private function getIndex(array $columns, PipelineStage $column): int
     {
-        $index = -1;
-
-        foreach ($columns as $i => $it) {
-            if ($it->getId() === $column->getId()) {
-                $index = $i;
-
-                break;
-            }
-        }
+        $index = $this->findIndex($columns, $column->getId());
 
         if ($index < 0) {
             throw new RuntimeException("Stage not found.");

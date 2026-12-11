@@ -49,6 +49,7 @@ use Espo\ORM\Query\Insert;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
+use Espo\ORM\TransactionManager;
 use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Repository\RDBRepository;
@@ -713,8 +714,16 @@ class PreferencesTest extends TestCase
             }
         );
 
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->method('run')->willReturnCallback(
+            static function (callable $callback): mixed {
+                return $callback();
+            }
+        );
+
         /** @var EntityManager&MockObject $entityManager */
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($transactionManager);
         $entityManager->method('getQueryBuilder')->willReturn($queryBuilder);
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getRDBRepository')->willReturn($autofollowRepo);

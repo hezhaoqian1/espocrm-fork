@@ -36,7 +36,10 @@ use Espo\ORM\Query\DeleteBuilder;
 use Espo\ORM\Query\Insert as InsertQuery;
 use Espo\ORM\Query\LockTable as LockTableQuery;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Part\Lock\LockWait;
+use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Update as UpdateQuery;
 use Espo\ORM\Query\UpdateBuilder;
@@ -188,18 +191,30 @@ class PostgresqlQueryComposer extends BaseQueryComposer
             }
 
             $offsetHoursString = $argumentPartList[1];
+
             if (str_starts_with($offsetHoursString, '\'') && str_ends_with($offsetHoursString, '\'')) {
                 $offsetHoursString = substr($offsetHoursString, 1, -1);
             }
 
-            if (str_contains($offsetHoursString, '.')) {
-                $minutes = (int) (floatval($offsetHoursString) * 60);
-                $minutesString = (string) $minutes;
-
-                return "$argumentPartList[0] + INTERVAL '$minutesString MINUTE'";
+            if (!is_numeric($offsetHoursString)) {
+                throw new RuntimeException("ORM Query: Non-numeric offset for function TZ.");
             }
 
-            return "$argumentPartList[0] + INTERVAL '$offsetHoursString HOUR'";
+            $offset = floatval($offsetHoursString);
+
+            if (!is_finite($offset) || abs($offset) > 24) {
+                throw new RuntimeException("ORM Query: Invalid offset for function TZ.");
+            }
+
+            $minutes = (int) round($offset * 60);
+
+            if ($minutes % 60 === 0 && !str_contains($offsetHoursString, '.')) {
+                $hours = intdiv($minutes, 60);
+
+                return "$argumentPartList[0] + INTERVAL '$hours HOUR'";
+            }
+
+            return "$argumentPartList[0] + INTERVAL '$minutes MINUTE'";
         }
 
         if ($function === 'POSITION_IN_LIST') {
@@ -282,7 +297,7 @@ class PostgresqlQueryComposer extends BaseQueryComposer
                     $part = "DATE " . $part;
                 }
 
-                return "CONCAT(TO_CHAR($part, 'YYYY'), '/', TRIM(LEADING '0' FROM TO_CHAR($part, 'IW')))";
+                return "CONCAT(TO_CHAR($part, 'IYYY'), '/', TRIM(LEADING '0' FROM TO_CHAR($part, 'IW')))";
 
             case 'QUARTER':
                 return "CONCAT(TO_CHAR($part, 'YYYY'), '_', TO_CHAR($part, 'Q'))";
@@ -376,7 +391,7 @@ class PostgresqlQueryComposer extends BaseQueryComposer
         ) {
             $subQueryBuilder = SelectBuilder::create()
                 ->select(Attribute::ID)
-                ->from($query->getFrom())
+                ->from($query->getFrom(), $query->getFromAlias())
                 ->order($query->getOrder());
 
             foreach ($query->getJoins() as $join) {
@@ -389,6 +404,10 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
             if ($query->getWhere()) {
                 $subQueryBuilder->where($query->getWhere());
+
+                if ($this->whereReferencesDeleted($query->getWhere(), $query->getFromAlias(), $query->getFrom())) {
+                    $subQueryBuilder->withDeleted();
+                }
             }
 
             if ($query->getLimit() !== null) {
@@ -434,6 +453,10 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
             if ($query->getWhere()) {
                 $subQueryBuilder->where($query->getWhere());
+
+                if ($this->whereReferencesDeleted($query->getWhere(), null, $query->getIn())) {
+                    $subQueryBuilder->withDeleted();
+                }
             }
 
             if ($query->getLimit() !== null) {
@@ -454,6 +477,112 @@ class PostgresqlQueryComposer extends BaseQueryComposer
         }
 
         return parent::composeUpdate($query);
+    }
+
+    private function whereReferencesDeleted(WhereClause $where, ?string $fromAlias, string $entityType): bool
+    {
+        $targetAlias = ($fromAlias !== null && $fromAlias !== '')
+            ? $this->sanitize($fromAlias)
+            : $this->toDb($entityType);
+
+        return $this->rawWhereReferencesDeleted($where->getRaw(), $targetAlias);
+    }
+
+    /**
+     * @param array<int|string, mixed> $clause
+     */
+    private function rawWhereReferencesDeleted(array $clause, string $targetAlias): bool
+    {
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (is_string($value) && $this->expressionReferencesDeleted($value, $targetAlias)) {
+                    return true;
+                }
+
+                if ($value instanceof Expression && $this->expressionReferencesDeleted($value->getValue(), $targetAlias)) {
+                    return true;
+                }
+
+                if (is_array($value) && $this->rawWhereReferencesDeleted($value, $targetAlias)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (is_array($value) && $this->rawWhereReferencesDeleted($value, $targetAlias)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'EXISTS') {
+                continue;
+            }
+
+            $isNotValue = str_ends_with($key, ':');
+            $rawKey = $isNotValue ? substr($key, 0, -1) : $key;
+
+            [$lhs] = Util::splitWhereKey($rawKey);
+
+            if (Util::isComplexExpression($lhs)) {
+                if ($this->expressionReferencesDeleted($lhs, $targetAlias)) {
+                    return true;
+                }
+            } elseif ($lhs === Attribute::DELETED) {
+                return true;
+            }
+
+            if ($isNotValue && is_string($value) && $this->expressionReferencesDeleted($value, $targetAlias)) {
+                return true;
+            }
+
+            if ($value instanceof Expression && $this->expressionReferencesDeleted($value->getValue(), $targetAlias)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function expressionReferencesDeleted(string $expression, string $targetAlias): bool
+    {
+        foreach (Util::getAllAttributesFromComplexExpression($expression) as $attribute) {
+            if (str_starts_with($attribute, '#')) {
+                continue;
+            }
+
+            if (strpos($attribute, '.') > 0) {
+                [$aliasPart, $colPart] = explode('.', $attribute);
+
+                if (str_starts_with($colPart, '#')) {
+                    continue;
+                }
+
+                $sanitizedAlias = $this->sanitize($aliasPart);
+                $sanitizedCol = $this->sanitize($colPart);
+
+                if (
+                    $sanitizedCol !== '' &&
+                    ($sanitizedAlias === '' || $sanitizedAlias === $targetAlias) &&
+                    $this->toDb($sanitizedCol) === Attribute::DELETED
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            $sanitizedAttr = $this->sanitize($attribute);
+
+            if ($sanitizedAttr !== '' && $this->toDb($sanitizedAttr) === Attribute::DELETED) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function composeInsert(InsertQuery $query): string
@@ -612,15 +741,61 @@ class PostgresqlQueryComposer extends BaseQueryComposer
             default => '',
         };
 
+        $ofPart = '';
+
+        if (($forShare || $forUpdate) && $this->hasLeftJoin($params)) {
+            $ofTarget = '';
+
+            if (!empty($params['fromAlias']) && is_string($params['fromAlias'])) {
+                $ofTarget = $this->sanitize($params['fromAlias']);
+            }
+
+            if ($ofTarget === '' && empty($params['fromQuery']) && !empty($params['from']) && is_string($params['from'])) {
+                $ofTarget = $this->toDb($params['from']);
+            }
+
+            if ($ofTarget !== '') {
+                $ofPart = ' OF ' . $this->quoteIdentifier($ofTarget);
+            }
+        }
+
         if ($forShare) {
-            return "FOR SHARE" . $waitPart;
+            return "FOR SHARE" . $ofPart . $waitPart;
         }
 
         if ($forUpdate) {
-            return "FOR UPDATE" . $waitPart;
+            return "FOR UPDATE" . $ofPart . $waitPart;
         }
 
         return null;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function hasLeftJoin(array $params): bool
+    {
+        if (!empty($params['leftJoins'])) {
+            return true;
+        }
+
+        if (!empty($params['joins']) && is_array($params['joins'])) {
+            foreach ($params['joins'] as $join) {
+                if (is_array($join) && (($join[3]['type'] ?? null) === JoinType::left)) {
+                    return true;
+                }
+            }
+        }
+
+        if (
+            !empty($params['customJoin']) &&
+            is_string($params['customJoin']) &&
+            preg_match('/\b(?:LEFT|RIGHT|FULL)\s+(?:OUTER\s+)?JOIN\b/i', $params['customJoin']) === 1
+        ) {
+            return true;
+        }
+
+        return false;
     }
 
     protected function composeDeleteQuery(

@@ -61,11 +61,6 @@ class ConfigProvider
         return $this->config->get('textFilterUseContainsForVarchar') ?? false;
     }
 
-    public function getPersonNameFormat(): ?string
-    {
-        return $this->config->get('personNameFormat');
-    }
-
     public function usePhoneNumberNumericSearch(): bool
     {
         return $this->config->get('phoneNumberNumericSearch') ?? false;
@@ -74,6 +69,13 @@ class ConfigProvider
     public function isPhoneNumberInternational(): bool
     {
         return $this->config->get('phoneNumberInternational') ?? false;
+    }
+
+    public function getPersonNameFormat(): ?string
+    {
+        $format = $this->config->get('personNameFormat');
+
+        return is_string($format) ? $format : null;
     }
 
     /**

@@ -29,6 +29,8 @@
 
 namespace tests\unit\Espo\Tools\Stream\RecordService;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\FieldUtil;
@@ -149,7 +151,15 @@ class NoteHelperTest extends TestCase
 
         $this->entityManager->method('getDefs')->willReturn($this->defs);
 
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
         $this->helper = new NoteHelper($this->entityManager, $this->fieldUtil);
+        $this->helper->setAcl($acl);
     }
 
     /**
@@ -343,8 +353,10 @@ class NoteHelperTest extends TestCase
 
         $this->fieldUtil
             ->method('getFieldType')
-            ->with('Account', 'teams')
-            ->willReturn(FieldType::LINK_MULTIPLE);
+            ->willReturnMap([
+                ['Account', 'teams', FieldType::LINK_MULTIPLE],
+                ['Team', 'name', FieldType::VARCHAR],
+            ]);
 
         $this->entityManager->expects($this->never())->method('getRepository');
 
@@ -491,8 +503,10 @@ class NoteHelperTest extends TestCase
 
         $this->fieldUtil
             ->method('getFieldType')
-            ->with('Account', 'teams')
-            ->willReturn(FieldType::LINK_MULTIPLE);
+            ->willReturnMap([
+                ['Account', 'teams', FieldType::LINK_MULTIPLE],
+                ['Team', 'name', FieldType::VARCHAR],
+            ]);
 
         $chunkSizes = [];
         $teamBuilder = $this->createMock(RDBSelectBuilder::class);

@@ -38,6 +38,7 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Utils\Json;
+use Espo\ORM\Defs;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\QueryComposer\Util;
 use InvalidArgumentException;
@@ -45,8 +46,29 @@ use stdClass;
 
 class FindQueryUtil
 {
+    /** @var string[] */
+    private const array ALLOWED_OPERATORS = [
+        '=',
+        '!=',
+        '*',
+        '!*',
+        '>',
+        '<',
+        '>=',
+        '<=',
+    ];
+
+    /** @var string[] */
+    private const array FORBIDDEN_LOGICAL_KEYS = [
+        'AND',
+        'OR',
+        'NOT',
+        'EXISTS',
+    ];
+
     public function __construct(
         private SystemRestriction $systemRestriction,
+        private ?Defs $ormDefs = null,
     ) {}
 
     /**
@@ -70,7 +92,9 @@ class FindQueryUtil
                 throw new Error($e->getMessage(), 0, $e);
             }
 
-            $builder->withWhere($where);
+            $builder
+                ->withComplexExpressionsForbidden()
+                ->withWhere($where);
 
             return;
         }
@@ -128,9 +152,13 @@ class FindQueryUtil
     public function assertWhereClauseKeyValid(string $entityType, string $key): void
     {
         try {
-            [$expression] = Util::splitWhereKeyThrowing($key);
+            [$expression, $operator] = Util::splitWhereKeyThrowing($key);
         } catch (InvalidArgumentException) {
             throw new NotAllowedUsage("Not allowed where key expression '$key'");
+        }
+
+        if (!in_array($operator, self::ALLOWED_OPERATORS, true)) {
+            throw new NotAllowedUsage("Not allowed operator in where key '$key'.");
         }
 
         if (Util::isComplexExpression($expression)) {
@@ -139,8 +167,45 @@ class FindQueryUtil
 
         $attribute = $expression;
 
+        if (
+            preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*\z/', $attribute) !== 1 ||
+            in_array(strtoupper($attribute), self::FORBIDDEN_LOGICAL_KEYS, true)
+        ) {
+            throw new NotAllowedUsage("Not allowed attribute in where key '$key'.");
+        }
+
+        if ($this->ormDefs !== null) {
+            $entityDefs = $this->ormDefs->tryGetEntity($entityType);
+
+            if (!$entityDefs || !$entityDefs->hasAttribute($attribute)) {
+                throw new NotAllowedUsage("Unknown attribute in where key '$key'.");
+            }
+        }
+
         if (!$this->systemRestriction->checkAttributeRead($entityType, $attribute)) {
             throw new NotAllowedUsage("Cannot use restricted attribute in where key '$key'.");
         }
+    }
+
+    /**
+     * @throws NotAllowedUsage
+     */
+    public function assertWhereClauseValueValid(mixed $value): void
+    {
+        if ($value === null || is_scalar($value)) {
+            return;
+        }
+
+        if (is_array($value) && array_is_list($value)) {
+            foreach ($value as $item) {
+                if ($item !== null && !is_scalar($item)) {
+                    throw new NotAllowedUsage("Not allowed non-scalar item in where clause value.");
+                }
+            }
+
+            return;
+        }
+
+        throw new NotAllowedUsage("Not allowed value type in where clause.");
     }
 }

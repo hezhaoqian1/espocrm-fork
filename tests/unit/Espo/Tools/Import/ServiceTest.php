@@ -793,6 +793,7 @@ class ServiceTest extends TestCase
                 'delete:EntityTeam',
                 'delete:ContactOpportunity',
                 'delete:Contact',
+                'delete:ImportEntity',
                 'removeEntity:Import:imp-1',
                 'actionHistory:delete:imp-1',
             ],
@@ -854,13 +855,18 @@ class ServiceTest extends TestCase
             $h['queries'],
             static fn (array $q): bool => $q['type'] === 'select' && $q['from'] === 'Contact',
         ));
-        $allDeletes = array_values(array_filter(
+        $nonImportEntityDeletes = array_values(array_filter(
             $h['queries'],
-            static fn (array $q): bool => $q['type'] === 'delete',
+            static fn (array $q): bool => $q['type'] === 'delete' && $q['from'] !== ImportEntityEntity::ENTITY_TYPE,
+        ));
+        $importEntityDeletes = array_values(array_filter(
+            $h['queries'],
+            static fn (array $q): bool => $q['type'] === 'delete' && $q['from'] === ImportEntityEntity::ENTITY_TYPE,
         ));
 
         $this->assertCount(1, $contactSelects);
-        $this->assertCount(0, $allDeletes);
+        $this->assertCount(0, $nonImportEntityDeletes);
+        $this->assertCount(1, $importEntityDeletes);
         $this->assertCount(5, $h['removedEntities']); // 4 Contacts + 1 Import
         $this->assertSame([['action' => Action::DELETE, 'id' => 'imp-old']], $h['actionHistory']);
     }
@@ -1386,6 +1392,7 @@ class ServiceTest extends TestCase
                 'delete:EntityTeam',
                 'delete:ContactOpportunity',
                 'delete:Contact',
+                'delete:ImportEntity',
             ],
             $h['events'],
         );

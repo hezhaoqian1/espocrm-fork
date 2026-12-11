@@ -30,6 +30,7 @@
 namespace Espo\Core\Select\Order;
 
 use Espo\Core\Utils\Metadata;
+use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\EntityManager;
 
@@ -42,7 +43,17 @@ class MetadataProvider
     {
         return $this->metadata->get([
             'entityDefs', $entityType, 'fields', $field, FieldParam::TYPE
-        ]) ?? null;
+        ]) ?? $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetField($field)
+            ?->getType();
+    }
+
+    public function tryGetFieldType(string $entityType, string $field): ?string
+    {
+        return $this->getFieldType($entityType, $field);
     }
 
     public function getDefaultOrderBy(string $entityType): ?string
@@ -81,5 +92,118 @@ class MetadataProvider
             ->getEntity($entityType)
             ->getAttribute($attribute)
             ->getParam('unique');
+    }
+
+    public function getAttributeType(string $entityType, string $attribute): ?string
+    {
+        return $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute)
+            ?->getType();
+    }
+
+    public function getAttributeRelationParam(string $entityType, string $attribute): ?string
+    {
+        $relation = $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute)
+            ?->getParam(AttributeParam::RELATION);
+
+        return is_string($relation) ? $relation : null;
+    }
+
+    /**
+     * @return string|string[]|null
+     */
+    public function getAttributeForeignParam(string $entityType, string $attribute): string|array|null
+    {
+        $foreign = $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute)
+            ?->getParam(AttributeParam::FOREIGN);
+
+        if (is_string($foreign) || is_array($foreign)) {
+            return $foreign;
+        }
+
+        return null;
+    }
+
+    public function getRelationEntityType(string $entityType, string $link): ?string
+    {
+        $relationDefs = $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link);
+
+        if (!$relationDefs || !$relationDefs->hasForeignEntityType()) {
+            return null;
+        }
+
+        return $relationDefs->getForeignEntityType();
+    }
+
+    public function getRelationType(string $entityType, string $link): ?string
+    {
+        return $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link)
+            ?->getType();
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getLinkParentEntityList(string $entityType, string $link): array
+    {
+        $list = $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetField($link)
+            ?->getParam('entityList');
+
+        if (!is_array($list)) {
+            return [];
+        }
+
+        return array_values(array_filter($list, static fn (mixed $v): bool => is_string($v) && $v !== ''));
+    }
+
+    public function getAttributeSelectForeignParam(string $entityType, string $attribute): mixed
+    {
+        return $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute)
+            ?->getParam('selectForeign');
+    }
+
+    public function getAttributeOrderOrSelectParam(string $entityType, string $attribute): mixed
+    {
+        $attrDefs = $this->entityManager
+            ->getMetadata()
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute);
+
+        if ($attrDefs === null) {
+            return null;
+        }
+
+        return [
+            $attrDefs->getParam('order'),
+            $attrDefs->getParam('select'),
+        ];
     }
 }

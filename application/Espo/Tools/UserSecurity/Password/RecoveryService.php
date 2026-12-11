@@ -322,6 +322,8 @@ class RecoveryService
     {
         if (
             !$user->isActive() ||
+            $user->isSystem() ||
+            $user->isSuperAdmin() ||
             !(
                 $user->isAdmin() ||
                 $user->isRegular() ||
@@ -382,7 +384,7 @@ class RecoveryService
             $this->checkIntervalForInternalSmtp();
         }
 
-        $sender = $this->emailSender->create();
+        $sender = $this->emailSender->create()->withoutInlineAttachments();
 
         $subjectTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'subject', 'User');
         $bodyTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'body', 'User');
@@ -421,8 +423,8 @@ class RecoveryService
 
         $htmlizer = $this->htmlizerFactory->create(true);
 
-        $subject = $htmlizer->render($user, $subjectTpl, $data, true);
-        $body = $htmlizer->render($user, $bodyTpl, $data, true);
+        $subject = $htmlizer->render($user, $subjectTpl, $data, true, true);
+        $body = $htmlizer->render($user, $bodyTpl, $data, true, true);
 
         $email
             ->setSubject($subject)

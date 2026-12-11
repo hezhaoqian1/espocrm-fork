@@ -34,7 +34,10 @@ use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Utils\SystemUser;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
@@ -293,7 +296,7 @@ class Saver implements SaverInterface
 
             if ($emailAddress) {
                 $updatedIdMap[$address] = $emailAddress->getId();
-                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity);
+                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity, $params);
 
                 if (!$skipSave) {
                     $emailAddress->set([
@@ -332,13 +335,13 @@ class Saver implements SaverInterface
                     $emailAddress->get(Field::NAME) !== $hash->{$address}['emailAddress'];
 
                 if ($isChanged) {
-                    $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity);
+                    $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity, $params);
 
                     if (!$skipSave) {
                         $emailAddress->set([
                             'optOut' => $hash->{$address}['optOut'],
                             'invalid' => $hash->{$address}['invalid'],
-                            'name' => $hash->{$address}['emailAddress']
+                            'name' => $hash->{$address}['emailAddress'],
                         ]);
 
                         $this->entityManager->saveEntity($emailAddress);
@@ -418,12 +421,24 @@ class Saver implements SaverInterface
 
         if (!empty($revertData)) {
             foreach ($emailAddressData as $row) {
-                if (empty($revertData[$row->emailAddress])) {
+                $key = strtolower(trim((string) $row->emailAddress));
+
+                if (empty($revertData[$key])) {
                     continue;
                 }
 
-                $row->optOut = $revertData[$row->emailAddress]['optOut'];
-                $row->invalid = $revertData[$row->emailAddress]['invalid'];
+                $row->optOut = $revertData[$key]['optOut'];
+                $row->invalid = $revertData[$key]['invalid'];
+
+                if (!empty($row->primary)) {
+                    if ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
+                        $entity->set(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT, $revertData[$key]['optOut']);
+                    }
+
+                    if ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
+                        $entity->set(self::ATTR_EMAIL_ADDRESS_IS_INVALID, $revertData[$key]['invalid']);
+                    }
+                }
             }
 
             $entity->set(self::ATTR_EMAIL_ADDRESS_DATA, $emailAddressData);
@@ -435,6 +450,7 @@ class Saver implements SaverInterface
      */
     private function storePrimary(
         Entity $entity,
+        Params $params,
         ?array $previousData = null,
         bool $isFirstNewSave = false
     ): ?EmailAddress {
@@ -449,7 +465,7 @@ class Saver implements SaverInterface
         }
 
         if ($address) {
-            return $this->storePrimaryNotEmpty($entity, $address, $previousData, $isFirstNewSave);
+            return $this->storePrimaryNotEmpty($entity, $address, $params, $previousData, $isFirstNewSave);
         }
 
         $this->storePrimaryEmpty($entity);
@@ -463,22 +479,57 @@ class Saver implements SaverInterface
     private function storePrimaryNotEmpty(
         Entity $entity,
         string $emailAddressValue,
+        Params $params,
         ?array $previousData = null,
         bool $isFirstNewSave = false
     ): ?EmailAddress {
         if ($emailAddressValue === $entity->getFetched(self::ATTR_EMAIL_ADDRESS)) {
-            if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
-                $this->markAddressOptedOut(
-                    $emailAddressValue,
-                    (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)
+            $optOutChanged =
+                $entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT) &&
+                (
+                    $entity->isNew() ||
+                    (
+                        $entity->hasFetched(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT) &&
+                        $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)
+                    )
                 );
-            }
 
-            if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
-                $this->markAddressInvalid(
-                    $emailAddressValue,
-                    (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID)
+            $invalidChanged =
+                $entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID) &&
+                (
+                    $entity->isNew() ||
+                    (
+                        $entity->hasFetched(self::ATTR_EMAIL_ADDRESS_IS_INVALID) &&
+                        $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_IS_INVALID)
+                    )
                 );
+
+            if ($optOutChanged || $invalidChanged) {
+                $existingEmailAddress = $this->getByAddress($emailAddressValue);
+
+                if ($existingEmailAddress && $this->checkChangeIsForbidden($existingEmailAddress, $entity, $params)) {
+                    if ($optOutChanged) {
+                        $entity->set(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT, $existingEmailAddress->isOptedOut());
+                    }
+
+                    if ($invalidChanged) {
+                        $entity->set(self::ATTR_EMAIL_ADDRESS_IS_INVALID, $existingEmailAddress->isInvalid());
+                    }
+                } else {
+                    if ($optOutChanged) {
+                        $this->markAddressOptedOut(
+                            $emailAddressValue,
+                            (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)
+                        );
+                    }
+
+                    if ($invalidChanged) {
+                        $this->markAddressInvalid(
+                            $emailAddressValue,
+                            (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID)
+                        );
+                    }
+                }
             }
 
             return null;
@@ -495,24 +546,29 @@ class Saver implements SaverInterface
             ])
             ->findOne();
 
-        $isCreatedNew = false;
+        $optOutExplicit = $this->isFlagExplicitlySet($entity, self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT);
+        $invalidExplicit = $this->isFlagExplicitlySet($entity, self::ATTR_EMAIL_ADDRESS_IS_INVALID);
+
+        $isNewEmailAddress = !$emailAddressNew;
 
         if (!$emailAddressNew) {
             $emailAddressNew = $this->entityManager->getRDBRepositoryByClass(EmailAddress::class)->getNew();
 
             $emailAddressNew->setAddress($emailAddressValue);
 
-            if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
+            if ($optOutExplicit) {
                 $emailAddressNew->setOptedOut((bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT));
+            } elseif ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
+                $entity->set(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT, false);
             }
 
-            if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
+            if ($invalidExplicit) {
                 $emailAddressNew->setInvalid((bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID));
+            } elseif ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
+                $entity->set(self::ATTR_EMAIL_ADDRESS_IS_INVALID, false);
             }
 
             $this->entityManager->saveEntity($emailAddressNew);
-
-            $isCreatedNew = true;
         }
 
         $emailAddressValueOld = $entity->getFetched(self::ATTR_EMAIL_ADDRESS);
@@ -590,25 +646,37 @@ class Saver implements SaverInterface
             $this->entityManager->getQueryExecutor()->execute($demote);
         }
 
-        if (!$isCreatedNew) {
+        if (!$isNewEmailAddress) {
+            $optOutDiffers = $optOutExplicit &&
+                (bool) $emailAddressNew->get('optOut') !== (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT);
+            $invalidDiffers = $invalidExplicit &&
+                (bool) $emailAddressNew->get('invalid') !== (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID);
+
+            $changeForbidden = ($optOutDiffers || $invalidDiffers) &&
+                $this->checkChangeIsForbidden($emailAddressNew, $entity, $params);
+
             $toSave = false;
 
-            if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
+            if ($optOutExplicit && !$changeForbidden) {
                 $isOptedOut = (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT);
 
                 if ((bool) $emailAddressNew->get('optOut') !== $isOptedOut) {
                     $emailAddressNew->setOptedOut($isOptedOut);
                     $toSave = true;
                 }
+            } elseif ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
+                $entity->set(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT, $emailAddressNew->isOptedOut());
             }
 
-            if ($this->shouldApplyFlag($entity, self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
+            if ($invalidExplicit && !$changeForbidden) {
                 $isInvalid = (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID);
 
                 if ((bool) $emailAddressNew->get('invalid') !== $isInvalid) {
                     $emailAddressNew->setInvalid($isInvalid);
                     $toSave = true;
                 }
+            } elseif ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
+                $entity->set(self::ATTR_EMAIL_ADDRESS_IS_INVALID, $emailAddressNew->isInvalid());
             }
 
             if ($toSave) {
@@ -617,19 +685,6 @@ class Saver implements SaverInterface
         }
 
         return $emailAddressNew;
-    }
-
-    private function shouldApplyFlag(Entity $entity, string $attribute): bool
-    {
-        return
-            $entity->has($attribute) &&
-            (
-                $entity->isNew() ||
-                (
-                    $entity->hasFetched($attribute) &&
-                    $entity->isAttributeChanged($attribute)
-                )
-            );
     }
 
     private function getByAddress(string $address): ?EmailAddress
@@ -656,17 +711,64 @@ class Saver implements SaverInterface
         $repository->markAddressInvalid($address, $isInvalid);
     }
 
-    private function checkChangeIsForbidden(EmailAddress $emailAddress, Entity $entity): bool
+    private function isFlagExplicitlySet(Entity $entity, string $attribute): bool
     {
-        if (!$this->applicationState->hasUser()) {
+        if (!$entity->has($attribute)) {
+            return false;
+        }
+
+        if ($entity instanceof BaseEntity) {
+            return $entity->isAttributeWritten($attribute);
+        }
+
+        return $entity->isNew() || !$entity->hasFetched($attribute) || $entity->isAttributeChanged($attribute);
+    }
+
+    private function checkChangeIsForbidden(EmailAddress $emailAddress, Entity $entity, Params $params): bool
+    {
+        $user = $this->resolveActorUser($entity, $params);
+
+        if (!$user) {
             return true;
         }
 
-        $user = $this->applicationState->getUser();
+        if ($user->isSystem()) {
+            return false;
+        }
 
-        // @todo Check if not modified by system.
+        if (!$user->isActive()) {
+            return true;
+        }
 
         return !$this->accessChecker->checkEdit($user, $emailAddress, $entity);
+    }
+
+    private function resolveActorUser(Entity $entity, Params $params): ?User
+    {
+        $actorId = $params->getOption(SaveOption::MODIFIED_BY_ID);
+
+        if ((!is_string($actorId) || $actorId === '') && $entity->isNew()) {
+            $actorId = $params->getOption(SaveOption::CREATED_BY_ID);
+        }
+
+        if (is_string($actorId) && $actorId !== '') {
+            if ($actorId === SystemUser::NAME) {
+                return $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where(['userName' => SystemUser::NAME])
+                    ->findOne();
+            }
+
+            return $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getById($actorId);
+        }
+
+        if (!$this->applicationState->hasUser()) {
+            return null;
+        }
+
+        return $this->applicationState->getUser();
     }
 
     private function isFirstNewSaveWithGeneratedId(Entity $entity, Params $params): bool
@@ -687,7 +789,7 @@ class Saver implements SaverInterface
         if ($entity->isNew()) {
             $isFirstNewSave = $this->isFirstNewSaveWithGeneratedId($entity, $params);
             $this->processedNewEntities[$entity] = true;
-            $stored = $this->storePrimary($entity, null, $isFirstNewSave);
+            $stored = $this->storePrimary($entity, $params, null, $isFirstNewSave);
 
             if ($stored !== null) {
                 if ($isFirstNewSave) {
@@ -765,7 +867,7 @@ class Saver implements SaverInterface
         $this->loader->process($entity, LoaderParams::create());
         $previous = $entity->get(self::ATTR_EMAIL_ADDRESS_DATA);
 
-        $this->storePrimary($entity, is_array($previous) ? $previous : null);
+        $this->storePrimary($entity, $params, is_array($previous) ? $previous : null);
 
         $this->loader->process($entity, LoaderParams::create());
         $entity->setFetched(self::ATTR_EMAIL_ADDRESS_DATA, $previous);

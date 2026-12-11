@@ -42,6 +42,7 @@ use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\Collection as OrmCollection;
 use Espo\ORM\CollectionFactory;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Executor\QueryExecutor;
@@ -124,7 +125,7 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(3, $selectQueries[0]->getLimit());
         $this->assertSame(['n1', 'n2'], $this->extractIds($result));
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
-        $this->assertSame([['n1', 'n2']], $preparedIdLists);
+        $this->assertSame([['n1', 'n2', 'n3']], $preparedIdLists);
         $this->assertCount(0, $updateQueries);
     }
 
@@ -194,7 +195,7 @@ class GroupAllServiceTest extends TestCase
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
         $this->assertInstanceOf(EntityCollection::class, $result->getCollection());
         $this->assertSame(Notification::ENTITY_TYPE, $result->getCollection()->getEntityType());
-        $this->assertSame([['u1', 'u2']], $preparedIdLists);
+        $this->assertSame([['u1', 'u2', 'r1', 'r2']], $preparedIdLists);
         $this->assertCount(1, $updateQueries);
         $this->assertSame(['u1', 'u2'], $this->extractMarkedIds($updateQueries[0]));
     }
@@ -233,7 +234,7 @@ class GroupAllServiceTest extends TestCase
 
         $this->assertSame(['u1'], $this->extractIds($result));
         $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
-        $this->assertSame([['u1']], $preparedIdLists);
+        $this->assertSame([['u1', 'r1', 'r2', 'r3']], $preparedIdLists);
         $this->assertCount(1, $updateQueries);
         $this->assertSame(['u1'], $this->extractMarkedIds($updateQueries[0]));
     }
@@ -794,6 +795,9 @@ class GroupAllServiceTest extends TestCase
             ->method('getRDBRepositoryByClass')
             ->with(Notification::class)
             ->willReturn($notificationRepo);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+        $entityManager->method('getEntityById')->willReturn($this->createMock(Entity::class));
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturnCallback(
@@ -803,6 +807,7 @@ class GroupAllServiceTest extends TestCase
                 return $aclAllowed;
             }
         );
+        $acl->method('tryCheck')->willReturn($aclAllowed);
 
         $user = $this->createUser('user-1');
 
@@ -810,6 +815,9 @@ class GroupAllServiceTest extends TestCase
         $recordService
             ->method('getRecordGroupNoteTypes')
             ->willReturn([Notification::TYPE_NOTE, Notification::TYPE_MENTION_IN_POST]);
+        $recordService->method('getNoteGroupPartitionWhere')->willReturn([]);
+        $recordService->method('getEmailGroupPartitionWhere')->willReturn([]);
+        $recordService->method('canReadMissingRecord')->willReturn($aclAllowed);
         $recordService
             ->method('prepareCollection')
             ->willReturnCallback(

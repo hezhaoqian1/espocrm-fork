@@ -40,7 +40,9 @@ use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\ORM\EntityManager;
 use Espo\Tools\App\SettingsService as SettingsService;
 use tests\integration\Core\BaseTestCase;
@@ -412,6 +414,47 @@ class FieldValidationTest extends BaseTestCase
         ]);
     }
 
+    public function testRound4F5SettingsRejectsInvalidCurrencyCodesAndAcceptsThreeLetterUppercaseCodes(): void
+    {
+        $service = $this->getInjectableFactory()->create(SettingsService::class);
+
+        $invalidPayloads = [
+            ['currencyList' => ['USD', "a')"]],
+            ['currencyList' => ["USD'), IF:(EQUAL:(1, 1), name, 0), CONCAT:('"]],
+            ['currencyList' => ['us']],
+            ['currencyList' => ['USDX']],
+            ['currencyList' => ['US1']],
+            ['currencyList' => [123]],
+            ['defaultCurrency' => "a')"],
+            ['defaultCurrency' => 'usd'],
+            ['baseCurrency' => "a')"],
+            ['baseCurrency' => 'US1'],
+        ];
+
+        foreach ($invalidPayloads as $payload) {
+            $threw = false;
+
+            try {
+                $service->setConfigData((object) $payload);
+            } catch (BadRequest) {
+                $threw = true;
+            }
+
+            $this->assertTrue(
+                $threw,
+                'ROUND4-F5: SettingsService::setConfigData() must reject invalid currency payload: ' . json_encode($payload)
+            );
+        }
+
+        // Positive BC control: standard ISO-4217 and valid 3-letter uppercase codes (including BTC) remain accepted.
+        $service->setConfigData((object) [
+            'currencyList' => ['USD', 'EUR', 'BTC'],
+            'defaultCurrency' => 'USD',
+            'baseCurrency' => 'USD',
+        ]);
+        $this->assertTrue(true);
+    }
+
     public function testCurrencyValid(): void
     {
         $service = $this->getContainer()
@@ -723,5 +766,158 @@ class FieldValidationTest extends BaseTestCase
             ->update($account->getId(), (object) [
                 'name' => 'Test 1',
             ], UpdateParams::create());
+    }
+
+    public function testLinkMultipleColumnsValidationAndNumericIdSaver(): void
+    {
+        $this->setFieldsDefs($this->getApplication(), Contact::ENTITY_TYPE, [
+            'accounts' => [
+                'maxCount' => 1,
+                'noLoad' => true,
+            ],
+        ]);
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+        $acc1 = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'LM Acc 1']);
+        $acc2 = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'LM Acc 2']);
+
+        $contactService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->get(Contact::ENTITY_TYPE);
+
+        // 1. Invalid ID pattern via accountsColumns when accountsIds is omitted -> BadRequest (before LinkCheck).
+        $badPatternResult = 'no-exception';
+        try {
+            $contactService->create((object) [
+                'lastName' => 'BadPatternCol',
+                'accountsColumns' => (object) [
+                    '../bad!id' => (object) ['role' => 'CEO'],
+                ],
+            ], CreateParams::create());
+        } catch (BadRequest) {
+            $badPatternResult = 'bad-request';
+        } catch (\Throwable $e) {
+            $badPatternResult = get_class($e) . ': ' . $e->getMessage();
+        }
+        $this->assertSame(
+            'bad-request',
+            $badPatternResult,
+            'Invalid ID keys in {field}Columns must be rejected with BadRequest before LinkCheck.'
+        );
+
+        // 2. Non-stdClass accountsColumns must fail validation cleanly with BadRequest (never TypeError).
+        $badTypeResult = 'no-exception';
+        try {
+            $contactService->create((object) [
+                'lastName' => 'BadTypeCol',
+                'accountsColumns' => 'not-an-object',
+            ], CreateParams::create());
+        } catch (BadRequest) {
+            $badTypeResult = 'bad-request';
+        } catch (\Throwable $e) {
+            $badTypeResult = get_class($e) . ': ' . $e->getMessage();
+        }
+        $this->assertSame(
+            'bad-request',
+            $badTypeResult,
+            'Non-stdClass {field}Columns must return BadRequest instead of crashing with TypeError.'
+        );
+
+        // 3. maxCount=1 on create with 2 entries in accountsColumns (omitting accountsIds) -> BadRequest.
+        $createMaxCountCaught = false;
+        try {
+            $contactService->create((object) [
+                'lastName' => 'CreateMaxCountCol',
+                'accountsColumns' => (object) [
+                    $acc1->getId() => (object) ['role' => 'CEO'],
+                    $acc2->getId() => (object) ['role' => 'CTO'],
+                ],
+            ], CreateParams::create());
+        } catch (BadRequest) {
+            $createMaxCountCaught = true;
+        }
+        $this->assertTrue(
+            $createMaxCountCaught,
+            'Creating via {field}Columns with more keys than maxCount must fail with BadRequest.'
+        );
+
+        // 4. maxCount=1 on update appending via accountsColumns (omitting accountsIds) -> BadRequest, preserving existing 1 link.
+        $contact = $contactService->create((object) [
+            'lastName' => 'UpdateMaxCountCol',
+            'accountsIds' => [$acc1->getId()],
+        ], CreateParams::create())->getEntity();
+
+        $updateMaxCountCaught = false;
+        try {
+            $contactService->update($contact->getId(), (object) [
+                'accountsColumns' => (object) [
+                    $acc2->getId() => (object) ['role' => 'CFO'],
+                ],
+            ], UpdateParams::create());
+        } catch (BadRequest) {
+            $updateMaxCountCaught = true;
+        }
+        $this->assertTrue(
+            $updateMaxCountCaught,
+            'Appending via {field}Columns past maxCount on update must fail with BadRequest.'
+        );
+
+        $linkedAccountCount = $em->getRDBRepository(Contact::ENTITY_TYPE)
+            ->getRelation($contact, 'accounts')
+            ->count();
+        $this->assertSame(
+            1,
+            $linkedAccountCount,
+            'Rejected maxCount update must not append extra accounts.'
+        );
+
+        // 5. Numeric string ID key ('123456') in usersColumns without usersIds must not crash LinkMultipleSaver.
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('eventAssignedUserIsAttendeeDisabled', true);
+        $configWriter->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+        $numericUser = $em->getNewEntity(User::ENTITY_TYPE);
+        $numericUser->set([
+            'id' => '123456',
+            'userName' => 'numeric_id_user',
+            'lastName' => 'Numeric',
+            'isActive' => true,
+        ]);
+        $em->saveEntity($numericUser);
+
+        $meetingService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->get(Meeting::ENTITY_TYPE);
+
+        $numericIdError = null;
+        $meeting = null;
+        try {
+            $meeting = $meetingService->create((object) [
+                'name' => 'Numeric User Column Meeting',
+                'dateStart' => '2026-12-01 10:00:00',
+                'dateEnd' => '2026-12-01 11:00:00',
+                'assignedUserId' => $this->getAdminUser()->getId(),
+                'usersColumns' => (object) [
+                    '123456' => (object) ['status' => 'Accepted'],
+                ],
+            ], CreateParams::create())->getEntity();
+        } catch (\Throwable $e) {
+            $numericIdError = get_class($e) . ': ' . $e->getMessage();
+        }
+        $this->assertNull(
+            $numericIdError,
+            'LinkMultipleSaver must handle numeric string ID keys (e.g. "123456") in {field}Columns without throwing.'
+        );
+        $this->assertNotNull($meeting);
+        $linkedUserIds = array_map(
+            static fn ($u): string => $u->getId(),
+            iterator_to_array($em->getRDBRepository(Meeting::ENTITY_TYPE)->getRelation($meeting, 'users')->find())
+        );
+        $this->assertContains('123456', $linkedUserIds);
     }
 }

@@ -232,6 +232,10 @@ class ServiceTest extends TestCase
                 return $selectBuilder;
             });
 
+        $this->userAclManagerProvider
+            ->method('get')
+            ->willReturn($this->aclManager);
+
         $this->aclManager
             ->method('checkEntityStream')
             ->willReturnCallback(function (User $u, Entity $e) use ($entity): bool {
@@ -247,6 +251,10 @@ class ServiceTest extends TestCase
 
                 return true;
             });
+
+        $this->aclManager
+            ->method('checkEntityRead')
+            ->willReturn(true);
 
         /** @var array<int, list<mixed>> $existingSubChunks */
         $existingSubChunks = [];
@@ -501,7 +509,7 @@ class ServiceTest extends TestCase
             ->method('check')
             ->willReturnCallback(function (User $u, Entity $e, string $action) use ($activeUser): bool {
                 $this->assertSame($activeUser, $u);
-                $this->assertSame(Table::ACTION_STREAM, $action);
+                $this->assertContains($action, [Table::ACTION_STREAM, Table::ACTION_READ]);
 
                 return $e->getId() !== 'denied-entity';
             });

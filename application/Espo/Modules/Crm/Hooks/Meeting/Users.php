@@ -37,6 +37,7 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\ORM\Entity;
 use Espo\ORM\Repository\Option\SaveOptions;
+use stdClass;
 
 /**
  * @implements BeforeSave<CoreEntity>
@@ -55,7 +56,49 @@ class Users implements BeforeSave
      */
     public function beforeSave(Entity $entity, SaveOptions $options): void
     {
-        if (!$this->config->get('eventAssignedUserIsAttendeeDisabled')) {
+        $assignedUserIsAttendeeDisabled = (bool) $this->config->get('eventAssignedUserIsAttendeeDisabled');
+
+        // Preserve attendees specified solely via usersColumns before addLinkMultipleId()
+        // populates usersIds (which would otherwise cause LinkMultipleSaver to ignore usersColumns keys
+        // or loadLinkMultipleField() to overwrite usersColumns on non-new updates).
+        if (
+            !$entity->has('usersIds') &&
+            $entity->has('usersColumns') &&
+            ($entity->isNew() || !$assignedUserIsAttendeeDisabled)
+        ) {
+            $rawColumns = $entity->get('usersColumns');
+
+            if ($rawColumns instanceof stdClass) {
+                if (!$entity->isNew()) {
+                    $entity->loadLinkMultipleField('users');
+
+                    $loadedColumns = $entity->get('usersColumns');
+                    $mergedColumns = $loadedColumns instanceof stdClass ? clone $loadedColumns : (object) [];
+
+                    foreach (get_object_vars($rawColumns) as $attendeeId => $columnData) {
+                        $attendeeIdStr = (string) $attendeeId;
+
+                        if ($attendeeIdStr === '') {
+                            continue;
+                        }
+
+                        $mergedColumns->$attendeeIdStr = $columnData;
+                    }
+
+                    $entity->set('usersColumns', $mergedColumns);
+                }
+
+                foreach (array_keys(get_object_vars($rawColumns)) as $attendeeId) {
+                    $attendeeIdStr = (string) $attendeeId;
+
+                    if ($attendeeIdStr !== '') {
+                        $entity->addLinkMultipleId('users', $attendeeIdStr);
+                    }
+                }
+            }
+        }
+
+        if (!$assignedUserIsAttendeeDisabled) {
             if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
                 $assignedUserIdList = $entity->getLinkMultipleIdList(Field::ASSIGNED_USERS);
 

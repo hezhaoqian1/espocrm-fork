@@ -29,6 +29,7 @@
 
 namespace Espo\Repositories;
 
+use Espo\Core\Name\Field;
 use Espo\Entities\Autofollow;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Entity;
@@ -42,6 +43,7 @@ use Espo\Core\Utils\ObjectUtil;
 use Espo\Entities\Preferences as PreferencesEntity;
 use Espo\Entities\User;
 
+use JsonException;
 use PDO;
 use RuntimeException;
 use stdClass;
@@ -109,6 +111,32 @@ class Preferences implements Repository,
         }
 
         $entity->set($this->cloneDataArray($this->data[$id]));
+        $entity->set(Attribute::ID, $id);
+
+        $this->fetchAutoFollowEntityTypeList($entity);
+
+        $entity->setAsFetched();
+
+        return $entity;
+    }
+
+    /**
+     * Loads the Preferences entity directly via a locking SELECT ... FOR UPDATE,
+     * bypassing any cached snapshot so nested transactions see the latest committed row.
+     *
+     * @internal
+     */
+    public function getByIdForUpdate(string $id): ?PreferencesEntity
+    {
+        /** @var PreferencesEntity $entity */
+        $entity = $this->entityFactory->create(PreferencesEntity::ENTITY_TYPE);
+
+        $entity->set('id', $id);
+
+        $this->loadDataInternal($id, true);
+
+        $entity->set($this->cloneDataArray($this->data[$id]));
+        $entity->set(Attribute::ID, $id);
 
         $this->fetchAutoFollowEntityTypeList($entity);
 
@@ -151,8 +179,8 @@ class Preferences implements Repository,
             /** @var PreferencesEntity $entity */
             $entity = $this->entityFactory->create(PreferencesEntity::ENTITY_TYPE);
 
-            $entity->set(Attribute::ID, $id);
             $entity->set($this->cloneDataArray($this->data[$id]));
+            $entity->set(Attribute::ID, $id);
 
             $autoFollowEntityTypeList = $autoFollowMap[$id] ?? [];
 
@@ -209,28 +237,53 @@ class Preferences implements Repository,
 
     protected function loadData(string $id): void
     {
+        $this->loadDataInternal($id, false);
+    }
+
+    private function loadDataInternal(string $id, bool $forUpdate): void
+    {
         $data = null;
 
-        $select = $this->entityManager->getQueryBuilder()
+        $selectBuilder = $this->entityManager->getQueryBuilder()
             ->select()
             ->from(PreferencesEntity::ENTITY_TYPE)
             ->select([Attribute::ID, 'data'])
             ->where([
                 Attribute::ID => $id,
             ])
-            ->limit(0, 1)
-            ->build();
+            ->limit(0, 1);
+
+        if ($forUpdate) {
+            $selectBuilder->forUpdate();
+        }
+
+        $select = $selectBuilder->build();
 
         $sth = $this->entityManager->getQueryExecutor()->execute($select);
 
         while ($row = $sth->fetch()) {
-            $data = Json::decode($row['data']);
+            $rawData = $row['data'] ?? null;
+
+            if (is_string($rawData) && $rawData !== '') {
+                try {
+                    $decoded = Json::decode($rawData);
+
+                    if ($decoded instanceof stdClass) {
+                        $data = $decoded;
+                    }
+                } catch (JsonException) {
+                    $data = null;
+                }
+            }
 
             break;
         }
 
         if ($data) {
-            $this->data[$id] = get_object_vars($data);
+            $loaded = get_object_vars($data);
+            unset($loaded[Attribute::ID]);
+
+            $this->data[$id] = $loaded;
 
             return;
         }
@@ -270,11 +323,15 @@ class Preferences implements Repository,
 
                 $rawData = $row['data'] ?? null;
 
-                if (!is_string($rawData)) {
+                if (!is_string($rawData) || $rawData === '') {
                     continue;
                 }
 
-                $data = Json::decode($rawData);
+                try {
+                    $data = Json::decode($rawData);
+                } catch (JsonException) {
+                    continue;
+                }
 
                 if ($data instanceof stdClass) {
                     $targetIds = $this->resolveRequestedIds(
@@ -283,6 +340,7 @@ class Preferences implements Repository,
                         $lowerToRequestedIds,
                     );
                     $parsedData = get_object_vars($data);
+                    unset($parsedData[Attribute::ID]);
 
                     foreach ($targetIds as $index => $targetId) {
                         $this->data[$targetId] = $index === 0
@@ -495,6 +553,10 @@ class Preferences implements Repository,
 
         $entityTypeList = $entity->get('autoFollowEntityTypeList') ?? [];
 
+        if (!is_array($entityTypeList)) {
+            $entityTypeList = [];
+        }
+
         $delete = $this->entityManager
             ->getQueryBuilder()
             ->delete()
@@ -506,9 +568,10 @@ class Preferences implements Repository,
 
         $this->entityManager->getQueryExecutor()->execute($delete);
 
-        $entityTypeList = array_filter($entityTypeList, function ($item) {
-            return (bool) $this->metadata->get(['scopes', $item, 'stream']);
-        });
+        $entityTypeList = array_values(array_unique(array_filter(
+            $entityTypeList,
+            fn ($item): bool => is_string($item) && (bool) $this->metadata->get(['scopes', $item, 'stream'])
+        )));
 
         foreach ($entityTypeList as $entityType) {
             $this->entityManager->createEntity(Autofollow::ENTITY_TYPE, [
@@ -516,6 +579,17 @@ class Preferences implements Repository,
                 'entityType' => $entityType,
             ]);
         }
+
+        $this->data[$id]['autoFollowEntityTypeList'] = $entityTypeList;
+        $entity->set('autoFollowEntityTypeList', $entityTypeList);
+    }
+
+    /**
+     * @internal
+     */
+    public function clearCache(string $id): void
+    {
+        unset($this->data[$id]);
     }
 
     public function save(Entity $entity, array $options = []): void
@@ -524,16 +598,26 @@ class Preferences implements Repository,
             throw new RuntimeException("ID is not set.");
         }
 
-        $this->data[$entity->getId()] = $this->cloneDataArray(get_object_vars($entity->getValueMap()));
+        $id = $entity->getId();
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        $valueMap = get_object_vars($entity->getValueMap());
 
         $fields = $this->metadata->get('entityDefs.Preferences.fields');
 
         $data = [];
 
-        foreach ($this->data[$entity->getId()] as $field => $value) {
-            if (empty($fields[$field][FieldParam::NOT_STORABLE])) {
-                $data[$field] = $value;
+        foreach ($valueMap as $field => $value) {
+            if (
+                $field === Attribute::ID ||
+                $field === 'data' ||
+                $field === Field::NAME ||
+                !empty($fields[$field][FieldParam::NOT_STORABLE])
+            ) {
+                continue;
             }
+
+            $data[$field] = $value;
         }
 
         $dataString = Json::encode($data, \JSON_PRETTY_PRINT);
@@ -543,7 +627,7 @@ class Preferences implements Repository,
             ->into(PreferencesEntity::ENTITY_TYPE)
             ->columns([Attribute::ID, 'data'])
             ->values([
-                Attribute::ID => $entity->getId(),
+                Attribute::ID => $id,
                 'data' => $dataString,
             ])
             ->updateSet([
@@ -551,16 +635,26 @@ class Preferences implements Repository,
             ])
             ->build();
 
-        $this->entityManager->getQueryExecutor()->execute($insert);
+        $transactionManager->run(function () use ($entity, $id, $valueMap, $insert, $transactionManager): void {
+            $transactionManager->addAfterRollbackCallback(
+                function () use ($id): void {
+                    $this->clearCache($id);
+                }
+            );
 
-        if ($entity->isAttributeChanged('autoFollowEntityTypeList')) {
-            /** @var User|null $user */
-            $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $entity->getId());
+            $this->entityManager->getQueryExecutor()->execute($insert);
 
-            if ($user && !$user->isPortal()) {
-                $this->storeAutoFollowEntityTypeList($entity);
+            $this->data[$id] = $this->cloneDataArray($valueMap);
+
+            if ($entity->isAttributeChanged('autoFollowEntityTypeList')) {
+                /** @var User|null $user */
+                $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $id);
+
+                if ($user && !$user->isPortal()) {
+                    $this->storeAutoFollowEntityTypeList($entity);
+                }
             }
-        }
+        });
     }
 
     public function deleteFromDb(string $id): void
@@ -582,15 +676,36 @@ class Preferences implements Repository,
             throw new RuntimeException("ID is not set.");
         }
 
-        $this->deleteFromDb($entity->getId());
+        $id = $entity->getId();
+        $transactionManager = $this->entityManager->getTransactionManager();
 
-        if (isset($this->data[$entity->getId()])) {
-            unset($this->data[$entity->getId()]);
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterRollbackCallback(
+                function () use ($id): void {
+                    $this->clearCache($id);
+                }
+            );
+        }
+
+        $this->deleteFromDb($id);
+
+        if (isset($this->data[$id])) {
+            unset($this->data[$id]);
         }
     }
 
     public function resetToDefaults(string $userId): ?stdClass
     {
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterRollbackCallback(
+                function () use ($userId): void {
+                    $this->clearCache($userId);
+                }
+            );
+        }
+
         $this->deleteFromDb($userId);
 
         if (isset($this->data[$userId])) {

@@ -42,6 +42,7 @@ use Espo\Repositories\UserData as UserDataRepository;
 use Espo\Core\Api\RequestNull;
 use Espo\Core\Authentication\Login\Data as LoginData;
 use Espo\Core\Authentication\LoginFactory;
+use Espo\Core\Acl;
 use Espo\Core\Authentication\TwoFactor\UserSetupFactory as TwoFactorUserSetupFactory;
 use Espo\Core\Utils\Config;
 
@@ -56,6 +57,7 @@ class Service
         private LoginFactory $authLoginFactory,
         private TwoFactorUserSetupFactory $twoFactorUserSetupFactory,
         private Log $log,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -64,24 +66,17 @@ class Service
      */
     public function read(string $id): stdClass
     {
-        if (!$this->user->isEffectiveAdmin() && $id !== $this->user->getId()) {
+        if (!$this->isAdmin() && $id !== $this->user->getId()) {
             throw new Forbidden();
         }
 
         $user = $this->entityManager->getRepositoryByClass(User::class)->getById($id);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $id) {
             throw new NotFound();
         }
 
-        $allow =
-            $user->isAdmin() ||
-            $user->isRegular() ||
-            $user->isPortal() && $this->config->get('auth2FAInPortal');
-
-        if (!$allow) {
-            throw new Forbidden();
-        }
+        $this->assertTargetUserAccess($user);
 
         $userData = $this->getUserDataRepository()->getByUserId($id);
 
@@ -104,44 +99,56 @@ class Service
     {
         $this->assertUserWriteAccess($id);
 
+        if (property_exists($data, 'reset') && !is_bool($data->reset)) {
+            throw new BadRequest();
+        }
+
         $isReset = $data->reset ?? false;
 
         $user = $this->entityManager->getRepositoryByClass(User::class)->getById($id);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $id) {
             throw new NotFound();
         }
 
-        $allow =
-            $this->config->get('auth2FA') &&
-            (
-                $user->isAdmin() ||
-                $user->isRegular() ||
-                $user->isPortal() && $this->config->get('auth2FAInPortal')
-            );
-
-        if (!$allow) {
+        if (!$this->config->get('auth2FA')) {
             throw new Forbidden();
         }
 
+        $this->assertTargetUserAccess($user);
+
         $password = $data->password ?? null;
 
-        if (!$password) {
-            throw new Forbidden('Passport required.');
+        if (!is_string($password) || $password === '') {
+            throw new Forbidden('Password required.');
         }
 
-        if (!$this->user->isEffectiveAdmin()) {
-            $this->checkPassword($id, $password);
-        }
-
-        if ($this->user->isEffectiveAdmin()) {
-            $this->checkPassword($this->user->getId(), $password);
-        }
+        $this->checkPassword($this->user->getId(), $password);
 
         $auth2FAMethod = $data->auth2FAMethod ?? null;
 
-        if (!$auth2FAMethod) {
+        if (!is_string($auth2FAMethod) || $auth2FAMethod === '') {
             throw new BadRequest();
+        }
+
+        $allowedMethodList = $this->config->get('auth2FAMethodList', []);
+
+        if (!is_array($allowedMethodList) || !in_array($auth2FAMethod, $allowedMethodList, true)) {
+            throw new Forbidden('Not allowed 2FA auth method.');
+        }
+
+        $existingUserData = $this->getUserDataRepository()->getByUserId($id);
+
+        if (!$existingUserData) {
+            throw new NotFound();
+        }
+
+        if (
+            !$isReset &&
+            $existingUserData->getAuth2FA() &&
+            $existingUserData->getAuth2FAMethod() === $auth2FAMethod
+        ) {
+            throw new Forbidden('Two-factor authentication is already enabled with this method. Reset 2FA first.');
         }
 
         try {
@@ -184,18 +191,11 @@ class Service
 
         $user = $this->entityManager->getRepositoryByClass(User::class)->getById($id);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $id) {
             throw new NotFound();
         }
 
-        $allow =
-            $user->isAdmin() ||
-            $user->isRegular() ||
-            $user->isPortal() && $this->config->get('auth2FAInPortal');
-
-        if (!$allow) {
-            throw new Forbidden();
-        }
+        $this->assertTargetUserAccess($user);
 
         $userData = $this->getUserDataRepository()->getByUserId($id);
 
@@ -205,19 +205,25 @@ class Service
 
         $password = $data->password ?? null;
 
-        if (!$password) {
+        if (!is_string($password) || $password === '') {
             throw new Forbidden('Password required.');
         }
 
-        if (!$this->user->isEffectiveAdmin() || $this->user->getId() === $id) {
-            $this->checkPassword($id, $password);
-        }
+        $this->checkPassword($this->user->getId(), $password);
 
         if (property_exists($data, 'auth2FA')) {
+            if (!is_bool($data->auth2FA)) {
+                throw new BadRequest();
+            }
+
             $userData->set('auth2FA', $data->auth2FA);
         }
 
         if (property_exists($data, 'auth2FAMethod')) {
+            if ($data->auth2FAMethod !== null && !is_string($data->auth2FAMethod)) {
+                throw new BadRequest();
+            }
+
             $userData->set('auth2FAMethod', $data->auth2FAMethod);
         }
 
@@ -231,27 +237,33 @@ class Service
             }
         }
 
-        if (
-            $userData->getAuth2FA() &&
-            $userData->getAuth2FAMethod() &&
-            ($userData->isAttributeChanged('auth2FA') || $userData->isAttributeChanged('auth2FAMethod')) &&
-            (
-                !$user->isPortal() ||
-                $this->config->get('auth2FAInPortal')
-            )
-        ) {
+        if ($userData->getAuth2FA()) {
             $auth2FAMethod = $userData->getAuth2FAMethod();
 
-            if (!in_array($auth2FAMethod, $this->config->get('auth2FAMethodList', []))) {
+            if (!is_string($auth2FAMethod) || $auth2FAMethod === '') {
+                throw new BadRequest('2FA method is required.');
+            }
+
+            $allowedMethodList = $this->config->get('auth2FAMethodList', []);
+
+            if (!is_array($allowedMethodList) || !in_array($auth2FAMethod, $allowedMethodList, true)) {
                 throw new Forbidden('Not allowed 2FA auth method.');
             }
 
-            $verifyResult = $this->twoFactorUserSetupFactory
-                ->create($auth2FAMethod)
-                ->verifyData($user, $data);
+            if (
+                ($userData->isAttributeChanged('auth2FA') || $userData->isAttributeChanged('auth2FAMethod')) &&
+                (
+                    !$user->isPortal() ||
+                    $this->config->get('auth2FAInPortal')
+                )
+            ) {
+                $verifyResult = $this->twoFactorUserSetupFactory
+                    ->create($auth2FAMethod)
+                    ->verifyData($user, $data);
 
-            if (!$verifyResult) {
-                throw new Forbidden('Not verified.');
+                if (!$verifyResult) {
+                    throw new Forbidden('Not verified.');
+                }
             }
         }
 
@@ -294,12 +306,42 @@ class Service
         return $this->entityManager->getRepository(UserData::ENTITY_TYPE);
     }
 
+    private function isAdmin(): bool
+    {
+        return $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertTargetUserAccess(User $user): void
+    {
+        if ($user->isSystem() || $user->isApi()) {
+            throw new Forbidden();
+        }
+
+        if ($user->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+            throw new Forbidden();
+        }
+
+        $allow =
+            $user->isAdmin() ||
+            $user->isRegular() ||
+            ($user->isPortal() && $this->config->get('auth2FAInPortal'));
+
+        if (!$allow) {
+            throw new Forbidden();
+        }
+    }
+
     /**
      * @throws Forbidden
      */
     private function assertUserWriteAccess(string $id): void
     {
-        if (!$this->user->isEffectiveAdmin() && $id !== $this->user->getId()) {
+        if (!$this->isAdmin() && $id !== $this->user->getId()) {
             throw new Forbidden();
         }
 

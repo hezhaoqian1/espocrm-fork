@@ -488,6 +488,10 @@ class ServiceTest extends TestCase
         $acl = $this->createMock(Acl::class);
         $acl->method('checkUserPermission')->with($user, Acl\Permission::USER_CALENDAR)->willReturn(true);
         $acl->method('checkScope')->with(Email::ENTITY_TYPE)->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
 
         $serviceFactory = $this->createMock(ServiceFactory::class);
         $serviceFactory->method('checkExists')->willReturn(false);

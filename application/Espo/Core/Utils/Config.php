@@ -177,7 +177,7 @@ class Config
      */
     public function update(): void
     {
-        $this->load();
+        $this->load(true);
     }
 
     /**
@@ -249,6 +249,8 @@ class Config
 
         $configPath = $this->getConfigPath();
 
+        $this->invalidatePath($configPath);
+
         if (!$this->fileManager->isFile($configPath)) {
             throw new RuntimeException("Config file '$configPath' is not found.");
         }
@@ -282,7 +284,7 @@ class Config
         $this->changedData = [];
         $this->removeData = [];
 
-        $this->load();
+        $this->load(true);
 
         return true;
     }
@@ -306,14 +308,14 @@ class Config
         return $this->data;
     }
 
-    private function load(): void
+    private function load(bool $forceReload = false): void
     {
         $systemData = $this->fileManager->getPhpContents($this->systemConfigPath);
-        $data = $this->readFile($this->configPath);
-        $internalData = $this->readFile($this->internalConfigPath);
-        $overrideData = $this->readFile($this->overrideConfigPath);
-        $internalOverrideData = $this->readFile($this->internalOverrideConfigPath);
-        $stateConfigData = $this->readFile($this->stateConfigPath);
+        $data = $this->readFile($this->configPath, $forceReload);
+        $internalData = $this->readFile($this->internalConfigPath, $forceReload);
+        $overrideData = $this->readFile($this->overrideConfigPath, $forceReload);
+        $internalOverrideData = $this->readFile($this->internalOverrideConfigPath, $forceReload);
+        $stateConfigData = $this->readFile($this->stateConfigPath, $forceReload);
 
         $this->data = $this->mergeData(
             systemData: $systemData,
@@ -371,10 +373,31 @@ class Config
     /**
      * @return array<string, mixed>
      */
-    private function readFile(string $path): array
+    private function readFile(string $path, bool $forceReload = false): array
     {
+        if ($forceReload) {
+            $this->invalidatePath($path);
+        }
+
         return $this->fileManager->isFile($path) ?
             $this->fileManager->getPhpContents($path) : [];
+    }
+
+    private function invalidatePath(string $path): void
+    {
+        clearstatcache(true);
+
+        if (!function_exists('opcache_invalidate')) {
+            return;
+        }
+
+        @opcache_invalidate($path, true);
+
+        $realPath = realpath($path);
+
+        if ($realPath !== false && $realPath !== $path) {
+            @opcache_invalidate($realPath, true);
+        }
     }
 
     /**

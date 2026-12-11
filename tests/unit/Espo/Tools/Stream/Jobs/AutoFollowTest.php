@@ -231,6 +231,12 @@ class AutoFollowTest extends TestCase
             ->with($activeUser, $entity)
             ->willReturn(true);
 
+        $this->aclManager
+            ->expects($this->once())
+            ->method('checkEntityRead')
+            ->with($activeUser, $entity)
+            ->willReturn(true);
+
         $subBuilder = $this->createMock(RDBSelectBuilder::class);
         $subBuilder
             ->expects($this->once())
@@ -399,6 +405,14 @@ class AutoFollowTest extends TestCase
                 if ($user->getId() === 'not-impl-user') {
                     throw new AclNotImplemented();
                 }
+
+                return true;
+            });
+
+        $this->aclManager
+            ->method('checkEntityRead')
+            ->willReturnCallback(function (User $user, Entity $e) use ($entity): bool {
+                $this->assertSame($entity, $e);
 
                 return true;
             });
@@ -645,6 +659,7 @@ class AutoFollowTest extends TestCase
             ->willReturn($userRepo);
 
         $this->aclManager->expects($this->once())->method('checkEntityStream')->willReturn(true);
+        $this->aclManager->expects($this->once())->method('checkEntityRead')->willReturn(true);
 
         $subBuilder = $this->createMock(RDBSelectBuilder::class);
         $subBuilder->expects($this->once())->method('where')->with([

@@ -29,16 +29,29 @@
 
 namespace Espo\Core\Select\Where;
 
+use Espo\Core\Di\ConfigAware;
+use Espo\Core\Di\ConfigSetter;
+use Espo\Core\Di\MetadataAware;
+use Espo\Core\Di\MetadataSetter;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Select\Helpers\EntityHelper;
 use Espo\Core\Select\Where\Item\Type;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\ORM\QueryComposer\Util;
 use Espo\ORM\QueryComposer\Util as QueryUtil;
+use Espo\ORM\BaseEntity;
+use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 
 /**
@@ -46,12 +59,18 @@ use Espo\ORM\Type\RelationType;
  *
  * @todo Check read access to foreign entity for belongs-to, belongs-to-parent, has-one.
  */
-class Checker
+class Checker implements MetadataAware, ConfigAware
 {
+    use MetadataSetter;
+    use ConfigSetter;
+
     private ?Entity $seed = null;
+    /** @var array<string, Entity> */
+    private array $foreignSeedMap = [];
 
     private const TYPE_IN_CATEGORY = 'inCategory';
     private const TYPE_IS_USER_FROM_TEAMS = 'isUserFromTeams';
+    private const int MAX_FOREIGN_DEPTH = 4;
 
     /** @var string[] */
     private $nestingTypeList = [
@@ -87,6 +106,17 @@ class Checker
         Type::IS_LINKED_WITH,
         Type::IS_NOT_LINKED_WITH,
         Type::IS_LINKED_WITH_ALL,
+    ];
+
+    /** @var string[] */
+    private array $columnTypeList = [
+        'columnEquals',
+        'columnNotEquals',
+        'columnLike',
+        'columnIn',
+        'columnNotIn',
+        'columnIsNull',
+        'columnIsNotNull',
     ];
 
     public function __construct(
@@ -138,7 +168,15 @@ class Checker
         }
 
         if ($attribute) {
-            $argumentList = Util::getAllAttributesFromComplexExpression($attribute);
+            $attributeToCheck = $type === Type::EXPRESSION && str_ends_with($attribute, ':') ?
+                substr($attribute, 0, -1) :
+                $attribute;
+
+            if (trim($attributeToCheck) === '') {
+                throw new BadRequest("Bad attribute in where.");
+            }
+
+            $argumentList = Util::getAllAttributesFromComplexExpression($attributeToCheck);
 
             foreach ($argumentList as $argument) {
                 $this->checkAttributeExistence($argument, $type);
@@ -160,7 +198,56 @@ class Checker
     private function checkAttributeExistence(string $attribute, string $type): void
     {
         if (str_contains($attribute, '.')) {
-            // @todo Check existence of foreign attributes.
+            $parts = explode('.', $attribute);
+
+            if (count($parts) !== 2) {
+                throw new BadRequest("Invalid attribute path '$attribute' in where.");
+            }
+
+            [$link, $foreignAttribute] = $parts;
+
+            if (!$link) {
+                throw new BadRequest("Empty relation in path in where.");
+            }
+
+            if (!$foreignAttribute) {
+                throw new BadRequest("Empty attribute in path in where.");
+            }
+
+            if (!$this->getSeed()->hasRelation($link)) {
+                return;
+            }
+
+            if ($this->getSeed()->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
+                $defs = $this->entityManager->getDefs();
+                $entityTypeList = $defs
+                    ->tryGetEntity($this->entityType)
+                    ?->tryGetField($link)
+                    ?->getParam('entityList') ?? [];
+
+                foreach ($entityTypeList as $foreignEntityType) {
+                    if (
+                        is_string($foreignEntityType) &&
+                        $defs->hasEntity($foreignEntityType) &&
+                        $this->getForeignSeed($foreignEntityType)->hasAttribute($foreignAttribute)
+                    ) {
+                        return;
+                    }
+                }
+
+                throw new BadRequest("Not existing attribute '$attribute' in where.");
+            }
+
+            $foreignEntityType = $this->getRelationEntityType($this->getSeed(), $link);
+
+            if (!$foreignEntityType) {
+                return;
+            }
+
+            if (!$this->getForeignSeed($foreignEntityType)->hasAttribute($foreignAttribute)) {
+                throw new BadRequest("Not existing attribute '$attribute' in where.");
+            }
+
             return;
         }
 
@@ -185,6 +272,15 @@ class Checker
     {
         $entityType = $this->entityType;
 
+        $includeMiddleAlways =
+            $type === Type::IS_NULL ||
+            $type === Type::IS_NOT_NULL ||
+            $type === Type::EVER ||
+            (
+                $value === null &&
+                in_array($type, [Type::EQUALS, Type::NOT_EQUALS, Type::ON, Type::NOT_ON], true)
+            );
+
         if (str_contains($attribute, '.')) {
             [$link, $attribute] = explode('.', $attribute);
 
@@ -193,6 +289,7 @@ class Checker
                 aclCheck: $aclCheck,
                 link: $link,
                 attribute: $attribute,
+                includeMiddleAlways: $includeMiddleAlways,
             );
 
             return;
@@ -210,15 +307,283 @@ class Checker
             return;
         }
 
-        if (!$aclCheck) {
-            $this->assertAttributeSystemRead($entityType, $attribute);
+        if (in_array($type, $this->columnTypeList, true)) {
+            if (!$aclCheck) {
+                $this->assertAttributeSystemRead($entityType, $attribute);
+            } else if (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType))) {
+                throw new Forbidden("Forbidden attribute '$attribute' in where.");
+            }
+
+            if (!$this->metadata instanceof Metadata) {
+                throw new Forbidden("Cannot verify column where item '$attribute' without metadata.");
+            }
+
+            $link = $this->metadata->get(['entityDefs', $entityType, 'fields', $attribute, 'link']);
+            $column = $this->metadata->get(['entityDefs', $entityType, 'fields', $attribute, 'column']);
+
+            if (!is_string($link) || $link === '' || !is_string($column) || $column === '') {
+                throw new BadRequest("Bad where item 'column'.");
+            }
+
+            $this->checkLink(
+                type: $type,
+                entityType: $entityType,
+                link: $link,
+                value: null,
+                aclCheck: $aclCheck,
+            );
 
             return;
         }
 
-        if (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType))) {
+        if (!$aclCheck) {
+            $this->assertAttributeSystemRead($entityType, $attribute);
+        } elseif (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType))) {
             throw new Forbidden("Forbidden attribute '$attribute' in where.");
         }
+
+        $this->checkPersonNameComponentPermission(
+            entityType: $entityType,
+            attribute: $attribute,
+            aclCheck: $aclCheck,
+            includeMiddleAlways: $includeMiddleAlways,
+        );
+
+        $this->checkForeignAttributePermission($entityType, $attribute, $aclCheck, $includeMiddleAlways, 0);
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws BadRequest
+     */
+    private function checkForeignAttributePermission(
+        string $entityType,
+        string $attribute,
+        bool $aclCheck,
+        bool $includeMiddleAlways = false,
+        int $depth = 0,
+    ): void {
+        $attrDefs = $this->entityManager
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute);
+
+        $attrType = $attrDefs?->getType();
+        $relation = $attrDefs?->getParam(AttributeParam::RELATION);
+        $foreign = $attrDefs?->getParam(AttributeParam::FOREIGN);
+
+        if ($attrType === null && $entityType === $this->entityType) {
+            $seed = $this->getSeed();
+            $attrType = $seed->getAttributeType($attribute);
+
+            if ($seed instanceof BaseEntity) {
+                if (!is_string($relation) || $relation === '') {
+                    $relation = $seed->getAttributeParam($attribute, AttributeParam::RELATION);
+                }
+
+                if ($foreign === null) {
+                    $foreign = $seed->getAttributeParam($attribute, AttributeParam::FOREIGN);
+                }
+            }
+        }
+
+        if ($attrType !== AttributeType::FOREIGN) {
+            return;
+        }
+
+        if ($depth >= self::MAX_FOREIGN_DEPTH) {
+            throw new Forbidden("Forbidden foreign attribute '$attribute' in where.");
+        }
+
+        if (!is_string($relation) || $relation === '') {
+            throw new Forbidden("Bad foreign attribute '$attribute' in where.");
+        }
+
+        // Built-in curated projection User.auth2FA (onlyAdmin) reads UserData.auth2FA while User.userData
+        // remains forbidden even for Admins so UserData.auth2FATotpSecret cannot be traversed directly.
+        if (
+            $entityType === User::ENTITY_TYPE &&
+            $attribute === 'auth2FA' &&
+            $relation === 'userData' &&
+            $foreign === 'auth2FA'
+        ) {
+            $seed = $entityType === $this->entityType ? $this->getSeed() : $this->getForeignSeed($entityType);
+            $foreignEntityType = $this->getRelationEntityType($seed, $relation);
+
+            if (!$foreignEntityType) {
+                throw new Forbidden("Bad relation '$relation' in where.");
+            }
+
+            if (!$aclCheck) {
+                $this->assertAttributeRead($foreignEntityType, $foreign, $relation);
+
+                return;
+            }
+
+            if (!$this->checkScopeRead($foreignEntityType)) {
+                throw new Forbidden("Forbidden relation '$relation' in where.");
+            }
+
+            if (in_array($foreign, $this->acl->getScopeForbiddenAttributeList($foreignEntityType), true)) {
+                throw new Forbidden("Forbidden attribute '$relation.$foreign' in where.");
+            }
+
+            return;
+        }
+
+        $foreignAttrList = [];
+
+        if (is_array($foreign)) {
+            foreach ($foreign as $part) {
+                if ($part === ' ') {
+                    continue;
+                }
+
+                if (!is_string($part) || $part === '') {
+                    throw new Forbidden("Bad foreign attribute '$attribute' in where.");
+                }
+
+                $foreignAttrList[] = $part;
+            }
+        } elseif (is_string($foreign) && $foreign !== '') {
+            $foreignAttrList[] = $foreign;
+        }
+
+        if ($foreignAttrList === []) {
+            throw new Forbidden("Bad foreign attribute '$attribute' in where.");
+        }
+
+        foreach ($foreignAttrList as $foreignAttr) {
+            $this->checkAttributePermissionWithLink(
+                entityType: $entityType,
+                aclCheck: $aclCheck,
+                link: $relation,
+                attribute: $foreignAttr,
+                includeMiddleAlways: $includeMiddleAlways,
+                depth: $depth,
+            );
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function checkPersonNameComponentPermission(
+        string $entityType,
+        string $attribute,
+        bool $aclCheck,
+        bool $includeMiddleAlways = false,
+        ?string $link = null,
+    ): void {
+        if (!$this->isPersonNameField($entityType, $attribute)) {
+            return;
+        }
+
+        $ucName = ucfirst($attribute);
+        $partList = ['first' . $ucName, 'last' . $ucName];
+        $middleAttr = 'middle' . $ucName;
+
+        $includeMiddle = $includeMiddleAlways;
+
+        if (!$includeMiddle) {
+            /** @var ?Config $config */
+            $config = $this->config;
+            $format = $config?->get('personNameFormat');
+
+            if ($format === 'firstMiddleLast' || $format === 'lastFirstMiddle') {
+                $includeMiddle = true;
+            }
+        }
+
+        if (!$includeMiddle) {
+            $attrDefs = $this->entityManager
+                ->getDefs()
+                ->tryGetEntity($entityType)
+                ?->tryGetAttribute($attribute);
+
+            if ($attrDefs !== null) {
+                foreach (['select', 'selectForeign'] as $paramName) {
+                    $paramValue = $attrDefs->getParam($paramName);
+
+                    if ($this->expressionParamContainsToken($paramValue, $middleAttr)) {
+                        $includeMiddle = true;
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        if ($includeMiddle) {
+            $partList[] = $middleAttr;
+        }
+
+        $label = $link !== null ? "$link.$attribute" : $attribute;
+
+        if (!$aclCheck) {
+            foreach ($partList as $part) {
+                if ($link !== null) {
+                    $this->assertAttributeRead($entityType, $part, $link);
+                } else {
+                    $this->assertAttributeSystemRead($entityType, $part);
+                }
+
+                $this->assertFieldSystemRead($entityType, $part);
+            }
+
+            return;
+        }
+
+        $forbiddenAttrList = $this->acl->getScopeForbiddenAttributeList($entityType);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType);
+
+        foreach ($partList as $part) {
+            if (
+                in_array($part, $forbiddenAttrList, true) ||
+                in_array($part, $forbiddenFieldList, true)
+            ) {
+                throw new Forbidden("Forbidden attribute '$label' in where.");
+            }
+        }
+    }
+
+    private function isPersonNameField(string $entityType, string $field): bool
+    {
+        $fieldType = $this->entityManager
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetField($field)
+            ?->getType();
+
+        if ($fieldType === FieldType::PERSON_NAME) {
+            return true;
+        }
+
+        if ($fieldType !== null) {
+            return false;
+        }
+
+        /** @var ?Metadata $metadata */
+        $metadata = $this->metadata;
+
+        return $metadata?->get(['entityDefs', $entityType, 'fields', $field, 'type']) === FieldType::PERSON_NAME;
+    }
+
+    private function expressionParamContainsToken(mixed $param, string $token): bool
+    {
+        if (is_string($param)) {
+            return str_contains($param, $token);
+        }
+
+        if (is_array($param)) {
+            foreach ($param as $item) {
+                if ($this->expressionParamContainsToken($item, $token)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -230,6 +595,8 @@ class Checker
         bool $aclCheck,
         string $link,
         string $attribute,
+        bool $includeMiddleAlways = false,
+        int $depth = 0,
     ): void {
 
         if (!$link) {
@@ -240,25 +607,36 @@ class Checker
             throw new BadRequest("Empty attribute in path in where.");
         }
 
-        if (!$this->getSeed()->hasRelation($link)) {
+        $seed = $entityType === $this->entityType
+            ? $this->getSeed()
+            : $this->getForeignSeed($entityType);
+
+        if (!$seed->hasRelation($link)) {
             // TODO allow alias
             throw new Forbidden("Bad relation '$link' in where.");
         }
 
-        $foreignEntityType = $this->getRelationEntityType($this->getSeed(), $link);
+        $foreignEntityType = $this->getRelationEntityType($seed, $link);
 
         if (!$aclCheck) {
             $this->assertLinkSystemRead($entityType, $link);
+            $this->assertFieldSystemRead($entityType, $link);
 
-            if ($this->getSeed()->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
+            if ($seed->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
                 $entityTypeList = $this->entityManager
                     ->getDefs()
-                    ->getEntity($entityType)
-                    ->tryGetField($link)
+                    ->tryGetEntity($entityType)
+                    ?->tryGetField($link)
                     ?->getParam('entityList') ?? [];
+
+                if ($entityTypeList === []) {
+                    throw new Forbidden("Bad relation '$link' in where.");
+                }
 
                 foreach ($entityTypeList as $foreignEntityType) {
                     $this->assertAttributeRead($foreignEntityType, $attribute, $link);
+                    $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $link);
+                    $this->checkForeignAttributePermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $depth + 1);
                 }
 
                 return;
@@ -269,6 +647,8 @@ class Checker
             }
 
             $this->assertAttributeRead($foreignEntityType, $attribute, $link);
+            $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $link);
+            $this->checkForeignAttributePermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $depth + 1);
 
             return;
         }
@@ -278,7 +658,8 @@ class Checker
         }
 
         if (
-            !$this->acl->checkScope($foreignEntityType) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($entityType)) ||
+            !$this->checkScopeRead($foreignEntityType) ||
             in_array($link, $this->acl->getScopeForbiddenLinkList($entityType))
         ) {
             throw new Forbidden("Forbidden relation '$link' in where.");
@@ -287,6 +668,9 @@ class Checker
         if (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($foreignEntityType))) {
             throw new Forbidden("Forbidden attribute '$link.$attribute' in where.");
         }
+
+        $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, true, $includeMiddleAlways, $link);
+        $this->checkForeignAttributePermission($foreignEntityType, $attribute, true, $includeMiddleAlways, $depth + 1);
     }
 
     private function getSeed(): Entity
@@ -294,6 +678,13 @@ class Checker
         $this->seed ??= $this->entityManager->getNewEntity($this->entityType);
 
         return $this->seed;
+    }
+
+    private function getForeignSeed(string $entityType): Entity
+    {
+        $this->foreignSeedMap[$entityType] ??= $this->entityManager->getNewEntity($entityType);
+
+        return $this->foreignSeedMap[$entityType];
     }
 
     private function getRelationEntityType(Entity $entity, string $relation): ?string
@@ -323,15 +714,36 @@ class Checker
             throw new Forbidden("Bad relation '$link' in where, no foreign entity type.");
         }
 
+        $linkForeignEntityType = $foreignEntityType;
+
         if ($type === self::TYPE_IS_USER_FROM_TEAMS) {
+            if ($linkForeignEntityType !== User::ENTITY_TYPE) {
+                throw new Forbidden("Bad relation '$link' in where.");
+            }
+
             $foreignEntityType = Team::ENTITY_TYPE;
         }
 
         if ($aclCheck) {
             if (
                 in_array($link, $this->acl->getScopeForbiddenFieldList($entityType)) ||
-                !$this->acl->checkScope($foreignEntityType) ||
+                !$this->checkScopeRead($linkForeignEntityType) ||
+                (
+                    $foreignEntityType !== $linkForeignEntityType &&
+                    !$this->checkScopeRead($foreignEntityType)
+                ) ||
                 in_array($link, $this->acl->getScopeForbiddenLinkList($entityType))
+            ) {
+                throw new Forbidden("Forbidden link '$link' in where.");
+            }
+
+            if (
+                $type === self::TYPE_IS_USER_FROM_TEAMS &&
+                (
+                    in_array('teams', $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE), true) ||
+                    in_array('teams', $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE), true) ||
+                    in_array('users', $this->acl->getScopeForbiddenLinkList(Team::ENTITY_TYPE), true)
+                )
             ) {
                 throw new Forbidden("Forbidden link '$link' in where.");
             }
@@ -410,6 +822,15 @@ class Checker
     {
         if (!$this->systemRestriction->checkAttributeRead($entityType, $attribute)) {
             throw new Forbidden("System restricted attribute '$link.$attribute' in where.");
+        }
+    }
+
+    private function checkScopeRead(string $scope): bool
+    {
+        try {
+            return $this->acl->checkScope($scope, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
         }
     }
 }

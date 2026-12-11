@@ -30,6 +30,7 @@
 namespace tests\unit\Espo\Tools\Notification;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Field\Link;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Name\Field;
@@ -288,11 +289,20 @@ class RecordServiceTest extends TestCase
                 ],
             ],
             User::ENTITY_TYPE => [
+                'fields' => [
+                    'teams' => ['type' => FieldType::LINK_MULTIPLE],
+                ],
                 'attributes' => [
                     'id' => ['type' => AttributeType::ID],
+                    'type' => ['type' => AttributeType::VARCHAR],
                     'userName' => ['type' => AttributeType::VARCHAR],
                     'firstName' => ['type' => AttributeType::VARCHAR],
                     'lastName' => ['type' => AttributeType::VARCHAR],
+                    'teamsIds' => [
+                        'type' => AttributeType::JSON_ARRAY,
+                        'notStorable' => true,
+                        AttributeParam::IS_LINK_MULTIPLE_ID_LIST => true,
+                    ],
                     'name' => [
                         'type' => AttributeType::VARCHAR,
                         'notStorable' => true,
@@ -448,6 +458,15 @@ class RecordServiceTest extends TestCase
         $this->entityManager->method('getEntityFactory')->willReturn($this->entityFactory);
 
         $this->acl = $this->createMock(Acl::class);
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('tryCheck')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(true);
+        $this->acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $this->acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $this->acl->method('checkAdmin')->willReturn(false);
+
         $this->metadata = $this->createMock(Metadata::class);
         $this->metadata->method('get')->willReturn([]);
         $this->noteAccessControl = $this->createMock(NoteAccessControl::class);
@@ -620,6 +639,7 @@ class RecordServiceTest extends TestCase
         );
         $user->set('id', $id);
         $user->set('userName', $id);
+        $user->set('teamsIds', []);
         $user->setAsNotNew();
         $user->setAsFetched();
 
@@ -935,10 +955,18 @@ class RecordServiceTest extends TestCase
         $noteStats = [];
         $accountStats = [];
         $caseStats = [];
+        $attachmentStats = [];
+        $userStats = [];
+        $teamStats = [];
+        $portalStats = [];
 
         $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, $notesById, $noteStats);
         $accountRepo = $this->createRecordRepository('Account', $accountsById, $accountStats);
         $caseRepo = $this->createRecordRepository('Case', $casesById, $caseStats);
+        $attachmentRepo = $this->createRecordRepository(Attachment::ENTITY_TYPE, [], $attachmentStats);
+        $userRepo = $this->createRecordRepository(User::ENTITY_TYPE, [], $userStats);
+        $teamRepo = $this->createRecordRepository(Team::ENTITY_TYPE, [], $teamStats);
+        $portalRepo = $this->createRecordRepository(Portal::ENTITY_TYPE, [], $portalStats);
 
         $this->entityManager
             ->method('getRDBRepositoryByClass')
@@ -947,14 +975,40 @@ class RecordServiceTest extends TestCase
 
         $this->entityManager
             ->method('hasRepository')
-            ->willReturnCallback(static fn (string $type): bool => in_array($type, ['Account', 'Case'], true));
+            ->willReturnCallback(static fn (string $type): bool => in_array($type, [
+                'Account',
+                'Case',
+                Attachment::ENTITY_TYPE,
+                User::ENTITY_TYPE,
+                Team::ENTITY_TYPE,
+                Portal::ENTITY_TYPE,
+            ], true));
 
         $this->entityManager
             ->method('getRepository')
             ->willReturnCallback(static fn (string $type): RDBRepository => match ($type) {
                 'Account' => $accountRepo,
                 'Case' => $caseRepo,
+                Attachment::ENTITY_TYPE => $attachmentRepo,
+                User::ENTITY_TYPE => $userRepo,
+                Team::ENTITY_TYPE => $teamRepo,
+                Portal::ENTITY_TYPE => $portalRepo,
                 default => throw new \RuntimeException("Unexpected repository $type"),
+            });
+
+        $usersById = [
+            'u-1' => $this->createUser('u-1'),
+            'u-2' => $this->createUser('u-2'),
+            'u-creator' => $this->createUser('u-creator'),
+        ];
+
+        $this->entityManager
+            ->method('getEntityById')
+            ->willReturnCallback(static fn (string $type, string $id): ?CoreEntity => match ($type) {
+                'Account' => $accountsById[$id] ?? null,
+                'Case' => $casesById[$id] ?? null,
+                User::ENTITY_TYPE => $usersById[$id] ?? null,
+                default => null,
             });
 
         $executedQueries = [];
@@ -1266,7 +1320,10 @@ class RecordServiceTest extends TestCase
 
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
         $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->entityManager->method('getRepository')->willReturnMap([
+            ['Account', $accountRepo],
+            [Attachment::ENTITY_TYPE, $this->createMock(RDBRepository::class)],
+        ]);
         $this->queryExecutor->method('execute')->willReturn($this->createStatementFromRows([]));
 
         $removedIds = [];
@@ -1328,7 +1385,10 @@ class RecordServiceTest extends TestCase
 
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
         $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->entityManager->method('getRepository')->willReturnMap([
+            ['Account', $accountRepo],
+            [Attachment::ENTITY_TYPE, $this->createMock(RDBRepository::class)],
+        ]);
         $this->queryExecutor
             ->method('execute')
             ->willReturn($this->createStatementFromRows([
@@ -1542,7 +1602,10 @@ class RecordServiceTest extends TestCase
 
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
         $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->entityManager->method('getRepository')->willReturnMap([
+            ['Account', $accountRepo],
+            [Attachment::ENTITY_TYPE, $this->createMock(RDBRepository::class)],
+        ]);
 
         $executedFroms = [];
         $this->queryExecutor
@@ -1591,7 +1654,10 @@ class RecordServiceTest extends TestCase
 
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
         $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->entityManager->method('getRepository')->willReturnMap([
+            ['Account', $accountRepo],
+            [Attachment::ENTITY_TYPE, $this->createMock(RDBRepository::class)],
+        ]);
 
         $attachmentQueryCount = 0;
         $this->queryExecutor
@@ -1646,9 +1712,10 @@ class RecordServiceTest extends TestCase
             ->method('apply')
             ->willReturnCallback(function (Note $appliedNote, User $appliedUser) use (&$events, $user): void {
                 $this->assertSame($user, $appliedUser);
-                // Must run BEFORE parentName and attachments are loaded.
-                $this->assertFalse($appliedNote->has('parentName'));
-                $this->assertFalse($appliedNote->has('attachmentsIds'));
+                // Hardening canonical order: NoteAccessControl::apply() runs AFTER batched field loading
+                // (so email relatedName/attachments can be scrubbed) and BEFORE noteData serialization.
+                $this->assertSame('Acc 1', $appliedNote->get('parentName'));
+                $this->assertSame([], $appliedNote->get('attachmentsIds'));
                 $appliedNote->setData((object) ['fields' => []]);
                 $events[] = 'acl';
             });
@@ -1685,7 +1752,7 @@ class RecordServiceTest extends TestCase
 
         $items = [...$result];
 
-        $this->assertSame('acl', $events[0]);
+        $this->assertSame('acl', end($events));
         $this->assertContains('parent', $events);
         $this->assertContains('attachments', $events);
         $this->assertSame([], $items[0]->get('noteData')->data->fields);
@@ -1889,8 +1956,10 @@ class RecordServiceTest extends TestCase
 
         $accountStats = [];
         $caseStats = [];
+        $leadStats = [];
         $accountRepo = $this->createRecordRepository('Account', $accountsById, $accountStats);
         $caseRepo = $this->createRecordRepository('Case', $casesById, $caseStats);
+        $leadRepo = $this->createRecordRepository('Lead', [], $leadStats);
 
         $this->entityManager
             ->method('getRDBRepositoryByClass')
@@ -1904,6 +1973,7 @@ class RecordServiceTest extends TestCase
             ->willReturnCallback(static fn (string $type): RDBRepository => match ($type) {
                 'Account' => $accountRepo,
                 'Case' => $caseRepo,
+                'Lead' => $leadRepo,
                 default => throw new \RuntimeException("Repository $type must not be queried"),
             });
         // Prevent fallback per-entity getRDBRepository calls from succeeding silently.
@@ -1930,6 +2000,7 @@ class RecordServiceTest extends TestCase
         $this->assertSame(1, $unionExecuted);
         $this->assertSame(1, $accountStats['findCalls'], '10 grouped Account items must load in 1 batch query');
         $this->assertSame(1, $caseStats['findCalls'], '9 grouped Case items must load in 1 batch query');
+        $this->assertSame(0, $leadStats['findCalls'], 'Overflow Lead group must not load relatedParentName');
         $this->assertCount(20, $items);
 
         // Verify Account items (1..9 found, 10 deleted -> null).
@@ -2357,7 +2428,10 @@ class RecordServiceTest extends TestCase
 
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
         $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Account')->willReturn($accountRepo);
+        $this->entityManager->method('getRepository')->willReturnMap([
+            ['Account', $accountRepo],
+            [Attachment::ENTITY_TYPE, $this->createMock(RDBRepository::class)],
+        ]);
 
         $this->queryExecutor
             ->method('execute')
@@ -2694,6 +2768,8 @@ class RecordServiceTest extends TestCase
         $noteStats = [];
         $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, ['note-empty-row' => $note], $noteStats);
         $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
 
         $this->queryExecutor
             ->method('execute')

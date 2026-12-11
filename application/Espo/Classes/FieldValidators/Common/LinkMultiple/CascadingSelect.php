@@ -40,6 +40,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\DynamicLogic\CascadingFields\ItemsProvider;
 use Espo\Tools\DynamicLogic\CascadingFields\ValidationHelper;
+use stdClass;
 
 /**
  * @implements Validator<Entity>
@@ -65,9 +66,9 @@ class CascadingSelect implements Validator
             return null;
         }
 
-        $linkValue = $entity->getValueObject($field);
+        $idList = $this->resolveIdList($entity, $field);
 
-        if (!$linkValue instanceof LinkMultiple || !$linkValue->getIdList()) {
+        if ($idList === []) {
             return null;
         }
 
@@ -83,7 +84,7 @@ class CascadingSelect implements Validator
         $valueEntities = $this->entityManager
             ->getRDBRepository($entityType)
             ->where([
-                Attribute::ID => $linkValue->getIdList(),
+                Attribute::ID => $idList,
             ])
             ->find();
 
@@ -106,5 +107,85 @@ class CascadingSelect implements Validator
         }
 
         return null;
+    }
+
+    /**
+     * Resolve effective link-multiple IDs without calling loadLinkMultipleField()
+     * when `{field}Ids` is omitted and `{field}Columns` is provided.
+     *
+     * @return string[]
+     */
+    private function resolveIdList(CoreEntity $entity, string $field): array
+    {
+        $idsAttr = $field . 'Ids';
+        $columnsAttr = $field . 'Columns';
+
+        if ($entity->has($idsAttr)) {
+            $rawIds = $entity->get($idsAttr);
+
+            if (!is_array($rawIds)) {
+                return [];
+            }
+
+            return array_values(array_filter(
+                $rawIds,
+                static fn ($id): bool => is_string($id) && $id !== ''
+            ));
+        }
+
+        if ($entity->has($columnsAttr)) {
+            $rawColumns = $entity->get($columnsAttr);
+            $columnIds = $rawColumns instanceof stdClass ?
+                array_values(array_filter(
+                    array_map(
+                        static fn ($id): string => (string) $id,
+                        array_keys(get_object_vars($rawColumns))
+                    ),
+                    static fn (string $id): bool => $id !== ''
+                )) :
+                [];
+
+            $existingIds = $entity->isNew() ? [] : $this->getExistingIdList($entity, $field);
+
+            return array_values(array_unique(array_merge($existingIds, $columnIds)));
+        }
+
+        $linkValue = $entity->getValueObject($field);
+
+        if (!$linkValue instanceof LinkMultiple) {
+            return [];
+        }
+
+        return $linkValue->getIdList();
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getExistingIdList(CoreEntity $entity, string $field): array
+    {
+        if (!$entity->hasId()) {
+            return [];
+        }
+
+        $entityDefs = $this->defs->getEntity($entity->getEntityType());
+
+        if (!$entityDefs->hasRelation($field)) {
+            return [];
+        }
+
+        $collection = $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->getRelation($entity, $field)
+            ->select([Attribute::ID])
+            ->find();
+
+        $idList = [];
+
+        foreach ($collection as $item) {
+            $idList[] = $item->getId();
+        }
+
+        return $idList;
     }
 }

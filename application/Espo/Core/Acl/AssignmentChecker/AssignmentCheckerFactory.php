@@ -29,12 +29,16 @@
 
 namespace Espo\Core\Acl\AssignmentChecker;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\AssignmentChecker;
 use Espo\Core\Acl\DefaultAssignmentChecker;
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 
 class AssignmentCheckerFactory
@@ -44,7 +48,8 @@ class AssignmentCheckerFactory
 
     public function __construct(
         private Metadata $metadata,
-        private InjectableFactory $injectableFactory
+        private InjectableFactory $injectableFactory,
+        private ?AclManager $aclManager = null,
     ) {}
 
     /**
@@ -53,11 +58,34 @@ class AssignmentCheckerFactory
      * @return AssignmentChecker<Entity>
      * @throws NotImplemented
      */
-    public function create(string $scope): AssignmentChecker
+    public function create(string $scope, ?User $user = null, ?Acl $acl = null): AssignmentChecker
     {
         $className = $this->getClassName($scope);
 
-        return $this->injectableFactory->create($className);
+        if ($user !== null && $acl === null && $this->aclManager !== null) {
+            $acl = $this->aclManager->createUserAcl($user);
+        }
+
+        if ($user === null && $acl === null) {
+            return $this->injectableFactory->create($className);
+        }
+
+        $binding = BindingContainerBuilder::create();
+
+        if ($user !== null) {
+            $binding->bindInstance(User::class, $user);
+        }
+
+        if ($acl !== null) {
+            $binding->bindInstance(Acl::class, $acl);
+        }
+
+        return $this->injectableFactory->createWithBinding($className, $binding->build());
+    }
+
+    public function isCustom(string $scope): bool
+    {
+        return (bool) $this->metadata->get(['aclDefs', $scope, 'assignmentCheckerClassName']);
     }
 
     /**

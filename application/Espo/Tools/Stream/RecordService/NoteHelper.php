@@ -29,9 +29,14 @@
 
 namespace Espo\Tools\Stream\RecordService;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Di;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
@@ -39,8 +44,11 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
 use stdClass;
 
-class NoteHelper
+class NoteHelper implements Di\AclAware, Di\ConfigAware
 {
+    use Di\AclSetter;
+    use Di\ConfigSetter;
+
     private const int BATCH_SIZE = 1000;
 
     public function __construct(
@@ -48,35 +56,42 @@ class NoteHelper
         private FieldUtil $fieldUtil
     ) {}
 
-    public function prepare(Note $note): void
+    public function prepare(Note $note, ?Acl $acl = null): void
     {
         if ($note->getType() === Note::TYPE_UPDATE) {
-            $this->prepareNoteUpdate($note);
+            $this->prepareNoteUpdate($note, $acl);
         }
     }
 
     /**
-     * Batch equivalent of calling `prepare($note)` on each note in a collection.
+     * Batch equivalent of calling `prepare()` on each note.
      *
      * @param iterable<Note> $notes
      */
-    public function prepareCollection(iterable $notes): void
+    public function prepareCollection(iterable $notes, ?Acl $acl = null): void
     {
         $defs = $this->entityManager->getDefs();
 
-        /** @var array<string, array<string, string>> $idsByForeignType */
-        $idsByForeignType = [];
-
-        /** @var array<int, array{stdClass, string, string, string[]}> $pendingFields */
-        $pendingFields = [];
+        /** @var ?Acl $injectedAcl */
+        $injectedAcl = $this->acl;
+        $effectiveAcl = $acl ?? ($injectedAcl instanceof Acl ? $injectedAcl : null);
 
         /** @var array<int, array{Note, stdClass}> $notesToUpdate */
         $notesToUpdate = [];
 
-        $noteIndex = 0;
+        /** @var array<int, array{stdClass, string, string, string[]}> $pendingFields */
+        $pendingFields = [];
+
+        /** @var array<string, array<string, string>> $idsByForeignType */
+        $idsByForeignType = [];
+
+        /** @var array<string, bool> $allowedScopeMap */
+        $allowedScopeMap = [];
+
+        $index = 0;
 
         foreach ($notes as $note) {
-            $currentIndex = $noteIndex++;
+            $currentIndex = $index++;
 
             if ($note->getType() !== Note::TYPE_UPDATE) {
                 continue;
@@ -122,9 +137,9 @@ class NoteHelper
 
                 $notesToUpdate[$currentIndex] = [$note, $data];
 
-                $ids = $was->{$field . 'Ids'} ?? null;
+                $rawIds = $was->{$field . 'Ids'} ?? null;
 
-                if (!is_array($ids)) {
+                if (!is_array($rawIds)) {
                     continue;
                 }
 
@@ -141,22 +156,34 @@ class NoteHelper
                     continue;
                 }
 
+                if ($effectiveAcl === null) {
+                    $pendingFields[] = [$was, $field, $foreignEntityType, []];
+
+                    continue;
+                }
+
+                if (!array_key_exists($foreignEntityType, $allowedScopeMap)) {
+                    $allowedScopeMap[$foreignEntityType] =
+                        $effectiveAcl->tryCheck($foreignEntityType, Table::ACTION_READ) &&
+                        $this->canReadEntityName($effectiveAcl, $foreignEntityType);
+                }
+
+                if (!$allowedScopeMap[$foreignEntityType]) {
+                    $pendingFields[] = [$was, $field, $foreignEntityType, []];
+
+                    continue;
+                }
+
                 /** @var array<string, string> $normalizedIds */
                 $normalizedIds = [];
 
-                foreach ($ids as $rawId) {
-                    if (!is_string($rawId) && !is_int($rawId)) {
+                foreach ($rawIds as $rawId) {
+                    if (!is_string($rawId) || $rawId === '') {
                         continue;
                     }
 
-                    $idStr = (string) $rawId;
-
-                    if ($idStr === '') {
-                        continue;
-                    }
-
-                    $normalizedIds[$idStr] = $idStr;
-                    $idsByForeignType[$foreignEntityType][$idStr] = $idStr;
+                    $normalizedIds[$rawId] = $rawId;
+                    $idsByForeignType[$foreignEntityType][$rawId] = $rawId;
                 }
 
                 $pendingFields[] = [$was, $field, $foreignEntityType, array_values($normalizedIds)];
@@ -170,50 +197,65 @@ class NoteHelper
         /** @var array<string, array<string, mixed>> $nameMap */
         $nameMap = [];
 
-        foreach ($idsByForeignType as $foreignEntityType => $idMap) {
-            if (
-                !$this->entityManager->hasRepository($foreignEntityType) ||
-                !$defs->hasEntity($foreignEntityType)
-            ) {
-                continue;
-            }
+        if ($effectiveAcl !== null) {
+            foreach ($idsByForeignType as $foreignEntityType => $idMap) {
+                if (
+                    !$this->entityManager->hasRepository($foreignEntityType) ||
+                    !$defs->hasEntity($foreignEntityType)
+                ) {
+                    continue;
+                }
 
-            $repository = $this->entityManager->getRepository($foreignEntityType);
+                $repository = $this->entityManager->getRepository($foreignEntityType);
 
-            if (!$repository instanceof RDBRepository) {
-                continue;
-            }
+                if (!$repository instanceof RDBRepository) {
+                    continue;
+                }
 
-            $foreignDefs = $defs->getEntity($foreignEntityType);
-            $hasNameAttr = $foreignDefs->hasAttribute(Field::NAME);
-            $canSelectNameOnly = false;
+                $foreignDefs = $defs->getEntity($foreignEntityType);
+                $hasNameAttr = $foreignDefs->hasAttribute(Field::NAME);
+                $canSelectNameOnly = false;
 
-            if ($hasNameAttr) {
-                $nameAttr = $foreignDefs->getAttribute(Field::NAME);
-                $canSelectNameOnly =
-                    !$nameAttr->isNotStorable() ||
-                    $nameAttr->getType() === Entity::FOREIGN ||
-                    (bool) $nameAttr->getParam('select');
-            }
+                if ($hasNameAttr) {
+                    $nameAttr = $foreignDefs->getAttribute(Field::NAME);
+                    $canSelectNameOnly =
+                        !$nameAttr->isNotStorable() ||
+                        $nameAttr->getType() === Entity::FOREIGN ||
+                        (bool) $nameAttr->getParam('select');
+                }
 
-            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
-                $builder = match (true) {
-                    $hasNameAttr && $canSelectNameOnly => $repository
-                        ->select([Attribute::ID, Field::NAME])
-                        ->where([Attribute::ID => $chunk]),
-                    $hasNameAttr => $repository
-                        ->where([Attribute::ID => $chunk]),
-                    default => $repository
-                        ->select([Attribute::ID])
-                        ->where([Attribute::ID => $chunk]),
-                };
+                // Only narrow SELECT when user has LEVEL_ALL read; non-ALL levels require owner/team/account fields for tryCheck().
+                $isLevelAll = $effectiveAcl->getLevel($foreignEntityType, Table::ACTION_READ) === Table::LEVEL_ALL;
 
-                $collection = $builder->sth()->find();
+                foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                    if ($isLevelAll) {
+                        $builder = match (true) {
+                            $hasNameAttr && $canSelectNameOnly => $repository
+                                ->select([Attribute::ID, Field::NAME])
+                                ->where([Attribute::ID => $chunk]),
+                            $hasNameAttr => $repository
+                                ->where([Attribute::ID => $chunk]),
+                            default => $repository
+                                ->select([Attribute::ID])
+                                ->where([Attribute::ID => $chunk]),
+                        };
 
-                foreach ($collection as $entity) {
-                    $nameMap[$foreignEntityType][$entity->getId()] = $hasNameAttr
-                        ? $entity->get(Field::NAME)
-                        : null;
+                        $collection = $builder->sth()->find();
+                    } else {
+                        $collection = $repository
+                            ->where([Attribute::ID => $chunk])
+                            ->find();
+                    }
+
+                    foreach ($collection as $entity) {
+                        if (!$effectiveAcl->tryCheck($entity, Table::ACTION_READ)) {
+                            continue;
+                        }
+
+                        $nameMap[$foreignEntityType][$entity->getId()] = $hasNameAttr
+                            ? $entity->get(Field::NAME)
+                            : null;
+                    }
                 }
             }
         }
@@ -236,7 +278,7 @@ class NoteHelper
         }
     }
 
-    private function prepareNoteUpdate(Note $note): void
+    private function prepareNoteUpdate(Note $note, ?Acl $acl = null): void
     {
         $data = $note->getData();
 
@@ -259,13 +301,13 @@ class NoteHelper
         }
 
         foreach ($fieldList as $field) {
-            if ($this->loadNoteUpdateWasForField($note, $field, $was)) {
+            if ($this->loadNoteUpdateWasForField($note, $field, $was, $acl)) {
                 $note->setData($data);
             }
         }
     }
 
-    private function loadNoteUpdateWasForField(Note $note, string $field, stdClass $was): bool
+    private function loadNoteUpdateWasForField(Note $note, string $field, stdClass $was, ?Acl $acl = null): bool
     {
         if (!$note->getParentType() || !$note->getParentId()) {
             return false;
@@ -274,7 +316,7 @@ class NoteHelper
         $type = $this->fieldUtil->getFieldType($note->getParentType(), $field);
 
         if ($type === FieldType::LINK_MULTIPLE) {
-            $this->loadNoteUpdateWasForFieldLinkMultiple($note, $field, $was);
+            $this->loadNoteUpdateWasForFieldLinkMultiple($note, $field, $was, $acl);
 
             return true;
         }
@@ -282,14 +324,18 @@ class NoteHelper
         return false;
     }
 
-    private function loadNoteUpdateWasForFieldLinkMultiple(Note $note, string $field, stdClass $was): void
-    {
-        /** @var ?string[] $ids */
-        $ids = $was->{$field . 'Ids'} ?? null;
+    private function loadNoteUpdateWasForFieldLinkMultiple(
+        Note $note,
+        string $field,
+        stdClass $was,
+        ?Acl $acl = null
+    ): void {
+        /** @var ?array<mixed> $rawIds */
+        $rawIds = $was->{$field . 'Ids'} ?? null;
 
         $names = (object) [];
 
-        if (!is_array($ids)) {
+        if (!is_array($rawIds)) {
             return;
         }
 
@@ -309,16 +355,101 @@ class NoteHelper
             return;
         }
 
-        $collection = $this->entityManager
+        /** @var ?Acl $injectedAcl */
+        $injectedAcl = $this->acl;
+        $effectiveAcl = $acl ?? ($injectedAcl instanceof Acl ? $injectedAcl : null);
+
+        if ($effectiveAcl === null) {
+            $was->{$field . 'Names'} = $names;
+
+            return;
+        }
+
+        if (
+            !$effectiveAcl->tryCheck($foreignEntityType, Table::ACTION_READ) ||
+            !$this->canReadEntityName($effectiveAcl, $foreignEntityType)
+        ) {
+            $was->{$field . 'Names'} = $names;
+
+            return;
+        }
+
+        $ids = array_values(array_unique(array_filter(
+            $rawIds,
+            static fn (mixed $id): bool => is_string($id) && $id !== ''
+        )));
+
+        if ($ids === []) {
+            $was->{$field . 'Names'} = $names;
+
+            return;
+        }
+
+        $builder = $this->entityManager
             ->getRDBRepository($foreignEntityType)
-            ->select([Attribute::ID, Field::NAME])
-            ->where([Attribute::ID => $ids])
-            ->find();
+            ->where([Attribute::ID => $ids]);
+
+        // Only narrow SELECT when user has LEVEL_ALL read; non-ALL levels require owner/team/account fields for tryCheck().
+        if ($effectiveAcl->getLevel($foreignEntityType, Table::ACTION_READ) === Table::LEVEL_ALL) {
+            $builder->select([Attribute::ID, Field::NAME]);
+        }
+
+        $collection = $builder->find();
 
         foreach ($collection as $entity) {
+            if (!$effectiveAcl->tryCheck($entity, Table::ACTION_READ)) {
+                continue;
+            }
+
             $names->{$entity->getId()} = $entity->get(Field::NAME);
         }
 
         $was->{$field . 'Names'} = $names;
+    }
+
+    private function canReadEntityName(Acl $acl, string $entityType): bool
+    {
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        if (
+            !$acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if (
+            $entityType === Email::ENTITY_TYPE &&
+            (
+                !$acl->checkField($entityType, 'subject', Table::ACTION_READ) ||
+                in_array('subject', $forbiddenFields, true) ||
+                in_array('subject', $forbiddenAttrs, true)
+            )
+        ) {
+            return false;
+        }
+
+        if ($this->fieldUtil->getFieldType($entityType, Field::NAME) === FieldType::PERSON_NAME) {
+            /** @var ?Config $config */
+            $config = $this->config;
+            $format = $config instanceof Config ? $config->get('personNameFormat') : null;
+            $nameParts = ($format === 'firstLast' || $format === 'lastFirst')
+                ? ['firstName', 'lastName']
+                : ['firstName', 'middleName', 'lastName'];
+
+            foreach ($nameParts as $part) {
+                if (
+                    !$acl->checkField($entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

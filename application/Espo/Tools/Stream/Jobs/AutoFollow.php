@@ -29,10 +29,14 @@
 
 namespace Espo\Tools\Stream\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
-use Espo\Core\AclManager;
-use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Note;
 use Espo\Entities\StreamSubscription;
@@ -46,16 +50,24 @@ use Espo\Entities\User;
 /**
  * Handles auto-follow.
  */
-class AutoFollow implements Job
+class AutoFollow implements Job, InjectableFactoryAware
 {
     private const int BATCH_SIZE = 500;
+
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private Service $service,
         private NotificationService $notificationService,
         private AclManager $aclManager,
         private EntityManager $entityManager,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function run(Data $data): void
     {
@@ -112,13 +124,15 @@ class AutoFollow implements Job
             foreach ($userIdChunk as $userId) {
                 $user = $usersById["\0" . $userId] ?? null;
 
-                if (!$user || $user->isSystem()) {
+                if (!$user || !$user->isActive() || $user->isSystem()) {
                     continue;
                 }
 
                 try {
-                    $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-                } catch (AclNotImplemented) {
+                    $aclManager = $this->resolveUserAclManager($user);
+                    $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                        $aclManager->checkEntityRead($user, $entity);
+                } catch (NotAvailable|AclNotImplemented) {
                     $hasAccess = false;
                 }
 
@@ -214,5 +228,25 @@ class AutoFollow implements Job
         }
 
         return $uniqueIdList;
+    }
+
+    /**
+     * @throws NotAvailable
+     */
+    private function resolveUserAclManager(User $user): AclManager
+    {
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider !== null) {
+            return $this->userAclManagerProvider->get($user);
+        }
+
+        if ($user->isPortal()) {
+            throw new NotAvailable('UserAclManagerProvider is not available for portal user.');
+        }
+
+        return $this->aclManager;
     }
 }

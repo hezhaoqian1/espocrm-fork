@@ -1,4 +1,7 @@
 {
+    "accessControlFilterClassNameMap": {
+        "mandatory": "Espo\\Classes\\Select\\AuthToken\\AccessControlFilters\\Mandatory"
+    },
     "primaryFilterClassNameMap": {
         "active": "Espo\\Classes\\Select\\AuthToken\\PrimaryFilters\\Active",
         "inactive": "Espo\\Classes\\Select\\AuthToken\\PrimaryFilters\\Inactive"

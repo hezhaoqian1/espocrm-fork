@@ -46,6 +46,7 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\QueryComposer\Util as QueryUtil;
 use PDO;
 
 /**
@@ -102,8 +103,25 @@ class SumRelatedType implements Func
             throw new Error("Not supported link '$link'.");
         }
 
-        if (!$this->systemRestriction->checkLinkRead($foreignEntityType, $field)) {
-            throw new NotAllowedUsage("Cannot read restricted field $foreignEntityType.$field.");
+        if (
+            QueryUtil::isComplexExpression($field) ||
+            str_contains($field, '.') ||
+            preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*\z/', $field) !== 1
+        ) {
+            throw new NotAllowedUsage("Not allowed attribute '$field'.");
+        }
+
+        $foreignEntityDefs = $this->entityManager->getDefs()->tryGetEntity($foreignEntityType);
+
+        if (!$foreignEntityDefs || !$foreignEntityDefs->hasAttribute($field)) {
+            throw new NotAllowedUsage("Unknown attribute '$foreignEntityType.$field'.");
+        }
+
+        if (
+            !$this->systemRestriction->checkAttributeRead($foreignEntityType, $field) ||
+            $foreignEntityDefs->getAttribute($field)->getType() === Entity::PASSWORD
+        ) {
+            throw new NotAllowedUsage("Cannot read restricted attribute $foreignEntityType.$field.");
         }
 
         $foreignLink = $entity->getRelationParam($link, RelationParam::FOREIGN);

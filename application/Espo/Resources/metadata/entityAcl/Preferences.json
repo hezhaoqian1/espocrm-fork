@@ -1,4 +1,5 @@
 {
+    "systemWriteForbidden": true,
     "fields": {
         "data": {
             "forbidden": true

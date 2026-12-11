@@ -29,16 +29,22 @@
 
 namespace Espo\Core\Utils\Config;
 
+use Closure;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\File\Manager as FileManager;
 
 use Exception;
 use RuntimeException;
+use Throwable;
 
 /**
  * Writes into the config.
  */
 class ConfigWriter
 {
+    /** @var array<string, int> */
+    private static array $lockDepth = [];
+
     /** @var array<string, mixed> */
     private $changedData = [];
     /** @var string[] */
@@ -95,9 +101,103 @@ class ConfigWriter
     }
 
     /**
+     * Execute a callback under the shared cross-process config write lock (re-entrant within the same process).
+     *
+     * @template T
+     * @param Closure(): T $callback
+     * @return T
+     */
+    public function runWithLock(Closure $callback): mixed
+    {
+        $configPath = $this->config->getConfigPath();
+
+        if (!is_file($configPath)) {
+            return $callback();
+        }
+
+        $lockDir = realpath(dirname($configPath)) ?: dirname($configPath);
+        $lockPath = $lockDir . DIRECTORY_SEPARATOR . '.config-writer.lock';
+        $permissionPath = dirname($configPath) . '/.config-writer.lock';
+
+        if ((self::$lockDepth[$lockPath] ?? 0) > 0) {
+            self::$lockDepth[$lockPath]++;
+
+            try {
+                return $callback();
+            } finally {
+                self::$lockDepth[$lockPath]--;
+            }
+        }
+
+        clearstatcache(true, $lockPath);
+        $existedBefore = is_file($lockPath);
+        $handle = @fopen($lockPath, 'c');
+
+        if ($handle === false) {
+            throw new RuntimeException("Could not open config lock file '$lockPath'.");
+        }
+
+        $locked = false;
+
+        try {
+            if (!flock($handle, LOCK_EX)) {
+                throw new RuntimeException("Could not acquire config lock '$lockPath'.");
+            }
+
+            $locked = true;
+            self::$lockDepth[$lockPath] = 1;
+
+            if (!$existedBefore) {
+                $this->applyLockFilePermissions($lockPath, $permissionPath);
+            }
+
+            return $callback();
+        } finally {
+            if ($locked) {
+                unset(self::$lockDepth[$lockPath]);
+                flock($handle, LOCK_UN);
+            }
+
+            fclose($handle);
+        }
+    }
+
+    private function applyLockFilePermissions(string $lockPath, string $permissionPath): void
+    {
+        try {
+            /** @var ?array{dir: int|string|null, file: int|string|null, user: int|string|null, group: int|string|null} $perms */
+            $perms = is_array($this->config->get('defaultPermissions')) ?
+                $this->config->get('defaultPermissions') :
+                null;
+            $fileManager = new FileManager($perms);
+            $permission = $fileManager->getPermissionUtils();
+            $required = $permission->getRequiredPermissions($permissionPath);
+
+            $fileMode = $required['file'] ?? '0664';
+            $modeInt = is_string($fileMode) ? (int) octdec($fileMode) : (int) $fileMode;
+            $permission->chmod($lockPath, $modeInt | 0020);
+
+            if (!empty($required['user'])) {
+                $permission->chown($lockPath, $required['user']);
+            }
+
+            if (!empty($required['group'])) {
+                $permission->chgrp($lockPath, $required['group']);
+            }
+        } catch (Throwable) {}
+    }
+
+    /**
      * Save config changes to the file.
      */
     public function save(): void
+    {
+        $this->runWithLock(function (): void {
+            $this->saveLocked();
+        });
+    }
+
+    private function saveLocked(): void
     {
         $changedData = $this->changedData;
 

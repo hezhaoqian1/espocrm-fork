@@ -30,6 +30,7 @@
 namespace Espo\Core\Utils\Acl;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Utils\Config;
 use Espo\Entities\Portal;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
@@ -49,7 +50,8 @@ class UserAclManagerProvider
         private EntityManager $entityManager,
         private AclManager $aclManager,
         private PortalAclManagerContainer $portalAclManagerContainer,
-        private ApplicationState $applicationState
+        private ApplicationState $applicationState,
+        private ?Config $config = null,
     ) {}
 
     /**
@@ -66,27 +68,81 @@ class UserAclManagerProvider
         return $this->map[$key];
     }
 
+    public function resolveActivePortal(User $user): ?Portal
+    {
+        if (!$user->isPortal() || !$user->hasId()) {
+            return null;
+        }
+
+        if ($this->applicationState->isPortal()) {
+            $portal = $this->applicationState->getPortal();
+
+            if (
+                $portal->isActive() &&
+                (
+                    (
+                        $this->applicationState->hasUser() &&
+                        $this->applicationState->getUser()->getId() === $user->getId()
+                    ) ||
+                    $this->entityManager
+                        ->getRDBRepository(User::ENTITY_TYPE)
+                        ->getRelation($user, 'portals')
+                        ->isRelated($portal)
+                )
+            ) {
+                return $portal;
+            }
+        }
+
+        $defaultPortalId = $this->config?->get('defaultPortalId');
+
+        if (is_string($defaultPortalId) && $defaultPortalId !== '') {
+            /** @var ?Portal $defaultPortal */
+            $defaultPortal = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->getRelation($user, 'portals')
+                ->where([
+                    'id' => $defaultPortalId,
+                    'isActive' => true,
+                ])
+                ->findOne();
+
+            if ($defaultPortal) {
+                return $defaultPortal;
+            }
+        }
+
+        /** @var ?Portal */
+        return $this->entityManager
+            ->getRDBRepository(User::ENTITY_TYPE)
+            ->getRelation($user, 'portals')
+            ->where(['isActive' => true])
+            ->order('id')
+            ->findOne();
+    }
+
     /**
      * @throws NotAvailable
      */
     private function load(User $user): AclManager
     {
-        $aclManager = $this->aclManager;
-
-        if ($user->isPortal() && !$this->applicationState->isPortal()) {
-            /** @var ?Portal $portal */
-            $portal = $this->entityManager
-                ->getRDBRepository(User::ENTITY_TYPE)
-                ->getRelation($user, 'portals')
-                ->findOne();
-
-            if (!$portal) {
-                throw new NotAvailable("No portal for portal user '" . $user->getId() . "'.");
-            }
-
-            $aclManager = $this->portalAclManagerContainer->get($portal);
+        if (!$user->isPortal()) {
+            return $this->aclManager;
         }
 
-        return $aclManager;
+        $portal = $this->resolveActivePortal($user);
+
+        if (!$portal) {
+            throw new NotAvailable("No active portal for portal user '" . $user->getId() . "'.");
+        }
+
+        if (
+            $this->applicationState->isPortal() &&
+            $portal->getId() === $this->applicationState->getPortal()->getId()
+        ) {
+            return $this->aclManager;
+        }
+
+        return $this->portalAclManagerContainer->get($portal);
     }
 }

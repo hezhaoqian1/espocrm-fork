@@ -533,30 +533,6 @@ class ServiceBatchOverflowTest extends TestCase
         $applierProvider = $this->createMock(ApplierClassNameListProvider::class);
         $applierProvider->method('get')->with($entityType)->willReturn([]);
 
-        $injectableFactory = $this->createMock(InjectableFactory::class);
-        $injectableFactory->method('create')->willReturnCallback(
-            function (string $className) use ($applierProvider, $filterProvider): object {
-                if ($className === ApplierClassNameListProvider::class) {
-                    return $applierProvider;
-                }
-
-                if ($className === FilterProvider::class) {
-                    return $filterProvider;
-                }
-
-                $this->fail("Unexpected injectableFactory->create($className)");
-            }
-        );
-        $injectableFactory->method('createWithBinding')->willReturnCallback(
-            function (string $className) use ($listLoadProcessor): object {
-                if ($className === ListLoadProcessor::class) {
-                    return $listLoadProcessor;
-                }
-
-                $this->fail("Unexpected injectableFactory->createWithBinding($className)");
-            }
-        );
-
         $selectBuilder = $this->createMock(SelectBuilder::class);
         $selectBuilder->method('from')->willReturnSelf();
         $selectBuilder->method('withStrictAccessControl')->willReturnSelf();
@@ -586,6 +562,38 @@ class ServiceBatchOverflowTest extends TestCase
 
         $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
         $selectBuilderFactory->method('create')->willReturn($selectBuilder);
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')->willReturnCallback(
+            function (string $className) use ($applierProvider, $filterProvider): object {
+                if ($className === ApplierClassNameListProvider::class) {
+                    return $applierProvider;
+                }
+
+                if ($className === FilterProvider::class) {
+                    return $filterProvider;
+                }
+
+                $this->fail("Unexpected injectableFactory->create($className)");
+            }
+        );
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            function (string $className) use ($listLoadProcessor, $selectBuilderFactory, $filterProvider): object {
+                if ($className === ListLoadProcessor::class) {
+                    return $listLoadProcessor;
+                }
+
+                if ($className === SelectBuilderFactory::class) {
+                    return $selectBuilderFactory;
+                }
+
+                if ($className === FilterProvider::class) {
+                    return $filterProvider;
+                }
+
+                $this->fail("Unexpected injectableFactory->createWithBinding($className)");
+            }
+        );
 
         $rdbSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $rdbSelectBuilder
@@ -683,38 +691,6 @@ class ServiceBatchOverflowTest extends TestCase
         $applierProvider = $this->createMock(ApplierClassNameListProvider::class);
         $applierProvider->method('get')->willReturn([]);
 
-        $injectableFactory = $this->createMock(InjectableFactory::class);
-        $injectableFactory->method('create')->willReturnCallback(
-            function (string $className) use ($applierProvider): object {
-                if ($className === ApplierClassNameListProvider::class) {
-                    return $applierProvider;
-                }
-
-                $this->fail("Unexpected injectableFactory->create($className)");
-            }
-        );
-        $injectableFactory->method('createWithBinding')->willReturnCallback(
-            function (string $className) use ($listLoadProcessor): object {
-                if ($className === ListLoadProcessor::class) {
-                    return $listLoadProcessor;
-                }
-
-                $this->fail("Unexpected injectableFactory->createWithBinding($className)");
-            }
-        );
-
-        $foreignRecordService = $this->createMock(Service::class);
-        $foreignRecordService->method('prepareSearchParams')->willReturnArgument(0);
-        $foreignRecordService
-            ->expects($this->exactly($expectedOutputCount))
-            ->method('prepareEntityForOutput')
-            ->willReturnCallback(function (Entity $entity) use (&$log): void {
-                $log[] = 'output:' . $entity->getId();
-            });
-
-        $recordServiceContainer = $this->createMock(ServiceContainer::class);
-        $recordServiceContainer->method('get')->with('Task')->willReturn($foreignRecordService);
-
         $selectBuilder = $this->createMock(SelectBuilder::class);
         $selectBuilder->method('from')->willReturnSelf();
         $selectBuilder
@@ -744,6 +720,42 @@ class ServiceBatchOverflowTest extends TestCase
 
         $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
         $selectBuilderFactory->method('create')->willReturn($selectBuilder);
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')->willReturnCallback(
+            function (string $className) use ($applierProvider): object {
+                if ($className === ApplierClassNameListProvider::class) {
+                    return $applierProvider;
+                }
+
+                $this->fail("Unexpected injectableFactory->create($className)");
+            }
+        );
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            function (string $className) use ($listLoadProcessor, $selectBuilderFactory): object {
+                if ($className === ListLoadProcessor::class) {
+                    return $listLoadProcessor;
+                }
+
+                if ($className === SelectBuilderFactory::class) {
+                    return $selectBuilderFactory;
+                }
+
+                $this->fail("Unexpected injectableFactory->createWithBinding($className)");
+            }
+        );
+
+        $foreignRecordService = $this->createMock(Service::class);
+        $foreignRecordService->method('prepareSearchParams')->willReturnArgument(0);
+        $foreignRecordService
+            ->expects($this->exactly($expectedOutputCount))
+            ->method('prepareEntityForOutput')
+            ->willReturnCallback(function (Entity $entity) use (&$log): void {
+                $log[] = 'output:' . $entity->getId();
+            });
+
+        $recordServiceContainer = $this->createMock(ServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Task')->willReturn($foreignRecordService);
 
         $relationSelectBuilder = $this->createMock(RDBRelationSelectBuilder::class);
         $relationSelectBuilder

@@ -105,8 +105,17 @@ class FieldHelper
 
         $foreignEntityType = $relationDefs->getForeignEntityType();
 
-        $type = $this->ormDefs
-            ->getEntity($foreignEntityType)
+        if (!$this->ormDefs->hasEntity($foreignEntityType)) {
+            return null;
+        }
+
+        $foreignEntityDefs = $this->ormDefs->getEntity($foreignEntityType);
+
+        if (!$foreignEntityDefs->hasField($field)) {
+            return null;
+        }
+
+        $type = $foreignEntityDefs
             ->getField($field)
             ->getType();
 

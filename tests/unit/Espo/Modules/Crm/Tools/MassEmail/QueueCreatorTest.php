@@ -29,11 +29,20 @@
 
 namespace tests\unit\Espo\Modules\Crm\Tools\MassEmail;
 
+use Closure;
+use Espo\Core\AclManager;
 use Espo\Core\Exceptions\Error;
+use Espo\Core\InjectableFactory;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Select\SelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Id\RecordIdGenerator;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\EmailTemplate;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Campaign;
 use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Modules\Crm\Entities\MassEmail;
@@ -59,7 +68,10 @@ use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRelationSelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\SthCollection;
+use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\AttributeType;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use PDO;
@@ -70,8 +82,13 @@ class QueueCreatorTest extends TestCase
 {
     private OrmMetadata $ormMetadata;
 
+    /** @var array<string, MassEmail> */
+    private array $massEmailsById = [];
+
     protected function setUp(): void
     {
+        $this->massEmailsById = [];
+
         $rawDefsMap = [
             EmailAddress::ENTITY_TYPE => [
                 'attributes' => [
@@ -107,6 +124,8 @@ class QueueCreatorTest extends TestCase
                 'attributes' => [
                     'id' => ['type' => AttributeType::ID],
                     'status' => ['type' => AttributeType::VARCHAR],
+                    'createdById' => ['type' => AttributeType::FOREIGN_ID],
+                    'modifiedById' => ['type' => AttributeType::FOREIGN_ID],
                     'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
                 ],
                 'relations' => [],
@@ -123,6 +142,20 @@ class QueueCreatorTest extends TestCase
             TargetList::ENTITY_TYPE => [
                 'attributes' => [
                     'id' => ['type' => AttributeType::ID],
+                    'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
+                ],
+                'relations' => [
+                    'accounts' => ['type' => Entity::MANY_MANY, 'entity' => 'Account'],
+                    'contacts' => ['type' => Entity::MANY_MANY, 'entity' => 'Contact'],
+                    'leads' => ['type' => Entity::MANY_MANY, 'entity' => 'Lead'],
+                    'users' => ['type' => Entity::MANY_MANY, 'entity' => 'User'],
+                ],
+            ],
+            User::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                    'isActive' => ['type' => AttributeType::BOOL, 'default' => true],
                     'deleted' => ['type' => AttributeType::BOOL, 'default' => false],
                 ],
                 'relations' => [],
@@ -164,7 +197,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         // Must NEVER call EmailAddressRepository::getByAddress() (N+1).
@@ -246,7 +286,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertSame(0, $env['getByAddressCalls']);
@@ -307,7 +354,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         // Informational email passes empty where (does not filter @relation.optedOut => false).
@@ -353,7 +407,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['massInsertBatches']);
@@ -388,7 +449,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail, true, $additionalTargets);
 
         // No cleanup DELETE in test mode.
@@ -422,7 +490,14 @@ class QueueCreatorTest extends TestCase
     {
         $massEmail = $this->createMassEmail('me-err', MassEmail::STATUS_IN_PROCESS);
         $env = $this->createEnvironment();
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
 
         $this->expectException(Error::class);
         $this->expectExceptionMessage("Mass Email me-err should has status 'Pending'.");
@@ -443,7 +518,14 @@ class QueueCreatorTest extends TestCase
                 ['id' => 'me-inactive']
             );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(0, $env['deleteQueries']);
@@ -463,7 +545,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['deleteQueries']);
@@ -473,7 +562,7 @@ class QueueCreatorTest extends TestCase
         $this->assertSame(MassEmail::STATUS_COMPLETE, $massEmail->getStatus());
     }
 
-    public function testSetsStatusInProcessWhenItemListNonEmptyButAllFilteredOut(): void
+    public function testSetsStatusCompleteWhenItemListNonEmptyButAllFilteredOut(): void
     {
         $targetList = $this->createTargetList('tl-erased');
         $massEmail = $this->createMassEmail('me-erased', MassEmail::STATUS_PENDING, null, [$targetList]);
@@ -487,15 +576,22 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['deleteQueries']);
         // ERASED address skipped before EmailAddress query -> 0 SELECT queries, 0 massInserts.
         $this->assertCount(0, $env['selectQueries']);
         $this->assertCount(0, $env['massInsertBatches']);
-        // Preserves upstream semantics: $itemList !== [] -> STATUS_IN_PROCESS.
-        $this->assertSame(MassEmail::STATUS_IN_PROCESS, $massEmail->getStatus());
+        // Hardening semantics: $queuedIds === [] -> STATUS_COMPLETE.
+        $this->assertSame(MassEmail::STATUS_COMPLETE, $massEmail->getStatus());
         $this->assertCount(1, $env['savedEntities']);
     }
 
@@ -542,7 +638,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['massInsertBatches']);
@@ -582,7 +685,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['massInsertBatches']);
@@ -632,7 +742,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['selectQueries']);
@@ -682,7 +799,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['selectQueries']);
@@ -717,6 +841,7 @@ class QueueCreatorTest extends TestCase
         );
 
         $creatorHex = new QueueCreator($envHex['entityManager'], $envHex['metadata'], $envHex['log']);
+        $creatorHex->setInjectableFactory($envHex['injectableFactory']);
         $creatorHex->create($massEmailHex);
 
         $hexId = $envHex['massInsertBatches'][0][0]->getId();
@@ -731,6 +856,7 @@ class QueueCreatorTest extends TestCase
         );
 
         $creatorUuid = new QueueCreator($envUuid['entityManager'], $envUuid['metadata'], $envUuid['log']);
+        $creatorUuid->setInjectableFactory($envUuid['injectableFactory']);
         $creatorUuid->create($massEmailUuid);
 
         $uuid = $envUuid['massInsertBatches'][0][0]->getId();
@@ -760,7 +886,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $mysqlComposer = $this->createMysqlComposer();
@@ -847,7 +980,14 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['selectQueries']);
@@ -876,14 +1016,113 @@ class QueueCreatorTest extends TestCase
             targetLinkList: ['contacts'],
         );
 
-        $creator = new QueueCreator($env['entityManager'], $env['metadata'], $env['log'], $env['idGenerator']);
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
         $creator->create($massEmail);
 
         $this->assertCount(1, $env['selectQueries']);
         $this->assertCount(0, $env['massInsertBatches']);
         $this->assertCount(0, $env['insertQueries']);
-        $this->assertSame(MassEmail::STATUS_IN_PROCESS, $massEmail->getStatus());
+        $this->assertSame(MassEmail::STATUS_COMPLETE, $massEmail->getStatus());
         $this->assertCount(1, $env['savedEntities']);
+    }
+
+    public function testCreateForTestReturnsBatchGeneratedQueueItemIdsAndEnforcesTargetAcl(): void
+    {
+        $massEmail = $this->createMassEmail('me-test-acl', MassEmail::STATUS_DRAFT);
+
+        $allowedTarget = $this->createTargetEntity('Contact', 'c-allowed', 'allowed@example.com');
+        $deniedTarget = $this->createTargetEntity('Contact', 'c-denied', 'denied@example.com');
+
+        $env = $this->createEnvironment(
+            emailAddressRows: [
+                'allowed@example.com' => ['lower' => 'allowed@example.com', 'optOut' => 0, 'invalid' => 0],
+                'denied@example.com' => ['lower' => 'denied@example.com', 'optOut' => 0, 'invalid' => 0],
+            ],
+            canReadEntityCallback: static fn (Entity $entity): bool => $entity->getId() !== 'c-denied',
+        );
+
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
+
+        $ids = $creator->createForTest($massEmail, [$allowedTarget, $deniedTarget]);
+
+        $this->assertSame(['gen-id-1'], $ids);
+        $this->assertCount(1, $env['selectQueries']);
+        $this->assertSame(['allowed@example.com'], $env['selectQueries'][0]->getRaw()['whereClause']['lower'] ?? null);
+        $this->assertCount(1, $env['massInsertBatches']);
+        $this->assertCount(1, $env['massInsertBatches'][0]);
+        $this->assertSame('c-allowed', $env['massInsertBatches'][0][0]->get('targetId'));
+        $this->assertCount(0, $env['savedEntities']);
+    }
+
+    public function testUnauthorizedActorMarksMassEmailFailedWithoutQueryingEmailAddressesOrMassInsert(): void
+    {
+        $targetList = $this->createTargetList('tl-unauth');
+        $massEmail = $this->createMassEmail('me-unauth', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-unauth:contacts' => [$this->createTargetEntity('Contact', 'c-1', 'a@example.com')]],
+            targetLinkList: ['contacts'],
+            actingUserActive: false,
+        );
+
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
+        $creator->create($massEmail);
+
+        $this->assertSame(MassEmail::STATUS_FAILED, $massEmail->getStatus());
+        $this->assertCount(0, $env['deleteQueries']);
+        $this->assertCount(0, $env['selectQueries']);
+        $this->assertCount(0, $env['massInsertBatches']);
+        $this->assertCount(1, $env['savedEntities']);
+        $this->assertSame([SaveOption::SKIP_MODIFIED_BY => true], $env['saveOptions'][0] ?? null);
+    }
+
+    public function testAlreadyClaimedMassEmailSkipsCleanupQueriesAndMassInsert(): void
+    {
+        $targetList = $this->createTargetList('tl-claimed');
+        $massEmail = $this->createMassEmail('me-claimed', MassEmail::STATUS_PENDING, null, [$targetList]);
+
+        $env = $this->createEnvironment(
+            relationMap: ['tl-claimed:contacts' => [$this->createTargetEntity('Contact', 'c-1', 'a@example.com')]],
+            targetLinkList: ['contacts'],
+            claimSucceeds: false,
+        );
+
+        $creator = new QueueCreator(
+            $env['entityManager'],
+            $env['metadata'],
+            $env['log'],
+            $env['userAclManagerProvider'],
+            $env['selectBuilderFactory'],
+            $env['idGenerator'],
+        );
+        $creator->create($massEmail);
+
+        $this->assertSame(MassEmail::STATUS_PENDING, $massEmail->getStatus());
+        $this->assertCount(0, $env['deleteQueries']);
+        $this->assertCount(0, $env['selectQueries']);
+        $this->assertCount(0, $env['massInsertBatches']);
+        $this->assertCount(0, $env['savedEntities']);
     }
 
     /**
@@ -891,16 +1130,21 @@ class QueueCreatorTest extends TestCase
      * @param array<string, array<string, mixed>> $emailAddressRows Keyed by lowercased email.
      * @param list<list<array<string, mixed>>>|null $rawEmailAddressRowsSequence Optional raw rows per SELECT call.
      * @param list<string> $targetLinkList
+     * @param ?callable(Entity): bool $canReadEntityCallback
      * @return array{
      *     entityManager: EntityManager,
      *     metadata: Metadata,
      *     log: Log&\PHPUnit\Framework\MockObject\MockObject,
+     *     userAclManagerProvider: UserAclManagerProvider,
+     *     selectBuilderFactory: SelectBuilderFactory,
+     *     injectableFactory: InjectableFactory,
      *     idGenerator: RecordIdGenerator,
      *     selectQueries: list<Select>,
      *     deleteQueries: list<Delete>,
      *     insertQueries: list<Insert>,
      *     massInsertBatches: list<list<Entity>>,
      *     savedEntities: list<Entity>,
+     *     saveOptions: list<array<string, mixed>>,
      *     relationWheres: array<string, list<array<string, mixed>>>,
      *     getByAddressCalls: int,
      * }
@@ -911,6 +1155,9 @@ class QueueCreatorTest extends TestCase
         ?array $rawEmailAddressRowsSequence = null,
         array $targetLinkList = ['accounts', 'contacts', 'leads', 'users'],
         ?string $recordIdType = null,
+        bool $claimSucceeds = true,
+        bool $actingUserActive = true,
+        ?callable $canReadEntityCallback = null,
     ): array {
         $state = [
             'selectQueries' => [],
@@ -918,6 +1165,7 @@ class QueueCreatorTest extends TestCase
             'insertQueries' => [],
             'massInsertBatches' => [],
             'savedEntities' => [],
+            'saveOptions' => [],
             'relationWheres' => [],
             'getByAddressCalls' => 0,
             'selectCallIndex' => 0,
@@ -929,6 +1177,7 @@ class QueueCreatorTest extends TestCase
         $insertQueries = &$state['insertQueries'];
         $massInsertBatches = &$state['massInsertBatches'];
         $savedEntities = &$state['savedEntities'];
+        $saveOptions = &$state['saveOptions'];
         $relationWheres = &$state['relationWheres'];
         $getByAddressCalls = &$state['getByAddressCalls'];
 
@@ -1013,10 +1262,129 @@ class QueueCreatorTest extends TestCase
             }
         );
 
+        $actingUser = $this->createMock(User::class);
+        $actingUser->method('getId')->willReturn('user-1');
+        $actingUser->method('isActive')->willReturn($actingUserActive);
+        $actingUser->method('isPortal')->willReturn(false);
+        $actingUser->method('isSystem')->willReturn(false);
+        $actingUser->method('get')->willReturnCallback(
+            static fn (string $attribute): mixed => match ($attribute) {
+                'deleted' => false,
+                default => null,
+            }
+        );
+
+        $userRepository = $this->createMock(RDBRepository::class);
+        $userRepository->method('getById')->willReturn($actingUser);
+        $userRepository->method('clone')->willReturnCallback(
+            function () use ($actingUser): RDBSelectBuilder {
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('findOne')->willReturn($actingUser);
+
+                return $sb;
+            }
+        );
+
+        $massEmailRepository = $this->createMock(RDBRepository::class);
+        $massEmailRepository->method('forUpdate')->willReturnCallback(
+            function () use ($claimSucceeds): RDBSelectBuilder {
+                $capturedWhere = [];
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('where')->willReturnCallback(
+                    static function (array $where) use (&$capturedWhere, $sb): RDBSelectBuilder {
+                        $capturedWhere = $where;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('findOne')->willReturnCallback(
+                    function () use (&$capturedWhere, $claimSucceeds): ?MassEmail {
+                        if (!$claimSucceeds) {
+                            return null;
+                        }
+
+                        $id = $capturedWhere['id'] ?? null;
+                        $status = $capturedWhere['status'] ?? null;
+
+                        if (!is_string($id) || !isset($this->massEmailsById[$id])) {
+                            return null;
+                        }
+
+                        $entity = $this->massEmailsById[$id];
+
+                        if (is_string($status) && $entity->getStatus() !== $status) {
+                            return null;
+                        }
+
+                        return $entity;
+                    }
+                );
+
+                return $sb;
+            }
+        );
+
+        $buildRelation = function (Entity $entity, string $link) use (&$state, $relationMap): RDBRelation {
+            $key = $entity->getId() . ':' . $link;
+            $entities = $relationMap[$key] ?? [];
+
+            $builder = $this->createMock(RDBRelationSelectBuilder::class);
+            $builder->method('sth')->willReturnSelf();
+            $builder->method('select')->willReturnSelf();
+            $builder->method('where')->willReturnCallback(
+                static function ($clause = []) use (&$state, $key, $builder): RDBRelationSelectBuilder {
+                    if (is_array($clause)) {
+                        $state['relationWheres'][$key][] = $clause;
+                    }
+
+                    return $builder;
+                }
+            );
+
+            $sthCollection = $this->createMock(SthCollection::class);
+            $sthCollection->method('getIterator')->willReturn(new \ArrayIterator($entities));
+            $builder->method('find')->willReturn($sthCollection);
+
+            $relation = $this->createMock(RDBRelation::class);
+            $relation->method('sth')->willReturn($builder);
+            $relation->method('select')->willReturn($builder);
+            $relation->method('clone')->willReturn($builder);
+
+            return $relation;
+        };
+
+        $targetListRepository = $this->createMock(RDBRepository::class);
+        $targetListRepository->method('getRelation')->willReturnCallback($buildRelation);
+
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->method('run')->willReturnCallback(
+            static fn (Closure $callback): mixed => $callback()
+        );
+
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getQueryBuilder')->willReturn($queryBuilder);
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getMapper')->willReturn($mapper);
+        $entityManager->method('getDefs')->willReturn($this->ormMetadata->getDefs());
+        $entityManager->method('getTransactionManager')->willReturn($transactionManager);
+        $entityManager->method('getRDBRepositoryByClass')->willReturnCallback(
+            static function (string $className) use ($massEmailRepository, $userRepository): RDBRepository {
+                return match ($className) {
+                    MassEmail::class => $massEmailRepository,
+                    User::class => $userRepository,
+                    default => throw new \RuntimeException("Unexpected getRDBRepositoryByClass({$className})"),
+                };
+            }
+        );
+        $entityManager->method('getRDBRepository')->willReturnCallback(
+            static function (string $entityType) use ($targetListRepository): RDBRepository {
+                if ($entityType === TargetList::ENTITY_TYPE) {
+                    return $targetListRepository;
+                }
+
+                throw new \RuntimeException("Unexpected getRDBRepository({$entityType})");
+            }
+        );
         $entityManager->method('getRepository')->willReturnCallback(
             static function (string $entityType) use ($emailAddressRepository): EmailAddressRepository {
                 if ($entityType === EmailAddress::ENTITY_TYPE) {
@@ -1047,38 +1415,62 @@ class QueueCreatorTest extends TestCase
         );
 
         $entityManager->method('saveEntity')->willReturnCallback(
-            static function (Entity $entity) use (&$state): void {
+            static function (Entity $entity, array $options = []) use (&$state): void {
                 $state['savedEntities'][] = $entity;
+                $state['saveOptions'][] = $options;
             }
         );
 
-        $entityManager->method('getRelation')->willReturnCallback(
-            function (Entity $entity, string $link) use (&$state, $relationMap): RDBRelation {
-                $key = $entity->getId() . ':' . $link;
-                $entities = $relationMap[$key] ?? [];
+        $entityManager->method('getRelation')->willReturnCallback($buildRelation);
 
-                $builder = $this->createMock(RDBRelationSelectBuilder::class);
-                $builder->method('sth')->willReturnSelf();
-                $builder->method('select')->willReturnSelf();
-                $builder->method('where')->willReturnCallback(
-                    static function ($clause = []) use (&$state, $key, $builder): RDBRelationSelectBuilder {
-                        if (is_array($clause)) {
-                            $state['relationWheres'][$key][] = $clause;
-                        }
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturnCallback(
+            static function (User $user, Entity $entity) use ($canReadEntityCallback): bool {
+                if ($canReadEntityCallback !== null) {
+                    return $canReadEntityCallback($entity);
+                }
 
-                        return $builder;
+                return true;
+            }
+        );
+        $aclManager->method('checkScope')->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->method('get')->willReturn($aclManager);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturnCallback(
+            function () use ($queryBuilder): SelectBuilder {
+                $fromEntityType = 'Contact';
+                $sb = $this->createMock(SelectBuilder::class);
+                $sb->method('from')->willReturnCallback(
+                    static function (string $entityType) use (&$fromEntityType, $sb): SelectBuilder {
+                        $fromEntityType = $entityType;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('forUser')->willReturnSelf();
+                $sb->method('withAccessControlFilter')->willReturnSelf();
+                $sb->method('build')->willReturnCallback(
+                    static function () use ($queryBuilder, &$fromEntityType): Select {
+                        return $queryBuilder->select()->from($fromEntityType)->build();
                     }
                 );
 
-                $sthCollection = $this->createMock(SthCollection::class);
-                $sthCollection->method('getIterator')->willReturn(new \ArrayIterator($entities));
-                $builder->method('find')->willReturn($sthCollection);
+                return $sb;
+            }
+        );
 
-                $relation = $this->createMock(RDBRelation::class);
-                $relation->method('sth')->willReturn($builder);
-                $relation->method('select')->willReturn($builder);
-
-                return $relation;
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')->willReturnCallback(
+            static function (string $className) use ($userAclManagerProvider, $selectBuilderFactory): object {
+                return match ($className) {
+                    UserAclManagerProvider::class => $userAclManagerProvider,
+                    SelectBuilderFactory::class => $selectBuilderFactory,
+                    default => throw new \RuntimeException("Unexpected InjectableFactory::create({$className})"),
+                };
             }
         );
 
@@ -1112,12 +1504,16 @@ class QueueCreatorTest extends TestCase
             'entityManager' => $entityManager,
             'metadata' => $metadata,
             'log' => $log,
+            'userAclManagerProvider' => $userAclManagerProvider,
+            'selectBuilderFactory' => $selectBuilderFactory,
+            'injectableFactory' => $injectableFactory,
             'idGenerator' => $idGenerator,
             'selectQueries' => &$selectQueries,
             'deleteQueries' => &$deleteQueries,
             'insertQueries' => &$insertQueries,
             'massInsertBatches' => &$massInsertBatches,
             'savedEntities' => &$savedEntities,
+            'saveOptions' => &$saveOptions,
             'relationWheres' => &$relationWheres,
             'getByAddressCalls' => &$getByAddressCalls,
         ];
@@ -1153,22 +1549,32 @@ class QueueCreatorTest extends TestCase
         ?Campaign $campaign = null,
         array $targetLists = [],
         array $excludingTargetLists = [],
+        ?EmailTemplate $emailTemplate = null,
+        ?string $createdById = 'user-1',
+        ?string $modifiedById = null,
     ): MassEmail {
         $defs = $this->ormMetadata->get(MassEmail::ENTITY_TYPE) ?? ['attributes' => [], 'relations' => []];
 
         $massEmail = $this->getMockBuilder(MassEmail::class)
             ->setConstructorArgs([MassEmail::ENTITY_TYPE, $defs])
-            ->onlyMethods(['getCampaign', 'getTargetLists', 'getExcludingTargetLists'])
+            ->onlyMethods(['getCampaign', 'getEmailTemplate', 'getTargetLists', 'getExcludingTargetLists'])
             ->getMock();
 
         $massEmail->set('id', $id);
         $massEmail->setStatus($status);
+        $massEmail->set('createdById', $createdById);
+        $massEmail->set('modifiedById', $modifiedById);
 
         $massEmail->method('getCampaign')->willReturn($campaign);
+        $massEmail->method('getEmailTemplate')->willReturn(
+            $emailTemplate ?? $this->createMock(EmailTemplate::class)
+        );
         $massEmail->method('getTargetLists')->willReturn(new EntityCollection($targetLists, TargetList::ENTITY_TYPE));
         $massEmail->method('getExcludingTargetLists')->willReturn(
             new EntityCollection($excludingTargetLists, TargetList::ENTITY_TYPE)
         );
+
+        $this->massEmailsById[$id] = $massEmail;
 
         return $massEmail;
     }

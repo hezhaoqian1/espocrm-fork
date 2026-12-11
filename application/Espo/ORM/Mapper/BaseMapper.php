@@ -53,10 +53,15 @@ use Espo\ORM\EntityFactory;
 use Espo\ORM\CollectionFactory;
 use Espo\ORM\Metadata;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Relation\RDBRelations;
+use Espo\ORM\Relation\RelationsMap;
+use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\AttributeType;
 use PDO;
 use LogicException;
 use RuntimeException;
+use Throwable;
+use WeakReference;
 
 /**
  * Abstraction for DB. Mapping of Entity to DB. Supposed to be used only internally. Use repositories instead.
@@ -76,7 +81,9 @@ class BaseMapper implements RDBMapper
         private EntityFactory $entityFactory,
         private CollectionFactory $collectionFactory,
         private Metadata $metadata,
-        private QueryExecutor $queryExecutor
+        private QueryExecutor $queryExecutor,
+        private ?TransactionManager $transactionManager = null,
+        private ?RelationsMap $relationsMap = null,
     ) {
         $this->helper = new Helper($metadata);
     }
@@ -2796,33 +2803,11 @@ class BaseMapper implements RDBMapper
 
         switch ($relType) {
             case Entity::BELONGS_TO:
-                $key = $relationName . 'Id';
+                $key = $keySet['key'] ?? ($relationName . 'Id');
                 $foreignRelationName = $this->getRelationParam($entity, $relationName, RelationParam::FOREIGN);
-
-                if (
+                $isForeignHasOne =
                     $foreignRelationName &&
-                    $this->getRelationParam($relEntity, $foreignRelationName, RelationParam::TYPE) === Entity::HAS_ONE
-                ) {
-                    $where = [
-                        self::ATTR_ID . '!=' => $entity->getId(),
-                        $key => $id,
-                    ];
-
-                    if (self::hasDeletedAttribute($entity)) {
-                        $where[self::ATTR_DELETED] = false;
-                    }
-
-                    $query0 = UpdateBuilder::create()
-                        ->in($entityType)
-                        ->where($where)
-                        ->set([$key => null])
-                        ->build();
-
-                    $this->queryExecutor->execute($query0);
-                }
-
-                $entity->set($key, $relEntity->getId());
-                $entity->setFetched($key, $relEntity->getId());
+                    $this->getRelationParam($relEntity, $foreignRelationName, RelationParam::TYPE) === Entity::HAS_ONE;
 
                 $where = [self::ATTR_ID => $entity->getId()];
 
@@ -2836,18 +2821,182 @@ class BaseMapper implements RDBMapper
                     ->set([$key => $relEntity->getId()])
                     ->build();
 
+                if ($isForeignHasOne) {
+                    $where0 = [
+                        self::ATTR_ID . '!=' => $entity->getId(),
+                        $key => $id,
+                    ];
+
+                    if (self::hasDeletedAttribute($entity)) {
+                        $where0[self::ATTR_DELETED] = false;
+                    }
+
+                    $query0 = UpdateBuilder::create()
+                        ->in($entityType)
+                        ->where($where0)
+                        ->set([$key => null])
+                        ->build();
+
+                    if ($this->transactionManager !== null) {
+                        $foreignEntityType = $relEntity->getEntityType();
+                        $isSelfReferencing = $entityType === $foreignEntityType;
+
+                        $startLevel = $this->transactionManager->getLevel();
+                        $this->transactionManager->start();
+
+                        try {
+                            $targetRow = null;
+
+                            if ($isSelfReferencing) {
+                                $lockIds = [$entity->getId(), $id];
+                                $lockIds = array_values(array_unique($lockIds));
+                                sort($lockIds, SORT_STRING);
+
+                                $selectAll = SelectBuilder::create()
+                                    ->from($entityType)
+                                    ->select([self::ATTR_ID, $key])
+                                    ->where([
+                                        'OR' => [
+                                            [self::ATTR_ID => $lockIds],
+                                            [$key => $id],
+                                        ],
+                                    ])
+                                    ->order(self::ATTR_ID)
+                                    ->forUpdate()
+                                    ->build();
+
+                                $allRows = $this->queryExecutor->execute($selectAll)->fetchAll(PDO::FETCH_ASSOC);
+                                $parentFound = false;
+
+                                foreach ($allRows as $row) {
+                                    if (!is_array($row) || !array_key_exists(self::ATTR_ID, $row)) {
+                                        continue;
+                                    }
+
+                                    $rowId = (string) $row[self::ATTR_ID];
+
+                                    if ($rowId === $id) {
+                                        $parentFound = true;
+                                    }
+
+                                    if ($rowId === $entity->getId()) {
+                                        $targetRow = $row;
+                                    }
+                                }
+
+                                if (!$parentFound || !is_array($targetRow)) {
+                                    $this->transactionManager->rollback();
+
+                                    return false;
+                                }
+                            } else {
+                                $selectParent = SelectBuilder::create()
+                                    ->from($foreignEntityType)
+                                    ->select([self::ATTR_ID])
+                                    ->where([self::ATTR_ID => $id])
+                                    ->forUpdate()
+                                    ->build();
+
+                                $parentSth = $this->queryExecutor->execute($selectParent);
+                                $parentRow = $parentSth->fetch(PDO::FETCH_ASSOC);
+                                $parentSth->closeCursor();
+
+                                if (!is_array($parentRow)) {
+                                    $this->transactionManager->rollback();
+
+                                    return false;
+                                }
+
+                                $selectChildren = SelectBuilder::create()
+                                    ->from($entityType)
+                                    ->select([self::ATTR_ID, $key])
+                                    ->where([
+                                        'OR' => [
+                                            [self::ATTR_ID => $entity->getId()],
+                                            [$key => $id],
+                                        ],
+                                    ])
+                                    ->order(self::ATTR_ID)
+                                    ->forUpdate()
+                                    ->build();
+
+                                $childrenRows = $this->queryExecutor->execute($selectChildren)->fetchAll(PDO::FETCH_ASSOC);
+
+                                foreach ($childrenRows as $row) {
+                                    if (
+                                        is_array($row) &&
+                                        array_key_exists(self::ATTR_ID, $row) &&
+                                        (string) $row[self::ATTR_ID] === $entity->getId()
+                                    ) {
+                                        $targetRow = $row;
+
+                                        break;
+                                    }
+                                }
+
+                                if (!is_array($targetRow)) {
+                                    $this->transactionManager->rollback();
+
+                                    return false;
+                                }
+                            }
+
+                            $currentKey = $targetRow[$key] ?? null;
+
+                            if (
+                                (is_string($currentKey) || is_int($currentKey)) &&
+                                (string) $currentKey === $relEntity->getId()
+                            ) {
+                                $this->queryExecutor->execute($query0);
+                                $this->transactionManager->commit();
+
+                                $entity->set($key, $relEntity->getId());
+                                $entity->setFetched($key, $relEntity->getId());
+
+                                return true;
+                            }
+
+                            $this->queryExecutor->execute($query0);
+                            $sth = $this->queryExecutor->execute($query);
+
+                            if ($sth->rowCount() === 0) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+
+                            $this->transactionManager->commit();
+
+                            $entity->set($key, $relEntity->getId());
+                            $entity->setFetched($key, $relEntity->getId());
+
+                            return true;
+                        } catch (Throwable $e) {
+                            while ($this->transactionManager->getLevel() > $startLevel) {
+                                try {
+                                    $this->transactionManager->rollback();
+                                } catch (Throwable) {
+                                    break;
+                                }
+                            }
+
+                            throw $e;
+                        }
+                    }
+
+                    $this->queryExecutor->execute($query0);
+                }
+
                 $this->queryExecutor->execute($query);
+
+                $entity->set($key, $relEntity->getId());
+                $entity->setFetched($key, $relEntity->getId());
 
                 return true;
 
             case Entity::BELONGS_TO_PARENT:
                 $key = $relationName . 'Id';
                 $typeKey = $relationName . 'Type';
-
-                $entity->set($key, $relEntity->getId());
-                $entity->set($typeKey, $relEntity->getEntityType());
-                $entity->setFetched($key, $relEntity->getId());
-                $entity->setFetched($typeKey, $relEntity->getEntityType());
 
                 $where = [self::ATTR_ID => $entity->getId()];
 
@@ -2866,10 +3015,179 @@ class BaseMapper implements RDBMapper
 
                 $this->queryExecutor->execute($query);
 
+                $entity->set($key, $relEntity->getId());
+                $entity->set($typeKey, $relEntity->getEntityType());
+                $entity->setFetched($key, $relEntity->getId());
+                $entity->setFetched($typeKey, $relEntity->getEntityType());
+
                 return true;
 
             case Entity::HAS_ONE:
                 $foreignKey = $keySet['foreignKey'];
+
+                if ($this->transactionManager !== null) {
+                    $where1 = [
+                        $foreignKey => $entity->getId(),
+                        self::ATTR_ID . '!=' => $id,
+                    ];
+                    $where2 = [self::ATTR_ID => $id];
+
+                    if (self::hasDeletedAttribute($relEntity)) {
+                        $where1[self::ATTR_DELETED] = false;
+                        $where2[self::ATTR_DELETED] = false;
+                    }
+
+                    $query1 = UpdateBuilder::create()
+                        ->in($relEntity->getEntityType())
+                        ->where($where1)
+                        ->set([$foreignKey => null])
+                        ->build();
+
+                    $query2 = UpdateBuilder::create()
+                        ->in($relEntity->getEntityType())
+                        ->where($where2)
+                        ->set([$foreignKey => $entity->getId()])
+                        ->build();
+
+                    $foreignEntityType = $relEntity->getEntityType();
+                    $isSelfReferencing = $entityType === $foreignEntityType;
+
+                    $startLevel = $this->transactionManager->getLevel();
+                    $this->transactionManager->start();
+
+                    try {
+                        $targetRow = null;
+
+                        if ($isSelfReferencing) {
+                            $lockIds = [$entity->getId(), $id];
+                            $lockIds = array_values(array_unique($lockIds));
+                            sort($lockIds, SORT_STRING);
+
+                            $selectAll = SelectBuilder::create()
+                                ->from($entityType)
+                                ->select([self::ATTR_ID, $foreignKey])
+                                ->where([
+                                    'OR' => [
+                                        [self::ATTR_ID => $lockIds],
+                                        [$foreignKey => $entity->getId()],
+                                    ],
+                                ])
+                                ->order(self::ATTR_ID)
+                                ->forUpdate()
+                                ->build();
+
+                            $allRows = $this->queryExecutor->execute($selectAll)->fetchAll(PDO::FETCH_ASSOC);
+                            $parentFound = false;
+
+                            foreach ($allRows as $row) {
+                                if (!is_array($row) || !array_key_exists(self::ATTR_ID, $row)) {
+                                    continue;
+                                }
+
+                                $rowId = (string) $row[self::ATTR_ID];
+
+                                if ($rowId === $entity->getId()) {
+                                    $parentFound = true;
+                                }
+
+                                if ($rowId === $id) {
+                                    $targetRow = $row;
+                                }
+                            }
+
+                            if (!$parentFound || !is_array($targetRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+                        } else {
+                            $selectParent = SelectBuilder::create()
+                                ->from($entityType)
+                                ->select([self::ATTR_ID])
+                                ->where([self::ATTR_ID => $entity->getId()])
+                                ->forUpdate()
+                                ->build();
+
+                            $parentSth = $this->queryExecutor->execute($selectParent);
+                            $parentRow = $parentSth->fetch(PDO::FETCH_ASSOC);
+                            $parentSth->closeCursor();
+
+                            if (!is_array($parentRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+
+                            $selectChildren = SelectBuilder::create()
+                                ->from($foreignEntityType)
+                                ->select([self::ATTR_ID, $foreignKey])
+                                ->where([
+                                    'OR' => [
+                                        [self::ATTR_ID => $id],
+                                        [$foreignKey => $entity->getId()],
+                                    ],
+                                ])
+                                ->order(self::ATTR_ID)
+                                ->forUpdate()
+                                ->build();
+
+                            $childrenRows = $this->queryExecutor->execute($selectChildren)->fetchAll(PDO::FETCH_ASSOC);
+
+                            foreach ($childrenRows as $row) {
+                                if (
+                                    is_array($row) &&
+                                    array_key_exists(self::ATTR_ID, $row) &&
+                                    (string) $row[self::ATTR_ID] === $id
+                                ) {
+                                    $targetRow = $row;
+
+                                    break;
+                                }
+                            }
+
+                            if (!is_array($targetRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+                        }
+
+                        $currentForeignKey = $targetRow[$foreignKey] ?? null;
+
+                        if (
+                            (is_string($currentForeignKey) || is_int($currentForeignKey)) &&
+                            (string) $currentForeignKey === $entity->getId()
+                        ) {
+                            $this->queryExecutor->execute($query1);
+                            $this->transactionManager->commit();
+
+                            return true;
+                        }
+
+                        $this->queryExecutor->execute($query1);
+                        $sth = $this->queryExecutor->execute($query2);
+
+                        if ($sth->rowCount() === 0) {
+                            $this->transactionManager->rollback();
+
+                            return false;
+                        }
+
+                        $this->transactionManager->commit();
+
+                        return true;
+                    } catch (Throwable $e) {
+                        while ($this->transactionManager->getLevel() > $startLevel) {
+                            try {
+                                $this->transactionManager->rollback();
+                            } catch (Throwable) {
+                                break;
+                            }
+                        }
+
+                        throw $e;
+                    }
+                }
 
                 $selectForCount = SelectBuilder::create()
                     ->from($relEntity->getEntityType())
@@ -2901,7 +3219,11 @@ class BaseMapper implements RDBMapper
                     ->build();
 
                 $this->queryExecutor->execute($query1);
-                $this->queryExecutor->execute($query2);
+                $sth = $this->queryExecutor->execute($query2);
+
+                if ($sth->rowCount() === 0) {
+                    return false;
+                }
 
                 return true;
 
@@ -3089,6 +3411,10 @@ class BaseMapper implements RDBMapper
 
         $keySet = $this->helper->getRelationKeys($entity, $relationName);
 
+        if ($all) {
+            $this->registerUnrelateAllRollbackSnapshot($entity, $relType);
+        }
+
         switch ($relType) {
             case Entity::BELONGS_TO:
             case Entity::BELONGS_TO_PARENT:
@@ -3106,9 +3432,6 @@ class BaseMapper implements RDBMapper
                     $where[$key] = $id;
                 }
 
-                $entity->set($key, null);
-                $entity->setFetched($key, null);
-
                 if ($relType === Entity::BELONGS_TO_PARENT) {
                     $typeKey = $relationName . 'Type';
                     $update[$typeKey] = null;
@@ -3116,9 +3439,6 @@ class BaseMapper implements RDBMapper
                     if (!$all) {
                         $where[$typeKey] = $foreignEntityType;
                     }
-
-                    $entity->set($typeKey, null);
-                    $entity->setFetched($typeKey, null);
                 }
 
                 if (self::hasDeletedAttribute($entity)) {
@@ -3131,7 +3451,21 @@ class BaseMapper implements RDBMapper
                     ->set($update)
                     ->build();
 
-                $this->queryExecutor->execute($query);
+                $sth = $this->queryExecutor->execute($query);
+
+                if (!$all && $sth->rowCount() === 0) {
+                    return;
+                }
+
+                $entity->set($key, null);
+                $entity->setFetched($key, null);
+
+                if ($relType === Entity::BELONGS_TO_PARENT) {
+                    $typeKey = $relationName . 'Type';
+
+                    $entity->set($typeKey, null);
+                    $entity->setFetched($typeKey, null);
+                }
 
                 return;
 
@@ -3376,8 +3710,9 @@ class BaseMapper implements RDBMapper
     private function getValueMapForUpdate(Entity $entity): array
     {
         $valueMap = [];
+        $isPartiallyLoaded = $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
-        foreach ($this->toValueMap($entity) as $attribute => $value) {
+        foreach ($this->toValueMap($entity, true, true) as $attribute => $value) {
             if ($attribute === Attribute::ID) {
                 continue;
             }
@@ -3388,7 +3723,10 @@ class BaseMapper implements RDBMapper
                 continue;
             }
 
-            if (!$entity->isAttributeChanged($attribute)) {
+            if (
+                !($isPartiallyLoaded && !$entity->hasLoadedFetchedAttribute($attribute)) &&
+                !$entity->isAttributeChanged($attribute)
+            ) {
                 continue;
             }
 
@@ -3481,23 +3819,51 @@ class BaseMapper implements RDBMapper
             return;
         }
 
+        $valueMap = $this->getValueMapForUpdate($entity);
+
+        $isFetchedDeleted =
+            !($entity instanceof BaseEntity && $entity->isPartiallyLoaded() && !$entity->hasLoadedFetchedAttribute(self::ATTR_DELETED)) &&
+            $entity->hasFetched(self::ATTR_DELETED) &&
+            $entity->getFetched(self::ATTR_DELETED) === true;
+
+        if (
+            !$this->getAttributeParam($entity, self::ATTR_DELETED, AttributeParam::NOT_STORABLE) &&
+            !$isFetchedDeleted
+        ) {
+            $valueMap[self::ATTR_DELETED] = $this->prepareValueForInsert(
+                $entity->getAttributeType(self::ATTR_DELETED),
+                true
+            );
+        } else {
+            unset($valueMap[self::ATTR_DELETED]);
+        }
+
+        if (count($valueMap) > 0) {
+            $query = UpdateBuilder::create()
+                ->in($entity->getEntityType())
+                ->set($valueMap)
+                ->where([
+                    self::ATTR_ID => $entity->getId(),
+                    self::ATTR_DELETED => false,
+                ])
+                ->build();
+
+            $this->queryExecutor->execute($query);
+        }
+
         $entity->set(self::ATTR_DELETED, true);
-        $this->update($entity);
     }
 
     /**
      * @return array<string, mixed>
      * @noinspection PhpSameParameterValueInspection
      */
-    private function toValueMap(Entity $entity, bool $onlyStorable = true): array
+    private function toValueMap(Entity $entity, bool $onlyStorable = true, bool $skipUnloaded = false): array
     {
         $data = [];
+        $isPartiallyLoaded = $skipUnloaded && $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
         foreach ($entity->getAttributeList() as $attribute) {
-            if (!$entity->has($attribute)) {
-                continue;
-            }
-
             if (
                 $onlyStorable &&
                 (
@@ -3513,6 +3879,14 @@ class BaseMapper implements RDBMapper
             }
 
             if ($onlyStorable && $entity->getAttributeType($attribute) === Entity::FOREIGN) {
+                continue;
+            }
+
+            if ($isPartiallyLoaded && !$entity->hasLoadedAttribute($attribute)) {
+                continue;
+            }
+
+            if (!$entity->has($attribute)) {
                 continue;
             }
 
@@ -3688,5 +4062,61 @@ class BaseMapper implements RDBMapper
     {
         return $entity->hasAttribute(self::ATTR_DELETED) &&
             $entity->getAttributeType(self::ATTR_DELETED) === AttributeType::BOOL;
+    }
+
+    private function registerUnrelateAllRollbackSnapshot(Entity $entity, string $relType): void
+    {
+        if ($this->transactionManager === null || !$this->transactionManager->isStarted()) {
+            return;
+        }
+
+        $mutatesEntityAttributes =
+            $relType === Entity::BELONGS_TO ||
+            $relType === Entity::BELONGS_TO_PARENT;
+
+        $entityRef = $entity instanceof BaseEntity ? WeakReference::create($entity) : null;
+        $entityState = ($mutatesEntityAttributes && $entity instanceof BaseEntity) ?
+            $entity->captureSaveState() :
+            null;
+
+        $relations = $this->relationsMap?->get($entity);
+        $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
+        $relationsSetData = ($mutatesEntityAttributes && $relations instanceof RDBRelations) ?
+            $relations->captureSetData() :
+            null;
+
+        if ($entityRef === null && $relationsRef === null) {
+            return;
+        }
+
+        $this->transactionManager->addAfterRollbackCallback(
+            static function () use (
+                $mutatesEntityAttributes,
+                $entityRef,
+                $entityState,
+                $relationsRef,
+                $relationsSetData,
+            ): void {
+                $restoredEntity = $entityRef?->get();
+
+                if ($restoredEntity !== null) {
+                    if ($mutatesEntityAttributes && $entityState !== null) {
+                        $restoredEntity->restoreSaveState($entityState);
+                    } else {
+                        $restoredEntity->clearLoadedRelations();
+                    }
+                }
+
+                $restoredRelations = $relationsRef?->get();
+
+                if ($restoredRelations !== null) {
+                    if ($mutatesEntityAttributes && $relationsSetData !== null) {
+                        $restoredRelations->restoreSetData($relationsSetData);
+                    } else {
+                        $restoredRelations->clearLoadedData();
+                    }
+                }
+            }
+        );
     }
 }

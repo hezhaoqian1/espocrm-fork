@@ -47,10 +47,13 @@ use Espo\Core\Utils\Log;
 use Espo\Core\Utils\ObjectUtil;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
+use Espo\Hooks\Attachment\EmailModifiedBy;
 use Espo\Core\ORM\Type\FieldType;
 
 use Exception;
@@ -288,9 +291,22 @@ class Processor
 
         $entity->setMultiple($values);
 
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $wasInTransaction = $transactionManager->isStarted();
+
         try {
+            $service->processEarlyBeforeMassUpdate($entity);
             $service->processValidation($entity, $values);
-        } catch (Exception) {
+        } catch (Exception $e) {
+            if ($e instanceof DeadlockException && $wasInTransaction) {
+                throw $e;
+            }
+
+            $this->log->info("Mass update validation or early-before-update exception. Record: {id}.", [
+                'exception' => $e,
+                'id' => $entity->getId(),
+            ]);
+
             return false;
         }
 
@@ -298,25 +314,99 @@ class Processor
             return false;
         }
 
-        try {
-            $this->linkCheck->processFields($entity);
-        } catch (Forbidden) {
-            return false;
+        $entityType = $entity->getEntityType();
+
+        if (
+            $entityType === Email::ENTITY_TYPE ||
+            $entityType === Attachment::ENTITY_TYPE
+        ) {
+            try {
+                $transactionManager->run(
+                    function () use ($entity, $values, $service, $entityType): void {
+                        $useAttachmentScope = $entityType === Attachment::ENTITY_TYPE;
+
+                        if ($useAttachmentScope) {
+                            EmailModifiedBy::beginHookScope();
+                        }
+
+                        try {
+                            $this->linkCheck->processFields($entity);
+                            $service->processBeforeMassUpdate($entity, $values);
+
+                            $this->entityManager->saveEntity($entity, [
+                                SaveOption::MASS_UPDATE => true,
+                                SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                                SaveOption::KEEP_DIRTY => true,
+                                'skipStreamNotesAcl' => true,
+                            ]);
+                        } finally {
+                            if ($useAttachmentScope) {
+                                EmailModifiedBy::endHookScope();
+                            }
+                        }
+                    }
+                );
+            } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
+                $this->log->info("Mass update save exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
+        } else {
+            try {
+                $this->linkCheck->processFields($entity);
+                $service->processBeforeMassUpdate($entity, $values);
+            } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
+                $this->log->info("Mass update before-update exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
+
+            try {
+                $this->entityManager->saveEntity($entity, [
+                    SaveOption::MASS_UPDATE => true,
+                    SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                    SaveOption::KEEP_DIRTY => true,
+                    'skipStreamNotesAcl' => true,
+                ]);
+            } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
+                $this->log->info("Mass update save exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
         }
 
         try {
-            $this->entityManager->saveEntity($entity, [
-                SaveOption::MASS_UPDATE => true,
-                SaveOption::MODIFIED_BY_ID => $this->user->getId(),
-                'skipStreamNotesAcl' => true,
-            ]);
+            $service->processAfterMassUpdate($entity, $values);
         } catch (Exception $e) {
-            $this->log->info("Mass update save exception. Record: {id}.", [
+            if ($e instanceof DeadlockException && $wasInTransaction) {
+                throw $e;
+            }
+
+            $this->log->info("Mass update after-update exception. Record: {id}.", [
                 'exception' => $e,
                 'id' => $entity->getId(),
             ]);
-
-            return false;
         }
 
         $service->processActionHistoryRecord(RecordAction::UPDATE, $entity);
@@ -389,6 +479,10 @@ class Processor
             return $data->with($attribute, null);
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment $id is still being uploaded.");
+        }
+
         /** @var AttachmentRepository $attachmentRepository */
         $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
 
@@ -430,6 +524,10 @@ class Processor
 
             if (!$attachment) {
                 continue;
+            }
+
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Attachment $id is still being uploaded.");
             }
 
             $copiedIds[] = $attachmentRepository

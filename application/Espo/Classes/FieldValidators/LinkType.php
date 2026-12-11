@@ -60,6 +60,10 @@ class LinkType
             return true;
         }
 
+        if (!is_string($idValue)) {
+            return false;
+        }
+
         $pattern = $this->metadata->get(['app', 'regExpPatterns', 'id', 'pattern']);
 
         if (!$pattern) {

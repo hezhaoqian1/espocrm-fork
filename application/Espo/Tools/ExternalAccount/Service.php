@@ -29,7 +29,9 @@
 
 namespace Espo\Tools\ExternalAccount;
 
+use Closure;
 use Espo\Core\Acl;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -39,6 +41,8 @@ use Espo\Entities\ExternalAccount;
 use Espo\Entities\Integration;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use PDOException;
 use stdClass;
 
 /**
@@ -46,6 +50,7 @@ use stdClass;
  */
 class Service
 {
+    private const int MAX_DUPLICATE_KEY_ATTEMPTS = 4;
     public function __construct(
         private Metadata $metadata,
         private EntityManager $entityManager,
@@ -92,21 +97,39 @@ class Service
         ];
     }
 
+    /** @var list<string> */
+    private const array PROTECTED_INPUT_ATTRIBUTES = [
+        'deleted',
+        'isLocked',
+        'data',
+        'accessToken',
+        'refreshToken',
+        'tokenType',
+        'expiresAt',
+        'refreshTokenAttempts',
+    ];
+
+    /** @var list<string> */
+    private const array DEFAULT_SECRET_ATTRIBUTES = [
+        'accessToken',
+        'refreshToken',
+    ];
+
     /**
+     * @throws BadRequest
      * @throws Forbidden
+     * @throws NotFound
      * @internal
      */
     public function getActionGetOAuth2Info(string $id): ?stdClass
     {
-        [$integration, $userId] = explode('__', $id);
+        [$integration, $userId] = $this->parseId($id);
 
-        if ($this->user->getId() != $userId && !$this->user->isEffectiveAdmin()) {
-            throw new Forbidden();
-        }
+        $this->processAccessCheck($integration, $userId);
 
         $entity = $this->entityManager->getRDBRepositoryByClass(Integration::class)->getById($integration);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $integration) {
             return null;
         }
 
@@ -118,48 +141,233 @@ class Service
     }
 
     /**
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      */
     public function update(string $id, stdClass $data): stdClass
     {
-        [, $userId] = explode('__', $id);
+        [$integration, $userId] = $this->parseId($id);
 
-        if ($this->user->getId() !== $userId && !$this->user->isEffectiveAdmin()) {
-            throw new Forbidden();
+        $this->processAccessCheck($integration, $userId);
+
+        $data = clone $data;
+
+        if (property_exists($data, Attribute::ID)) {
+            if (!is_string($data->id) || $data->id !== $id) {
+                throw new Forbidden();
+            }
+
+            unset($data->id);
+        }
+
+        foreach (self::PROTECTED_INPUT_ATTRIBUTES as $protectedAttribute) {
+            unset($data->$protectedAttribute);
         }
 
         if (isset($data->enabled) && !$data->enabled) {
             $data->data = null;
+            $data->isLocked = false;
         }
 
-        $entity = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class)->getById($id);
+        /** @var ExternalAccount $entity */
+        $entity = $this->runWithDuplicateKeyRetry(
+            fn (): ExternalAccount => $this->entityManager->getTransactionManager()->run(
+                function () use ($id, $data): ExternalAccount {
+                    $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
 
-        if (!$entity) {
-            throw new NotFound();
-        }
+                    $entity = $this->lockExternalAccountWithDeleted($id);
 
-        $entity->setMultiple($data);
+                    if ($entity !== null && $entity->getId() !== $id) {
+                        throw new NotFound();
+                    }
 
-        $this->entityManager->saveEntity($entity);
+                    if ($entity === null) {
+                        $entity = $repository->getNew();
+                        $entity->set(Attribute::ID, $id);
+                    } else if ((bool) $entity->get(Attribute::DELETED)) {
+                        $this->restoreDeletedExternalAccount($id);
+                        $entity = $this->lockExternalAccountWithDeleted($id);
+
+                        if ($entity === null || $entity->getId() !== $id) {
+                            throw new NotFound();
+                        }
+                    }
+
+                    $entity->setMultiple($data);
+                    $entity->set(Attribute::ID, $id);
+
+                    $this->entityManager->saveEntity($entity);
+
+                    return $entity;
+                }
+            )
+        );
+
+        $this->clearSecretAttributes($entity, $integration);
 
         return $entity->getValueMap();
     }
 
+    private function lockExternalAccountWithDeleted(string $id): ?ExternalAccount
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(ExternalAccount::ENTITY_TYPE)
+            ->where([Attribute::ID => $id])
+            ->forUpdate()
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(ExternalAccount::class)
+            ->clone($query)
+            ->findOne();
+    }
+
+    private function restoreDeletedExternalAccount(string $id): void
+    {
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(ExternalAccount::ENTITY_TYPE)
+            ->set([
+                Attribute::DELETED => false,
+                'data' => null,
+                'enabled' => false,
+                'isLocked' => false,
+            ])
+            ->where([Attribute::ID => $id])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
+    }
+
+    /**
+     * @template T
+     * @param Closure(): T $callback
+     * @return T
+     */
+    private function runWithDuplicateKeyRetry(Closure $callback): mixed
+    {
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+
+            try {
+                return $callback();
+            } catch (PDOException $e) {
+                if (
+                    !$this->isDuplicateKeyException($e) ||
+                    $attempt >= self::MAX_DUPLICATE_KEY_ATTEMPTS
+                ) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    private function isDuplicateKeyException(PDOException $e): bool
+    {
+        $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+
+        return ($sqlState === '23000' && $driverCode === 1062) || $sqlState === '23505';
+    }
+
     /**
      * @internal
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      * @throws Error
      */
     public function authorizationCode(string $id, string $code): void
     {
-        [$integration, $userId] = explode('__', $id);
+        [$integration, $userId] = $this->parseId($id);
 
-        if ($this->user->getId() !== $userId && !$this->user->isEffectiveAdmin()) {
+        $this->processAccessCheck($integration, $userId);
+
+        $this->oAuthService->authorizationCode($integration, $userId, $code);
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     * @throws BadRequest
+     */
+    private function parseId(string $id): array
+    {
+        $parts = explode('__', $id);
+
+        if (
+            count($parts) !== 2 ||
+            $parts[0] === '' ||
+            $parts[1] === '' ||
+            preg_match('/\A[A-Za-z0-9_-]+\z/', $parts[0]) !== 1 ||
+            trim($parts[1]) !== $parts[1]
+        ) {
+            throw new BadRequest("Invalid ExternalAccount ID.");
+        }
+
+        return [$parts[0], $parts[1]];
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function processAccessCheck(string $integration, string $userId): void
+    {
+        if (!$this->acl->checkScope(ExternalAccount::ENTITY_TYPE)) {
             throw new Forbidden();
         }
 
-        $this->oAuthService->authorizationCode($integration, $userId, $code);
+        if ($this->user->getId() !== $userId && !$this->acl->checkAdmin()) {
+            throw new Forbidden();
+        }
+
+        /** @var ?User $targetUser */
+        $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+
+        if (!$targetUser || $targetUser->getId() !== $userId) {
+            throw new NotFound();
+        }
+
+        if ($targetUser->isSystem() || $targetUser->isPortal() || $targetUser->isApi()) {
+            throw new Forbidden();
+        }
+
+        if ($targetUser->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+            throw new Forbidden();
+        }
+
+        $allIntegrations = $this->metadata->get('integrations') ?? [];
+
+        if (!is_array($allIntegrations) || !array_key_exists($integration, $allIntegrations)) {
+            throw new NotFound();
+        }
+
+        if (!$this->metadata->get(['integrations', $integration, 'allowUserAccounts'])) {
+            throw new Forbidden();
+        }
+
+        $userAccountAclScope = $this->metadata->get(['integrations', $integration, 'userAccountAclScope']);
+
+        if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
+            throw new Forbidden();
+        }
+    }
+
+    private function clearSecretAttributes(ExternalAccount $entity, string $integration): void
+    {
+        /** @var list<string> $secretAttributeList */
+        $secretAttributeList =
+            $this->metadata->get(['integrations', $integration, 'externalAccountSecretAttributeList']) ?? [];
+
+        foreach (array_unique([...self::DEFAULT_SECRET_ATTRIBUTES, ...$secretAttributeList]) as $attribute) {
+            $entity->clear($attribute);
+        }
     }
 }

@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\UserSecurity;
 
+use Espo\Core\Acl;
 use Espo\Core\Authentication\Logins\Hmac;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -42,15 +43,18 @@ class ApiService
     private ServiceContainer $serviceContainer;
     private User $user;
     private EntityManager $entityManager;
+    private ?Acl $acl;
 
     public function __construct(
         ServiceContainer $serviceContainer,
         User $user,
-        EntityManager $entityManager
+        EntityManager $entityManager,
+        ?Acl $acl = null,
     ) {
         $this->serviceContainer = $serviceContainer;
         $this->user = $user;
         $this->entityManager = $entityManager;
+        $this->acl = $acl;
     }
 
     /**
@@ -59,7 +63,11 @@ class ApiService
      */
     public function generateNewApiKey(string $id): User
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if (!$isAdmin) {
             throw new Forbidden();
         }
 
@@ -67,7 +75,7 @@ class ApiService
 
         $entity = $service->getEntity($id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound();
         }
 

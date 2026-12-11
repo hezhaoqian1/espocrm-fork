@@ -45,7 +45,6 @@ class DateTimeOptional implements DateTimeable
     private ?DateTime $dateTimeValue = null;
     private ?Date $dateValue = null;
 
-    private const string SYSTEM_FORMAT = 'Y-m-d H:i:s';
     private const string SYSTEM_FORMAT_DATE = 'Y-m-d';
 
     /**
@@ -469,22 +468,13 @@ class DateTimeOptional implements DateTimeable
      */
     public static function fromDateTime(DateTimeInterface $dateTime): self
     {
-        /** @var DateTimeImmutable $value */
-        $value = DateTimeImmutable::createFromFormat(
-            self::SYSTEM_FORMAT,
-            $dateTime->format(self::SYSTEM_FORMAT),
-            $dateTime->getTimezone()
-        );
+        $dt = DateTime::fromDateTime($dateTime);
 
-        $utcValue = $value
-             ->setTimezone(new DateTimeZone('UTC'))
-             ->format(self::SYSTEM_FORMAT);
-
-        $obj = self::fromString($utcValue);
+        $obj = self::fromString($dt->toString());
 
         assert($obj->dateTimeValue !== null);
 
-        $obj->dateTimeValue = $obj->dateTimeValue->withTimezone($dateTime->getTimezone());
+        $obj->dateTimeValue = $dt;
 
         return $obj;
     }

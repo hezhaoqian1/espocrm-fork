@@ -29,9 +29,12 @@
 
 namespace Espo\Core\Acl\LinkChecker;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\LinkChecker;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 use RuntimeException;
 
@@ -47,7 +50,7 @@ class LinkCheckerFactory
      *
      * @return LinkChecker<Entity, Entity>
      */
-    public function create(string $scope, string $link): LinkChecker
+    public function create(string $scope, string $link, ?User $user = null, ?Acl $acl = null): LinkChecker
     {
         $className = $this->getClassName($scope, $link);
 
@@ -55,7 +58,21 @@ class LinkCheckerFactory
             throw new RuntimeException("Link checker is not implemented for {$scope}.{$link}.");
         }
 
-        return $this->injectableFactory->create($className);
+        if ($user === null && $acl === null) {
+            return $this->injectableFactory->create($className);
+        }
+
+        $binding = BindingContainerBuilder::create();
+
+        if ($user !== null) {
+            $binding->bindInstance(User::class, $user);
+        }
+
+        if ($acl !== null) {
+            $binding->bindInstance(Acl::class, $acl);
+        }
+
+        return $this->injectableFactory->createWithBinding($className, $binding->build());
     }
 
     public function isCreatable(string $scope, string $link): bool

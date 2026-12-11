@@ -47,6 +47,7 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Id\RecordIdGenerator;
 use Espo\Core\Utils\Metadata;
 use stdClass;
+use WeakMap;
 
 /**
  * A database repository. Extending is not recommended. Use hooks, field saver framework instead.
@@ -83,6 +84,9 @@ class Database extends RDBRepository
     /** @var RecordIdGenerator */
     protected $recordIdGenerator;
 
+    /** @var WeakMap<Entity, string> */
+    private WeakMap $generatedIds;
+
     public function __construct(
         string $entityType,
         EntityManager $entityManager,
@@ -98,6 +102,7 @@ class Database extends RDBRepository
         $this->hookManager = $hookManager;
         $this->applicationState = $applicationState;
         $this->recordIdGenerator = $recordIdGenerator;
+        $this->generatedIds = new WeakMap();
 
         $this->hooksDisabled = $this->hooksDisabled || $metadata->get("entityDefs.$entityType.hooksDisabled");
         $this->transactionalSave = $this->transactionalSave ||
@@ -126,18 +131,23 @@ class Database extends RDBRepository
      */
     public function save(Entity $entity, array $options = []): void
     {
-        $this->prepareSaveInternal($entity, $options);
+        unset($options[self::OPTION_GENERATED_ID]);
+        unset($this->generatedIds[$entity]);
 
-        parent::save($entity, $options);
+        try {
+            parent::save($entity, $options);
+        } finally {
+            unset($this->generatedIds[$entity]);
+        }
     }
 
     /**
      * @param TEntity $entity
      * @param array<string, mixed> $options
      */
-    private function prepareSaveInternal(Entity $entity, array &$options = []): void
+    protected function prepareSave(Entity $entity, array $options = []): void
     {
-        unset($options[self::OPTION_GENERATED_ID]);
+        unset($this->generatedIds[$entity]);
 
         if (
             $entity->isNew() &&
@@ -147,7 +157,7 @@ class Database extends RDBRepository
             $id = $this->recordIdGenerator->generate();
 
             $entity->set(self::ATTR_ID, $id);
-            $options[self::OPTION_GENERATED_ID] = $id;
+            $this->generatedIds[$entity] = $id;
         }
 
         if (empty($options[SaveOption::SKIP_ALL])) {
@@ -373,6 +383,17 @@ class Database extends RDBRepository
      */
     protected function afterSave(Entity $entity, array $options = [])
     {
+        $generatedId = $this->generatedIds[$entity] ?? null;
+        unset($this->generatedIds[$entity]);
+
+        if (
+            $generatedId !== null &&
+            $entity->isNew() &&
+            $entity->get(self::ATTR_ID) === $generatedId
+        ) {
+            $options[self::OPTION_GENERATED_ID] = $generatedId;
+        }
+
         if (!empty($this->restoreData)) {
             $entity->setMultiple($this->restoreData);
 
@@ -408,9 +429,26 @@ class Database extends RDBRepository
         }
 
         $isChanged = false;
+        $isPartiallyLoaded = $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
         foreach ($entity->getAttributeList() as $attribute) {
-            if ($entity->isAttributeChanged($attribute)) {
+            if ($isPartiallyLoaded) {
+                if (!$entity->hasLoadedAttribute($attribute)) {
+                    continue;
+                }
+
+                if (
+                    $entity->getAttributeType($attribute) === Entity::FOREIGN &&
+                    !$entity->hasLoadedFetchedAttribute($attribute)
+                ) {
+                    continue;
+                }
+            }
+
+            if (
+                ($isPartiallyLoaded && !$entity->hasLoadedFetchedAttribute($attribute)) ||
+                $entity->isAttributeChanged($attribute)
+            ) {
                 $isChanged = true;
 
                 break;
@@ -525,5 +563,110 @@ class Database extends RDBRepository
         }
 
         return $entityDefs->getRelation($relation)->getParam($param);
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function shouldEnsureFullyLoadedBeforeUpdate(BaseEntity $entity, array $options): bool
+    {
+        if (parent::shouldEnsureFullyLoadedBeforeUpdate($entity, $options)) {
+            return true;
+        }
+
+        if (
+            !$this->hooksDisabled &&
+            empty($options['skipAfterSave']) &&
+            empty($options[SaveOption::SKIP_ALL]) &&
+            empty($options[SaveOption::SKIP_HOOKS]) &&
+            empty($options[SaveOption::SILENT])
+        ) {
+            $isObjectScope = (bool) $this->metadata->get(['scopes', $this->entityType, 'object']);
+            $needsAuditedForeign = empty($options[SaveOption::NO_STREAM]) &&
+                empty($options[SaveOption::SKIP_AUDITED]);
+
+            if (
+                ($isObjectScope || $needsAuditedForeign) &&
+                $this->hasChangedFkWithUnfetchedForeignAttribute($entity, onlyAudited: !$isObjectScope)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function hasAfterSaveObservers(array $options): bool
+    {
+        if (!empty($options['skipAfterSave']) || !empty($options[SaveOption::SKIP_ALL])) {
+            return false;
+        }
+
+        if (!$this->hooksDisabled && empty($options[SaveOption::SKIP_HOOKS])) {
+            return true;
+        }
+
+        return $this->getAfterSaveDeclaringClass() !== self::class || $this->hasHookMediatorAfterSave();
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function hasAfterRemoveObservers(array $options): bool
+    {
+        if (!$this->hooksDisabled && empty($options[SaveOption::SKIP_HOOKS])) {
+            return true;
+        }
+
+        return $this->getAfterRemoveDeclaringClass() !== self::class || $this->hasHookMediatorAfterRemove();
+    }
+
+    private function hasChangedFkWithUnfetchedForeignAttribute(BaseEntity $entity, bool $onlyAudited): bool
+    {
+        foreach ($entity->getAttributeList() as $attribute) {
+            if (
+                $entity->getAttributeType($attribute) !== Entity::FOREIGN ||
+                $entity->hasLoadedFetchedAttribute($attribute)
+            ) {
+                continue;
+            }
+
+            $relation = $entity->getAttributeParam($attribute, AttributeParam::RELATION);
+
+            if (!is_string($relation) || $relation === '') {
+                continue;
+            }
+
+            if ($entity->getRelationType($relation) !== Entity::BELONGS_TO) {
+                continue;
+            }
+
+            if ($onlyAudited) {
+                $isAudited =
+                    (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $relation, 'audited']) ||
+                    (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $attribute, 'audited']);
+
+                if (!$isAudited) {
+                    continue;
+                }
+            }
+
+            $keyParam = $entity->getRelationParam($relation, RelationParam::KEY);
+            $fkAttr = is_string($keyParam) && $keyParam !== '' ? $keyParam : $relation . 'Id';
+
+            if (
+                $entity->hasAttribute($fkAttr) &&
+                $entity->hasLoadedAttribute($fkAttr) &&
+                $entity->hasLoadedFetchedAttribute($fkAttr) &&
+                $entity->isAttributeChanged($fkAttr)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

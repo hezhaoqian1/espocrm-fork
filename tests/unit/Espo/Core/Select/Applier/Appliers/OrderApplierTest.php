@@ -73,6 +73,9 @@ class OrderApplierTest extends TestCase
         $restriction
             ->method('checkFieldRead')
             ->willReturn(true);
+        $restriction
+            ->method('checkAttributeRead')
+            ->willReturn(true);
 
         $this->entityType = 'Test';
 
@@ -335,5 +338,490 @@ class OrderApplierTest extends TestCase
         }
 
         return $list;
+    }
+
+    public function testB1lOrderApplierRejectsForbiddenAndRestrictedSubAttributes(): void
+    {
+        // 1. Permission-checked mode: field check returns true for sub-attribute 'lastName',
+        //    but 'lastName' is in getScopeForbiddenAttributeList() -> must throw Forbidden.
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('hasAttribute')->willReturn(true);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn(['lastName', 'firstName']);
+
+        $restriction = $this->createMock(SystemRestriction::class);
+        $restriction->method('checkFieldRead')->willReturn(true);
+        $restriction->method('checkAttributeRead')->willReturn(true);
+
+        $applier = new OrderApplier(
+            entityType: 'Contact',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclManager,
+            user: $this->createMock(User::class),
+            systemRestriction: $restriction,
+        );
+
+        $params = $this->createMock(OrderParams::class);
+        $params->method('forceDefault')->willReturn(false);
+        $params->method('getOrderBy')->willReturn('lastName');
+        $params->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $aclBlocked = false;
+        try {
+            $applier->apply($this->createMock(QueryBuilder::class), $params);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $aclBlocked = true;
+        }
+        $this->assertTrue(
+            $aclBlocked,
+            'B1l/DEFECT-1: Order\\Applier must reject ordering by an attribute in getScopeForbiddenAttributeList().'
+        );
+
+        // 2. Non-permission-checked (Formula/system) mode: checkFieldRead('User', 'userDataId') is true,
+        //    but checkAttributeRead('User', 'userDataId') is false -> must throw Forbidden.
+        $restriction2 = $this->createMock(SystemRestriction::class);
+        $restriction2->method('checkFieldRead')->willReturn(true);
+        $restriction2->method('checkAttributeRead')
+            ->willReturnCallback(static fn (string $et, string $attr): bool => $attr !== 'userDataId');
+
+        $applier2 = new OrderApplier(
+            entityType: 'User',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $this->createMock(AclManager::class),
+            user: $this->createMock(User::class),
+            systemRestriction: $restriction2,
+        );
+
+        $params2 = $this->createMock(OrderParams::class);
+        $params2->method('forceDefault')->willReturn(false);
+        $params2->method('getOrderBy')->willReturn('userDataId');
+        $params2->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $params2->method('applyPermissionCheck')->willReturn(false);
+
+        $sysBlocked = false;
+        try {
+            $applier2->apply($this->createMock(QueryBuilder::class), $params2);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $sysBlocked = true;
+        }
+        $this->assertTrue(
+            $sysBlocked,
+            'B1l/DEFECT-1: Order\\Applier must reject ordering by a SystemRestriction-forbidden attribute.'
+        );
+    }
+
+    public function testOrderApplierEnforcesLinkForeignPersonNameAddressAndDefaultFallback(): void
+    {
+        $ormMetadata = new \Espo\ORM\Metadata(
+            new class implements \Espo\ORM\MetadataDataProvider {
+                /** @return array<string, mixed> */
+                public function get(): array
+                {
+                        return [
+                            'Case' => [
+                                'fields' => [
+                                    'account' => ['type' => 'link'],
+                                    'contact' => ['type' => 'link'],
+                                    'billingAddress' => ['type' => 'address'],
+                                    'name' => ['type' => 'varchar'],
+                                ],
+                                'attributes' => [
+                                    'id' => ['type' => 'id'],
+                                    'name' => ['type' => 'varchar'],
+                                    'accountId' => ['type' => 'foreignId'],
+                                    'accountName' => ['type' => 'foreign', 'relation' => 'account', 'foreign' => 'name'],
+                                    'contactId' => ['type' => 'foreignId'],
+                                    'contactName' => ['type' => 'foreign', 'relation' => 'contact', 'foreign' => 'name'],
+                                    'billingAddressCountry' => ['type' => 'varchar'],
+                                    'billingAddressCity' => ['type' => 'varchar'],
+                                    'billingAddressStreet' => ['type' => 'varchar'],
+                                ],
+                                'relations' => [
+                                    'account' => ['type' => 'belongsTo', 'entity' => 'Account', 'key' => 'accountId'],
+                                    'contact' => ['type' => 'belongsTo', 'entity' => 'Contact', 'key' => 'contactId'],
+                                ],
+                            ],
+                            'Account' => [
+                                'fields' => ['name' => ['type' => 'varchar']],
+                                'attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']],
+                                'relations' => [],
+                            ],
+                            'Contact' => [
+                                'fields' => ['name' => ['type' => 'personName']],
+                                'attributes' => [
+                                    'id' => ['type' => 'id'],
+                                    'name' => ['type' => 'varchar', 'selectForeign' => ['select' => 'firstName']],
+                                    'firstName' => ['type' => 'varchar'],
+                                    'lastName' => ['type' => 'varchar'],
+                                ],
+                                'relations' => [],
+                            ],
+                        ];
+                }
+            }
+        );
+
+        $em = $this->createMock(\Espo\ORM\EntityManager::class);
+        $em->method('getMetadata')->willReturn($ormMetadata);
+
+        $meta = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $meta->method('get')->willReturnCallback(static function (string|array $path): mixed {
+            $key = is_array($path) ? implode('.', $path) : $path;
+
+            return match ($key) {
+                'entityDefs.Case.fields.account.type' => 'link',
+                'entityDefs.Case.fields.contact.type' => 'link',
+                'entityDefs.Case.fields.billingAddress.type' => 'address',
+                'entityDefs.Contact.fields.name.type' => 'personName',
+                'entityDefs.Contact.collection.orderBy' => 'name',
+                'entityDefs.Contact.collection.order' => 'asc',
+                default => null,
+            };
+        });
+
+        $metadataProvider = new MetadataProvider($meta, $em);
+
+        $restriction = $this->createMock(SystemRestriction::class);
+        $restriction->method('checkFieldRead')->willReturn(true);
+        $restriction->method('checkAttributeRead')->willReturn(true);
+        $restriction->method('checkLinkRead')->willReturn(true);
+
+        // 1. LINK orderBy='account' rewritten to accountName must check Account scope READ and Account.name READ.
+        $user = $this->createMock(User::class);
+        $aclDenyAccountScope = $this->createMock(AclManager::class);
+        $aclDenyAccountScope->method('checkField')->willReturn(true);
+        $aclDenyAccountScope->method('checkLink')->willReturn(true);
+        $aclDenyAccountScope->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $scope): bool => $scope !== 'Account'
+        );
+        $aclDenyAccountScope->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyAccountScope->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyAccountScope->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $caseApplier = new OrderApplier(
+            entityType: 'Case',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyAccountScope,
+            user: $user,
+            systemRestriction: $restriction,
+        );
+
+        $paramsAccount = $this->createMock(OrderParams::class);
+        $paramsAccount->method('forceDefault')->willReturn(false);
+        $paramsAccount->method('getOrderBy')->willReturn('account');
+        $paramsAccount->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsAccount->method('applyPermissionCheck')->willReturn(true);
+
+        $threwLinkScope = false;
+        try {
+            $caseApplier->apply($this->createMock(QueryBuilder::class), $paramsAccount);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwLinkScope = true;
+        }
+        $this->assertTrue($threwLinkScope, 'LINK orderBy=account must throw Forbidden when Account scope READ is denied.');
+
+        // 2. Direct FOREIGN orderBy='accountName' must enforce Account.name READ ACL.
+        $aclDenyAccountName = $this->createMock(AclManager::class);
+        $aclDenyAccountName->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === 'Account' && $f === 'name')
+        );
+        $aclDenyAccountName->method('checkLink')->willReturn(true);
+        $aclDenyAccountName->method('checkScope')->willReturn(true);
+        $aclDenyAccountName->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyAccountName->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (User $u, string $s): array => $s === 'Account' ? ['name'] : []
+        );
+        $aclDenyAccountName->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $caseApplier2 = new OrderApplier(
+            entityType: 'Case',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyAccountName,
+            user: $user,
+            systemRestriction: $restriction,
+        );
+
+        $paramsAccountName = $this->createMock(OrderParams::class);
+        $paramsAccountName->method('forceDefault')->willReturn(false);
+        $paramsAccountName->method('getOrderBy')->willReturn('accountName');
+        $paramsAccountName->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsAccountName->method('applyPermissionCheck')->willReturn(true);
+
+        $threwForeignAttr = false;
+        try {
+            $caseApplier2->apply($this->createMock(QueryBuilder::class), $paramsAccountName);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwForeignAttr = true;
+        }
+        $this->assertTrue($threwForeignAttr, 'FOREIGN orderBy=accountName must throw Forbidden when Account.name is forbidden.');
+
+        // 3. PERSON_NAME orderBy='name' must check firstName/lastName; default orderBy='name' falls back to id.
+        $aclDenyFirstName = $this->createMock(AclManager::class);
+        $aclDenyFirstName->method('checkField')->willReturn(true);
+        $aclDenyFirstName->method('checkLink')->willReturn(true);
+        $aclDenyFirstName->method('checkScope')->willReturn(true);
+        $aclDenyFirstName->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyFirstName->method('getScopeForbiddenAttributeList')->willReturn(['firstName']);
+        $aclDenyFirstName->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $contactApplier = new OrderApplier(
+            entityType: 'Contact',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyFirstName,
+            user: $user,
+            systemRestriction: $restriction,
+        );
+
+        $paramsPersonName = $this->createMock(OrderParams::class);
+        $paramsPersonName->method('forceDefault')->willReturn(false);
+        $paramsPersonName->method('getOrderBy')->willReturn('name');
+        $paramsPersonName->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsPersonName->method('applyPermissionCheck')->willReturn(true);
+
+        $threwPerson = false;
+        try {
+            $contactApplier->apply($this->createMock(QueryBuilder::class), $paramsPersonName);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwPerson = true;
+        }
+        $this->assertTrue($threwPerson, 'PERSON_NAME orderBy=name must throw Forbidden when firstName is forbidden.');
+
+        // Default orderBy (getOrderBy() === null) on Contact when firstName is forbidden falls back to Attribute::ID.
+        $qbFallback = $this->createMock(QueryBuilder::class);
+        $capturedOrder = null;
+        $qbFallback->expects($this->once())->method('order')->willReturnCallback(
+            static function (mixed $arg) use (&$capturedOrder, $qbFallback): QueryBuilder {
+                $capturedOrder = $arg;
+
+                return $qbFallback;
+            }
+        );
+
+        $paramsNullOrder = $this->createMock(OrderParams::class);
+        $paramsNullOrder->method('forceDefault')->willReturn(false);
+        $paramsNullOrder->method('getOrderBy')->willReturn(null);
+        $paramsNullOrder->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsNullOrder->method('applyPermissionCheck')->willReturn(true);
+
+        $contactApplier->apply($qbFallback, $paramsNullOrder);
+        $this->assertSame([['id', 'ASC']], $capturedOrder, 'Forbidden default collection.orderBy must safely fall back to id.');
+
+        // 4. ADDRESS orderBy='billingAddress' must enforce billingAddressCountry/City/Street READ ACL.
+        $aclDenyCity = $this->createMock(AclManager::class);
+        $aclDenyCity->method('checkField')->willReturn(true);
+        $aclDenyCity->method('checkLink')->willReturn(true);
+        $aclDenyCity->method('checkScope')->willReturn(true);
+        $aclDenyCity->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyCity->method('getScopeForbiddenAttributeList')->willReturn(['billingAddressCity']);
+        $aclDenyCity->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $addrConvFactory = $this->createMock(ItemConverterFactory::class);
+        $addrConvFactory->method('has')->willReturn(true);
+        $addrConvFactory->method('create')->willReturn(new \Espo\Core\Select\Order\ItemConverters\AddressType());
+
+        $caseApplierAddr = new OrderApplier(
+            entityType: 'Case',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $addrConvFactory,
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyCity,
+            user: $user,
+            systemRestriction: $restriction,
+        );
+
+        $paramsAddr = $this->createMock(OrderParams::class);
+        $paramsAddr->method('forceDefault')->willReturn(false);
+        $paramsAddr->method('getOrderBy')->willReturn('billingAddress');
+        $paramsAddr->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsAddr->method('applyPermissionCheck')->willReturn(true);
+
+        $threwAddr = false;
+        try {
+            $caseApplierAddr->apply($this->createMock(QueryBuilder::class), $paramsAddr);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwAddr = true;
+        }
+        $this->assertTrue($threwAddr, 'ADDRESS orderBy=billingAddress must throw Forbidden when billingAddressCity is forbidden.');
+
+        // 5. Custom Orderer (Task.dateUpcoming) must enforce ACL on dateEnd / dateStart.
+        $taskMeta = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $taskEm = $this->createMock(\Espo\ORM\EntityManager::class);
+        $taskOrmMeta = new \Espo\ORM\Metadata(
+            new class implements \Espo\ORM\MetadataDataProvider {
+                /** @return array<string, mixed> */
+                public function get(): array
+                {
+                    return [
+                        'Task' => [
+                            'fields' => ['dateEnd' => ['type' => 'datetime'], 'dateStart' => ['type' => 'datetime']],
+                            'attributes' => ['id' => ['type' => 'id'], 'dateEnd' => ['type' => 'datetime'], 'dateStart' => ['type' => 'datetime']],
+                            'relations' => [],
+                        ],
+                        'User' => [
+                            'fields' => ['userName' => ['type' => 'varchar']],
+                            'attributes' => ['id' => ['type' => 'id'], 'userName' => ['type' => 'varchar']],
+                            'relations' => [],
+                        ],
+                        'PipelineStage' => [
+                            'fields' => ['pipeline' => ['type' => 'link'], 'order' => ['type' => 'int']],
+                            'attributes' => ['id' => ['type' => 'id'], 'pipelineId' => ['type' => 'foreignId'], 'order' => ['type' => 'int']],
+                            'relations' => ['pipeline' => ['type' => 'belongsTo', 'entity' => 'Pipeline', 'key' => 'pipelineId']],
+                        ],
+                        'Pipeline' => [
+                            'fields' => ['order' => ['type' => 'int']],
+                            'attributes' => ['id' => ['type' => 'id'], 'order' => ['type' => 'int']],
+                            'relations' => [],
+                        ],
+                    ];
+                }
+            }
+        );
+        $taskEm->method('getMetadata')->willReturn($taskOrmMeta);
+        $taskMeta->method('get')->willReturnCallback(static function (string|array $path): mixed {
+            $key = is_array($path) ? implode('.', $path) : $path;
+
+            return match ($key) {
+                'entityDefs.PipelineStage.collection.orderBy' => 'listOrder',
+                'entityDefs.PipelineStage.collection.order' => 'asc',
+                default => null,
+            };
+        });
+        $customMetaProvider = new MetadataProvider($taskMeta, $taskEm);
+
+        $aclDenyDateEnd = $this->createMock(AclManager::class);
+        $aclDenyDateEnd->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === 'Task' && $f === 'dateEnd')
+        );
+        $aclDenyDateEnd->method('checkLink')->willReturn(true);
+        $aclDenyDateEnd->method('checkScope')->willReturn(true);
+        $aclDenyDateEnd->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyDateEnd->method('getScopeForbiddenAttributeList')->willReturn(['dateEnd']);
+        $aclDenyDateEnd->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $taskOrdererFactory = $this->createMock(OrdererFactory::class);
+        $taskOrdererFactory->method('has')->with('Task', 'dateUpcoming')->willReturn(true);
+        $taskOrdererFactory->method('create')->with('Task', 'dateUpcoming')->willReturn(
+            new \Espo\Modules\Crm\Classes\Select\Task\Orderers\DateUpcoming()
+        );
+
+        $taskApplier = new OrderApplier(
+            entityType: 'Task',
+            metadataProvider: $customMetaProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $taskOrdererFactory,
+            aclManager: $aclDenyDateEnd,
+            user: $user,
+            systemRestriction: $restriction,
+        );
+        $paramsDateUpcoming = $this->createMock(OrderParams::class);
+        $paramsDateUpcoming->method('forceDefault')->willReturn(false);
+        $paramsDateUpcoming->method('getOrderBy')->willReturn('dateUpcoming');
+        $paramsDateUpcoming->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsDateUpcoming->method('applyPermissionCheck')->willReturn(true);
+
+        $threwDateUpcoming = false;
+        try {
+            $taskApplier->apply(QueryBuilder::create()->from('Task'), $paramsDateUpcoming);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwDateUpcoming = true;
+        }
+        $this->assertTrue($threwDateUpcoming, 'Custom Orderer Task.dateUpcoming must enforce Task.dateEnd READ ACL.');
+
+        // 6. Custom ItemConverter (User.userNameOwnFirst) must enforce ACL on User.userName.
+        $aclDenyUserName = $this->createMock(AclManager::class);
+        $aclDenyUserName->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === 'User' && $f === 'userName')
+        );
+        $aclDenyUserName->method('checkLink')->willReturn(true);
+        $aclDenyUserName->method('checkScope')->willReturn(true);
+        $aclDenyUserName->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyUserName->method('getScopeForbiddenAttributeList')->willReturn(['userName']);
+        $aclDenyUserName->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $userMock = $this->createMock(User::class);
+        $userMock->method('getId')->willReturn('u-1');
+        $userConvFactory = $this->createMock(ItemConverterFactory::class);
+        $userConvFactory->method('has')->with('User', 'userNameOwnFirst')->willReturn(true);
+        $userConvFactory->method('create')->with('User', 'userNameOwnFirst')->willReturn(
+            new \Espo\Classes\Select\User\OrderItemConverters\UserNameOwnFirst($userMock)
+        );
+
+        $userApplier = new OrderApplier(
+            entityType: 'User',
+            metadataProvider: $customMetaProvider,
+            itemConverterFactory: $userConvFactory,
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyUserName,
+            user: $userMock,
+            systemRestriction: $restriction,
+        );
+        $paramsOwnFirst = $this->createMock(OrderParams::class);
+        $paramsOwnFirst->method('forceDefault')->willReturn(false);
+        $paramsOwnFirst->method('getOrderBy')->willReturn('userNameOwnFirst');
+        $paramsOwnFirst->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsOwnFirst->method('applyPermissionCheck')->willReturn(true);
+
+        $threwOwnFirst = false;
+        try {
+            $userApplier->apply(QueryBuilder::create()->from('User'), $paramsOwnFirst);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwOwnFirst = true;
+        }
+        $this->assertTrue($threwOwnFirst, 'Custom ItemConverter User.userNameOwnFirst must enforce User.userName READ ACL.');
+
+        // 7. Custom Orderer as default collection.orderBy (PipelineStage.listOrder):
+        //    when Pipeline scope READ is denied, default order falls back cleanly to id with zero leftJoins.
+        $aclDenyPipeline = $this->createMock(AclManager::class);
+        $aclDenyPipeline->method('checkField')->willReturn(true);
+        $aclDenyPipeline->method('checkLink')->willReturn(true);
+        $aclDenyPipeline->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $s): bool => $s !== 'Pipeline'
+        );
+        $aclDenyPipeline->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyPipeline->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyPipeline->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $psOrdererFactory = $this->createMock(OrdererFactory::class);
+        $psOrdererFactory->method('has')->willReturnCallback(
+            static fn (string $e, string $f): bool => $e === 'PipelineStage' && $f === 'listOrder'
+        );
+        $psOrdererFactory->method('create')->with('PipelineStage', 'listOrder')->willReturn(
+            new \Espo\Classes\Select\PipelineStage\ListOrderOrderer()
+        );
+
+        $psApplier = new OrderApplier(
+            entityType: 'PipelineStage',
+            metadataProvider: $customMetaProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $psOrdererFactory,
+            aclManager: $aclDenyPipeline,
+            user: $user,
+            systemRestriction: $restriction,
+        );
+        $paramsPsDefault = $this->createMock(OrderParams::class);
+        $paramsPsDefault->method('forceDefault')->willReturn(false);
+        $paramsPsDefault->method('getOrderBy')->willReturn(null);
+        $paramsPsDefault->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsPsDefault->method('applyPermissionCheck')->willReturn(true);
+
+        $psQb = QueryBuilder::create()->from('PipelineStage');
+        $psApplier->apply($psQb, $paramsPsDefault);
+        $builtPs = $psQb->build();
+        $this->assertSame([], $builtPs->getLeftJoins(), 'Fallback from forbidden default Orderer must leave query without pipeline leftJoin.');
+        $this->assertCount(1, $builtPs->getOrder());
+        $this->assertSame('id', $builtPs->getOrder()[0]->getExpression()->getValue());
     }
 }

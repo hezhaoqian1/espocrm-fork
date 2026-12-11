@@ -36,6 +36,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item as WhereItem;
@@ -176,7 +177,9 @@ class InboxService
                 ->setGroupFolder(null)
                 ->setGroupStatusFolder(null);
 
-            $this->entityManager->saveEntity($email);
+            $this->entityManager->saveEntity($email, [
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
         }
 
         $update = $this->entityManager
@@ -223,7 +226,9 @@ class InboxService
 
         $this->groupFolderApplier->apply($email, $folder);
 
-        $this->entityManager->saveEntity($email);
+        $this->entityManager->saveEntity($email, [
+            SaveOption::SKIP_MODIFIED_BY => true,
+        ]);
 
         $this->retrieveFromArchive($email, $user);
     }
@@ -296,7 +301,9 @@ class InboxService
                         }
 
                         $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_TRASH);
-                        $this->entityManager->saveEntity($email);
+                        $this->entityManager->saveEntity($email, [
+                            SaveOption::SKIP_MODIFIED_BY => true,
+                        ]);
                     } catch (Exception) {}
                 }
             }
@@ -372,7 +379,9 @@ class InboxService
                         }
 
                         $email->setGroupStatusFolder(null);
-                        $this->entityManager->saveEntity($email);
+                        $this->entityManager->saveEntity($email, [
+                            SaveOption::SKIP_MODIFIED_BY => true,
+                        ]);
                     } catch (Exception) {}
                 }
             }
@@ -408,7 +417,9 @@ class InboxService
             }
 
             $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_TRASH);
-            $this->entityManager->saveEntity($email);
+            $this->entityManager->saveEntity($email, [
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
 
             return;
         }
@@ -460,7 +471,9 @@ class InboxService
 
             $email->setGroupStatusFolder(null);
 
-            $this->entityManager->saveEntity($email);
+            $this->entityManager->saveEntity($email, [
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
 
             return;
         }
@@ -1145,7 +1158,9 @@ class InboxService
             }
 
             $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_ARCHIVE);
-            $this->entityManager->saveEntity($email);
+            $this->entityManager->saveEntity($email, [
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
 
             return;
         }
@@ -1293,7 +1308,9 @@ class InboxService
                                 ->setGroupFolder(null)
                                 ->setGroupStatusFolder(null);
 
-                            $this->entityManager->saveEntity($email);
+                            $this->entityManager->saveEntity($email, [
+                                SaveOption::SKIP_MODIFIED_BY => true,
+                            ]);
                         }
 
                         $emailUserUpdateIds[] = $emailId;
@@ -1359,7 +1376,9 @@ class InboxService
                         }
 
                         $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_ARCHIVE);
-                        $this->entityManager->saveEntity($email);
+                        $this->entityManager->saveEntity($email, [
+                            SaveOption::SKIP_MODIFIED_BY => true,
+                        ]);
 
                         $savedGroupCount++;
 
@@ -1446,7 +1465,9 @@ class InboxService
 
                     $this->groupFolderApplier->apply($email, $targetFolder);
 
-                    $this->entityManager->saveEntity($email);
+                    $this->entityManager->saveEntity($email, [
+                        SaveOption::SKIP_MODIFIED_BY => true,
+                    ]);
 
                     $succeededIdList[] = $emailId;
                 } catch (Exception $e) {

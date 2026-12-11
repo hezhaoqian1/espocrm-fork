@@ -29,10 +29,11 @@
 
 namespace Espo\Core\ORM\QueryComposer\Part\FunctionConverters;
 
+use Espo\Core\Currency\CalculatorUtil;
 use Espo\Core\Currency\ConfigDataProvider;
-use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\QueryComposer\Part\FunctionConverter;
 use Espo\ORM\QueryComposer\Util;
+use InvalidArgumentException;
 use RuntimeException;
 
 /**
@@ -40,7 +41,8 @@ use RuntimeException;
  */
 class CurrencyRate implements FunctionConverter
 {
-    private const int PRECISION = 5;
+    private const int MIN_SCALE = 14;
+    private const int MAX_SCALE = 30;
 
     public function __construct(
         private ConfigDataProvider $config,
@@ -54,46 +56,99 @@ class CurrencyRate implements FunctionConverter
             throw new RuntimeException("CURRENCY_RATE function accepts only literal string argument.");
         }
 
+        $isSingleQuote = $arg[0] === "'";
         $code = substr($arg, 1, -1);
-
-        if (!in_array($code, $this->config->getCurrencyList())) {
-            return Expression::value(0)->getValue();
-        }
+        $code = $isSingleQuote ?
+            strtr($code, ['\\\\' => '\\', "\\'" => "'"]) :
+            strtr($code, ['\\\\' => '\\', '\\"' => '"']);
 
         $baseCurrency = $this->config->getBaseCurrency();
         $defaultCurrency = $this->config->getDefaultCurrency();
 
-        $rates = $this->config->getCurrencyRates()->toAssoc();
-
-        if ($defaultCurrency !== $baseCurrency) {
-            $rates = $this->exchangeRates($baseCurrency, $defaultCurrency, $rates);
+        if ($code === $defaultCurrency) {
+            return '1';
         }
 
-        $rate = $rates[$code] ?? 1.0;
+        if (!in_array($code, $this->config->getCurrencyList(), true)) {
+            return '0';
+        }
 
-        return Expression::value($rate)->getValue();
+        $rates = $this->config->getCurrencyRates()->toAssoc();
+        $rawRate = $code === $baseCurrency ? 1.0 : ($rates[$code] ?? 1.0);
+
+        if (!is_finite($rawRate) || $rawRate <= 0.0) {
+            return '0';
+        }
+
+        $rateStr = CalculatorUtil::floatToDecimalString($rawRate);
+
+        if ($defaultCurrency !== $baseCurrency) {
+            $defaultNormalRate = $rates[$defaultCurrency] ?? 1.0;
+
+            if (!is_finite($defaultNormalRate) || $defaultNormalRate <= 0.0) {
+                return '0';
+            }
+
+            $defaultRateStr = CalculatorUtil::floatToDecimalString($defaultNormalRate);
+            $rateStr = $this->dividePositive($rateStr, $defaultRateStr);
+        }
+
+        return $this->formatDecimalRate($rateStr);
     }
 
     /**
-     * @param array<string, float> $currencyRates
-     * @return array<string, float>
+     * @param numeric-string $numerator
+     * @param numeric-string $denominator
+     * @return numeric-string
      */
-    private function exchangeRates(string $baseCurrency, string $defaultCurrency, array $currencyRates): array
+    private function dividePositive(string $numerator, string $denominator): string
     {
-        // Not supposed to happen. If the default currency is not listed in the currency list.
-        $defaultNormalRate = $currencyRates[$defaultCurrency] ?? 1.0;
+        $orderDiff = $this->decimalOrderOfMagnitude($numerator) - $this->decimalOrderOfMagnitude($denominator);
+        $scale = min(self::MAX_SCALE, max(self::MIN_SCALE, (self::MIN_SCALE + 1) - $orderDiff));
 
-        $defaultCurrencyRate = round(1 / $defaultNormalRate, self::PRECISION);
+        try {
+            return CalculatorUtil::divide($numerator, $denominator, $scale);
+        } catch (InvalidArgumentException) {
+            return '0';
+        }
+    }
 
-        $exchangedRates = [];
-        $exchangedRates[$baseCurrency] = $defaultCurrencyRate;
+    private function decimalOrderOfMagnitude(string $positiveDecimal): int
+    {
+        [$intPart, $fracPart] = str_contains($positiveDecimal, '.') ?
+            explode('.', $positiveDecimal, 2) :
+            [$positiveDecimal, ''];
 
-        unset($currencyRates[$baseCurrency], $currencyRates[$defaultCurrency]);
+        $intPart = ltrim($intPart, '0');
 
-        foreach ($currencyRates as $code => $rate) {
-            $exchangedRates[$code] = round($rate * $defaultCurrencyRate, self::PRECISION);
+        if ($intPart !== '') {
+            return strlen($intPart) - 1;
         }
 
-        return $exchangedRates;
+        $trimmedFrac = ltrim($fracPart, '0');
+
+        if ($trimmedFrac === '') {
+            return 0;
+        }
+
+        return -(strlen($fracPart) - strlen($trimmedFrac) + 1);
+    }
+
+    /**
+     * @param numeric-string $value
+     */
+    private function formatDecimalRate(string $value): string
+    {
+        $normalized = CalculatorUtil::normalizeNumericString($value);
+
+        if (str_contains($normalized, '.')) {
+            $normalized = rtrim(rtrim($normalized, '0'), '.');
+        }
+
+        if ($normalized === '' || $normalized === '-0') {
+            return '0';
+        }
+
+        return $normalized;
     }
 }

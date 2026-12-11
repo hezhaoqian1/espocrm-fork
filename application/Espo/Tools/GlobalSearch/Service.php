@@ -47,9 +47,11 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\Core\Select\Text\FullTextSearch\Data as FullTextSearchData;
 use Espo\Core\Select\Text\FullTextSearch\DataComposerFactory as FullTextSearchDataComposerFactory;
 use Espo\Core\Select\Text\FullTextSearch\DataComposer\Params as FullTextSearchDataComposerParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Query\UnionBuilder;
 use RuntimeException;
 
@@ -164,19 +166,22 @@ class Service
 
         foreach ($idsByEntityType as $entityType => $idMap) {
             $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
-            $statusField = $this->getStatusField($entityType);
+            $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType);
+            $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType);
 
             $select = [
                 Attribute::ID,
             ];
 
-            if ($entityDefs->hasAttribute(Field::NAME)) {
+            if ($this->isNameAllowed($entityDefs, $forbiddenAttributeList, $forbiddenFieldList)) {
                 $select[] = Field::NAME;
             }
 
+            $statusField = $this->getStatusField($entityType);
+
             if (
-                $statusField &&
-                $entityDefs->hasAttribute($statusField) &&
+                $statusField !== null &&
+                $this->isStatusAllowed($statusField, $entityDefs, $forbiddenAttributeList, $forbiddenFieldList) &&
                 !in_array($statusField, $select, true)
             ) {
                 $select[] = $statusField;
@@ -277,32 +282,76 @@ class Service
             ->withTextFilter($filter);
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType);
 
-        $nameAttribute = $entityDefs->hasAttribute(Field::NAME) ? Field::NAME : Attribute::ID;
+        $isNameAllowed = $this->isNameAllowed($entityDefs, $forbiddenAttributeList, $forbiddenFieldList);
+        $nameSelect = $isNameAllowed ? Field::NAME : [Attribute::ID, Field::NAME];
+        $nameOrderAttribute = $isNameAllowed ? Field::NAME : Attribute::ID;
 
         $selectList = [
             Attribute::ID,
-            $nameAttribute === Field::NAME ? Field::NAME : [$nameAttribute, Field::NAME],
+            $nameSelect,
             ['VALUE:' . $entityType, 'entityType'],
             [(string) $i, 'order'],
         ];
 
+        $fullTextFilter = mb_strpos($filter, 'ft:') === 0
+            ? mb_substr($filter, 3)
+            : $filter;
+
         $fullTextSearchDataComposer = $this->fullTextSearchDataComposerFactory->create($entityType);
 
         $fullTextSearchData = $fullTextSearchDataComposer->compose(
-            $filter,
+            $fullTextFilter,
             FullTextSearchDataComposerParams::create()
         );
+
+        if (
+            $fullTextSearchData &&
+            !$this->isFullTextSearchAllowed($fullTextSearchData, $forbiddenAttributeList, $forbiddenFieldList)
+        ) {
+            $fullTextSearchData = null;
+        }
 
         // Keep firstName/lastName in UNION branches so SELECT DISTINCT ... ORDER BY first_name, last_name
         // (emitted for personName entities under ACL/textFilter DISTINCT) stays valid on PostgreSQL 17
         // and MariaDB ONLY_FULL_GROUP_BY while maintaining equal UNION column counts across entity types.
-        if ($this->isPerson($entityType)) {
+        $isPerson = $this->isPerson($entityDefs);
+        $isPersonNameFieldAllowed =
+            $isPerson &&
+            !in_array(Field::NAME, $forbiddenFieldList, true) &&
+            !in_array(Field::NAME, $forbiddenAttributeList, true);
+
+        if (
+            $isPersonNameFieldAllowed &&
+            !in_array('firstName', $forbiddenAttributeList, true) &&
+            !in_array('firstName', $forbiddenFieldList, true)
+        ) {
             $selectList[] = 'firstName';
-            $selectList[] = 'lastName';
         } else {
             $selectList[] = ['VALUE:', 'firstName'];
+        }
+
+        if (
+            $isPersonNameFieldAllowed &&
+            !in_array('lastName', $forbiddenAttributeList, true) &&
+            !in_array('lastName', $forbiddenFieldList, true)
+        ) {
+            $selectList[] = 'lastName';
+        } else {
             $selectList[] = ['VALUE:', 'lastName'];
+        }
+
+        $statusField = $this->getStatusField($entityType);
+
+        if (
+            $statusField !== null &&
+            $this->isStatusAllowed($statusField, $entityDefs, $forbiddenAttributeList, $forbiddenFieldList)
+        ) {
+            $selectList[] = [$statusField, 'status'];
+        } else {
+            $selectList[] = ['VALUE:', 'status'];
         }
 
         try {
@@ -331,18 +380,106 @@ class Service
             $queryBuilder->select(Expr::value(1.1), 'relevance');
         }
 
-        $queryBuilder->order($nameAttribute);
+        $queryBuilder->order($nameOrderAttribute);
 
         return $queryBuilder->build();
     }
 
-    private function isPerson(string $entityType): bool
-    {
-        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+    /**
+     * @param string[] $forbiddenAttributeList
+     * @param string[] $forbiddenFieldList
+     */
+    private function isFullTextSearchAllowed(
+        FullTextSearchData $data,
+        array $forbiddenAttributeList,
+        array $forbiddenFieldList,
+    ): bool {
+        if ($forbiddenAttributeList === [] && $forbiddenFieldList === []) {
+            return true;
+        }
 
+        foreach ($data->getFieldList() as $field) {
+            if (
+                in_array($field, $forbiddenFieldList, true) ||
+                in_array($field, $forbiddenAttributeList, true)
+            ) {
+                return false;
+            }
+        }
+
+        foreach ($data->getColumnList() as $column) {
+            if (
+                in_array($column, $forbiddenAttributeList, true) ||
+                in_array($column, $forbiddenFieldList, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $forbiddenAttributeList
+     * @param string[] $forbiddenFieldList
+     */
+    private function isNameAllowed(
+        EntityDefs $entityDefs,
+        array $forbiddenAttributeList,
+        array $forbiddenFieldList,
+    ): bool {
+        if (
+            !$entityDefs->hasField(Field::NAME) ||
+            !$entityDefs->hasAttribute(Field::NAME) ||
+            in_array(Field::NAME, $forbiddenAttributeList, true) ||
+            in_array(Field::NAME, $forbiddenFieldList, true)
+        ) {
+            return false;
+        }
+
+        if ($this->isPerson($entityDefs)) {
+            $partList = ['firstName', 'lastName'];
+            $format = $this->config->get('personNameFormat');
+
+            if (
+                $format === 'firstMiddleLast' ||
+                $format === 'lastFirstMiddle'
+            ) {
+                $partList[] = 'middleName';
+            }
+
+            foreach ($partList as $part) {
+                if (
+                    in_array($part, $forbiddenAttributeList, true) ||
+                    in_array($part, $forbiddenFieldList, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $forbiddenAttributeList
+     * @param string[] $forbiddenFieldList
+     */
+    private function isStatusAllowed(
+        string $statusField,
+        EntityDefs $entityDefs,
+        array $forbiddenAttributeList,
+        array $forbiddenFieldList,
+    ): bool {
         return
-            $entityDefs->tryGetField(Field::NAME)?->getType() === FieldType::PERSON_NAME ||
-            $entityDefs->tryGetAttribute(Field::NAME)?->getParam('fieldType') === FieldType::PERSON_NAME;
+            $entityDefs->hasAttribute($statusField) &&
+            !in_array($statusField, $forbiddenAttributeList, true) &&
+            !in_array($statusField, $forbiddenFieldList, true);
+    }
+
+    private function isPerson(EntityDefs $entityDefs): bool
+    {
+        return $entityDefs->tryGetField(Field::NAME)?->getType() === FieldType::PERSON_NAME;
     }
 
     private function getStatusField(string $entityType): ?string

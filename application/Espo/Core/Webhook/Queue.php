@@ -36,6 +36,7 @@ use Espo\Entities\User;
 use Espo\Entities\Webhook;
 use Espo\Entities\WebhookEventQueueItem;
 use Espo\Entities\WebhookQueueItem;
+use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
@@ -186,7 +187,7 @@ class Queue
         if ($webhook->getUserId()) {
             $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($webhook->getUserId());
 
-            if (!$user) {
+            if (!$user || !$user->isActive() || $user->isPortal()) {
                 foreach ($items as $item) {
                     $this->deleteQueueItem($item);
                 }
@@ -194,8 +195,30 @@ class Queue
                 return;
             }
 
-            $forbiddenAttributeList = $this->aclManager
-                ->getScopeForbiddenAttributeList($user, $webhook->getTargetEntityType());
+            $eventParts = explode('.', $webhook->getEvent());
+            $rawEntityType = $webhook->get('entityType');
+            $targetEntityType = is_string($rawEntityType) && $rawEntityType !== '' ?
+                $rawEntityType :
+                ($eventParts[0] ?? '');
+
+            if (
+                count($eventParts) === 3 &&
+                $eventParts[1] === 'fieldUpdate' &&
+                (
+                    $targetEntityType === '' ||
+                    !$this->aclManager->checkField($user, $targetEntityType, $eventParts[2], Table::ACTION_READ)
+                )
+            ) {
+                foreach ($items as $item) {
+                    $this->deleteQueueItem($item);
+                }
+
+                return;
+            }
+
+            $forbiddenAttributeList = $targetEntityType !== '' ?
+                $this->aclManager->getScopeForbiddenAttributeList($user, $targetEntityType) :
+                [];
         }
 
         $actualItemList = [];

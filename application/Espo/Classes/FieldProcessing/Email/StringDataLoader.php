@@ -29,6 +29,8 @@
 
 namespace Espo\Classes\FieldProcessing\Email;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\FieldProcessing\BatchLoader;
 use Espo\Core\FieldProcessing\Loader;
 use Espo\Core\FieldProcessing\Loader\Params;
@@ -66,17 +68,34 @@ class StringDataLoader implements Loader, BatchLoader
 
     public function __construct(
         private EntityManager $entityManager,
-        private User $user
+        private User $user,
+        private ?Acl $acl = null,
     ) {}
 
     public function process(Entity $entity, Params $params): void
     {
         /** @var Email $entity */
 
-        $userEmailAddressIdList = $this->getUserEmailAddressIdList();
-        $userId = $this->user->hasId() ? $this->user->getId() : null;
+        if (!$this->canReadPersonStringData()) {
+            return;
+        }
 
-        if ($this->isSentEmail($entity, $userEmailAddressIdList, $userId)) {
+        $canReadFrom = $this->canReadEmailAddressField(Email::ADDRESS_FROM);
+        $canReadTo = $this->canReadEmailAddressField(Email::ADDRESS_TO);
+
+        if (!$canReadFrom && !$canReadTo) {
+            return;
+        }
+
+        $userEmailAddressIdList = $canReadFrom ? $this->getUserEmailAddressIdList() : [];
+        $userId = $this->resolveUserId();
+        $onlyName = $this->acl === null;
+
+        if ($this->isSentEmail($entity, $userEmailAddressIdList, $userId, $canReadFrom)) {
+            if (!$canReadTo) {
+                return;
+            }
+
             $entity->loadLinkMultipleField(self::LINK_TO_EMAIL_ADDRESSES);
 
             $idList = $entity->get('toEmailAddressesIds');
@@ -89,9 +108,13 @@ class StringDataLoader implements Loader, BatchLoader
             $list = [];
 
             foreach ($idList as $emailAddressId) {
-                $person = $this->getEmailAddressRepository()->getEntityByAddressId($emailAddressId, null, true);
+                $person = $this->getEmailAddressRepository()->getEntityByAddressId($emailAddressId, null, $onlyName);
 
-                $list[] = $person ? $person->get(Field::NAME) : $names->$emailAddressId;
+                if ($person !== null && $this->canReadPersonName($person)) {
+                    $list[] = $person->get(Field::NAME);
+                } else {
+                    $list[] = $names->$emailAddressId;
+                }
             }
 
             $entity->set('personStringData', 'To: ' . implode(', ', $list));
@@ -99,17 +122,25 @@ class StringDataLoader implements Loader, BatchLoader
             return;
         }
 
-        /**  @var ?string $fromEmailAddressId */
+        if (!$canReadFrom) {
+            return;
+        }
+
+        /** @var ?string $fromEmailAddressId */
         $fromEmailAddressId = $entity->get('fromEmailAddressId');
 
         if (!$fromEmailAddressId) {
             return;
         }
 
-        $person = $this->getEmailAddressRepository()->getEntityByAddressId($fromEmailAddressId, null, true);
+        $person = $this->getEmailAddressRepository()->getEntityByAddressId($fromEmailAddressId, null, $onlyName);
+
+        $resolvedFromName = ($person !== null && $this->canReadPersonName($person))
+            ? $person->get(Field::NAME)
+            : null;
 
         $fromName =
-            $person?->get(Field::NAME) ??
+            (is_string($resolvedFromName) ? $resolvedFromName : null) ??
             $entity->get('fromName') ??
             $entity->get('fromEmailAddressName');
 
@@ -125,8 +156,19 @@ class StringDataLoader implements Loader, BatchLoader
             return;
         }
 
-        $userEmailAddressIdList = $this->getUserEmailAddressIdList();
-        $userId = $this->user->hasId() ? $this->user->getId() : null;
+        if (!$this->canReadPersonStringData()) {
+            return;
+        }
+
+        $canReadFrom = $this->canReadEmailAddressField(Email::ADDRESS_FROM);
+        $canReadTo = $this->canReadEmailAddressField(Email::ADDRESS_TO);
+
+        if (!$canReadFrom && !$canReadTo) {
+            return;
+        }
+
+        $userEmailAddressIdList = $canReadFrom ? $this->getUserEmailAddressIdList() : [];
+        $userId = $this->resolveUserId();
 
         /** @var Email[] $sentEmailList */
         $sentEmailList = [];
@@ -134,13 +176,21 @@ class StringDataLoader implements Loader, BatchLoader
         $receivedEmailList = [];
 
         foreach ($entityList as $entity) {
-            if ($this->isSentEmail($entity, $userEmailAddressIdList, $userId)) {
-                $sentEmailList[] = $entity;
+            if ($this->isSentEmail($entity, $userEmailAddressIdList, $userId, $canReadFrom)) {
+                if ($canReadTo) {
+                    $sentEmailList[] = $entity;
+                }
 
                 continue;
             }
 
-            $receivedEmailList[] = $entity;
+            if ($canReadFrom) {
+                $receivedEmailList[] = $entity;
+            }
+        }
+
+        if ($sentEmailList === [] && $receivedEmailList === []) {
+            return;
         }
 
         if ($sentEmailList !== []) {
@@ -236,12 +286,27 @@ class StringDataLoader implements Loader, BatchLoader
         }
     }
 
+    private function resolveUserId(): ?string
+    {
+        if ($this->user->hasId()) {
+            return $this->user->getId();
+        }
+
+        try {
+            $id = $this->user->getId();
+
+            return $id !== '' ? $id : null;
+        } catch (RuntimeException) {
+            return null;
+        }
+    }
+
     /**
      * @return string[]
      */
     private function getUserEmailAddressIdList(): array
     {
-        if (!$this->user->hasId()) {
+        if ($this->resolveUserId() === null) {
             return [];
         }
 
@@ -262,16 +327,22 @@ class StringDataLoader implements Loader, BatchLoader
     /**
      * @param string[] $userEmailAddressIdList
      */
-    private function isSentEmail(Email $entity, array $userEmailAddressIdList, ?string $userId): bool
-    {
-        $fromEmailAddressId = $entity->get('fromEmailAddressId');
+    private function isSentEmail(
+        Email $entity,
+        array $userEmailAddressIdList,
+        ?string $userId,
+        bool $canReadFrom,
+    ): bool {
+        if ($canReadFrom) {
+            $fromEmailAddressId = $entity->get('fromEmailAddressId');
 
-        if (
-            (is_string($fromEmailAddressId) || is_int($fromEmailAddressId)) &&
-            $fromEmailAddressId !== '' &&
-            in_array((string) $fromEmailAddressId, $userEmailAddressIdList, true)
-        ) {
-            return true;
+            if (
+                (is_string($fromEmailAddressId) || is_int($fromEmailAddressId)) &&
+                $fromEmailAddressId !== '' &&
+                in_array((string) $fromEmailAddressId, $userEmailAddressIdList, true)
+            ) {
+                return true;
+            }
         }
 
         return
@@ -490,6 +561,114 @@ class StringDataLoader implements Loader, BatchLoader
         return true;
     }
 
+    private function canReadPersonStringData(): bool
+    {
+        if ($this->acl === null) {
+            return true;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE);
+
+        return
+            $this->acl->checkField(Email::ENTITY_TYPE, 'personStringData', Table::ACTION_READ) &&
+            !in_array('personStringData', $forbiddenFields, true) &&
+            !in_array('personStringData', $forbiddenAttrs, true);
+    }
+
+    private function canReadEmailAddressField(string $field): bool
+    {
+        if ($this->acl === null) {
+            return true;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE);
+
+        if (
+            !$this->acl->checkField(Email::ENTITY_TYPE, $field, Table::ACTION_READ) ||
+            in_array($field, $forbiddenFields, true) ||
+            in_array($field, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if ($field === Email::ADDRESS_FROM) {
+            return
+                !in_array('fromString', $forbiddenFields, true) &&
+                !in_array('fromString', $forbiddenAttrs, true) &&
+                !in_array('fromName', $forbiddenFields, true) &&
+                !in_array('fromName', $forbiddenAttrs, true) &&
+                !in_array('fromAddress', $forbiddenFields, true) &&
+                !in_array('fromAddress', $forbiddenAttrs, true) &&
+                !in_array('fromEmailAddress', $forbiddenFields, true) &&
+                !in_array('fromEmailAddress', $forbiddenLinks, true) &&
+                !in_array('fromEmailAddressId', $forbiddenAttrs, true) &&
+                !in_array('fromEmailAddressName', $forbiddenAttrs, true);
+        }
+
+        $link = $field . 'EmailAddresses';
+
+        return
+            !in_array($link, $forbiddenFields, true) &&
+            !in_array($link, $forbiddenLinks, true) &&
+            !in_array($link . 'Ids', $forbiddenAttrs, true) &&
+            !in_array($link . 'Names', $forbiddenAttrs, true);
+    }
+
+    private function canReadPersonName(Entity $person): bool
+    {
+        if ($this->acl === null) {
+            return true;
+        }
+
+        $entityType = $person->getEntityType();
+
+        if (!$this->acl->checkEntityRead($person)) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+
+        if (
+            !$this->acl->checkField($entityType, 'emailAddress', Table::ACTION_READ) ||
+            in_array('emailAddress', $forbiddenFields, true) ||
+            in_array('emailAddress', $forbiddenAttrs, true) ||
+            in_array('emailAddressData', $forbiddenAttrs, true) ||
+            in_array('emailAddresses', $forbiddenLinks, true) ||
+            in_array('emailAddresses', $forbiddenFields, true)
+        ) {
+            return false;
+        }
+
+        if (
+            !$this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        foreach (['firstName', 'middleName', 'lastName'] as $namePart) {
+            if (!$person->hasAttribute($namePart)) {
+                continue;
+            }
+
+            if (
+                !$this->acl->checkField($entityType, $namePart, Table::ACTION_READ) ||
+                in_array($namePart, $forbiddenFields, true) ||
+                in_array($namePart, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * @param string[] $emailAddressIdList
      * @return array<string, string|null|false>
@@ -559,7 +738,7 @@ class StringDataLoader implements Loader, BatchLoader
 
         $ormDefs = $this->entityManager->getDefs();
 
-        /** @var array<string, array<string, ?string>> $resolvedEntityNames */
+        /** @var array<string, array<string, string|null|false>> $resolvedEntityNames */
         $resolvedEntityNames = [];
 
         foreach ($idsByEntityType as $itemEntityType => $idMap) {
@@ -567,24 +746,26 @@ class StringDataLoader implements Loader, BatchLoader
                 continue;
             }
 
-            $entityDefs = $ormDefs->getEntity($itemEntityType);
-            $canSelectNameOnly = false;
-
-            if ($entityDefs->hasAttribute(Field::NAME)) {
-                $nameAttr = $entityDefs->getAttribute(Field::NAME);
-                $canSelectNameOnly =
-                    !$nameAttr->isNotStorable() ||
-                    $nameAttr->getType() === Entity::FOREIGN ||
-                    (bool) $nameAttr->getParam('select');
-            }
-
             $select = null;
 
-            if ($canSelectNameOnly) {
-                $select = [Attribute::ID, Field::NAME];
+            if ($this->acl === null) {
+                $entityDefs = $ormDefs->getEntity($itemEntityType);
+                $canSelectNameOnly = false;
 
-                if ($itemEntityType === User::ENTITY_TYPE) {
-                    $select[] = 'isActive';
+                if ($entityDefs->hasAttribute(Field::NAME)) {
+                    $nameAttr = $entityDefs->getAttribute(Field::NAME);
+                    $canSelectNameOnly =
+                        !$nameAttr->isNotStorable() ||
+                        $nameAttr->getType() === Entity::FOREIGN ||
+                        (bool) $nameAttr->getParam('select');
+                }
+
+                if ($canSelectNameOnly) {
+                    $select = [Attribute::ID, Field::NAME];
+
+                    if ($itemEntityType === User::ENTITY_TYPE) {
+                        $select[] = 'isActive';
+                    }
                 }
             }
 
@@ -601,6 +782,12 @@ class StringDataLoader implements Loader, BatchLoader
 
                 foreach ($collection as $entity) {
                     if ($entity instanceof User && !$entity->isActive()) {
+                        continue;
+                    }
+
+                    if (!$this->canReadPersonName($entity)) {
+                        $resolvedEntityNames[$itemEntityType][$entity->getId()] = false;
+
                         continue;
                     }
 

@@ -29,7 +29,9 @@
 
 namespace tests\unit\Espo\Modules\Crm\Tools\Activities;
 
+use Espo\Core\AclManager;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Call;
@@ -116,7 +118,10 @@ class PopupNotificationsProviderTest extends TestCase
         $this->assertSame([], $harness['batchLoadCalls']);
         $this->assertSame([], $harness['getEntityByIdCalls']);
         $this->assertSame([], $harness['selectQueries']);
-        $this->assertSame([], $harness['deleteQueries']);
+        // Invalid reminders with missing target entityType/entityId are cleaned up in one batched DELETE.
+        $this->assertCount(1, $harness['deleteQueries']);
+        $this->assertSame(Reminder::ENTITY_TYPE, $harness['deleteQueries'][0]->getFrom());
+        $this->assertSame([Attribute::ID => ['r1', 'r2']], $harness['deleteQueries'][0]->getRaw()['whereClause']);
     }
 
     public function testBatchesEntityLoadsAttendeeStatusChecksAndDeletesInExactOrder(): void
@@ -152,8 +157,8 @@ class PopupNotificationsProviderTest extends TestCase
             $this->createReminder('r4', Meeting::ENTITY_TYPE, 'm2'),
             $this->createReminder('r5', Meeting::ENTITY_TYPE, 'm1'), // duplicate target entity
             $this->createReminder('r6', Call::ENTITY_TYPE, 'c2'), // non-attendee -> keep
-            $this->createReminder('r7', Meeting::ENTITY_TYPE, 'm-missing'), // missing entity -> skip, don't delete
-            $this->createReminder('r8', 'RemovedEntity', 'x1'), // missing repository -> skip safely
+            $this->createReminder('r7', Meeting::ENTITY_TYPE, 'm-missing'), // missing entity -> skip and delete
+            $this->createReminder('r8', 'RemovedEntity', 'x1'), // missing repository -> skip and delete
         ];
 
         $harness = $this->createHarness(
@@ -260,10 +265,10 @@ class PopupNotificationsProviderTest extends TestCase
             $harness['selectQueries'][1]->getRaw()['whereClause'],
         );
 
-        // Single batched DELETE for both declined reminders (r2, r4), NOT r7 (missing entity).
+        // Single batched DELETE for missing-repo (r8), declined (r2, r4), and missing-entity (r7) reminders.
         $this->assertCount(1, $harness['deleteQueries']);
         $this->assertSame(Reminder::ENTITY_TYPE, $harness['deleteQueries'][0]->getFrom());
-        $this->assertSame([Attribute::ID => ['r2', 'r4']], $harness['deleteQueries'][0]->getRaw()['whereClause']);
+        $this->assertSame([Attribute::ID => ['r8', 'r2', 'r4', 'r7']], $harness['deleteQueries'][0]->getRaw()['whereClause']);
     }
 
     public function testNumericStringIdsDoNotCollide(): void
@@ -1079,7 +1084,14 @@ class PopupNotificationsProviderTest extends TestCase
             }
         }
 
-        $provider = new PopupNotificationsProvider($config, $entityManager);
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->method('get')->willReturn($aclManager);
+
+        $provider = new PopupNotificationsProvider($config, $entityManager, $userAclManagerProvider);
 
         return [
             'provider' => $provider,
@@ -1090,10 +1102,12 @@ class PopupNotificationsProviderTest extends TestCase
         ];
     }
 
-    private function createUser(string $id): User
+    private function createUser(string $id, bool $isActive = true, bool $isPortal = false): User
     {
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn($id);
+        $user->method('isActive')->willReturn($isActive);
+        $user->method('isPortal')->willReturn($isPortal);
 
         return $user;
     }

@@ -29,6 +29,7 @@
 
 namespace tests\unit\Espo\Tools\Dashboard;
 
+use Closure;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
@@ -54,6 +55,7 @@ use Espo\ORM\QueryBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\Repository\Repository;
+use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\AttributeType;
 use Espo\Repositories\Preferences as PreferencesRepository;
 use Espo\Tools\Dashboard\Service;
@@ -105,14 +107,14 @@ class ServiceTest extends TestCase
         // Zero per-user getEntityById(User) or getEntityById(Preferences) calls!
         $this->assertSame([['DashboardTemplate', 'tpl-1']], $getEntityByIdCalls);
 
-        // Exactly 1 batch User SELECT with unique IDs and 1 PreferencesRepository::getByIdList call.
+        // Exactly 1 batch User SELECT with unique IDs (narrow ['id', 'type'] projection).
         $this->assertCount(1, $userBatchQueries);
+        $this->assertSame([Attribute::ID, User::ATTR_TYPE], $userBatchQueries[0]['select']);
         $this->assertSame(['u1', 'u2', 'u3', '0'], $userBatchQueries[0]['ids']);
-        $this->assertCount(1, $prefBatchCalls);
-        $this->assertSame(['u1', 'u2', 'u3', '0'], $prefBatchCalls[0]);
 
-        // Exact input order preserved for saveEntity (including duplicate 'u2').
-        $this->assertSame(['u1', 'u2', 'u3', '0', 'u2'], $savedIds);
+        // Deduplicated & sorted (SORT_STRING) transactional Preferences locking via clearCache + getByIdForUpdate.
+        $this->assertSame(['0', 'u1', 'u2', 'u3'], $prefBatchCalls);
+        $this->assertSame(['0', 'u1', 'u2', 'u3'], $savedIds);
 
         foreach ($preferencesById as $prefs) {
             $this->assertEquals($template->get('layout'), $prefs->get('dashboardLayout'));
@@ -432,9 +434,10 @@ class ServiceTest extends TestCase
         $this->assertCount(2, $userBatchQueries);
         $this->assertCount(500, $userBatchQueries[0]['ids']);
         $this->assertCount(5, $userBatchQueries[1]['ids']);
-        $this->assertCount(1, $prefBatchCalls);
-        $this->assertCount(505, $prefBatchCalls[0]);
-        $this->assertCount(505, $savedIds);
+        $expectedSorted = $ids;
+        sort($expectedSorted, SORT_STRING);
+        $this->assertSame($expectedSorted, $prefBatchCalls);
+        $this->assertSame($expectedSorted, $savedIds);
     }
 
     public function testDeployTemplateToUsersFallsBackForCustomPreferencesRepository(): void
@@ -492,6 +495,11 @@ class ServiceTest extends TestCase
         ]);
         $team->set(Attribute::ID, 'team-1');
 
+        $emptyTeam = new Team(Team::ENTITY_TYPE, [
+            'attributes' => ['id' => ['type' => AttributeType::ID]],
+        ]);
+        $emptyTeam->set(Attribute::ID, 'team-empty');
+
         $teamUsers = [
             $this->createUserEntity('u1', User::TYPE_REGULAR),
             $this->createUserEntity('u2', User::TYPE_REGULAR),
@@ -519,7 +527,7 @@ class ServiceTest extends TestCase
             prefBatchCalls: $prefBatchCalls,
             getEntityByIdCalls: $getEntityByIdCalls,
             savedIds: $savedIds,
-            teams: ['team-1' => $team, 'team-empty' => $team],
+            teams: ['team-1' => $team, 'team-empty' => $emptyTeam],
             teamUsers: ['team-1' => $teamUsers, 'team-empty' => []],
         );
 
@@ -528,17 +536,16 @@ class ServiceTest extends TestCase
         $this->assertCount(0, $prefBatchCalls);
         $this->assertCount(0, $savedIds);
 
-        // 2) Team with 4 users -> selects ONLY ['id'] on User, batches Preferences once.
+        // 2) Team with 4 users -> selects ONLY ['id', 'type'] on User, locks Preferences in sorted order.
         $service->deployTemplateToTeam('tpl-team', 'team-1');
 
         $this->assertCount(2, $userBatchQueries);
-        $this->assertSame([Attribute::ID], $userBatchQueries[1]['select']);
+        $this->assertSame([Attribute::ID, User::ATTR_TYPE], $userBatchQueries[1]['select']);
         $this->assertSame(Field::TEAMS, $userBatchQueries[1]['join']);
         $this->assertTrue($userBatchQueries[1]['distinct']);
         $this->assertSame([Field::TEAMS . '.id' => 'team-1'], $userBatchQueries[1]['where']);
 
-        $this->assertCount(1, $prefBatchCalls);
-        $this->assertSame(['u1', 'u2', 'u3', 'u4'], $prefBatchCalls[0]);
+        $this->assertSame(['u1', 'u2', 'u3', 'u4'], $prefBatchCalls);
         $this->assertSame(['u1', 'u2', 'u3', 'u4'], $savedIds);
 
         // Zero per-user getEntityById(Preferences) calls!
@@ -589,10 +596,11 @@ class ServiceTest extends TestCase
                 $rows = [];
 
                 if ($query instanceof Select && $query->getFrom() === Preferences::ENTITY_TYPE) {
-                    $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
+                    $rawIds = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
+                    $ids = is_array($rawIds) ? $rawIds : [$rawIds];
 
                     foreach ($ids as $id) {
-                        if (isset($prefRows[$id])) {
+                        if (is_string($id) && isset($prefRows[$id])) {
                             $rows[] = [Attribute::ID => $id, 'data' => $prefRows[$id]];
                         }
                     }
@@ -651,10 +659,35 @@ class ServiceTest extends TestCase
             }
         );
 
+        $autofollowRepo = $this->createMock(RDBRepository::class);
+        $autofollowBuilder = $this->createMock(RDBSelectBuilder::class);
+        $autofollowBuilder->method('select')->willReturnSelf();
+        $autofollowBuilder->method('where')->willReturnSelf();
+        $autofollowBuilder->method('find')->willReturn(new EntityCollection());
+        $autofollowRepo->method('select')->willReturn($autofollowBuilder);
+        $autofollowRepo->method('where')->willReturn($autofollowBuilder);
+
+        $transactionCount = 0;
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->method('run')->willReturnCallback(
+            static function (Closure $fn) use (&$transactionCount): mixed {
+                $transactionCount++;
+
+                return $fn();
+            }
+        );
+
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getQueryBuilder')->willReturn($queryBuilder);
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-        $entityManager->method('getRDBRepository')->willReturn($userRepo);
+        $entityManager->method('getTransactionManager')->willReturn($transactionManager);
+        $entityManager->method('getRDBRepository')->willReturnCallback(
+            static fn (string $entityType): RDBRepository => match ($entityType) {
+                User::ENTITY_TYPE => $userRepo,
+                Autofollow::ENTITY_TYPE => $autofollowRepo,
+                default => throw new \RuntimeException("Unexpected RDB repository: $entityType"),
+            }
+        );
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
@@ -714,16 +747,26 @@ class ServiceTest extends TestCase
         // 1 batch User SELECT + 0 getEntityById(User) (including inside Preferences::save!)
         $this->assertSame(1, $userSelectCount);
         $this->assertSame(0, $userGetByIdCount);
+        // 1 outer deploy transaction + 10 nested PreferencesRepository::save transactions.
+        $this->assertSame(11, $transactionCount);
 
-        // Executed via QueryExecutor: 1 batch Preferences SELECT + 1 batch Autofollow SELECT + 10 Preferences INSERT upserts = 12.
-        $this->assertCount(12, $executedQueries);
-        $this->assertInstanceOf(Select::class, $executedQueries[0]);
-        $this->assertSame(Preferences::ENTITY_TYPE, $executedQueries[0]->getFrom());
-        $this->assertInstanceOf(Select::class, $executedQueries[1]);
-        $this->assertSame(Autofollow::ENTITY_TYPE, $executedQueries[1]->getFrom());
+        // Executed via QueryExecutor: 10 locking Preferences SELECT FOR UPDATE + 10 Preferences INSERT upserts = 20,
+        // in canonical SORT_STRING order to prevent AB-BA deadlocks.
+        $expectedSortedIds = $userIds;
+        sort($expectedSortedIds, SORT_STRING);
 
-        for ($i = 2; $i < 12; $i++) {
-            $this->assertInstanceOf(Insert::class, $executedQueries[$i]);
+        $this->assertCount(20, $executedQueries);
+
+        for ($i = 0; $i < 10; $i++) {
+            $select = $executedQueries[$i * 2];
+            $insert = $executedQueries[$i * 2 + 1];
+
+            $this->assertInstanceOf(Select::class, $select);
+            $this->assertSame(Preferences::ENTITY_TYPE, $select->getFrom());
+            $this->assertTrue($select->isForUpdate());
+            $this->assertSame($expectedSortedIds[$i], $select->getRaw()['whereClause'][Attribute::ID]);
+
+            $this->assertInstanceOf(Insert::class, $insert);
         }
     }
 
@@ -732,7 +775,7 @@ class ServiceTest extends TestCase
      * @param array<string, User> $users
      * @param array<string, Preferences> $preferencesById
      * @param array<int, array<string, mixed>> $userBatchQueries
-     * @param array<int, string[]> $prefBatchCalls
+     * @param array<int, string> $prefBatchCalls
      * @param array<int, array{0: string, 1: string}> $getEntityByIdCalls
      * @param string[] $savedIds
      * @param array<string, Team> $teams
@@ -837,27 +880,36 @@ class ServiceTest extends TestCase
         if ($useCustomPreferencesRepository) {
             $prefRepo = $this->createMock(Repository::class);
         } else {
+            $clearedIds = [];
             $prefRepo = $this->getMockBuilder(PreferencesRepository::class)
                 ->disableOriginalConstructor()
-                ->onlyMethods(['getByIdList'])
+                ->onlyMethods(['clearCache', 'getByIdForUpdate'])
                 ->getMock();
-            $prefRepo->method('getByIdList')->willReturnCallback(
-                static function (array $idList) use (&$prefBatchCalls, $preferencesById): array {
-                    $prefBatchCalls[] = $idList;
-                    $map = [];
-
-                    foreach ($idList as $id) {
-                        if (isset($preferencesById[$id])) {
-                            $map[$id] = $preferencesById[$id];
-                        }
+            $prefRepo->method('clearCache')->willReturnCallback(
+                static function (string $id) use (&$clearedIds): void {
+                    $clearedIds[$id] = true;
+                }
+            );
+            $prefRepo->method('getByIdForUpdate')->willReturnCallback(
+                static function (string $id) use (&$clearedIds, &$prefBatchCalls, $preferencesById): ?Preferences {
+                    if (!isset($clearedIds[$id])) {
+                        throw new \LogicException("clearCache($id) must be called before getByIdForUpdate($id).");
                     }
 
-                    return $map;
+                    $prefBatchCalls[] = $id;
+
+                    return $preferencesById[$id] ?? null;
                 }
             );
         }
 
+        $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->method('run')->willReturnCallback(
+            static fn (Closure $fn): mixed => $fn()
+        );
+
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($transactionManager);
         $entityManager->method('getRDBRepository')->willReturn($userRepo);
         $entityManager->method('getRepository')->willReturn($prefRepo);
         $entityManager->method('getEntityById')->willReturnCallback(
