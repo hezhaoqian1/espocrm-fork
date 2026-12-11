@@ -42,6 +42,7 @@ use Throwable;
 class BaseLocker implements Locker
 {
     private bool $isLocked = false;
+    private int $lockDepth = 0;
 
     public function __construct(
         private PDO $pdo,
@@ -102,6 +103,7 @@ class BaseLocker implements Locker
             throw $e;
         }
 
+        $this->lockDepth++;
         $this->isLocked = true;
     }
 
@@ -134,14 +136,20 @@ class BaseLocker implements Locker
         }
 
         try {
-            $this->transactionManager->commit();
-        } catch (PDOException $e) {
+            while ($this->lockDepth > 0) {
+                $this->lockDepth--;
+                $this->transactionManager->commit();
+            }
+        } catch (Throwable $e) {
+            $this->cleanupAfterFailedCommit();
+
             if ($this->isDeadlockException($e)) {
                 throw new DeadlockException($e->getMessage(), previous: $e);
             }
 
             throw $e;
         } finally {
+            $this->lockDepth = 0;
             $this->isLocked = false;
         }
     }
@@ -155,10 +163,55 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't rollback, it was not locked.");
         }
 
+        $firstException = null;
+
         try {
-            $this->transactionManager->rollback();
+            while ($this->lockDepth > 0) {
+                $this->lockDepth--;
+
+                try {
+                    $this->transactionManager->rollback();
+                } catch (Throwable $e) {
+                    $firstException ??= $e;
+                }
+            }
+
+            if ($firstException !== null && !$this->transactionManager->isStarted()) {
+                try {
+                    if ($this->pdo->inTransaction()) {
+                        $this->pdo->rollBack();
+                    }
+                } catch (PDOException) {
+                }
+            }
+
+            if ($firstException !== null) {
+                throw $firstException;
+            }
         } finally {
+            $this->lockDepth = 0;
             $this->isLocked = false;
+        }
+    }
+
+    private function cleanupAfterFailedCommit(): void
+    {
+        while ($this->lockDepth > 0) {
+            $this->lockDepth--;
+
+            try {
+                $this->transactionManager->rollback();
+            } catch (Throwable) {
+            }
+        }
+
+        if (!$this->transactionManager->isStarted()) {
+            try {
+                if ($this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+            } catch (PDOException) {
+            }
         }
     }
 }

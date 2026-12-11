@@ -940,6 +940,20 @@ class BaseEntity implements Entity
     }
 
     /**
+     * Whether an attribute is loaded (always true when not partially loaded).
+     *
+     * @internal
+     */
+    public function isAttributeLoaded(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return !$this->isPartiallyLoaded || $this->hasId();
+        }
+
+        return !$this->isPartiallyLoaded || $this->hasInContainer($attribute);
+    }
+
+    /**
      * Ensure is fully loaded.
      *
      * @internal

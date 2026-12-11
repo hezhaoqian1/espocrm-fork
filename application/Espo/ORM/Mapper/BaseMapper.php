@@ -1540,6 +1540,10 @@ class BaseMapper implements RDBMapper
         $data = [];
 
         foreach ($entity->getAttributeList() as $attribute) {
+            if ($entity instanceof BaseEntity && !$entity->isAttributeLoaded($attribute)) {
+                continue;
+            }
+
             if (!$entity->has($attribute)) {
                 continue;
             }

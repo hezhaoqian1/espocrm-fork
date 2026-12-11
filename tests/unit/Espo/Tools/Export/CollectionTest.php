@@ -29,16 +29,28 @@
 
 namespace tests\unit\Espo\Tools\Export;
 
+use Espo\Classes\Record\Note\OutputFilter as NoteOutputFilter;
+use Espo\Classes\Record\User\OutputFilter as UserOutputFilter;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Record\Service as RecordService;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\ApiKey;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\Note;
+use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
+use Espo\ORM\DataLoader\Loader as EntityDataLoader;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Export\Collection;
 use Espo\Tools\Export\Processor\Params as ProcessorParams;
+use Espo\Tools\Stream\NoteAccessControl;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionMethod;
 
 class CollectionTest extends TestCase
 {
@@ -137,5 +149,89 @@ class CollectionTest extends TestCase
 
         $this->assertCount(1, $items);
         $this->assertSame('raw', $items[0]->get('data')->secretField);
+    }
+
+    public function testNoteOutputFilterDoesNotReloadPartiallyLoadedNoteWithoutDataAttribute(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $spyLoader = $this->createMock(EntityDataLoader::class);
+        $spyLoader->expects($this->never())->method('load');
+
+        $note = new Note(Note::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'type' => ['type' => Entity::VARCHAR],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'post' => ['type' => Entity::TEXT],
+                'data' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ], $em, loader: $spyLoader);
+
+        $note->setMultiple(['id' => 'n-partial', 'post' => 'Hello']);
+        $note->setAsFetched();
+        $note->setAsPartiallyLoaded();
+
+        $user = $this->createMock(User::class);
+        $noteAccessControl = new NoteAccessControl(
+            $this->createMock(UserAclManagerProvider::class),
+            $this->createMock(Metadata::class),
+        );
+
+        $filter = new NoteOutputFilter($noteAccessControl, $user);
+        $filter->filter($note);
+
+        $this->assertSame('Hello', $note->get('post'));
+    }
+
+    public function testUserOutputFilterAndRecordDefsAvoidReloadOnPartiallyLoadedApiUser(): void
+    {
+        $raw = file_get_contents('application/Espo/Resources/metadata/recordDefs/User.json');
+        $this->assertIsString($raw);
+        $decoded = json_decode($raw, true);
+        $this->assertIsArray($decoded);
+        $this->assertContains('authMethod', $decoded['mandatoryAttributeList'] ?? []);
+
+        $em = $this->createMock(EntityManager::class);
+        $spyLoader = $this->createMock(EntityDataLoader::class);
+        $spyLoader->expects($this->never())->method('load');
+
+        $apiUser = (new ReflectionClass(User::class))->newInstanceWithoutConstructor();
+        (new ReflectionMethod(BaseEntity::class, '__construct'))->invoke(
+            $apiUser,
+            User::ENTITY_TYPE,
+            [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'isActive' => ['type' => Entity::BOOL],
+                    'userName' => ['type' => Entity::VARCHAR],
+                    'type' => ['type' => Entity::VARCHAR],
+                    'authMethod' => ['type' => Entity::VARCHAR],
+                    'apiKey' => ['type' => Entity::VARCHAR],
+                    'secretKey' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                ],
+            ],
+            $em,
+            null,
+            null,
+            $spyLoader,
+        );
+
+        // Simulate partial load missing authMethod with effective admin viewer.
+        $apiUser->setMultiple([
+            'id' => 'api-u1',
+            'isActive' => true,
+            'userName' => 'api-bot',
+            'type' => User::TYPE_API,
+        ]);
+        $apiUser->setAsFetched();
+        $apiUser->setAsPartiallyLoaded();
+
+        $admin = $this->createMock(User::class);
+        $admin->method('isEffectiveAdmin')->willReturn(true);
+
+        $filter = new UserOutputFilter($admin, $this->createMock(ApiKey::class));
+        $filter->filter($apiUser);
+
+        $this->assertSame('api-bot', $apiUser->get('userName'));
     }
 }

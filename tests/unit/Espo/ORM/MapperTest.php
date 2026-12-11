@@ -1462,4 +1462,71 @@ class MapperTest extends TestCase
 
         $this->db->restoreDeleted('Comment', '1');
     }
+
+    public function testUpdatePartiallyLoadedEntityDoesNotTriggerFullReload(): void
+    {
+        $spyLoader = $this->createMock(\Espo\ORM\DataLoader\Loader::class);
+        $spyLoader->expects($this->never())->method('load');
+
+        $entity = new \Espo\ORM\BaseEntity(
+            'Post',
+            [
+                'attributes' => [
+                    'id' => ['type' => \Espo\ORM\Entity::ID],
+                    'name' => ['type' => \Espo\ORM\Entity::VARCHAR],
+                    'privateField' => ['type' => \Espo\ORM\Entity::TEXT],
+                    'deleted' => ['type' => \Espo\ORM\Entity::BOOL],
+                ],
+                'relations' => [],
+            ],
+            $this->createMock(\Espo\ORM\EntityManager::class),
+            loader: $spyLoader,
+        );
+
+        // Only id and name were loaded; privateField and deleted are absent.
+        $entity->setMultiple(['id' => 'p-1', 'name' => 'Old']);
+        $entity->setAsFetched();
+        $entity->setAsPartiallyLoaded();
+
+        $this->assertTrue($entity->isAttributeLoaded(\Espo\ORM\Name\Attribute::ID));
+        $this->assertTrue($entity->isAttributeLoaded('name'));
+        $this->assertFalse($entity->isAttributeLoaded('privateField'));
+
+        $entity->set('name', 'New');
+
+        $this->mockQuery("UPDATE `post` SET post.name = 'New' WHERE post.id = 'p-1' AND post.deleted = 0");
+
+        $this->db->update($entity);
+    }
+
+    public function testInsertOnDuplicateUpdatePartiallyLoadedEntityPreservesIdWithoutReload(): void
+    {
+        $spyLoader = $this->createMock(\Espo\ORM\DataLoader\Loader::class);
+        $spyLoader->expects($this->never())->method('load');
+
+        $entity = new \Espo\ORM\BaseEntity(
+            'Post',
+            [
+                'attributes' => [
+                    'id' => ['type' => \Espo\ORM\Entity::ID],
+                    'name' => ['type' => \Espo\ORM\Entity::VARCHAR],
+                    'privateField' => ['type' => \Espo\ORM\Entity::TEXT],
+                ],
+                'relations' => [],
+            ],
+            $this->createMock(\Espo\ORM\EntityManager::class),
+            loader: $spyLoader,
+        );
+
+        $entity->setMultiple(['id' => 'p-2', 'name' => 'Upsert']);
+        $entity->setAsFetched();
+        $entity->setAsPartiallyLoaded();
+
+        $this->mockQuery(
+            "INSERT INTO `post` (`id`, `name`) VALUES ('p-2', 'Upsert') " .
+            "ON DUPLICATE KEY UPDATE `name` = 'Upsert'"
+        );
+
+        $this->db->insertOnDuplicateUpdate($entity, ['name']);
+    }
 }

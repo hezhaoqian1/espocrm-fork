@@ -43,6 +43,10 @@ class NoteAccessControl
 
     public function apply(Note $note, User $user): void
     {
+        if (!$note->isAttributeLoaded('data')) {
+            return;
+        }
+
         if ($note->getType() === Note::TYPE_UPDATE && $note->getParentType()) {
             $data = $note->getData();
 

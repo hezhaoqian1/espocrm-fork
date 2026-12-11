@@ -59,7 +59,10 @@ class OutputFilter implements Filter
         }
 
         if ($this->user->isEffectiveAdmin()) {
-            if ($entity->getAuthMethod() === Hmac::NAME) {
+            if (
+                $entity->isAttributeLoaded('authMethod') &&
+                $entity->getAuthMethod() === Hmac::NAME
+            ) {
                 $secretKey = $this->apiKey->getSecretKeyForUserId($entity->getId());
 
                 $entity->set('secretKey', $secretKey);

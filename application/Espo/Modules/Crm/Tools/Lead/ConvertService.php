@@ -462,11 +462,14 @@ class ConvertService
             ($canRelateMeetingContacts || $canReparentMeeting) &&
             $this->acl->checkScope(Meeting::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
         ) {
+            $meetingRelation = $leadRepository->getRelation($lead, 'meetings');
+
             /** @var Collection<Meeting> $meetings */
-            $meetings = $leadRepository
-                ->getRelation($lead, 'meetings')
-                ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
-                ->find();
+            $meetings = $canReparentMeeting
+                ? $meetingRelation->find()
+                : $meetingRelation
+                    ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
+                    ->find();
 
             foreach ($meetings as $meeting) {
                 if (!$this->acl->checkEntityEdit($meeting)) {
@@ -505,11 +508,14 @@ class ConvertService
             ($canRelateCallContacts || $canReparentCall) &&
             $this->acl->checkScope(Call::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
         ) {
+            $callRelation = $leadRepository->getRelation($lead, 'calls');
+
             /** @var Collection<Call> $calls */
-            $calls = $leadRepository
-                ->getRelation($lead, 'calls')
-                ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
-                ->find();
+            $calls = $canReparentCall
+                ? $callRelation->find()
+                : $callRelation
+                    ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
+                    ->find();
 
             foreach ($calls as $call) {
                 if (!$this->acl->checkEntityEdit($call)) {
@@ -549,15 +555,9 @@ class ConvertService
             /** @var Collection<Email> $emails */
             $emails = $leadRepository
                 ->getRelation($lead, 'emails')
-                ->select([
-                    Attribute::ID,
-                    'parentId',
-                    'parentType',
-                    'status',
-                    'assignedUserId',
-                    'createdById',
-                    'assignedUserName',
-                    'createdByName',
+                ->where([
+                    'parentType' => Lead::ENTITY_TYPE,
+                    'parentId' => $lead->getId(),
                 ])
                 ->find();
 

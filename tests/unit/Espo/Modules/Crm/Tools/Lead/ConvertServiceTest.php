@@ -624,7 +624,7 @@ class ConvertServiceTest extends TestCase
 
         // Verify lightweight column projections (no SELECT * loading Email.body / description blobs!).
         $this->assertSame([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'], $selectedColumnsByLink['meetings'] ?? null);
-        $this->assertSame([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'], $selectedColumnsByLink['calls'] ?? null);
+        $this->assertArrayNotHasKey('calls', $selectedColumnsByLink, 'Calls are reparented and must load full rows to avoid Event::beforeSave() 1+N reloads.');
         $this->assertSame([Attribute::ID, 'assignedUserId', 'createdById'], $selectedColumnsByLink['documents'] ?? null);
     }
 
@@ -697,19 +697,7 @@ class ConvertServiceTest extends TestCase
         $this->assertSame('opp-parent', $leadCall->get('parentId'));
         $this->assertSame(Opportunity::ENTITY_TYPE, $leadEmail->get('parentType'));
         $this->assertSame('opp-parent', $leadEmail->get('parentId'));
-        $this->assertSame(
-            [
-                Attribute::ID,
-                'parentId',
-                'parentType',
-                'status',
-                'assignedUserId',
-                'createdById',
-                'assignedUserName',
-                'createdByName',
-            ],
-            $selectedColumnsByLink['emails'] ?? null
-        );
+        $this->assertArrayNotHasKey('emails', $selectedColumnsByLink);
     }
 
     public function testProcessLinksEmailsChecksIsParentLeadBeforeAclAndAvoidsPartialEntityReload(): void
@@ -840,50 +828,41 @@ class ConvertServiceTest extends TestCase
             [Opportunity::class, $opportunityService],
         ]);
 
-        // Hydrate partially-loaded Email entities using ONLY the columns requested by ConvertService::select().
+        // Hydrate Email entities via where(['parentType' => 'Lead', 'parentId' => ...]) -> find() without narrow select.
         $leadRepo = $this->createMock(RDBRepository::class);
         $leadRepo->method('getRelation')->willReturnCallback(
             function (Entity $entity, string $link) use ($rawRows, $emailDefs, $valueAccessorFactory, $spyLoader): RDBRelation {
                 $rel = $this->createMock(RDBRelation::class);
 
-                $rel->method('select')->willReturnCallback(
-                    function (array $cols) use ($link, $rawRows, $emailDefs, $valueAccessorFactory, $spyLoader): RDBRelationSelectBuilder {
-                        $entities = [];
+                $buildEmails = function () use ($link, $rawRows, $emailDefs, $valueAccessorFactory, $spyLoader): EntityCollection {
+                    $entities = [];
 
-                        if ($link === 'emails') {
-                            foreach ($rawRows as $row) {
-                                $email = new Email(
-                                    Email::ENTITY_TYPE,
-                                    $emailDefs,
-                                    $this->entityManager,
-                                    $valueAccessorFactory,
-                                    loader: $spyLoader,
-                                );
+                    if ($link === 'emails') {
+                        foreach ($rawRows as $row) {
+                            $email = new Email(
+                                Email::ENTITY_TYPE,
+                                $emailDefs,
+                                $this->entityManager,
+                                $valueAccessorFactory,
+                                loader: $spyLoader,
+                            );
 
-                                $selectedData = [];
+                            $email->setMultiple($row);
+                            $email->setAsFetched();
 
-                                foreach ($cols as $col) {
-                                    if (array_key_exists($col, $row)) {
-                                        $selectedData[$col] = $row[$col];
-                                    }
-                                }
-
-                                $email->setMultiple($selectedData);
-                                $email->setAsFetched();
-                                $email->setAsPartiallyLoaded();
-
-                                $entities[] = $email;
-                            }
+                            $entities[] = $email;
                         }
-
-                        $builder = $this->createMock(RDBRelationSelectBuilder::class);
-                        $builder->method('find')->willReturn(
-                            new EntityCollection($entities, $link === 'emails' ? Email::ENTITY_TYPE : $link)
-                        );
-
-                        return $builder;
                     }
-                );
+
+                    return new EntityCollection($entities, $link === 'emails' ? Email::ENTITY_TYPE : $link);
+                };
+
+                $builder = $this->createMock(RDBRelationSelectBuilder::class);
+                $builder->method('find')->willReturnCallback($buildEmails);
+
+                $rel->method('where')->willReturn($builder);
+                $rel->method('select')->willReturn($builder);
+                $rel->method('find')->willReturnCallback($buildEmails);
 
                 return $rel;
             }
@@ -1620,6 +1599,7 @@ class ConvertServiceTest extends TestCase
                         return $selectBuilder;
                     }
                 );
+                $rel->method('where')->willReturn($selectBuilder);
                 $rel->method('find')->willReturn($collection);
 
                 return $rel;
@@ -1787,5 +1767,92 @@ class ConvertServiceTest extends TestCase
         $att->setAsFetched();
 
         return $att;
+    }
+
+    public function testProcessLinksReparentingAvoidsNarrowSelectAndPushesEmailParentWhere(): void
+    {
+        $lead = $this->createLeadEntity('lead-reparent-perf');
+        $opportunity = $this->createOpportunityEntity('opp-reparent-perf');
+
+        $meeting = $this->createActivityEntity(Meeting::class, Meeting::ENTITY_TYPE, 'm-1', Lead::ENTITY_TYPE, $lead->getId());
+        $call = $this->createActivityEntity(Call::class, Call::ENTITY_TYPE, 'c-1', Lead::ENTITY_TYPE, $lead->getId());
+        $email = $this->createActivityEntity(Email::class, Email::ENTITY_TYPE, 'e-1', Lead::ENTITY_TYPE, $lead->getId());
+
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(true);
+        $this->acl->method('checkLink')->willReturn(true);
+        $this->acl->method('checkEntityEdit')->willReturn(true);
+
+        $leadService = $this->createMock(RecordService::class);
+        $leadService->method('getEntity')->with($lead->getId())->willReturn($lead);
+        $opportunityService = $this->createMock(RecordService::class);
+        $opportunityService->method('create')->willReturn(new CreateResult($opportunity));
+
+        $this->recordServiceContainer->method('getByClass')->willReturnMap([
+            [Lead::class, $leadService],
+            [Opportunity::class, $opportunityService],
+        ]);
+
+        $capturedEmailWhere = null;
+        $selectedLinks = [];
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $leadRepo->method('getRelation')->willReturnCallback(
+            function (Entity $entity, string $link) use ($meeting, $call, $email, &$capturedEmailWhere, &$selectedLinks): RDBRelation {
+                $collection = match ($link) {
+                    'meetings' => new EntityCollection([$meeting], Meeting::ENTITY_TYPE),
+                    'calls' => new EntityCollection([$call], Call::ENTITY_TYPE),
+                    'emails' => new EntityCollection([$email], Email::ENTITY_TYPE),
+                    default => new EntityCollection([], $link),
+                };
+
+                $builder = $this->createMock(RDBRelationSelectBuilder::class);
+                $builder->method('find')->willReturn($collection);
+
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->method('select')->willReturnCallback(
+                    function (array $cols) use ($builder, $link, &$selectedLinks): RDBRelationSelectBuilder {
+                        $selectedLinks[$link] = $cols;
+
+                        return $builder;
+                    }
+                );
+                $rel->method('where')->willReturnCallback(
+                    function (array $where) use ($builder, $link, &$capturedEmailWhere): RDBRelationSelectBuilder {
+                        if ($link === 'emails') {
+                            $capturedEmailWhere = $where;
+                        }
+
+                        return $builder;
+                    }
+                );
+                $rel->method('find')->willReturn($collection);
+
+                return $rel;
+            }
+        );
+
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [Lead::class, $leadRepo],
+        ]);
+        $this->streamService->method('checkIsFollowed')->willReturn(false);
+
+        $this->service->convert(
+            $lead->getId(),
+            Values::create()->with(Opportunity::ENTITY_TYPE, (object) ['name' => 'Deal']),
+            new Params(skipDuplicateCheck: true)
+        );
+
+        $this->assertArrayNotHasKey('meetings', $selectedLinks, 'Reparenting meetings must load full rows to avoid Event::beforeSave() 1+N reloads.');
+        $this->assertArrayNotHasKey('calls', $selectedLinks, 'Reparenting calls must load full rows to avoid Event::beforeSave() 1+N reloads.');
+        $this->assertArrayNotHasKey('emails', $selectedLinks, 'Reparenting emails must load full rows instead of narrow partial select.');
+        $this->assertSame(
+            [
+                'parentType' => Lead::ENTITY_TYPE,
+                'parentId' => $lead->getId(),
+            ],
+            $capturedEmailWhere,
+            'Emails query must filter parentType/parentId in SQL.'
+        );
     }
 }

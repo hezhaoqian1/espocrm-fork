@@ -10,7 +10,8 @@
     "mandatoryAttributeList": [
         "isActive",
         "userName",
-        "type"
+        "type",
+        "authMethod"
     ],
     "createInputFilterClassNameList": [
         "Espo\\Classes\\Record\\User\\InputFilter"

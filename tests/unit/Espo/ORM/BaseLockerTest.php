@@ -30,12 +30,15 @@
 namespace tests\unit\Espo\ORM;
 
 use Espo\ORM\EntityFactory;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Locker\BaseLocker;
 use Espo\ORM\Metadata;
 use Espo\ORM\QueryComposer\MysqlQueryComposer;
+use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\TransactionManager;
 
 use PDO;
+use PDOException;
 use PHPUnit\Framework\TestCase;
 
 class BaseLockerTest extends TestCase
@@ -84,7 +87,7 @@ class BaseLockerTest extends TestCase
             });
 
         $this->transactionManager
-            ->expects($this->once())
+            ->expects($this->exactly(2))
             ->method('commit');
 
         $this->locker->lockExclusive('Account');
@@ -121,7 +124,7 @@ class BaseLockerTest extends TestCase
             });
 
         $this->transactionManager
-            ->expects($this->once())
+            ->expects($this->exactly(2))
             ->method('rollback');
 
         $this->locker->lockExclusive('Account');
@@ -132,5 +135,154 @@ class BaseLockerTest extends TestCase
         $this->locker->rollback();
 
         $this->assertFalse($this->locker->isLocked());
+    }
+
+    public function testNestedLockCommitAndRollbackCloseAllRealTransactionLevels(): void
+    {
+        $pdoCommit = $this->createMock(PDO::class);
+        $pdoCommit->expects($this->once())->method('beginTransaction')->willReturn(true);
+        $pdoCommit->method('exec')->willReturn(0);
+        $pdoCommit->expects($this->once())->method('commit')->willReturn(true);
+
+        $composer = new PostgresqlQueryComposer(
+            $pdoCommit,
+            $this->createMock(EntityFactory::class),
+            $this->getMockBuilder(Metadata::class)->disableOriginalConstructor()->getMock(),
+        );
+        $txCommit = new TransactionManager($pdoCommit, $composer);
+        $lockerCommit = new BaseLocker($pdoCommit, $composer, $txCommit);
+
+        $lockerCommit->lockExclusive('Account');
+        $lockerCommit->lockShare('Contact');
+        $this->assertSame(2, $txCommit->getLevel());
+
+        $lockerCommit->commit();
+
+        $this->assertFalse($lockerCommit->isLocked());
+        $this->assertFalse($txCommit->isStarted(), 'Nested lock commit must release savepoint and commit outer tx.');
+
+        $pdoRollback = $this->createMock(PDO::class);
+        $pdoRollback->expects($this->once())->method('beginTransaction')->willReturn(true);
+        $pdoRollback->method('exec')->willReturn(0);
+        $pdoRollback->expects($this->once())->method('rollBack')->willReturn(true);
+
+        $txRollback = new TransactionManager($pdoRollback, $composer);
+        $lockerRollback = new BaseLocker($pdoRollback, $composer, $txRollback);
+
+        $lockerRollback->lockExclusive('Account');
+        $lockerRollback->lockShare('Contact');
+        $lockerRollback->rollback();
+
+        $this->assertFalse($lockerRollback->isLocked());
+        $this->assertFalse($txRollback->isStarted(), 'Nested lock rollback must roll back all started tx levels.');
+    }
+
+    public function testCommitFailureTranslatesDeadlocksAndRollsBackAbortedPdoTransaction(): void
+    {
+        $deadlockCases = [
+            'PG 40P01' => ['40P01', 7, 'deadlock detected'],
+            'MySQL 40001/1213' => ['40001', 1213, 'Deadlock found'],
+            'MariaDB HY000/1020' => ['HY000', 1020, 'Record has changed'],
+        ];
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $metadata = $this->getMockBuilder(Metadata::class)->disableOriginalConstructor()->getMock();
+
+        foreach ($deadlockCases as $label => $errorInfo) {
+            $pdo = $this->createMock(PDO::class);
+            $pdo->expects($this->once())->method('beginTransaction')->willReturn(true);
+            $pdo->method('exec')->willReturn(0);
+            $pdo->method('inTransaction')->willReturn(true);
+            $pdo->expects($this->once())->method('rollBack')->willReturn(true);
+
+            $pdoException = new PDOException("Commit failure ($label)");
+            $pdoException->errorInfo = $errorInfo;
+            $pdo->expects($this->once())->method('commit')->willThrowException($pdoException);
+
+            $composer = new PostgresqlQueryComposer($pdo, $entityFactory, $metadata);
+            $tx = new TransactionManager($pdo, $composer);
+            $locker = new BaseLocker($pdo, $composer, $tx);
+
+            $locker->lockExclusive('Account');
+
+            try {
+                $locker->commit();
+                $this->fail("Expected DeadlockException for $label.");
+            } catch (DeadlockException $e) {
+                $this->assertSame($pdoException, $e->getPrevious());
+                $this->assertFalse($locker->isLocked());
+                $this->assertFalse($tx->isStarted());
+            }
+        }
+
+        // Non-deadlock PDOException (e.g. deferred constraint 23505) passes through AND rolls back aborted tx.
+        $pdoConstraint = $this->createMock(PDO::class);
+        $pdoConstraint->expects($this->once())->method('beginTransaction')->willReturn(true);
+        $pdoConstraint->method('exec')->willReturn(0);
+        $pdoConstraint->method('inTransaction')->willReturn(true);
+        $pdoConstraint->expects($this->once())->method('rollBack')->willReturn(true);
+
+        $constraintException = new PDOException('Deferred unique violation');
+        $constraintException->errorInfo = ['23505', 7, 'unique_violation'];
+        $pdoConstraint->expects($this->once())->method('commit')->willThrowException($constraintException);
+
+        $composer2 = new PostgresqlQueryComposer($pdoConstraint, $entityFactory, $metadata);
+        $tx2 = new TransactionManager($pdoConstraint, $composer2);
+        $locker2 = new BaseLocker($pdoConstraint, $composer2, $tx2);
+
+        $locker2->lockExclusive('Account');
+
+        try {
+            $locker2->commit();
+            $this->fail('Expected non-deadlock PDOException to pass through.');
+        } catch (PDOException $e) {
+            $this->assertNotInstanceOf(DeadlockException::class, $e);
+            $this->assertSame($constraintException, $e);
+            $this->assertFalse($locker2->isLocked());
+        }
+    }
+
+    public function testNestedRollbackUnwindsOuterTransactionWhenInnerSavepointRollbackThrows(): void
+    {
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn([]);
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->once())->method('beginTransaction')->willReturn(true);
+        $pdo->expects($this->once())->method('rollBack')->willReturn(true);
+        $pdo->method('inTransaction')->willReturn(false);
+
+        $savepointException = new PDOException('SQLSTATE[42000]: SAVEPOINT POINT_1 does not exist');
+        $savepointException->errorInfo = ['42000', 1305, 'SAVEPOINT POINT_1 does not exist'];
+
+        $pdo->method('exec')->willReturnCallback(
+            function (string $sql) use ($savepointException): int {
+                if (str_contains($sql, 'TO SAVEPOINT')) {
+                    throw $savepointException;
+                }
+
+                return 0;
+            }
+        );
+
+        $composer = new PostgresqlQueryComposer($pdo, $entityFactory, $metadata);
+        $tx = new TransactionManager($pdo, $composer);
+        $locker = new BaseLocker($pdo, $composer, $tx);
+
+        $locker->lockExclusive('Account');
+        $locker->lockShare('Contact');
+
+        $this->assertSame(2, $tx->getLevel());
+
+        try {
+            $locker->rollback();
+            $this->fail('Expected savepoint PDOException to be rethrown.');
+        } catch (PDOException $e) {
+            $this->assertSame($savepointException, $e);
+            $this->assertFalse($locker->isLocked());
+            $this->assertFalse($tx->isStarted());
+            $this->assertSame(0, $tx->getLevel());
+        }
     }
 }
