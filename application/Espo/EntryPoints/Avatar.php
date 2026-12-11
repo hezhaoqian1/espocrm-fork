@@ -29,14 +29,23 @@
 
 namespace Espo\EntryPoints;
 
-use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\Error;
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Exceptions\NotFoundSilent;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Name\Field;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\File\Manager as FileManager;
+use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
+use Espo\Entities\Attachment;
 use Espo\Entities\User;
 
 use GuzzleHttp\Psr7\Utils;
@@ -48,6 +57,12 @@ use LasseRafn\StringScript;
  */
 class Avatar extends Image
 {
+    private const string FIELD_AVATAR = 'avatar';
+    private const string FIELD_AVATAR_COLOR = 'avatarColor';
+
+    protected $allowedRelatedTypeList = [User::ENTITY_TYPE];
+    protected $allowedFieldList = [self::FIELD_AVATAR];
+
     private string $systemColor = '#a4b5bd';
     private string $portalColor = '#c9a3d1';
 
@@ -80,7 +95,29 @@ class Avatar extends Image
     private int $maxAge = 600;
     private int $staleWhileRevalidate = 864000;
 
-    private function getColor(User $user): string
+    public function __construct(
+        FileStorageManager $fileStorageManager,
+        FileManager $fileManager,
+        Acl $acl,
+        EntityManager $entityManager,
+        Config $config,
+        Metadata $metadata,
+        private User $user,
+    ) {
+        parent::__construct(
+            $fileStorageManager,
+            $fileManager,
+            $acl,
+            $entityManager,
+            $config,
+            $metadata,
+        );
+    }
+
+    /**
+     * @param string[] $forbiddenAttributes
+     */
+    private function getColor(User $user, bool $isSelf, array $forbiddenAttributes): string
     {
         if ($user->getUserName() === SystemUser::NAME) {
             return $this->metadata->get(['app', 'avatars', 'systemColor']) ?? $this->systemColor;
@@ -90,8 +127,10 @@ class Avatar extends Image
             return $this->metadata->get(['app', 'avatars', 'portalColor']) ?? $this->portalColor;
         }
 
-        if ($user->getAvatarColor()) {
-            return $user->getAvatarColor();
+        $avatarColor = $user->getAvatarColor();
+
+        if ($avatarColor && ($isSelf || $this->canReadUserField(self::FIELD_AVATAR_COLOR, $forbiddenAttributes))) {
+            return $avatarColor;
         }
 
         $hash = $user->getId();
@@ -133,35 +172,7 @@ class Avatar extends Image
             throw new BadRequest();
         }
 
-        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById( $userId);
-
-        if (!$user) {
-            $this->renderBlank($request, $response);
-
-            return;
-        }
-
-        if ($user->getAvatarId()) {
-            if ($this->processEtagMatch($request, $response, $user->getAvatarId())) {
-                return;
-            }
-
-            $this->show(
-                request: $request,
-                response: $response,
-                id: $user->getAvatarId(),
-                size: $size,
-                disableAccessCheck: true,
-                noCacheHeaders: true,
-            );
-
-            $response->setHeader('Cache-Control', $this->composeCacheControlHeader());
-            $response->setHeader('Etag', $user->getAvatarId());
-
-            return;
-        }
-
-        $sizes = $this->getSizes()[$size];
+        $sizes = $this->getSizes()[$size] ?? null;
 
         if (empty($sizes)) {
             $this->renderBlank($request, $response);
@@ -169,24 +180,115 @@ class Avatar extends Image
             return;
         }
 
-        $textColors = $this->getTextColors();
+        $targetUser = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        $width = $sizes[0];
-        $color = $this->getColor($user);
-        $textColor = $this->isDark($color) ? $textColors[0] : $textColors[1];
+        if (!$targetUser) {
+            $this->renderBlank($request, $response);
 
-        $name = $this->getName($user, $userId);
-
-        $etag = md5($color . $name);
-
-        if ($this->processEtagMatch($request, $response, $etag)) {
             return;
         }
 
-        $avatar = (new InitialAvatar())->name($name);
+        $isSelf = !$this->user->isSystem() &&
+            $this->user->hasId() &&
+            $targetUser->getId() === $this->user->getId();
 
-        if ($user->getName() && !self::isAllowedLanguage($avatar)) {
-            $avatar = $avatar->name($user->getUserName() ?? $userId);
+        if (!$this->canAccessTargetUser($targetUser, $isSelf)) {
+            $this->renderBlank($request, $response);
+
+            return;
+        }
+
+        $forbiddenAttributes = $isSelf ?
+            [] :
+            $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE);
+
+        $avatarId = $targetUser->getAvatarId();
+
+        if ($avatarId && ($isSelf || $this->canReadUserField(self::FIELD_AVATAR, $forbiddenAttributes))) {
+            $avatarAttachment = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->getById($avatarId);
+
+            if ($this->isValidAvatarAttachment($avatarAttachment, $targetUser)) {
+                $disableAccessCheck = $this->user->isPortal() && !$isSelf;
+
+                $hasAttachmentAccess = $disableAccessCheck ?
+                    $this->acl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_READ) :
+                    $this->acl->checkEntity($avatarAttachment);
+
+                if ($hasAttachmentAccess) {
+                    $normalizedFileType = self::normalizeMimeType($avatarAttachment->getType());
+                    $isNoInline = $this->isNoInlineMimeType($normalizedFileType);
+                    $etagSubject = $targetUser->getId() . ':' . $avatarId;
+                    $vary = null;
+
+                    if ($isNoInline) {
+                        $disposition = $this->chooseDisposition(true, $request);
+                        $etagSubject .= ':' . $disposition;
+                        $vary = 'Sec-Fetch-Dest';
+                    }
+
+                    $etag = $this->composeEtag(
+                        'image',
+                        $etagSubject,
+                        $size,
+                    );
+
+                    if ($this->processEtagMatch($request, $response, $etag, $vary)) {
+                        return;
+                    }
+
+                    $this->show(
+                        request: $request,
+                        response: $response,
+                        id: $avatarId,
+                        size: $size,
+                        disableAccessCheck: $disableAccessCheck,
+                        noCacheHeaders: true,
+                    );
+
+                    $response
+                        ->setHeader('Cache-Control', $this->composeCacheControlHeader())
+                        ->setHeader('Etag', $etag)
+                        ->setHeader('X-Content-Type-Options', 'nosniff');
+
+                    return;
+                }
+            }
+        }
+
+        $resolvedName = $this->resolveInitialsName($targetUser, $userId, $isSelf, $forbiddenAttributes);
+
+        if ($resolvedName === null) {
+            $this->renderBlank($request, $response);
+
+            return;
+        }
+
+        [$name, $fallbackName] = $resolvedName;
+
+        $textColors = $this->getTextColors();
+
+        $width = $sizes[0];
+        $color = $this->getColor($targetUser, $isSelf, $forbiddenAttributes);
+        $textColor = $this->isDark($color) ? $textColors[0] : $textColors[1];
+
+        $avatar = (new InitialAvatar())->name($name);
+        $effectiveName = $name;
+
+        if (!self::isAllowedLanguage($avatar)) {
+            $effectiveName = $fallbackName;
+            $avatar = $avatar->name($effectiveName);
+        }
+
+        $etag = $this->composeEtag(
+            'initials',
+            $targetUser->getId() . ':' . $color . ':' . $effectiveName,
+            $size,
+        );
+
+        if ($this->processEtagMatch($request, $response, $etag)) {
+            return;
         }
 
         $image = $avatar
@@ -202,7 +304,8 @@ class Avatar extends Image
         $response
             ->setHeader('Cache-Control', $this->composeCacheControlHeader())
             ->setHeader('Content-Type', 'image/png')
-            ->setHeader('Etag', $etag);
+            ->setHeader('Etag', $etag)
+            ->setHeader('X-Content-Type-Options', 'nosniff');
 
         $pointer = $image->toPng()->toFilePointer();
 
@@ -211,9 +314,249 @@ class Avatar extends Image
         $response->writeBody($stream);
     }
 
+    private function canAccessTargetUser(User $targetUser, bool $isSelf): bool
+    {
+        if ($this->user->isPortal()) {
+            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+
+            if ($isSelf) {
+                return true;
+            }
+
+            return $this->isActiveSupportAgent($targetUser);
+        }
+
+        if ($isSelf) {
+            return true;
+        }
+
+        return $this->acl->checkEntityRead($targetUser);
+    }
+
+    private function isActiveSupportAgent(User $targetUser): bool
+    {
+        if (!$targetUser->isActive()) {
+            return false;
+        }
+
+        $type = $targetUser->getType();
+
+        return $type === User::TYPE_REGULAR || $type === User::TYPE_ADMIN;
+    }
+
+    /**
+     * @param string[] $forbiddenAttributes
+     */
+    private function canReadUserField(string $field, array $forbiddenAttributes): bool
+    {
+        if (!$this->acl->checkField(User::ENTITY_TYPE, $field)) {
+            return false;
+        }
+
+        if (in_array($field, $forbiddenAttributes, true)) {
+            return false;
+        }
+
+        if (
+            $field === self::FIELD_AVATAR &&
+            (
+                in_array('avatarId', $forbiddenAttributes, true) ||
+                in_array('avatarName', $forbiddenAttributes, true)
+            )
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @phpstan-assert-if-true Attachment $attachment
+     */
+    private function isValidAvatarAttachment(?Attachment $attachment, User $targetUser): bool
+    {
+        if (!$attachment) {
+            return false;
+        }
+
+        if ($attachment->isBeingUploaded()) {
+            return false;
+        }
+
+        if (!$this->isAllowedAttachmentType($attachment->getType())) {
+            return false;
+        }
+
+        if ($attachment->getRelatedType() !== User::ENTITY_TYPE) {
+            return false;
+        }
+
+        if ($attachment->getRelatedId() !== $targetUser->getId()) {
+            return false;
+        }
+
+        if ($attachment->getTargetField() !== self::FIELD_AVATAR) {
+            return false;
+        }
+
+        $parentId = $attachment->getParentId();
+        $parentType = $attachment->getParentType();
+
+        if (
+            ($parentId !== null && $parentId !== '') ||
+            ($parentType !== null && $parentType !== '')
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $forbiddenAttributes
+     * @return ?array{string, string}
+     */
+    private function resolveInitialsName(
+        User $targetUser,
+        string $userId,
+        bool $isSelf,
+        array $forbiddenAttributes,
+    ): ?array {
+        if ($isSelf) {
+            $name = $targetUser->getName() ?? $targetUser->getUserName() ?? $userId;
+
+            if ($name === '') {
+                $name = $userId;
+            }
+
+            $fallback = $targetUser->getUserName() ?? $userId;
+
+            if ($fallback === '') {
+                $fallback = $userId;
+            }
+
+            return [$name, $fallback];
+        }
+
+        $canReadName = $this->canReadUserField(Field::NAME, $forbiddenAttributes);
+        $canReadUserName = $this->canReadUserField(User::FIELD_USER_NAME, $forbiddenAttributes);
+
+        if ($this->user->isPortal()) {
+            if (!$canReadName) {
+                return null;
+            }
+
+            $name = $this->extractReadablePersonName($targetUser, false);
+
+            if ($name === null || $name === '') {
+                return null;
+            }
+
+            return [$name, $userId];
+        }
+
+        if (!$canReadName && !$canReadUserName) {
+            return null;
+        }
+
+        if ($canReadName) {
+            $name = $this->extractReadablePersonName($targetUser, $canReadUserName);
+
+            if ($name !== null && $name !== '') {
+                $fallback = $canReadUserName ? ($targetUser->getUserName() ?? $userId) : $userId;
+
+                if ($fallback === '') {
+                    $fallback = $userId;
+                }
+
+                return [$name, $fallback];
+            }
+        }
+
+        if ($canReadUserName) {
+            $userName = $targetUser->getUserName();
+
+            if ($userName === null || $userName === '') {
+                return null;
+            }
+
+            return [$userName, $userId];
+        }
+
+        return null;
+    }
+
+    private function extractReadablePersonName(User $targetUser, bool $canReadUserName): ?string
+    {
+        $name = $targetUser->getName();
+
+        if ($name === null || $name === '') {
+            return null;
+        }
+
+        if (!$canReadUserName) {
+            $userName = $targetUser->getUserName();
+
+            if (
+                $userName !== null &&
+                $userName !== '' &&
+                $name === $userName &&
+                !$targetUser->getFirstName() &&
+                !$targetUser->getLastName() &&
+                !$targetUser->getMiddleName()
+            ) {
+                return null;
+            }
+        }
+
+        if ($canReadUserName && $targetUser->getUserName() === SystemUser::NAME) {
+            return SystemUser::NAME;
+        }
+
+        return $name;
+    }
+
+    private function composeEtag(string $kind, string $subject, string $size): string
+    {
+        $viewerId = $this->user->hasId() ? $this->user->getId() : '';
+        $viewerType = $this->user->getType() ?? '';
+        $portalId = $this->user->getPortalId() ?? '';
+        $context = implode(':', [$viewerId, $viewerType, $portalId]);
+
+        $payload = implode('|', ['avatar', $kind, $size, $context, $subject]);
+        $secretKey = $this->getEtagSecretKey();
+
+        $digest = $secretKey !== null ?
+            hash_hmac('sha256', $payload, $secretKey) :
+            hash('sha256', $payload);
+
+        return substr($digest, 0, 32);
+    }
+
+    private function getEtagSecretKey(): ?string
+    {
+        $parts = [];
+
+        foreach (['cryptKey', 'passwordSalt'] as $param) {
+            $value = $this->config->get($param);
+
+            if (is_string($value) && $value !== '') {
+                $parts[] = $value;
+            }
+        }
+
+        if ($parts === []) {
+            return null;
+        }
+
+        return implode('|', $parts);
+    }
+
     private function composeCacheControlHeader(): string
     {
-        return "max-age=$this->maxAge, stale-while-revalidate=$this->staleWhileRevalidate";
+        return "private, max-age=$this->maxAge, stale-while-revalidate=$this->staleWhileRevalidate";
     }
 
     /**
@@ -261,6 +604,7 @@ class Avatar extends Image
             ->setHeader('Content-Type', 'image/png')
             ->setHeader('Cache-Control', $this->composeCacheControlHeader())
             ->setHeader('Etag', $etag)
+            ->setHeader('X-Content-Type-Options', 'nosniff')
             ->writeBody($contents);
     }
 
@@ -331,19 +675,12 @@ class Avatar extends Image
         return [$light, $dark];
     }
 
-    private function getName(User $user, string $userId): string
-    {
-        $name = $user->getName() ?? $user->getUserName() ?? $userId;
-
-        if ($user->getUserName() === SystemUser::NAME) {
-            $name = SystemUser::NAME;
-        }
-
-        return $name;
-    }
-
-    private function processEtagMatch(Request $request, Response $response, string $etag): bool
-    {
+    private function processEtagMatch(
+        Request $request,
+        Response $response,
+        string $etag,
+        ?string $vary = null,
+    ): bool {
         $matchEtag = $request->getHeader('If-None-Match');
 
         if (!$matchEtag) {
@@ -351,7 +688,14 @@ class Avatar extends Image
         }
 
         if ($matchEtag === $etag) {
-            $response->setStatus(304);
+            $response
+                ->setStatus(304)
+                ->setHeader('Cache-Control', $this->composeCacheControlHeader())
+                ->setHeader('Etag', $etag);
+
+            if ($vary !== null) {
+                $response->setHeader('Vary', $vary);
+            }
 
             return true;
         }
