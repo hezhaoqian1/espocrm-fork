@@ -33,11 +33,21 @@ use Espo\Core\HttpClient\Client;
 use Espo\Core\HttpClient\Exceptions\SendException;
 use Espo\Core\HttpClient\Options;
 use Espo\Core\HttpClient\Options\InternalHostRestriction;
+use Espo\Core\HttpClient\Options\Redirect;
 use Espo\Core\HttpClient\Protocol;
 use Espo\Core\HttpClient\RequestCreator;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Core\Utils\Security\UrlCheck;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\Response;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\StreamInterface;
+use ReflectionMethod;
+use RuntimeException;
+use Throwable;
 
 class ClientMaxResponseSizeTest extends TestCase
 {
@@ -110,10 +120,19 @@ $port = (int) end($parts);
 fwrite(STDOUT, "PORT:{$port}\n");
 fflush(STDOUT);
 
-$conn = @stream_socket_accept($server, 10);
+$maxRequests = (int) ($config['maxRequests'] ?? 1);
 $bodyBytesSent = 0;
+$requestsHandled = 0;
 
-if ($conn !== false) {
+for ($reqIndex = 0; $reqIndex < $maxRequests; $reqIndex++) {
+    $acceptTimeout = $reqIndex === 0 ? 10.0 : (float) ($config['nextAcceptTimeout'] ?? 5.0);
+    $conn = @stream_socket_accept($server, $acceptTimeout);
+
+    if ($conn === false) {
+        break;
+    }
+
+    $requestsHandled++;
     stream_set_timeout($conn, 5);
     stream_set_write_buffer($conn, 0);
 
@@ -154,6 +173,56 @@ if ($conn !== false) {
             if ($written < strlen($slice)) {
                 break;
             }
+            @fflush($conn);
+            usleep(1000);
+        }
+    } elseif ($mode === 'overflow_content_length') {
+        $rawLength = (string) ($config['rawContentLength'] ?? '99999999999999999999999');
+        $headers = "HTTP/1.1 200 OK\r\n"
+            . "Content-Type: application/octet-stream\r\n"
+            . "Content-Length: {$rawLength}\r\n"
+            . "Connection: close\r\n\r\n";
+
+        @fwrite($conn, $headers);
+        @fflush($conn);
+
+        usleep(20000);
+
+        $chunkData = str_repeat('A', 8192);
+        $totalToTry = 512 * 1024;
+        while ($bodyBytesSent < $totalToTry) {
+            $written = @fwrite($conn, $chunkData);
+            if ($written === false || $written === 0) {
+                break;
+            }
+            $bodyBytesSent += $written;
+            @fflush($conn);
+            usleep(1000);
+        }
+    } elseif ($mode === 'duplicate_content_length') {
+        $clHeaders = is_array($config['contentLengthHeaders'] ?? null)
+            ? $config['contentLengthHeaders']
+            : ['100', '2097152'];
+        $headers = "HTTP/1.1 200 OK\r\n"
+            . "Content-Type: application/octet-stream\r\n";
+        foreach ($clHeaders as $clValue) {
+            $headers .= "Content-Length: {$clValue}\r\n";
+        }
+        $headers .= "Connection: close\r\n\r\n";
+
+        @fwrite($conn, $headers);
+        @fflush($conn);
+
+        usleep(20000);
+
+        $chunkData = str_repeat('A', 8192);
+        $totalToTry = 512 * 1024;
+        while ($bodyBytesSent < $totalToTry) {
+            $written = @fwrite($conn, $chunkData);
+            if ($written === false || $written === 0) {
+                break;
+            }
+            $bodyBytesSent += $written;
             @fflush($conn);
             usleep(1000);
         }
@@ -242,6 +311,100 @@ if ($conn !== false) {
 
         @fwrite($conn, $headers);
         @fflush($conn);
+    } elseif ($mode === 'redirect_to_oversized') {
+        if ($reqIndex === 0) {
+            $hop1Body = str_repeat('R', (int) ($config['hop1Size'] ?? 64));
+            $hop1Len = strlen($hop1Body);
+            $headers = "HTTP/1.1 302 Found\r\n"
+                . "Location: http://127.0.0.1:{$port}/target\r\n"
+                . "Content-Type: text/plain\r\n"
+                . "Content-Length: {$hop1Len}\r\n"
+                . "Connection: close\r\n\r\n";
+
+            @fwrite($conn, $headers . $hop1Body);
+            @fflush($conn);
+            $bodyBytesSent += $hop1Len;
+        } else {
+            $totalSize = (int) ($config['totalSize'] ?? (2 * 1024 * 1024));
+            $headers = "HTTP/1.1 200 OK\r\n"
+                . "Content-Type: application/octet-stream\r\n"
+                . "Transfer-Encoding: chunked\r\n"
+                . "Connection: close\r\n\r\n";
+
+            @fwrite($conn, $headers);
+            @fflush($conn);
+
+            $hop2Sent = 0;
+            $chunkData = str_repeat('E', 8192);
+            while ($hop2Sent < $totalSize) {
+                $remaining = $totalSize - $hop2Sent;
+                $slice = $remaining < 8192 ? substr($chunkData, 0, $remaining) : $chunkData;
+                $frame = dechex(strlen($slice)) . "\r\n" . $slice . "\r\n";
+                $written = @fwrite($conn, $frame);
+                if ($written === false || $written < strlen($frame)) {
+                    break;
+                }
+                $hop2Sent += strlen($slice);
+                $bodyBytesSent += strlen($slice);
+                @fflush($conn);
+                usleep(1000);
+            }
+
+            if ($hop2Sent >= $totalSize) {
+                @fwrite($conn, "0\r\n\r\n");
+                @fflush($conn);
+            }
+        }
+    } elseif ($mode === 'redirect_to_within_limit') {
+        if ($reqIndex === 0) {
+            $hop1Size = (int) ($config['hop1Size'] ?? 10000);
+            $hop1Body = str_repeat('R', $hop1Size);
+            $headers = "HTTP/1.1 302 Found\r\n"
+                . "Location: http://127.0.0.1:{$port}/target\r\n"
+                . "Content-Type: text/plain\r\n"
+                . "Content-Length: {$hop1Size}\r\n"
+                . "Connection: close\r\n\r\n";
+
+            @fwrite($conn, $headers . $hop1Body);
+            @fflush($conn);
+            $bodyBytesSent += $hop1Size;
+        } else {
+            $hop2Size = (int) ($config['hop2Size'] ?? 10000);
+            $hop2Body = str_repeat('D', $hop2Size);
+            $headers = "HTTP/1.1 200 OK\r\n"
+                . "Content-Type: application/octet-stream\r\n"
+                . "Content-Length: {$hop2Size}\r\n"
+                . "Connection: close\r\n\r\n";
+
+            @fwrite($conn, $headers . $hop2Body);
+            @fflush($conn);
+            $bodyBytesSent += $hop2Size;
+        }
+    } elseif ($mode === 'oversized_redirect_hop1') {
+        $totalSize = (int) ($config['totalSize'] ?? (2 * 1024 * 1024));
+        $headers = "HTTP/1.1 302 Found\r\n"
+            . "Location: http://127.0.0.1:{$port}/target\r\n"
+            . "Content-Type: text/plain\r\n"
+            . "Content-Length: {$totalSize}\r\n"
+            . "Connection: close\r\n\r\n";
+
+        @fwrite($conn, $headers);
+        @fflush($conn);
+
+        usleep(20000);
+
+        $chunkData = str_repeat('F', 8192);
+        while ($bodyBytesSent < $totalSize) {
+            $remaining = $totalSize - $bodyBytesSent;
+            $slice = $remaining < 8192 ? substr($chunkData, 0, $remaining) : $chunkData;
+            $written = @fwrite($conn, $slice);
+            if ($written === false || $written === 0) {
+                break;
+            }
+            $bodyBytesSent += $written;
+            @fflush($conn);
+            usleep(1000);
+        }
     }
 
     @fclose($conn);
@@ -249,7 +412,13 @@ if ($conn !== false) {
 
 @fclose($server);
 
-file_put_contents($statsFile, json_encode(['bodyBytesSent' => $bodyBytesSent], JSON_THROW_ON_ERROR));
+file_put_contents(
+    $statsFile,
+    json_encode([
+        'bodyBytesSent' => $bodyBytesSent,
+        'requestsHandled' => $requestsHandled,
+    ], JSON_THROW_ON_ERROR)
+);
 PHP;
 
         file_put_contents($scriptFile, $serverCode);
@@ -294,7 +463,7 @@ PHP;
     }
 
     /**
-     * @return array{bodyBytesSent: int}
+     * @return array{bodyBytesSent: int, requestsHandled: int}
      */
     private function waitForServerStats(int $procIndex, string $statsFile): array
     {
@@ -325,13 +494,15 @@ PHP;
 
         return [
             'bodyBytesSent' => (int) ($decoded['bodyBytesSent'] ?? 0),
+            'requestsHandled' => (int) ($decoded['requestsHandled'] ?? 0),
         ];
     }
 
-    private function createClient(?int $maxResponseSize): Client
+    private function createClient(?int $maxResponseSize, ?Redirect $redirect = null): Client
     {
         $options = new Options(
             protocols: [Protocol::http],
+            redirect: $redirect ?? new Redirect(),
             timeout: 5,
             connectTimeout: 5,
             internalHostRestriction: new InternalHostRestriction(restrict: false),
@@ -540,5 +711,252 @@ PHP;
         $cleared = $limited->withMaxResponseSize(null);
         $this->assertNull($cleared->getMaxResponseSize());
         $this->assertSame(4096, $limited->getMaxResponseSize());
+    }
+
+    public function testOptionsRejectsZeroAndNegativeMaxResponseSize(): void
+    {
+        $invalidCases = [
+            static fn (): Options => new Options(maxResponseSize: 0),
+            static fn (): Options => new Options(maxResponseSize: -1),
+            static fn (): Options => (new Options())->withMaxResponseSize(0),
+            static fn (): Options => (new Options())->withMaxResponseSize(-128),
+        ];
+
+        foreach ($invalidCases as $index => $factory) {
+            try {
+                $factory();
+                $this->fail("Expected InvalidArgumentException for invalid Options case #{$index}.");
+            } catch (InvalidArgumentException $e) {
+                $this->assertStringContainsString('positive integer', $e->getMessage());
+            }
+        }
+    }
+
+    public function testAbortsImmediatelyOnOverflowing64BitContentLengthHeader(): void
+    {
+        $maxSize = 16384;
+
+        $server = $this->startLocalHttpServer([
+            'mode' => 'overflow_content_length',
+            'rawContentLength' => '99999999999999999999999',
+        ]);
+
+        $client = $this->createClient($maxSize);
+        $request = RequestCreator::create('GET', "http://127.0.0.1:{$server['port']}/overflow");
+
+        $caught = null;
+
+        try {
+            $client->send($request);
+        } catch (SendException $e) {
+            $caught = $e;
+        }
+
+        $stats = $this->waitForServerStats($server['procIndex'], $server['statsFile']);
+
+        $this->assertInstanceOf(SendException::class, $caught);
+        $this->assertSame(Client::ERROR_CODE_RESPONSE_TOO_LARGE, $caught->getCode());
+        $this->assertLessThan(65536, $stats['bodyBytesSent']);
+    }
+
+    public function testAbortsImmediatelyOnDuplicateAndCommaSeparatedContentLengthHeaders(): void
+    {
+        $maxSize = 16384;
+
+        // 1. Real cURL transfer with duplicate identical Content-Length headers (allowed by RFC 9110 §8.6).
+        $server = $this->startLocalHttpServer([
+            'mode' => 'duplicate_content_length',
+            'contentLengthHeaders' => ['2097152', '2097152'],
+        ]);
+
+        $client = $this->createClient($maxSize);
+        $request = RequestCreator::create('GET', "http://127.0.0.1:{$server['port']}/dup-cl");
+
+        $caught = null;
+
+        try {
+            $client->send($request);
+        } catch (SendException $e) {
+            $caught = $e;
+        }
+
+        $stats = $this->waitForServerStats($server['procIndex'], $server['statsFile']);
+
+        $this->assertInstanceOf(SendException::class, $caught);
+        $this->assertSame(Client::ERROR_CODE_RESPONSE_TOO_LARGE, $caught->getCode());
+        $this->assertLessThan(65536, $stats['bodyBytesSent']);
+
+        // 2. Direct middleware on_headers verification for conflicting duplicate & comma-separated Content-Length
+        //    (covers proxies / older libcurl builds that forward conflicting or comma-joined Content-Length headers).
+        $method = new ReflectionMethod($client, 'createMaxResponseSizeMiddleware');
+        /** @var callable(callable(RequestInterface, array<string, mixed>): PromiseInterface): (callable(RequestInterface, array<string, mixed>): PromiseInterface) $middleware */
+        $middleware = $method->invoke($client, $maxSize);
+
+        $headerCases = [
+            ['100', '2097152'],
+            ['100, 2097152'],
+            ['99999999999999999999999'],
+        ];
+
+        foreach ($headerCases as $headerValues) {
+            $handler = static function (RequestInterface $req, array $options) use ($headerValues): PromiseInterface {
+                $onHeaders = $options['on_headers'] ?? null;
+                if (!is_callable($onHeaders)) {
+                    throw new RuntimeException('Missing on_headers callback.');
+                }
+
+                try {
+                    $onHeaders(new Response(200, ['Content-Length' => $headerValues]));
+                } catch (RuntimeException $e) {
+                    return Create::rejectionFor($e);
+                }
+
+                return Create::promiseFor(new Response(200));
+            };
+
+            $wrapped = $middleware($handler);
+            $promise = $wrapped(RequestCreator::create('GET', 'http://127.0.0.1/dup-header-check'), []);
+
+            $middlewareCaught = null;
+
+            try {
+                $promise->wait();
+            } catch (Throwable $e) {
+                $middlewareCaught = $e;
+            }
+
+            $this->assertInstanceOf(SendException::class, $middlewareCaught);
+            $this->assertSame(Client::ERROR_CODE_RESPONSE_TOO_LARGE, $middlewareCaught->getCode());
+        }
+    }
+
+    public function testRedirectHop2OversizedBodyIsInterceptedWith413(): void
+    {
+        $maxSize = 16384;
+
+        $server = $this->startLocalHttpServer([
+            'mode' => 'redirect_to_oversized',
+            'maxRequests' => 2,
+            'hop1Size' => 64,
+            'totalSize' => 2 * 1024 * 1024,
+        ]);
+
+        $client = $this->createClient(
+            $maxSize,
+            new Redirect(allow: true, protocols: [Protocol::http]),
+        );
+        $request = RequestCreator::create('GET', "http://127.0.0.1:{$server['port']}/start");
+
+        $caught = null;
+
+        try {
+            $client->send($request);
+        } catch (SendException $e) {
+            $caught = $e;
+        }
+
+        $stats = $this->waitForServerStats($server['procIndex'], $server['statsFile']);
+
+        $this->assertInstanceOf(SendException::class, $caught);
+        $this->assertSame(Client::ERROR_CODE_RESPONSE_TOO_LARGE, $caught->getCode());
+        $this->assertSame(2, $stats['requestsHandled']);
+        $this->assertLessThan(262144, $stats['bodyBytesSent']);
+    }
+
+    public function testRedirectHop1OversizedBodyIsInterceptedBeforeFollowingRedirect(): void
+    {
+        $maxSize = 16384;
+
+        $server = $this->startLocalHttpServer([
+            'mode' => 'oversized_redirect_hop1',
+            'maxRequests' => 2,
+            'nextAcceptTimeout' => 0.3,
+            'totalSize' => 2 * 1024 * 1024,
+        ]);
+
+        $client = $this->createClient(
+            $maxSize,
+            new Redirect(allow: true, protocols: [Protocol::http]),
+        );
+        $request = RequestCreator::create('GET', "http://127.0.0.1:{$server['port']}/start");
+
+        $caught = null;
+
+        try {
+            $client->send($request);
+        } catch (SendException $e) {
+            $caught = $e;
+        }
+
+        $stats = $this->waitForServerStats($server['procIndex'], $server['statsFile']);
+
+        $this->assertInstanceOf(SendException::class, $caught);
+        $this->assertSame(Client::ERROR_CODE_RESPONSE_TOO_LARGE, $caught->getCode());
+        $this->assertSame(1, $stats['requestsHandled']);
+        $this->assertLessThan(65536, $stats['bodyBytesSent']);
+    }
+
+    public function testRedirectWithinPerHopLimitSucceedsAndResetsByteCounterPositiveControl(): void
+    {
+        $maxSize = 16384;
+        $hop1Size = 10000;
+        $hop2Size = 10000; // Combined 20000 > 16384, verifying per-hop counter reset.
+
+        $server = $this->startLocalHttpServer([
+            'mode' => 'redirect_to_within_limit',
+            'maxRequests' => 2,
+            'hop1Size' => $hop1Size,
+            'hop2Size' => $hop2Size,
+        ]);
+
+        $client = $this->createClient(
+            $maxSize,
+            new Redirect(allow: true, protocols: [Protocol::http]),
+        );
+        $request = RequestCreator::create('GET', "http://127.0.0.1:{$server['port']}/start");
+
+        $response = $client->send($request);
+        $stats = $this->waitForServerStats($server['procIndex'], $server['statsFile']);
+
+        $body = (string) $response->getBody();
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(2, $stats['requestsHandled']);
+        $this->assertSame($hop2Size, strlen($body));
+        $this->assertSame(str_repeat('D', $hop2Size), $body);
+    }
+
+    public function testClosesTempStreamOnNonExceededRejection(): void
+    {
+        $client = $this->createClient(1024);
+
+        $method = new ReflectionMethod($client, 'createMaxResponseSizeMiddleware');
+        /** @var callable(callable(RequestInterface, array<string, mixed>): PromiseInterface): (callable(RequestInterface, array<string, mixed>): PromiseInterface) $middleware */
+        $middleware = $method->invoke($client, 1024);
+
+        $capturedSink = null;
+        $simulatedFailure = new RuntimeException('Simulated network timeout');
+
+        $handler = static function (RequestInterface $request, array $options) use (&$capturedSink, $simulatedFailure): PromiseInterface {
+            $capturedSink = $options['sink'] ?? null;
+
+            return Create::rejectionFor($simulatedFailure);
+        };
+
+        $wrapped = $middleware($handler);
+        $promise = $wrapped(RequestCreator::create('GET', 'http://127.0.0.1/fail'), []);
+
+        $caught = null;
+
+        try {
+            $promise->wait();
+        } catch (Throwable $e) {
+            $caught = $e;
+        }
+
+        $this->assertSame($simulatedFailure, $caught);
+        $this->assertInstanceOf(StreamInterface::class, $capturedSink);
+        $this->assertFalse($capturedSink->isReadable(), 'Temp sink stream must be closed on non-exceeded rejection.');
+        $this->assertFalse($capturedSink->isWritable(), 'Temp sink stream must be closed on non-exceeded rejection.');
     }
 }

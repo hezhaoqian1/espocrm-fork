@@ -67,6 +67,7 @@ class Client
      * @throws TooManyRedirectsException
      * @throws ConnectException
      * @throws SendException
+     * @throws RuntimeException
      */
     public function send(RequestInterface $request): ResponseInterface
     {
@@ -182,7 +183,7 @@ class Client
             });
         }
 
-        if ($this->options->maxResponseSize !== null && $this->options->maxResponseSize > 0) {
+        if ($this->options->maxResponseSize !== null) {
             $stack->push($this->createMaxResponseSizeMiddleware($this->options->maxResponseSize));
         }
 
@@ -242,28 +243,36 @@ class Client
                     }
 
                     foreach ($response->getHeader('Content-Length') as $headerValue) {
-                        $trimmed = trim($headerValue);
+                        foreach (explode(',', $headerValue) as $part) {
+                            $trimmed = trim($part);
 
-                        if (!ctype_digit($trimmed)) {
-                            continue;
-                        }
+                            if (!ctype_digit($trimmed)) {
+                                continue;
+                            }
 
-                        $normalized = ltrim($trimmed, '0');
-                        $intValue = $normalized === '' ? 0 : (int) $normalized;
-                        $overflowed = $normalized !== '' && (string) $intValue !== $normalized;
+                            $normalized = ltrim($trimmed, '0');
+                            $intValue = $normalized === '' ? 0 : (int) $normalized;
+                            $overflowed = $normalized !== '' && (string) $intValue !== $normalized;
 
-                        if ($overflowed || $intValue > $maxResponseSize) {
-                            $state->exceeded = true;
+                            if ($overflowed || $intValue > $maxResponseSize) {
+                                $state->exceeded = true;
 
-                            throw new RuntimeException(
-                                "Response Content-Length exceeded maximum allowed limit of {$maxResponseSize} bytes."
-                            );
+                                throw new RuntimeException(
+                                    "Response Content-Length exceeded maximum allowed limit of {$maxResponseSize} bytes."
+                                );
+                            }
                         }
                     }
                 };
 
-                /** @var PromiseInterface $promise */
-                $promise = $handler($request, $options);
+                try {
+                    /** @var PromiseInterface $promise */
+                    $promise = $handler($request, $options);
+                } catch (Throwable $e) {
+                    $innerStream->close();
+
+                    throw $e;
+                }
 
                 return $promise->then(
                     static function (mixed $response) use ($state, $maxResponseSize, $innerStream): mixed {
@@ -278,8 +287,9 @@ class Client
                         return $response;
                     },
                     static function (mixed $reason) use ($state, $maxResponseSize, $innerStream): PromiseInterface {
+                        $innerStream->close();
+
                         if ($state->exceeded) {
-                            $innerStream->close();
                             $previous = $reason instanceof Throwable ? $reason : null;
 
                             return GuzzleHttp\Promise\Create::rejectionFor(

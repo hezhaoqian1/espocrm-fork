@@ -31,6 +31,7 @@ namespace Espo\Core\HttpClient;
 
 use Espo\Core\HttpClient\Options\InternalHostRestriction;
 use Espo\Core\HttpClient\Options\Redirect;
+use InvalidArgumentException;
 
 readonly class Options
 {
@@ -50,7 +51,11 @@ readonly class Options
         public InternalHostRestriction $internalHostRestriction = new InternalHostRestriction(),
         public bool $stream = false,
         public ?int $maxResponseSize = null,
-    ) {}
+    ) {
+        if ($this->maxResponseSize !== null && $this->maxResponseSize <= 0) {
+            throw new InvalidArgumentException("Max response size must be a positive integer.");
+        }
+    }
 
     public function getMaxResponseSize(): ?int
     {

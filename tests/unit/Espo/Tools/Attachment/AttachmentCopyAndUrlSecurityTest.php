@@ -68,12 +68,16 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 use stdClass;
 
 class AttachmentCopyAndUrlSecurityTest extends TestCase
 {
     private const string VALID_PNG_BASE64 =
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+    private const string VALID_JPEG_BASE64 =
+        '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
     /** @var string[] */
     private array $tempFiles = [];
@@ -106,6 +110,14 @@ class AttachmentCopyAndUrlSecurityTest extends TestCase
         return $bytes;
     }
 
+    private function getValidJpegBytes(): string
+    {
+        $bytes = base64_decode(self::VALID_JPEG_BASE64, true);
+        $this->assertIsString($bytes);
+
+        return $bytes;
+    }
+
     /**
      * Creates a stateful mock Attachment so getters reflect setters/clears like a real entity.
      *
@@ -131,6 +143,10 @@ class AttachmentCopyAndUrlSecurityTest extends TestCase
 
         $attachment->method('get')->willReturnCallback(
             static fn (string $name): mixed => $state->values[$name] ?? null
+        );
+
+        $attachment->method('has')->willReturnCallback(
+            static fn (string $name): bool => array_key_exists($name, $state->values)
         );
 
         $attachment->method('clear')->willReturnCallback(
@@ -1904,5 +1920,431 @@ class AttachmentCopyAndUrlSecurityTest extends TestCase
         $service->uploadImage('https://example.com/avatar', new FieldData('attachments', 'Note', null));
 
         $this->assertSame('avatar.png', $attachment->getName());
+    }
+
+    public function testUploadImageRejectsNonHttpSchemesBeforeUrlCheckAndHttpClient(): void
+    {
+        $disallowedUrls = [
+            'ftp://example.com/photo.png',
+            'gopher://8.8.8.8/a',
+            'FTP://example.com/photo.png',
+        ];
+
+        foreach ($disallowedUrls as $url) {
+            $urlCheck = $this->createMock(UrlCheck::class);
+            $urlCheck->expects($this->never())->method('isUrlAndNotInternal');
+
+            $clientFactory = $this->createMock(ClientFactory::class);
+            $clientFactory->expects($this->never())->method('create');
+
+            $service = new UploadUrlService(
+                $this->createMock(AccessChecker::class),
+                $this->createImageMetadata(),
+                $this->createMock(EntityManager::class),
+                $this->createMock(MimeType::class),
+                $this->createMock(DetailsObtainer::class),
+                $urlCheck,
+                $clientFactory,
+                $this->createAllowingAcl(),
+                $this->createInjectableFactory(),
+            );
+
+            try {
+                $service->uploadImage($url, new FieldData('attachments', 'Note', null));
+                $this->fail("Expected ForbiddenSilent for disallowed scheme URL: {$url}");
+            } catch (ForbiddenSilent) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testUploadImageMapsClientRuntimeExceptionToError(): void
+    {
+        $runtimeException = new RuntimeException('Unexpected Guzzle client failure');
+
+        $client = $this->createMock(Client::class);
+        $client->method('send')->willThrowException($runtimeException);
+
+        $clientFactory = $this->createMock(ClientFactory::class);
+        $clientFactory->method('create')->willReturn($client);
+
+        $attachment = $this->createStatefulAttachment();
+        $repository = $this->createMock(AttachmentRepository::class);
+        $repository->method('getNew')->willReturn($attachment);
+        $repository->expects($this->never())->method('save');
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+        $metadata = $this->createImageMetadata();
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn(10);
+        $detailsObtainer = new DetailsObtainer($metadata, $config);
+        $mimeType = new MimeType($metadata);
+
+        $service = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata,
+            $entityManager,
+            $mimeType,
+            $detailsObtainer,
+            $urlCheck,
+            $clientFactory,
+            $this->createAllowingAcl(),
+            $this->createInjectableFactory($detailsObtainer, new Checker($metadata, $mimeType, $detailsObtainer)),
+        );
+
+        try {
+            $service->uploadImage('https://example.com/photo.png', new FieldData('attachments', 'Note', null));
+            $this->fail('Expected Error when HttpClient throws RuntimeException.');
+        } catch (Error $e) {
+            $this->assertSame($runtimeException, $e->getPrevious());
+        }
+    }
+
+    public function testUploadImageWithoutContentTypeUsesPathExtensionIgnoringFragmentAndQuery(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        // 1. Missing Content-Type with #fragment on valid path extension must succeed.
+        $client1 = $this->createMock(Client::class);
+        $client1->method('send')->willReturn(new Response(200, [], Utils::streamFor($pngBytes)));
+
+        $clientFactory1 = $this->createMock(ClientFactory::class);
+        $clientFactory1->method('create')->willReturn($client1);
+
+        $att1 = $this->createStatefulAttachment();
+        $repo1 = $this->createMock(AttachmentRepository::class);
+        $repo1->method('getNew')->willReturn($att1);
+        $repo1->expects($this->once())->method('save')->with($att1);
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo1);
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+        $metadata = $this->createImageMetadata([
+            'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+        ]);
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn(10);
+        $detailsObtainer = new DetailsObtainer($metadata, $config);
+        $mimeType = new MimeType($metadata);
+
+        $service1 = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata,
+            $em1,
+            $mimeType,
+            $detailsObtainer,
+            $urlCheck,
+            $clientFactory1,
+            $this->createAllowingAcl(),
+            $this->createInjectableFactory($detailsObtainer, new Checker($metadata, $mimeType, $detailsObtainer)),
+        );
+
+        $service1->uploadImage('https://example.com/photo.png#v1', new FieldData('attachments', 'Note', null));
+
+        $this->assertSame('photo.png', $att1->getName());
+        $this->assertSame('image/png', $att1->getType());
+
+        // 2. Missing Content-Type with extension only in query string (?file=a.png) must be rejected.
+        $client2 = $this->createMock(Client::class);
+        $client2->method('send')->willReturn(new Response(200, [], Utils::streamFor($pngBytes)));
+
+        $clientFactory2 = $this->createMock(ClientFactory::class);
+        $clientFactory2->method('create')->willReturn($client2);
+
+        $att2 = $this->createStatefulAttachment();
+        $repo2 = $this->createMock(AttachmentRepository::class);
+        $repo2->method('getNew')->willReturn($att2);
+        $repo2->expects($this->never())->method('save');
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo2);
+
+        $service2 = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata,
+            $em2,
+            $mimeType,
+            $detailsObtainer,
+            $urlCheck,
+            $clientFactory2,
+            $this->createAllowingAcl(),
+            $this->createInjectableFactory($detailsObtainer, new Checker($metadata, $mimeType, $detailsObtainer)),
+        );
+
+        $this->expectException(ErrorSilent::class);
+
+        $service2->uploadImage('https://example.com/avatar?file=a.png', new FieldData('attachments', 'Note', null));
+    }
+
+    public function testUploadImagePreservesUtf8DotStemsAndSecondaryMimeAliases(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+        $jpegBytes = $this->getValidJpegBytes();
+
+        $cases = [
+            [
+                'url' => 'https://example.com/图片.png',
+                'contentType' => 'image/png',
+                'bytes' => $pngBytes,
+                'expectedName' => '图片.png',
+                'expectedType' => 'image/png',
+            ],
+            [
+                'url' => 'https://example.com/%E5%9B%BE%E7%89%87.png',
+                'contentType' => 'image/png',
+                'bytes' => $pngBytes,
+                'expectedName' => '图片.png',
+                'expectedType' => 'image/png',
+            ],
+            [
+                'url' => 'https://example.com/john.doe',
+                'contentType' => 'image/png',
+                'bytes' => $pngBytes,
+                'expectedName' => 'john.doe.png',
+                'expectedType' => 'image/png',
+            ],
+            [
+                'url' => 'https://example.com/photo.v2',
+                'contentType' => 'image/png',
+                'bytes' => $pngBytes,
+                'expectedName' => 'photo.v2.png',
+                'expectedType' => 'image/png',
+            ],
+            [
+                'url' => 'https://example.com/avatar',
+                'contentType' => 'image/pjpeg',
+                'bytes' => $jpegBytes,
+                'expectedName' => 'avatar.jpg',
+                'expectedType' => 'image/jpeg',
+            ],
+            [
+                'url' => 'https://example.com/john.doe',
+                'contentType' => 'image/pjpeg',
+                'bytes' => $jpegBytes,
+                'expectedName' => 'john.doe.jpg',
+                'expectedType' => 'image/jpeg',
+            ],
+        ];
+
+        $previousLocale = setlocale(LC_ALL, '0');
+        setlocale(LC_ALL, 'C');
+
+        try {
+            foreach ($cases as $case) {
+                $response = new Response(200, ['Content-Type' => $case['contentType']], Utils::streamFor($case['bytes']));
+
+                $client = $this->createMock(Client::class);
+                $client->method('send')->willReturn($response);
+
+                $clientFactory = $this->createMock(ClientFactory::class);
+                $clientFactory->method('create')->willReturn($client);
+
+                $attachment = $this->createStatefulAttachment();
+                $repository = $this->createMock(AttachmentRepository::class);
+                $repository->method('getNew')->willReturn($attachment);
+                $repository->expects($this->once())->method('save')->with($attachment);
+
+                $entityManager = $this->createMock(EntityManager::class);
+                $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+                $urlCheck = $this->createMock(UrlCheck::class);
+                $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+                $metadata = $this->createImageMetadata([
+                    'app.image.allowedFileTypeList' => ['image/png', 'image/jpeg', 'image/pjpeg'],
+                    'app.file.extensionMimeTypeMap' => [
+                        'png' => ['image/png'],
+                        'jpg' => ['image/jpeg', 'image/pjpeg'],
+                        'jpeg' => ['image/jpeg'],
+                    ],
+                    'entityDefs.Note.fields.attachments.type' => FieldType::ATTACHMENT_MULTIPLE,
+                ]);
+                $config = $this->createMock(Config::class);
+                $config->method('get')->willReturn(10);
+
+                $detailsObtainer = new DetailsObtainer($metadata, $config);
+                $mimeType = new MimeType($metadata);
+
+                $service = new UploadUrlService(
+                    $this->createMock(AccessChecker::class),
+                    $metadata,
+                    $entityManager,
+                    $mimeType,
+                    $detailsObtainer,
+                    $urlCheck,
+                    $clientFactory,
+                    $this->createAllowingAcl(),
+                    $this->createInjectableFactory($detailsObtainer, new Checker($metadata, $mimeType, $detailsObtainer)),
+                );
+
+                $service->uploadImage($case['url'], new FieldData('attachments', 'Note', null));
+
+                $this->assertSame($case['expectedName'], $attachment->getName(), "Unexpected filename for {$case['url']}");
+                $this->assertSame($case['expectedType'], $attachment->getType(), "Unexpected MIME type for {$case['url']}");
+            }
+        } finally {
+            if (is_string($previousLocale) && $previousLocale !== '') {
+                setlocale(LC_ALL, $previousLocale);
+            }
+        }
+    }
+
+    public function testUploadImageClearsInMemoryContentsWhenCheckerThrows(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+        $response = new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes));
+
+        $client = $this->createMock(Client::class);
+        $client->method('send')->willReturn($response);
+
+        $clientFactory = $this->createMock(ClientFactory::class);
+        $clientFactory->method('create')->willReturn($client);
+
+        $attachment = $this->createStatefulAttachment();
+        $repository = $this->createMock(AttachmentRepository::class);
+        $repository->method('getNew')->willReturn($attachment);
+        $repository->expects($this->never())->method('save');
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+        $metadata = $this->createImageMetadata([
+            'entityDefs.Contact.fields.avatar.type' => FieldType::IMAGE,
+        ]);
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn(10);
+        $detailsObtainer = new DetailsObtainer($metadata, $config);
+        $mimeType = new MimeType($metadata);
+
+        $hadContentsDuringCheck = false;
+        $checker = $this->createMock(Checker::class);
+        $checker->expects($this->once())
+            ->method('checkTypeImage')
+            ->willReturnCallback(static function (Attachment $att) use (&$hadContentsDuringCheck): void {
+                $hadContentsDuringCheck = $att->has(Attachment::FIELD_CONTENTS);
+
+                throw new ForbiddenSilent('Detected mime type does not correspond to extension.');
+            });
+
+        $service = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata,
+            $entityManager,
+            $mimeType,
+            $detailsObtainer,
+            $urlCheck,
+            $clientFactory,
+            $this->createAllowingAcl(),
+            $this->createInjectableFactory($detailsObtainer, $checker),
+        );
+
+        $caught = null;
+
+        try {
+            $service->uploadImage('https://example.com/spoof.png', new FieldData('avatar', null, 'Contact'));
+        } catch (ForbiddenSilent $e) {
+            $caught = $e;
+        }
+
+        $this->assertInstanceOf(ForbiddenSilent::class, $caught);
+        $this->assertTrue($hadContentsDuringCheck, 'Contents should be populated when Checker runs.');
+        $this->assertFalse(
+            $attachment->has(Attachment::FIELD_CONTENTS),
+            'In-memory contents must be cleared in finally block even when Checker throws.'
+        );
+    }
+
+    public function testUploadImageSkipsRedundantCheckTypeForImageFieldButKeepsAcceptCheckForFileField(): void
+    {
+        $pngBytes = $this->getValidPngBytes();
+
+        // 1. FieldType::IMAGE -> checkTypeImage() called once, checkType() NOT called (avoids duplicate finfo scan).
+        $client1 = $this->createMock(Client::class);
+        $client1->method('send')->willReturn(new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes)));
+        $clientFactory1 = $this->createMock(ClientFactory::class);
+        $clientFactory1->method('create')->willReturn($client1);
+
+        $att1 = $this->createStatefulAttachment();
+        $repo1 = $this->createMock(AttachmentRepository::class);
+        $repo1->method('getNew')->willReturn($att1);
+        $repo1->expects($this->once())->method('save')->with($att1);
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo1);
+
+        $urlCheck = $this->createMock(UrlCheck::class);
+        $urlCheck->method('isUrlAndNotInternal')->willReturn(true);
+
+        $metadata1 = $this->createImageMetadata([
+            'entityDefs.Contact.fields.avatar.type' => FieldType::IMAGE,
+        ]);
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturn(10);
+        $details1 = new DetailsObtainer($metadata1, $config);
+        $mime1 = new MimeType($metadata1);
+
+        $checker1 = $this->createMock(Checker::class);
+        $checker1->expects($this->once())->method('checkTypeImage')->with($att1);
+        $checker1->expects($this->never())->method('checkType');
+
+        (new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata1,
+            $em1,
+            $mime1,
+            $details1,
+            $urlCheck,
+            $clientFactory1,
+            $this->createAllowingAcl(),
+            $this->createInjectableFactory($details1, $checker1),
+        ))->uploadImage('https://example.com/avatar.png', new FieldData('avatar', null, 'Contact'));
+
+        // 2. FieldType::FILE with accept=['.pdf'] -> BOTH checkTypeImage() and checkType() run so accept list is enforced.
+        $client2 = $this->createMock(Client::class);
+        $client2->method('send')->willReturn(new Response(200, ['Content-Type' => 'image/png'], Utils::streamFor($pngBytes)));
+        $clientFactory2 = $this->createMock(ClientFactory::class);
+        $clientFactory2->method('create')->willReturn($client2);
+
+        $att2 = $this->createStatefulAttachment();
+        $repo2 = $this->createMock(AttachmentRepository::class);
+        $repo2->method('getNew')->willReturn($att2);
+        $repo2->expects($this->never())->method('save');
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo2);
+
+        $metadata2 = $this->createImageMetadata([
+            'entityDefs.Document.fields.file.type' => FieldType::FILE,
+            'entityDefs.Document.fields.file.accept' => ['.pdf', 'application/pdf'],
+        ]);
+        $details2 = new DetailsObtainer($metadata2, $config);
+        $mime2 = new MimeType($metadata2);
+
+        $service2 = new UploadUrlService(
+            $this->createMock(AccessChecker::class),
+            $metadata2,
+            $em2,
+            $mime2,
+            $details2,
+            $urlCheck,
+            $clientFactory2,
+            $this->createAllowingAcl(),
+            $this->createInjectableFactory($details2, new Checker($metadata2, $mime2, $details2)),
+        );
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $service2->uploadImage('https://example.com/photo.png', new FieldData('file', null, 'Document'));
     }
 }
