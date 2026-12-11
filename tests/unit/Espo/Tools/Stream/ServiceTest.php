@@ -200,27 +200,17 @@ class ServiceTest extends TestCase
         $userQueryChunks = [];
 
         $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->never())->method('select');
         $userRepo
             ->expects($this->exactly(3))
-            ->method('select')
-            ->with([
-                Attribute::ID,
-                User::FIELD_TYPE,
-                User::ATTR_IS_ACTIVE,
-            ])
-            ->willReturnCallback(function () use (&$userQueryChunks): RDBSelectBuilder {
+            ->method('where')
+            ->willReturnCallback(function (array $where) use (&$userQueryChunks): RDBSelectBuilder {
+                $this->assertTrue($where[User::ATTR_IS_ACTIVE] ?? null);
+                $this->assertIsArray($where[Attribute::ID] ?? null);
+
+                $userQueryChunks[] = $where[Attribute::ID];
+
                 $selectBuilder = $this->createMock(RDBSelectBuilder::class);
-                $selectBuilder
-                    ->expects($this->once())
-                    ->method('where')
-                    ->willReturnCallback(function (array $where) use (&$userQueryChunks, $selectBuilder): RDBSelectBuilder {
-                        $this->assertTrue($where[User::ATTR_IS_ACTIVE] ?? null);
-                        $this->assertIsArray($where[Attribute::ID] ?? null);
-
-                        $userQueryChunks[] = $where[Attribute::ID];
-
-                        return $selectBuilder;
-                    });
                 $selectBuilder
                     ->expects($this->once())
                     ->method('find')
@@ -1088,6 +1078,81 @@ class ServiceTest extends TestCase
         $where = $executedDeletes[0]->getRaw()['whereClause'] ?? [];
         $this->assertIsArray($where);
         $this->assertSame(['0', '00123'], $where['entityId']);
+    }
+
+    public function testGetEntityFollowerIdListWithoutLimitAndWithLimit(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-1');
+
+        $expectedJoinCondition = [
+            'subscription.userId=:' => 'user.id',
+            'subscription.entityId' => 'acc-1',
+            'subscription.entityType' => 'Account',
+        ];
+
+        $builderWithoutLimit = $this->createMock(RDBSelectBuilder::class);
+        $builderWithoutLimit
+            ->expects($this->once())
+            ->method('join')
+            ->with(StreamSubscription::ENTITY_TYPE, 'subscription', $expectedJoinCondition)
+            ->willReturnSelf();
+        $builderWithoutLimit
+            ->expects($this->once())
+            ->method('where')
+            ->with(['isActive' => true])
+            ->willReturnSelf();
+        $builderWithoutLimit
+            ->expects($this->never())
+            ->method('limit');
+        $builderWithoutLimit
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([
+                $this->createActiveUser('u-1'),
+                $this->createActiveUser('u-2'),
+            ]));
+
+        $builderWithLimit = $this->createMock(RDBSelectBuilder::class);
+        $builderWithLimit
+            ->expects($this->once())
+            ->method('join')
+            ->with(StreamSubscription::ENTITY_TYPE, 'subscription', $expectedJoinCondition)
+            ->willReturnSelf();
+        $builderWithLimit
+            ->expects($this->once())
+            ->method('where')
+            ->with(['isActive' => true])
+            ->willReturnSelf();
+        $builderWithLimit
+            ->expects($this->once())
+            ->method('limit')
+            ->with(0, 200)
+            ->willReturnSelf();
+        $builderWithLimit
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([
+                $this->createActiveUser('u-1'),
+                $this->createActiveUser('u-3'),
+            ]));
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo
+            ->expects($this->exactly(2))
+            ->method('select')
+            ->with([Attribute::ID])
+            ->willReturnOnConsecutiveCalls($builderWithoutLimit, $builderWithLimit);
+
+        $this->entityManager
+            ->expects($this->exactly(2))
+            ->method('getRDBRepository')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn($userRepo);
+
+        $service = $this->createService();
+
+        $this->assertSame(['u-1', 'u-2'], $service->getEntityFollowerIdList($entity));
+        $this->assertSame(['u-1', 'u-3'], $service->getEntityFollowerIdList($entity, 200));
     }
 
     private function createTargetEntity(string $entityType, string $id): BaseEntity

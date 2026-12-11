@@ -78,6 +78,13 @@ class AutoFollow implements Job
             return;
         }
 
+        if (
+            !$this->service->checkIsEnabled($entityType) ||
+            !$this->entityManager->hasRepository($entityType)
+        ) {
+            return;
+        }
+
         $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
         if (!$entity) {
@@ -90,7 +97,10 @@ class AutoFollow implements Job
 
         foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
             $userCollection = $userRepository
-                ->where([Attribute::ID => $userIdChunk])
+                ->where([
+                    Attribute::ID => $userIdChunk,
+                    User::ATTR_IS_ACTIVE => true,
+                ])
                 ->find();
 
             $usersById = [];
@@ -102,7 +112,7 @@ class AutoFollow implements Job
             foreach ($userIdChunk as $userId) {
                 $user = $usersById["\0" . $userId] ?? null;
 
-                if (!$user) {
+                if (!$user || $user->isSystem()) {
                     continue;
                 }
 
@@ -159,7 +169,7 @@ class AutoFollow implements Job
             return;
         }
 
-        $this->service->followEntityMass($entity, $toFollowUserIdList);
+        $this->service->followEntityMass($entity, $toFollowUserIdList, true);
 
         $notes = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)

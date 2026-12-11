@@ -91,6 +91,18 @@ class AutoFollowTest extends TestCase
         $this->streamService->expects($this->never())->method('followEntityMass');
         $this->notificationService->expects($this->never())->method('notifyAboutNote');
 
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
         $this->entityManager
             ->expects($this->once())
             ->method('getEntityById')
@@ -116,9 +128,186 @@ class AutoFollowTest extends TestCase
         $job->run(Data::create(['entityType' => 'Account', 'entityId' => '0', 'userIdList' => ['u-1']]));
     }
 
+    public function testRunEarlyExitsWhenStreamDisabled(): void
+    {
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('Account')
+            ->willReturn(false);
+
+        $this->entityManager->expects($this->never())->method('hasRepository');
+        $this->entityManager->expects($this->never())->method('getEntityById');
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->aclManager->expects($this->never())->method('checkEntityStream');
+        $this->streamService->expects($this->never())->method('followEntityMass');
+        $this->notificationService->expects($this->never())->method('notifyAboutNote');
+
+        $this->createJob()->run(Data::create([
+            'entityType' => 'Account',
+            'entityId' => 'acc-1',
+            'userIdList' => ['u-1', 'u-2'],
+        ]));
+    }
+
+    public function testRunEarlyExitsWhenRepositoryMissing(): void
+    {
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('MissingEntity')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('MissingEntity')
+            ->willReturn(false);
+
+        $this->entityManager->expects($this->never())->method('getEntityById');
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+        $this->aclManager->expects($this->never())->method('checkEntityStream');
+        $this->streamService->expects($this->never())->method('followEntityMass');
+        $this->notificationService->expects($this->never())->method('notifyAboutNote');
+
+        $this->createJob()->run(Data::create([
+            'entityType' => 'MissingEntity',
+            'entityId' => 'missing-1',
+            'userIdList' => ['u-1'],
+        ]));
+    }
+
+    public function testRunExcludesInactiveAndSystemUsersAndCallsFollowEntityMassWithSkipAclCheck(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-1');
+        $activeUser = $this->createUser('u-active');
+        $systemUser = $this->createUser('u-system', User::TYPE_SYSTEM);
+        $note = $this->createNote('note-1');
+
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('getEntityById')
+            ->with('Account', 'acc-1')
+            ->willReturn($entity);
+
+        $userBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userBuilder
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([
+                // Inactive user ('u-inactive') is filtered out by DB via User::ATTR_IS_ACTIVE => true.
+                $activeUser,
+                $systemUser,
+            ]));
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo
+            ->expects($this->once())
+            ->method('where')
+            ->with([
+                Attribute::ID => ['u-active', 'u-inactive', 'u-system'],
+                User::ATTR_IS_ACTIVE => true,
+            ])
+            ->willReturn($userBuilder);
+
+        // System user must be skipped before checkEntityStream().
+        $this->aclManager
+            ->expects($this->once())
+            ->method('checkEntityStream')
+            ->with($activeUser, $entity)
+            ->willReturn(true);
+
+        $subBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with([
+                'entityType' => 'Account',
+                'entityId' => 'acc-1',
+                'userId' => ['u-active'],
+            ])
+            ->willReturnSelf();
+        $subBuilder
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([]));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->expects($this->once())->method('select')->with(['userId'])->willReturn($subBuilder);
+
+        $noteBuilder = $this->createMock(RDBSelectBuilder::class);
+        $noteBuilder->expects($this->once())->method('order')->with('number')->willReturnSelf();
+        $noteBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([$note]));
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo
+            ->expects($this->once())
+            ->method('where')
+            ->with([
+                'parentType' => 'Account',
+                'parentId' => 'acc-1',
+            ])
+            ->willReturn($noteBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->willReturnMap([
+                [User::class, $userRepo],
+                [Note::class, $noteRepo],
+            ]);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
+
+        $this->streamService
+            ->expects($this->once())
+            ->method('followEntityMass')
+            ->with($entity, ['u-active'], true);
+
+        $this->notificationService
+            ->expects($this->once())
+            ->method('notifyAboutNote')
+            ->with(['u-active'], $note, $this->isInstanceOf(Params::class));
+
+        $this->createJob()->run(Data::create([
+            'entityType' => 'Account',
+            'entityId' => 'acc-1',
+            'userIdList' => ['u-active', 'u-inactive', 'u-system'],
+        ]));
+    }
+
     public function testRunBatchesUsersAndSubscriptionsBy500PreservesOrderAndZeroIdAndNotifies(): void
     {
         $entity = $this->createTargetEntity('Account', '0');
+
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
 
         $this->entityManager
             ->expects($this->once())
@@ -172,6 +361,7 @@ class AutoFollowTest extends TestCase
             ->expects($this->exactly(3))
             ->method('where')
             ->willReturnCallback(function (array $where) use (&$userQueryChunks): RDBSelectBuilder {
+                $this->assertTrue($where[User::ATTR_IS_ACTIVE] ?? null);
                 $this->assertIsArray($where[Attribute::ID] ?? null);
                 $userQueryChunks[] = $where[Attribute::ID];
 
@@ -295,8 +485,9 @@ class AutoFollowTest extends TestCase
         $this->streamService
             ->expects($this->once())
             ->method('followEntityMass')
-            ->willReturnCallback(function (Entity $e, array $userIds) use ($entity, &$followedUserIds): void {
+            ->willReturnCallback(function (Entity $e, array $userIds, bool $skipAclCheck = false) use ($entity, &$followedUserIds): void {
                 $this->assertSame($entity, $e);
+                $this->assertTrue($skipAclCheck);
                 $followedUserIds = $userIds;
             });
 
@@ -358,6 +549,18 @@ class AutoFollowTest extends TestCase
     {
         $entity = $this->createTargetEntity('Account', 'acc-1');
 
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
         $this->entityManager
             ->expects($this->once())
             ->method('getEntityById')
@@ -370,7 +573,14 @@ class AutoFollowTest extends TestCase
         ]));
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())->method('where')->with([Attribute::ID => ['u-denied']])->willReturn($builder);
+        $userRepo
+            ->expects($this->once())
+            ->method('where')
+            ->with([
+                Attribute::ID => ['u-denied'],
+                User::ATTR_IS_ACTIVE => true,
+            ])
+            ->willReturn($builder);
 
         $this->entityManager
             ->expects($this->once())
@@ -395,6 +605,18 @@ class AutoFollowTest extends TestCase
     {
         $entity = $this->createTargetEntity('Account', 'acc-1');
 
+        $this->streamService
+            ->expects($this->once())
+            ->method('checkIsEnabled')
+            ->with('Account')
+            ->willReturn(true);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('hasRepository')
+            ->with('Account')
+            ->willReturn(true);
+
         $this->entityManager
             ->expects($this->once())
             ->method('getEntityById')
@@ -407,7 +629,14 @@ class AutoFollowTest extends TestCase
         ]));
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())->method('where')->with([Attribute::ID => ['u-1']])->willReturn($userBuilder);
+        $userRepo
+            ->expects($this->once())
+            ->method('where')
+            ->with([
+                Attribute::ID => ['u-1'],
+                User::ATTR_IS_ACTIVE => true,
+            ])
+            ->willReturn($userBuilder);
 
         $this->entityManager
             ->expects($this->once())
@@ -458,6 +687,7 @@ class AutoFollowTest extends TestCase
                     User::ENTITY_TYPE => [
                         'attributes' => [
                             'id' => ['type' => Entity::ID],
+                            'isActive' => ['type' => Entity::BOOL],
                         ],
                     ],
                     StreamSubscription::ENTITY_TYPE => [
@@ -488,7 +718,10 @@ class AutoFollowTest extends TestCase
         $userSelect = SelectBuilder::create()
             ->from(User::ENTITY_TYPE)
             ->select([Attribute::ID])
-            ->where([Attribute::ID => ['0', '00123', '123']])
+            ->where([
+                Attribute::ID => ['0', '00123', '123'],
+                User::ATTR_IS_ACTIVE => true,
+            ])
             ->build();
 
         $subSelect = SelectBuilder::create()
@@ -519,7 +752,7 @@ class AutoFollowTest extends TestCase
         return $entity;
     }
 
-    private function createUser(string $id): User
+    private function createUser(string $id, string $type = User::TYPE_REGULAR, bool $isActive = true): User
     {
         $user = new User(User::ENTITY_TYPE, [
             'attributes' => [
@@ -530,8 +763,8 @@ class AutoFollowTest extends TestCase
         ], $this->entityManager, $this->createMock(OrmHelper::class));
         $user->set([
             'id' => $id,
-            'type' => User::TYPE_REGULAR,
-            'isActive' => true,
+            'type' => $type,
+            'isActive' => $isActive,
         ]);
 
         return $user;

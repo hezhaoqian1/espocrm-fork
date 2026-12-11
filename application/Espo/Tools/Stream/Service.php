@@ -165,11 +165,6 @@ class Service
 
             foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
                 $userCollection = $userRepository
-                    ->select([
-                        Attribute::ID,
-                        User::FIELD_TYPE,
-                        User::ATTR_IS_ACTIVE,
-                    ])
                     ->where([
                         Attribute::ID => $userIdChunk,
                         User::ATTR_IS_ACTIVE => true,
@@ -1225,9 +1220,9 @@ class Service
      * @return string[]
      * @internal Must be left for backward compatibility.
      */
-    public function getEntityFollowerIdList(Entity $entity): array
+    public function getEntityFollowerIdList(Entity $entity, ?int $limit = null): array
     {
-        $userList = $this->entityManager
+        $selectBuilder = $this->entityManager
             ->getRDBRepository(User::ENTITY_TYPE)
             ->select([Attribute::ID])
             ->join(
@@ -1239,8 +1234,13 @@ class Service
                     'subscription.entityType' => $entity->getEntityType(),
                 ]
             )
-            ->where(['isActive' => true])
-            ->find();
+            ->where(['isActive' => true]);
+
+        if ($limit !== null) {
+            $selectBuilder->limit(0, $limit);
+        }
+
+        $userList = $selectBuilder->find();
 
         $idList = [];
 

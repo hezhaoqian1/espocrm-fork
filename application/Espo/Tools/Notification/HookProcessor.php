@@ -48,6 +48,8 @@ use Espo\Core\ORM\Entity as CoreEntity;
  */
 class HookProcessor
 {
+    private const int REMOVED_NOTIFICATION_FOLLOWER_LIMIT = 200;
+
     /** @var array<string, AssignmentNotificator<Entity>> */
     private $notificatorsHash = [];
     /** @var array<string, bool> */
@@ -116,13 +118,20 @@ class HookProcessor
      */
     public function beforeRemove(Entity $entity, array $options): void
     {
+        if (!$entity->hasId()) {
+            return;
+        }
+
         $entityType = $entity->getEntityType();
 
         if (!$this->checkHasStream($entityType)) {
             return;
         }
 
-        $userIdList = $this->streamService->getEntityFollowerIdList($entity);
+        $userIdList = $this->streamService->getEntityFollowerIdList(
+            $entity,
+            self::REMOVED_NOTIFICATION_FOLLOWER_LIMIT
+        );
 
         $removedById = is_string($options['modifiedById'] ?? null) && $options['modifiedById'] !== ''
             ? $options['modifiedById']
@@ -153,6 +162,10 @@ class HookProcessor
 
     public function afterRemove(Entity $entity): void
     {
+        if (!$entity->hasId()) {
+            return;
+        }
+
         $entityId = $entity->getId();
         $entityType = $entity->getEntityType();
         $queryBuilder = $this->entityManager->getQueryBuilder();

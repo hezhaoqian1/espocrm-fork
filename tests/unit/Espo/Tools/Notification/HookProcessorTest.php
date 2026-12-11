@@ -93,6 +93,43 @@ class HookProcessorTest extends TestCase
         );
     }
 
+    public function testBeforeRemoveEarlyExitsWhenEntityHasNoId(): void
+    {
+        $entity = new BaseEntity('Account', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                Field::NAME => ['type' => Entity::VARCHAR],
+            ],
+        ], $this->entityManager);
+
+        $this->assertFalse($entity->hasId());
+
+        $this->metadata->expects($this->never())->method('get');
+        $this->streamService->expects($this->never())->method('getEntityFollowers');
+        $this->streamService->expects($this->never())->method('getEntityFollowerIdList');
+        $this->entityManager->expects($this->never())->method('getEntityById');
+        $this->entityManager->expects($this->never())->method('createEntity');
+
+        $this->createProcessor()->beforeRemove($entity, ['modifiedById' => 'actor-1']);
+    }
+
+    public function testAfterRemoveEarlyExitsWhenEntityHasNoId(): void
+    {
+        $entity = new BaseEntity('Account', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                Field::NAME => ['type' => Entity::VARCHAR],
+            ],
+        ], $this->entityManager);
+
+        $this->assertFalse($entity->hasId());
+
+        $this->entityManager->expects($this->never())->method('getQueryBuilder');
+        $this->entityManager->expects($this->never())->method('getQueryExecutor');
+
+        $this->createProcessor()->afterRemove($entity);
+    }
+
     public function testBeforeRemoveEarlyExitsWhenStreamDisabled(): void
     {
         $entity = $this->createTargetEntity('Account', 'acc-1', 'Acme');
@@ -121,7 +158,7 @@ class HookProcessorTest extends TestCase
             ->with(['scopes', 'Account', 'stream'])
             ->willReturn(true);
 
-        // Must never call getEntityFollowers() (avoids ORDER BY + name hydration + 200 limit).
+        // Must never call getEntityFollowers() (avoids ORDER BY + name hydration) while capping at 200 followers.
         $this->streamService->expects($this->never())->method('getEntityFollowers');
 
         /** @var array<int, mixed> $onlyInvalidAndSelf */
@@ -130,7 +167,7 @@ class HookProcessorTest extends TestCase
         $this->streamService
             ->expects($this->exactly(3))
             ->method('getEntityFollowerIdList')
-            ->with($entity)
+            ->with($entity, 200)
             ->willReturnOnConsecutiveCalls(
                 [],
                 ['actor-1'],
@@ -165,7 +202,7 @@ class HookProcessorTest extends TestCase
         $this->streamService
             ->expects($this->once())
             ->method('getEntityFollowerIdList')
-            ->with($entity)
+            ->with($entity, 200)
             ->willReturn($followers);
 
         $actor = $this->createUserEntity('actor-1', 'Alice Remover');
@@ -219,7 +256,7 @@ class HookProcessorTest extends TestCase
         $this->streamService
             ->expects($this->once())
             ->method('getEntityFollowerIdList')
-            ->with($entity)
+            ->with($entity, 200)
             ->willReturn(['current-user', 'u-2']);
 
         $this->entityManager->expects($this->never())->method('getEntityById');
@@ -256,7 +293,7 @@ class HookProcessorTest extends TestCase
         $this->streamService
             ->expects($this->once())
             ->method('getEntityFollowerIdList')
-            ->with($entity)
+            ->with($entity, 200)
             ->willReturn(['current-user']);
 
         // Empty modifiedById must fall back to current-user, excluding self -> 0 DB/create calls.
@@ -279,7 +316,7 @@ class HookProcessorTest extends TestCase
         $this->streamService
             ->expects($this->exactly(2))
             ->method('getEntityFollowerIdList')
-            ->with($entity)
+            ->with($entity, 200)
             ->willReturn(['u-2']);
 
         // Missing user lookup cached once, falls back to ID string without warning/TypeError.
@@ -332,7 +369,11 @@ class HookProcessorTest extends TestCase
             ->willReturn($this->createMock(Notification::class));
 
         $stream2 = $this->createMock(StreamService::class);
-        $stream2->method('getEntityFollowerIdList')->willReturn(['0', 'u-3']);
+        $stream2
+            ->expects($this->once())
+            ->method('getEntityFollowerIdList')
+            ->with($entity, 200)
+            ->willReturn(['0', 'u-3']);
 
         $meta2 = $this->createMock(Metadata::class);
         $meta2->method('get')->with(['scopes', 'Account', 'stream'])->willReturn(true);
