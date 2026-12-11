@@ -55,6 +55,10 @@ use Espo\Tools\Stream\RecordService\QueryHelper;
 class UserRecordService
 {
     private const string FILTER_POSTS = 'posts';
+    private const int FILTERED_MIN_BATCH_SIZE = 50;
+    private const int FILTERED_MAX_BATCH_SIZE = 100;
+    private const int FILTERED_DEFAULT_BATCH_SIZE = 100;
+    private const int FILTERED_MAX_SCAN = 2000;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -80,6 +84,10 @@ class UserRecordService
     {
         $userId ??= $this->user->getId();
 
+        if ($this->user->isPortal() && $userId !== $this->user->getId()) {
+            throw new Forbidden("No user permission access.");
+        }
+
         $user = $userId === $this->user->getId() ?
             $this->user :
             $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
@@ -93,14 +101,73 @@ class UserRecordService
             throw new Forbidden("No user permission access.");
         }
 
-        $offset = $searchParams->getOffset() ?? 0;
+        $offset = max(0, $searchParams->getOffset() ?? 0);
         $maxSize = $searchParams->getMaxSize();
+
+        if ($maxSize !== null) {
+            $maxSize = max(0, $maxSize);
+        }
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC)
-            ->limit(0, $offset + $maxSize + 1);
+            ->order('number', Order::DESC);
+
+        $isCrossUserNonAdmin =
+            $user->getId() !== $this->user->getId() &&
+            !$this->user->isEffectiveAdmin();
+
+        if ($isCrossUserNonAdmin) {
+            $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+
+            return $this->findFilteredForRequester(
+                offset: $offset,
+                maxSize: $maxSize,
+                batchFetcher: function (?int $beforeNumber, int $batchSize) use ($user, $baseBuilder, $searchParams): array {
+                    $iterBuilder = (clone $baseBuilder)->limit(0, $batchSize);
+
+                    if ($beforeNumber !== null) {
+                        $iterBuilder->where(['number<' => $beforeNumber]);
+                    }
+
+                    $queryList = [];
+
+                    $this->buildSubscriptionQueries($user, $iterBuilder, $queryList, $searchParams);
+                    $this->buildSubscriptionSuperQuery($user, $iterBuilder, $queryList, $searchParams);
+                    $this->buildPostedToUserQuery($user, $iterBuilder, $queryList);
+                    $this->buildPostedToPortalQuery($user, $iterBuilder, $queryList);
+                    $this->buildPostedToTeamsQuery($user, $iterBuilder, $queryList);
+                    $this->buildPostedByUserQuery($user, $iterBuilder, $queryList);
+                    $this->buildPostedToGlobalQuery($user, $iterBuilder, $queryList);
+
+                    $unionBuilder = $this->entityManager
+                        ->getQueryBuilder()
+                        ->union()
+                        ->all()
+                        ->order('number', Order::DESC)
+                        ->limit(0, $batchSize);
+
+                    foreach ($queryList as $query) {
+                        $unionBuilder->query($query);
+                    }
+
+                    $sql = $this->entityManager
+                        ->getQueryComposer()
+                        ->compose($unionBuilder->build());
+
+                    $sth = $this->entityManager
+                        ->getRDBRepositoryByClass(Note::class)
+                        ->findBySql($sql);
+
+                    /** @var Note[] */
+                    return iterator_to_array($sth);
+                },
+            );
+        }
+
+        if ($maxSize !== null) {
+            $baseBuilder->limit(0, $offset + $maxSize + 1);
+        }
 
         $queryList = [];
 
@@ -112,7 +179,7 @@ class UserRecordService
         $this->buildPostedByUserQuery($user, $baseBuilder, $queryList);
         $this->buildPostedToGlobalQuery($user, $baseBuilder, $queryList);
 
-        return $this->processQueryList($user, $queryList, $offset, $maxSize);
+        return $this->processQueryList($queryList, $offset, $maxSize);
     }
 
     /**
@@ -125,6 +192,10 @@ class UserRecordService
      */
     public function findOwn(string $userId, SearchParams $searchParams): RecordCollection
     {
+        if ($this->user->isPortal() && $userId !== $this->user->getId()) {
+            throw new Forbidden("No user permission access.");
+        }
+
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
         if (!$user) {
@@ -136,20 +207,162 @@ class UserRecordService
             throw new Forbidden("No user permission access.");
         }
 
-        $offset = $searchParams->getOffset() ?? 0;
+        $offset = max(0, $searchParams->getOffset() ?? 0);
         $maxSize = $searchParams->getMaxSize();
+
+        if ($maxSize !== null) {
+            $maxSize = max(0, $maxSize);
+        }
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC)
-            ->limit(0, $offset + $maxSize + 1);
-
-        $queryList[] = (clone $baseBuilder)
             ->where(['createdById' => $user->getId()])
-            ->build();
+            ->where($this->getSubscriptionIgnoreWhereClause($this->user))
+            ->order('number', Order::DESC);
 
-        return $this->processQueryList($user, $queryList, $offset, $maxSize);
+        if ($this->user->isPortal()) {
+            $baseBuilder->where(['isInternal' => false]);
+        }
+
+        if ($this->user->isEffectiveAdmin()) {
+            $adminBuilder = clone $baseBuilder;
+
+            if ($maxSize !== null) {
+                $adminBuilder->limit(0, $offset + $maxSize + 1);
+            }
+
+            return $this->processQueryList([$adminBuilder->build()], $offset, $maxSize);
+        }
+
+        return $this->findFilteredForRequester(
+            offset: $offset,
+            maxSize: $maxSize,
+            batchFetcher: function (?int $beforeNumber, int $batchSize) use ($baseBuilder): array {
+                $iterBuilder = (clone $baseBuilder)->limit(0, $batchSize);
+
+                if ($beforeNumber !== null) {
+                    $iterBuilder->where(['number<' => $beforeNumber]);
+                }
+
+                $batchCollection = $this->entityManager
+                    ->getRDBRepositoryByClass(Note::class)
+                    ->clone($iterBuilder->build())
+                    ->find();
+
+                /** @var Note[] */
+                return iterator_to_array($batchCollection);
+            },
+        );
+    }
+
+    /**
+     * @param callable(?int, int): Note[] $batchFetcher
+     * @return RecordCollection<Note>
+     */
+    private function findFilteredForRequester(
+        int $offset,
+        ?int $maxSize,
+        callable $batchFetcher,
+    ): RecordCollection {
+        $batchSize = $maxSize !== null ?
+            min(max($maxSize + 1, self::FILTERED_MIN_BATCH_SIZE), self::FILTERED_MAX_BATCH_SIZE) :
+            self::FILTERED_DEFAULT_BATCH_SIZE;
+
+        $needed = $maxSize !== null ? $maxSize + 1 : null;
+
+        /** @var Note[] $pageList */
+        $pageList = [];
+        /** @var array<string, bool> $aclCache */
+        $aclCache = [];
+        $skippedCount = 0;
+        $scannedCount = 0;
+        $beforeNumber = null;
+
+        while ($scannedCount < self::FILTERED_MAX_SCAN) {
+            $remainingBudget = self::FILTERED_MAX_SCAN - $scannedCount;
+            $currentBatchSize = min($batchSize, $remainingBudget);
+
+            $batch = $batchFetcher($beforeNumber, $currentBatchSize);
+
+            if ($batch === []) {
+                break;
+            }
+
+            $scannedCount += count($batch);
+            $lastNumber = end($batch)->getNumber();
+
+            foreach ($batch as $note) {
+                if (!$this->checkNoteReadForRequester($note, $aclCache)) {
+                    continue;
+                }
+
+                if ($skippedCount < $offset) {
+                    $skippedCount++;
+
+                    continue;
+                }
+
+                $pageList[] = $note;
+
+                if ($needed !== null && count($pageList) >= $needed) {
+                    break 2;
+                }
+            }
+
+            if (count($batch) < $currentBatchSize) {
+                break;
+            }
+
+            $beforeNumber = $lastNumber;
+        }
+
+        /** @var \Espo\ORM\Collection<Note> $collection */
+        $collection = $this->entityManager
+            ->getCollectionFactory()
+            ->create(Note::ENTITY_TYPE, $pageList);
+
+        foreach ($collection as $e) {
+            $this->loadNoteAdditionalFields($e);
+            $this->noteAccessControl->apply($e, $this->user);
+            $this->noteHelper->prepare($e);
+        }
+
+        $this->massNotePreparator->prepare($collection);
+
+        return RecordCollection::createNoCount($collection, $maxSize);
+    }
+
+    /**
+     * @param array<string, bool> $aclCache
+     */
+    private function checkNoteReadForRequester(Note $note, array &$aclCache): bool
+    {
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+
+        // Only cache notes anchored to a parent entity (standalone posts have per-note targets/creators).
+        $cacheKey = null;
+
+        if ($parentType && $parentId) {
+            $internalFlag = $this->user->isPortal() && $note->isInternal() ? '1' : '0';
+            $cacheKey = $internalFlag . '|' . $parentType . '|' . $parentId . '|' .
+                ($relatedType ?? '') . '|' . ($relatedId ?? '');
+
+            if (array_key_exists($cacheKey, $aclCache)) {
+                return $aclCache[$cacheKey];
+            }
+        }
+
+        $allowed = $this->acl->tryCheck($note, Table::ACTION_READ);
+
+        if ($cacheKey !== null) {
+            $aclCache[$cacheKey] = $allowed;
+        }
+
+        return $allowed;
     }
 
     /**
@@ -160,27 +373,31 @@ class UserRecordService
         $ignoreScopeList = $this->helper->getIgnoreScopeList($user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($user);
 
-        if (empty($ignoreScopeList)) {
+        if ($ignoreScopeList === [] && $ignoreRelatedScopeList === []) {
             return [];
         }
 
         $whereClause = [];
 
-        $whereClause[] = [
-            'OR' => [
-                'relatedType' => null,
-                'relatedType!=' => $ignoreRelatedScopeList,
-            ]
-        ];
+        if ($ignoreRelatedScopeList !== []) {
+            $whereClause[] = [
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ]
+            ];
+        }
 
-        $whereClause[] = [
-            'OR' => [
-                'parentType' => null,
-                'parentType!=' => $ignoreScopeList,
-            ]
-        ];
+        if ($ignoreScopeList !== []) {
+            $whereClause[] = [
+                'OR' => [
+                    'parentType' => null,
+                    'parentType!=' => $ignoreScopeList,
+                ]
+            ];
+        }
 
-        if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList)) {
+        if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
             $whereClause[] = [
                 'type!=' => [
                     Note::TYPE_EMAIL_RECEIVED,
@@ -435,7 +652,6 @@ class UserRecordService
      * @return RecordCollection<Note>
      */
     private function processQueryList(
-        User $user,
         array $queryList,
         int $offset,
         ?int $maxSize
@@ -445,8 +661,11 @@ class UserRecordService
             ->getQueryBuilder()
             ->union()
             ->all()
-            ->order('number', Order::DESC)
-            ->limit($offset, $maxSize + 1);
+            ->order('number', Order::DESC);
+
+        if ($maxSize !== null) {
+            $builder->limit($offset, $maxSize + 1);
+        }
 
         foreach ($queryList as $query) {
             $builder->query($query);
@@ -468,7 +687,7 @@ class UserRecordService
 
         foreach ($collection as $e) {
             $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $user);
+            $this->noteAccessControl->apply($e, $this->user);
             $this->noteHelper->prepare($e);
         }
 

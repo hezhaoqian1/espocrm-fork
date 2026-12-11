@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
@@ -43,6 +44,7 @@ use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\SthCollection;
+use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 
@@ -60,6 +62,7 @@ class GlobalRecordService
         private NoteAccessControl $noteAccessControl,
         private NoteHelper $noteHelper,
         private MassNotePreparator $massNotePreparator,
+        private Helper $helper,
     ) {}
 
     /**
@@ -73,6 +76,7 @@ class GlobalRecordService
 
         $maxSize = $searchParams->getMaxSize() ?? 0;
         $entityTypeList = $this->getEntityTypeList();
+        $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($this->user);
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
@@ -91,7 +95,13 @@ class GlobalRecordService
         while (true) {
             $queryList = [];
 
-            $this->buildBelongToParentQuery($iterationBuilder, $queryList, $entityTypeList, $ignoreList);
+            $this->buildBelongToParentQuery(
+                $iterationBuilder,
+                $queryList,
+                $entityTypeList,
+                $ignoreList,
+                $ignoreRelatedScopeList,
+            );
             $this->buildPostedToUserQuery($iterationBuilder, $queryList);
             $this->buildPostedToPortalQuery($iterationBuilder, $queryList);
             $this->buildPostedToTeamsQuery($iterationBuilder, $queryList);
@@ -157,6 +167,10 @@ class GlobalRecordService
         $outputList = [];
 
         foreach ($noteList as $note) {
+            if (!$this->checkRelatedScopeAccess($note)) {
+                continue;
+            }
+
             if ($this->checkAgainstList($note, $ignoreList)) {
                 continue;
             }
@@ -207,6 +221,24 @@ class GlobalRecordService
                     $it[0] === $note->getParentType() &&
                     $it[1] === $note->getParentId();
             }) !== [];
+    }
+
+    private function checkRelatedScopeAccess(Note $note): bool
+    {
+        $relatedType = $note->getRelatedType();
+
+        if ($relatedType && !$this->acl->tryCheck($relatedType, Acl\Table::ACTION_READ)) {
+            return false;
+        }
+
+        if (
+            in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true) &&
+            !$this->acl->tryCheck(Email::ENTITY_TYPE, Acl\Table::ACTION_READ)
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     private function checkAccess(Note $note): bool
@@ -374,13 +406,19 @@ class GlobalRecordService
      * @param Select[] $queryList
      * @param string[] $entityTypeList
      * @param array{string, string}[] $ignoreList
+     * @param string[] $ignoreRelatedScopeList
      */
     private function buildBelongToParentQuery(
         SelectBuilder $builder,
         array &$queryList,
         array $entityTypeList,
         array $ignoreList,
+        array $ignoreRelatedScopeList = [],
     ): void {
+
+        if ($entityTypeList === []) {
+            return;
+        }
 
         $ignoreWhere = [];
 
@@ -391,6 +429,24 @@ class GlobalRecordService
                     'parentId!=' => $it[1]
                 ]
             ];
+        }
+
+        if ($ignoreRelatedScopeList !== []) {
+            $ignoreWhere[] = [
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ]
+            ];
+
+            if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
+                $ignoreWhere[] = [
+                    'type!=' => [
+                        Note::TYPE_EMAIL_RECEIVED,
+                        Note::TYPE_EMAIL_SENT,
+                    ]
+                ];
+            }
         }
 
         $baseBuilder = (clone $builder)

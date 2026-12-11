@@ -36,6 +36,7 @@ use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
@@ -62,6 +63,7 @@ class Processor
         private EntityManager $entityManager,
         private Config $config,
         private AclManager $aclManager,
+        private Metadata $metadata,
     ) {}
 
     /**
@@ -81,16 +83,19 @@ class Processor
         $userIdList = [];
         $teamIdList = [];
 
+        $ownerUserFieldDefs = null;
+        $ownerUserIdAttribute = null;
+
         if ($ownerUserField) {
             if (!$defs->hasField($ownerUserField)) {
                 throw new LogicException("Non-existing read-owner user field.");
             }
 
-            $fieldDefs = $defs->getField($ownerUserField);
+            $ownerUserFieldDefs = $defs->getField($ownerUserField);
 
-            if ($fieldDefs->getType() === FieldType::LINK_MULTIPLE) {
+            if ($ownerUserFieldDefs->getType() === FieldType::LINK_MULTIPLE) {
                 $ownerUserIdAttribute = $ownerUserField . 'Ids';
-            } else if ($fieldDefs->getType() === FieldType::LINK) {
+            } else if ($ownerUserFieldDefs->getType() === FieldType::LINK) {
                 $ownerUserIdAttribute = $ownerUserField . 'Id';
             } else {
                 throw new LogicException("Bad read-owner user field type.");
@@ -99,15 +104,32 @@ class Processor
             if ($entity->isAttributeChanged($ownerUserIdAttribute)) {
                 $usersAttributeIsChanged = true;
             }
+        }
 
-            if ($usersAttributeIsChanged || $notify) {
-                if ($fieldDefs->getType() === FieldType::LINK_MULTIPLE) {
+        $hasCollaborators =
+            (bool) $this->metadata->get("scopes.{$entityType}.collaborators") &&
+            $entity->hasLinkMultipleField(Field::COLLABORATORS);
+
+        if ($hasCollaborators && $entity->isAttributeChanged(Field::COLLABORATORS . 'Ids')) {
+            $usersAttributeIsChanged = true;
+        }
+
+        if ($usersAttributeIsChanged || $notify) {
+            if ($ownerUserField && $ownerUserFieldDefs && $ownerUserIdAttribute) {
+                if ($ownerUserFieldDefs->getType() === FieldType::LINK_MULTIPLE) {
                     $userIdList = $entity->getLinkMultipleIdList($ownerUserField);
                 } else {
                     $userId = $entity->get($ownerUserIdAttribute);
 
                     $userIdList = $userId ? [$userId] : [];
                 }
+            }
+
+            if ($hasCollaborators) {
+                $userIdList = array_values(array_unique(array_merge(
+                    $userIdList,
+                    $entity->getLinkMultipleIdList(Field::COLLABORATORS),
+                )));
             }
         }
 
@@ -192,7 +214,6 @@ class Processor
 
         return $this->entityManager
             ->getRDBRepository(Note::ENTITY_TYPE)
-            ->sth()
             ->where([
                 'OR' => [
                     [
