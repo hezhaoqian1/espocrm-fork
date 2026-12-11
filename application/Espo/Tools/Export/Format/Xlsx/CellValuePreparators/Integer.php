@@ -34,9 +34,14 @@ use Espo\Tools\Export\Format\CellValuePreparator;
 
 class Integer implements CellValuePreparator
 {
-    public function prepare(Entity $entity, string $name): int
+    public function prepare(Entity $entity, string $name): ?int
     {
-        /** @var int */
-        return $entity->get($name) ?? 0;
+        $value = $entity->get($name);
+
+        if ($value === null) {
+            return null;
+        }
+
+        return (int) $value;
     }
 }

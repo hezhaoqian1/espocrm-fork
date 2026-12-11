@@ -153,38 +153,6 @@ class CollectionTest extends TestCase
         $this->assertSame('raw', $items[0]->get('data')->secretField);
     }
 
-    public function testNoteOutputFilterDoesNotReloadPartiallyLoadedNoteWithoutDataAttribute(): void
-    {
-        $em = $this->createMock(EntityManager::class);
-        $spyLoader = $this->createMock(EntityDataLoader::class);
-        $spyLoader->expects($this->never())->method('load');
-
-        $note = new Note(Note::ENTITY_TYPE, [
-            'attributes' => [
-                'id' => ['type' => Entity::ID],
-                'type' => ['type' => Entity::VARCHAR],
-                'parentType' => ['type' => Entity::VARCHAR],
-                'post' => ['type' => Entity::TEXT],
-                'data' => ['type' => Entity::JSON_OBJECT],
-            ],
-        ], $em, loader: $spyLoader);
-
-        $note->setMultiple(['id' => 'n-partial', 'post' => 'Hello']);
-        $note->setAsFetched();
-        $note->setAsPartiallyLoaded();
-
-        $user = $this->createMock(User::class);
-        $noteAccessControl = new NoteAccessControl(
-            $this->createMock(UserAclManagerProvider::class),
-            $this->createMock(Metadata::class),
-        );
-
-        $filter = new NoteOutputFilter($noteAccessControl, $user);
-        $filter->filter($note);
-
-        $this->assertSame('Hello', $note->get('post'));
-    }
-
     public function testUserOutputFilterBlocksScopedAdminAndPartialListSecretKeyLeak(): void
     {
         $raw = file_get_contents('application/Espo/Resources/metadata/recordDefs/User.json');
@@ -276,5 +244,110 @@ class CollectionTest extends TestCase
         (new UserOutputFilter($apiKeyAllow, $fullAdminAcl))->filter($fullApiUserForAdmin);
 
         $this->assertSame('top-secret-hmac', $fullApiUserForAdmin->get('secretKey'));
+    }
+
+    public function testNoteRecordDefsAndSelectDefsPreventNoteAccessControlNPlusOneReloads(): void
+    {
+        $recordDefsRaw = file_get_contents('application/Espo/Resources/metadata/recordDefs/Note.json');
+        $this->assertIsString($recordDefsRaw);
+        $recordDefs = json_decode($recordDefsRaw, true);
+        $this->assertIsArray($recordDefs);
+
+        $selectDefsRaw = file_get_contents('application/Espo/Resources/metadata/selectDefs/Note.json');
+        $this->assertIsString($selectDefsRaw);
+        $selectDefs = json_decode($selectDefsRaw, true);
+        $this->assertIsArray($selectDefs);
+
+        $forceSelectAll = (bool) ($recordDefs['forceSelectAllAttributes'] ?? false);
+        $mandatoryAttrs = $recordDefs['mandatoryAttributeList'] ?? [];
+        $dataDeps = $selectDefs['selectAttributesDependencyMap']['data'] ?? [];
+
+        $this->assertTrue(
+            $forceSelectAll,
+            'recordDefs/Note.json must enable forceSelectAllAttributes so NoteOutputFilter/NoteAccessControl never N+1 reloads partial Note rows.'
+        );
+        foreach (['type', 'parentType', 'modifiedById', 'relatedType', 'relatedId'] as $dep) {
+            $this->assertContains($dep, $dataDeps);
+        }
+
+        // Simulate a Note selected with ['id', 'data'] + recordDefs/selectDefs rules:
+        // when forceSelectAllAttributes is false, entity is partially loaded and NoteAccessControl
+        // triggers EntityDataLoader::load() on modifiedById / createdByName / relatedType!
+        $em = $this->createMock(EntityManager::class);
+        $spyLoader = $this->createMock(EntityDataLoader::class);
+        $spyLoader->expects($this->never())->method('load');
+
+        $noteDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'type' => ['type' => Entity::VARCHAR],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'relatedType' => ['type' => Entity::VARCHAR],
+                'relatedId' => ['type' => Entity::FOREIGN_ID],
+                'createdById' => ['type' => Entity::FOREIGN_ID],
+                'createdByName' => ['type' => Entity::FOREIGN],
+                'createdByGender' => ['type' => Entity::FOREIGN],
+                'modifiedById' => ['type' => Entity::FOREIGN_ID],
+                'modifiedByName' => ['type' => Entity::FOREIGN],
+                'post' => ['type' => Entity::TEXT],
+                'data' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ];
+
+        $aclManager = $this->createMock(\Espo\Core\AclManager::class);
+        $aclManager->method('checkScope')->willReturn(true);
+        $aclManager->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('checkField')->willReturn(true);
+
+        $aclProvider = $this->createMock(UserAclManagerProvider::class);
+        $aclProvider->method('get')->willReturn($aclManager);
+
+        $user = $this->createMock(User::class);
+        $user->method('isSuperAdmin')->willReturn(false);
+        $user->method('isEffectiveAdmin')->willReturn(false);
+        $user->method('isPortal')->willReturn(false);
+
+        $noteAccessControl = new NoteAccessControl($aclProvider, $this->createMock(Metadata::class));
+        $filter = new NoteOutputFilter($noteAccessControl, $user);
+
+        foreach ([Note::TYPE_UPDATE, Note::TYPE_POST] as $noteType) {
+            $note = new Note(Note::ENTITY_TYPE, $noteDefs, $em, loader: $spyLoader);
+
+            if ($forceSelectAll) {
+                $note->setMultiple([
+                    'id' => 'n-' . $noteType,
+                    'type' => $noteType,
+                    'parentType' => 'Account',
+                    'parentId' => 'acc-1',
+                    'relatedType' => null,
+                    'relatedId' => null,
+                    'createdById' => null,
+                    'createdByName' => null,
+                    'createdByGender' => null,
+                    'modifiedById' => null,
+                    'modifiedByName' => null,
+                    'post' => 'Hello',
+                    'data' => (object) ['fields' => ['name']],
+                ]);
+                $note->setAsFetched();
+            } else {
+                $hydrated = array_intersect_key(
+                    [
+                        'id' => 'n-' . $noteType,
+                        'type' => $noteType,
+                        'parentType' => 'Account',
+                        'data' => (object) ['fields' => ['name']],
+                    ],
+                    array_flip(array_merge(['id', 'data'], $dataDeps, is_array($mandatoryAttrs) ? $mandatoryAttrs : []))
+                );
+                $note->setMultiple($hydrated);
+                $note->setAsFetched();
+                $note->setAsPartiallyLoaded();
+            }
+
+            $filter->filter($note);
+        }
     }
 }

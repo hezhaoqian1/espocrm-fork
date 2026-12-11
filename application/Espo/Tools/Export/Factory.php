@@ -32,23 +32,29 @@ namespace Espo\Tools\Export;
 use Espo\Core\Acl;
 use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
-use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\InjectableFactory;
-use Espo\Core\Record\ServiceContainer;
-use Espo\Core\Record\ServiceFactory;
+use Espo\Core\ORM\EntityManagerProxy;
+use Espo\Core\Portal\Utils\Language as PortalLanguage;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Config\SystemConfig;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
+use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
+use Espo\Entities\Portal;
+use Espo\Entities\Preferences;
 use Espo\Entities\User;
+use Espo\ORM\EntityManager;
+use Espo\Tools\Export\Format\CellValuePreparatorFactory;
 
 class Factory
 {
-    private InjectableFactory $injectableFactory;
-
-    private AclManager $aclManager;
-
-    public function __construct(InjectableFactory $injectableFactory, AclManager $aclManager)
-    {
-        $this->injectableFactory = $injectableFactory;
-        $this->aclManager = $aclManager;
-    }
+    public function __construct(
+        private InjectableFactory $injectableFactory,
+        private AclManager $aclManager,
+        private ?EntityManager $entityManager = null,
+        private ?SystemConfig $systemConfig = null,
+    ) {}
 
     public function create(): Export
     {
@@ -57,32 +63,103 @@ class Factory
 
     public function createForUser(User $user): Export
     {
-        $acl = $this->aclManager->createUserAcl($user);
+        $entityManager = $this->entityManager ?? $this->injectableFactory->create(EntityManagerProxy::class);
+        $systemConfig = $this->systemConfig ?? $this->injectableFactory->create(SystemConfig::class);
+        $userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        $applicationConfig = $this->injectableFactory->create(ApplicationConfig::class);
+        $languageFactory = $this->injectableFactory->create(LanguageFactory::class);
 
-        $userBindingContainer = BindingContainerBuilder::create()
+        /** @var ?Preferences $preferences */
+        $preferences = $user->hasId() ?
+            $entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId()) :
+            null;
+
+        /** @var Preferences $resolvedPreferences */
+        $resolvedPreferences = $preferences ?? $entityManager->getNewEntity(Preferences::ENTITY_TYPE);
+
+        $portal = $user->isPortal() ? $userAclManagerProvider->resolveActivePortal($user) : null;
+
+        $timeZone = $this->resolveUserSetting($preferences, $portal, 'timeZone', $applicationConfig->getTimeZone());
+        $dateFormat = $this->resolveUserSetting($preferences, $portal, 'dateFormat', $applicationConfig->getDateFormat());
+        $timeFormat = $this->resolveUserSetting($preferences, $portal, 'timeFormat', $applicationConfig->getTimeFormat());
+        $languageName = $this->resolveUserSetting($preferences, $portal, 'language', $applicationConfig->getLanguage());
+
+        $userLanguage = $user->isPortal() ?
+            $this->injectableFactory->createWith(PortalLanguage::class, [
+                'language' => $languageName,
+                'useCache' => $systemConfig->useCache(),
+            ]) :
+            $languageFactory->create($languageName);
+
+        $userDateTime = $this->injectableFactory->createWith(DateTimeUtil::class, [
+            'dateFormat' => $dateFormat,
+            'timeFormat' => $timeFormat,
+            'timeZone' => $timeZone,
+            'language' => $languageName,
+        ]);
+        $aclManager = $user->isPortal() ? $userAclManagerProvider->get($user) : $this->aclManager;
+        $userAcl = $aclManager->createUserAcl($user);
+
+        $baseBinding = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $acl)
+            ->bindInstance(Acl::class, $userAcl)
+            ->bindInstance(AclManager::class, $aclManager)
+            ->bindInstance(Language::class, $userLanguage)
+            ->bindInstance(DateTimeUtil::class, $userDateTime)
+            ->bindInstance(Preferences::class, $resolvedPreferences)
             ->build();
 
-        $recordServiceFactory = $this->injectableFactory->createWithBinding(
-            ServiceFactory::class,
-            $userBindingContainer
+        $cellValuePreparatorFactory = $this->injectableFactory->createWith(
+            CellValuePreparatorFactory::class,
+            ['bindingContainer' => $baseBinding]
         );
 
-        $serviceContainer = new ServiceContainer($recordServiceFactory);
-
-        $listLoadProcessor = $this->injectableFactory->createWithBinding(
-            ListLoadProcessor::class,
-            $userBindingContainer
-        );
-
-        $bindingContainer = BindingContainerBuilder::create()
+        $processorBinding = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $acl)
-            ->bindInstance(ServiceContainer::class, $serviceContainer)
-            ->bindInstance(ListLoadProcessor::class, $listLoadProcessor)
+            ->bindInstance(Acl::class, $userAcl)
+            ->bindInstance(AclManager::class, $aclManager)
+            ->bindInstance(Language::class, $userLanguage)
+            ->bindInstance(DateTimeUtil::class, $userDateTime)
+            ->bindInstance(Preferences::class, $resolvedPreferences)
+            ->bindInstance(CellValuePreparatorFactory::class, $cellValuePreparatorFactory)
             ->build();
 
-        return $this->injectableFactory->createWithBinding(Export::class, $bindingContainer);
+        $processorFactory = $this->injectableFactory->createWith(
+            ProcessorFactory::class,
+            ['bindingContainer' => $processorBinding]
+        );
+
+        $exportBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(Acl::class, $userAcl)
+            ->bindInstance(AclManager::class, $aclManager)
+            ->bindInstance(Language::class, $userLanguage)
+            ->bindInstance(DateTimeUtil::class, $userDateTime)
+            ->bindInstance(Preferences::class, $resolvedPreferences)
+            ->bindInstance(ProcessorFactory::class, $processorFactory)
+            ->build();
+
+        return $this->injectableFactory->createWithBinding(Export::class, $exportBinding);
+    }
+
+    private function resolveUserSetting(
+        ?Preferences $preferences,
+        ?Portal $portal,
+        string $attribute,
+        string $fallback
+    ): string {
+        $value = $preferences?->get($attribute);
+
+        if (is_string($value) && $value !== '') {
+            return $value;
+        }
+
+        $portalValue = $portal?->get($attribute);
+
+        if (is_string($portalValue) && $portalValue !== '') {
+            return $portalValue;
+        }
+
+        return $fallback;
     }
 }

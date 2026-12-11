@@ -98,6 +98,18 @@ class ActionTest extends BaseTestCase
                     'read' => 'all',
                     'edit' => 'all',
                     'delete' => 'all',
+                    'stream' => 'all',
+                ],
+                'Account' => [
+                    'read' => 'all',
+                    'edit' => 'all',
+                ],
+                'Opportunity' => [
+                    'read' => 'all',
+                    'edit' => 'all',
+                ],
+                'Team' => [
+                    'read' => 'all',
                 ],
             ],
         ]);
@@ -363,5 +375,196 @@ class ActionTest extends BaseTestCase
         $this->expectException(Forbidden::class);
 
         $this->merger->process($params, [$contact2->getId()], (object) []);
+    }
+
+    public function testMergeBlocksSelfMergeAndEnforcesNoteForeignEntityAndAssignmentAcl(): void
+    {
+        $this->createUser('restricted_merger', [
+            'assignmentPermission' => 'no',
+            'data' => [
+                'Contact' => [
+                    'create' => 'all',
+                    'read' => 'all',
+                    'edit' => 'all',
+                    'delete' => 'all',
+                    'stream' => 'no',
+                ],
+                'Opportunity' => false,
+                'Team' => [
+                    'read' => 'all',
+                ],
+            ],
+        ]);
+
+        $this->authenticate('restricted_merger');
+        $this->init();
+
+        $c1 = $this->entityManager->createEntity('Contact', ['lastName' => 'Target']);
+        $c2 = $this->entityManager->createEntity('Contact', ['lastName' => 'SourceWithNote']);
+        $c3 = $this->entityManager->createEntity('Contact', ['lastName' => 'SourceWithOpp']);
+        $c4 = $this->entityManager->createEntity('Contact', ['lastName' => 'SourceWithTeam']);
+
+        $note = $this->entityManager->createEntity('Note', [
+            'type' => 'Post',
+            'post' => 'Private stream note',
+            'parentType' => 'Contact',
+            'parentId' => $c2->getId(),
+        ]);
+
+        $opp = $this->entityManager->createEntity('Opportunity', ['name' => 'Secret Opp']);
+        $this->entityManager->getRDBRepository('Contact')->getRelation($c3, 'opportunities')->relate($opp);
+
+        $team = $this->entityManager->createEntity('Team', ['name' => 'Executive Team']);
+        $this->entityManager->getRDBRepository('Contact')->getRelation($c4, 'teams')->relate($team);
+
+        $sendMerge = function (string $targetId, array $sourceIds): void {
+            $request = $this->createRequest(
+                'POST',
+                [],
+                ['Content-Type' => 'application/json'],
+                json_encode([
+                    'entityType' => 'Contact',
+                    'action' => 'merge',
+                    'id' => $targetId,
+                    'data' => (object) [
+                        'attributes' => (object) [],
+                        'sourceIdList' => $sourceIds,
+                    ],
+                ])
+            );
+
+            $this->action->process($request);
+        };
+
+        // 1. Self-merge throws BadRequest and never deletes target.
+        $selfThrew = false;
+        try {
+            $sendMerge($c1->getId(), [$c1->getId()]);
+        } catch (\Espo\Core\Exceptions\BadRequest) {
+            $selfThrew = true;
+        }
+        $this->assertTrue($selfThrew);
+        $this->assertNotNull($this->entityManager->getEntityById('Contact', $c1->getId()));
+
+        // 2. Source with Note while Contact.stream=no throws Forbidden; Note & source remain untouched.
+        $noteThrew = false;
+        try {
+            $sendMerge($c1->getId(), [$c2->getId()]);
+        } catch (Forbidden) {
+            $noteThrew = true;
+        }
+        $this->assertTrue($noteThrew);
+        $this->assertSame($c2->getId(), $this->entityManager->getEntityById('Note', $note->getId())?->get('parentId'));
+        $this->assertNotNull($this->entityManager->getEntityById('Contact', $c2->getId()));
+
+        // 3. Source with unauthorized Opportunity throws Forbidden; Opportunity not linked & source intact.
+        $oppThrew = false;
+        try {
+            $sendMerge($c1->getId(), [$c3->getId()]);
+        } catch (Forbidden) {
+            $oppThrew = true;
+        }
+        $this->assertTrue($oppThrew);
+        $this->assertSame(0, $this->entityManager->getRDBRepository('Contact')->getRelation($c1, 'opportunities')->count());
+        $this->assertNotNull($this->entityManager->getEntityById('Contact', $c3->getId()));
+
+        // 4. Source with unauthorized Team while assignmentPermission=no throws Forbidden; Team not added & source intact.
+        $teamThrew = false;
+        try {
+            $sendMerge($c1->getId(), [$c4->getId()]);
+        } catch (Forbidden) {
+            $teamThrew = true;
+        }
+        $this->assertTrue($teamThrew);
+        $this->assertSame(0, $this->entityManager->getRDBRepository('Contact')->getRelation($c1, 'teams')->count());
+        $this->assertNotNull($this->entityManager->getEntityById('Contact', $c4->getId()));
+    }
+
+    public function testActionMergeAccountWithMeetingAndContactWithTaskAndMeetingUsersAcl(): void
+    {
+        // 1. Admin merging two Accounts where source Account has a Meeting & Task (entityDefs-only readOnly
+        //    derived belongsTo fields Meeting.account / Task.account) MUST succeed and reparent both.
+        $this->init();
+
+        $acc1 = $this->entityManager->createEntity('Account', ['name' => 'Target Acc']);
+        $acc2 = $this->entityManager->createEntity('Account', ['name' => 'Source Acc']);
+
+        $meeting = $this->entityManager->createEntity('Meeting', [
+            'name' => 'Acc2 Meeting',
+            'parentType' => 'Account',
+            'parentId' => $acc2->getId(),
+            'dateStart' => '2026-12-10 10:00:00',
+            'dateEnd' => '2026-12-10 11:00:00',
+        ]);
+        $accTask = $this->entityManager->createEntity('Task', [
+            'name' => 'Acc2 Task',
+            'parentType' => 'Account',
+            'parentId' => $acc2->getId(),
+        ]);
+
+        $this->merger->process(new Params('Account', $acc1->getId()), [$acc2->getId()], (object) ['name' => 'Target Acc']);
+
+        $this->assertNull($this->entityManager->getEntityById('Account', $acc2->getId()));
+        $reloadedMeeting = $this->entityManager->getEntityById('Meeting', $meeting->getId());
+        $reloadedAccTask = $this->entityManager->getEntityById('Task', $accTask->getId());
+        $this->assertSame($acc1->getId(), $reloadedMeeting?->get('accountId'));
+        $this->assertSame($acc1->getId(), $reloadedMeeting?->get('parentId'));
+        $this->assertSame($acc1->getId(), $reloadedAccTask?->get('accountId'));
+        $this->assertSame($acc1->getId(), $reloadedAccTask?->get('parentId'));
+
+        // 2. Non-admin merging two Contacts where source Contact has a Task (Task.contact entityDefs-only readOnly)
+        //    MUST succeed, while Meeting.users merge with assignmentPermission=no MUST throw Forbidden.
+        $otherUser = $this->createUser('merge-other', []);
+
+        $this->createUser('merge-activity-user', [
+            'assignmentPermission' => 'no',
+            'data' => [
+                'Contact' => ['read' => 'all', 'edit' => 'all', 'delete' => 'all', 'stream' => 'all'],
+                'Task' => ['read' => 'all', 'edit' => 'all'],
+                'Meeting' => ['read' => 'all', 'edit' => 'all', 'delete' => 'all', 'stream' => 'all'],
+                'User' => ['read' => 'all'],
+            ],
+        ]);
+        $this->authenticate('merge-activity-user');
+        $this->init();
+
+        $ct1 = $this->entityManager->createEntity('Contact', ['lastName' => 'CtTarget']);
+        $ct2 = $this->entityManager->createEntity('Contact', ['lastName' => 'CtSource']);
+        $ctTask = $this->entityManager->createEntity('Task', [
+            'name' => 'Ct2 Task',
+            'parentType' => 'Contact',
+            'parentId' => $ct2->getId(),
+        ]);
+
+        $this->merger->process(new Params('Contact', $ct1->getId()), [$ct2->getId()], (object) ['lastName' => 'CtTarget']);
+
+        $this->assertNull($this->entityManager->getEntityById('Contact', $ct2->getId()));
+        $reloadedCtTask = $this->entityManager->getEntityById('Task', $ctTask->getId());
+        $this->assertSame($ct1->getId(), $reloadedCtTask?->get('contactId'));
+        $this->assertSame($ct1->getId(), $reloadedCtTask?->get('parentId'));
+
+        $m1 = $this->entityManager->createEntity('Meeting', [
+            'name' => 'Target Meeting',
+            'dateStart' => '2026-12-11 10:00:00',
+            'dateEnd' => '2026-12-11 11:00:00',
+        ]);
+        $m2 = $this->entityManager->createEntity('Meeting', [
+            'name' => 'Source Meeting',
+            'dateStart' => '2026-12-11 12:00:00',
+            'dateEnd' => '2026-12-11 13:00:00',
+        ]);
+        $this->entityManager->getRDBRepository('Meeting')->getRelation($m2, 'users')->relate($otherUser);
+
+        $threwMeetingUsers = false;
+        try {
+            $this->merger->process(new Params('Meeting', $m1->getId()), [$m2->getId()], (object) []);
+        } catch (Forbidden) {
+            $threwMeetingUsers = true;
+        }
+        $this->assertTrue($threwMeetingUsers, 'Merging Meeting with unauthorized attendee user must throw Forbidden.');
+        $this->assertNotNull($this->entityManager->getEntityById('Meeting', $m2->getId()));
+        $this->assertFalse(
+            $this->entityManager->getRDBRepository('Meeting')->getRelation($m1, 'users')->isRelated($otherUser)
+        );
     }
 }

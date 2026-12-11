@@ -37,6 +37,7 @@ class EmailInboxNotificationItemView extends BaseNotificationItemView {
         <div class="stream-head-container">
             <div class="avatar-container">{{{avatar}}}</div>
             <div class="stream-head-text-container">
+                {{#if model.attributes.relatedId}}
                 <span
                     class="fas fa-envelope text-muted action icon"
                     style="cursor: pointer;"
@@ -44,7 +45,7 @@ class EmailInboxNotificationItemView extends BaseNotificationItemView {
                     data-action="quickView"
                     data-id="{{model.attributes.relatedId}}"
                     data-scope="Email"
-                ></span><span class="message">{{{message}}}</span>
+                ></span>{{else}}<span class="fas fa-envelope text-muted icon"></span>{{/if}}<span class="message">{{{message}}}</span>
             </div>
         </div>
         <div class="stream-date-container">
@@ -60,17 +61,33 @@ class EmailInboxNotificationItemView extends BaseNotificationItemView {
 
         this.messageData['entityType'] = this.translateEntityType('Email');
 
-        const entity = document.createElement('a');
-        entity.href = `#Email/view/${this.model.attributes.relatedId}`;
-        entity.dataset.id = this.model.attributes.relatedId;
-        entity.dataset.scope = 'Email';
-        entity.innerText = data.emailName;
+        const relatedId = this.model.attributes.relatedId;
 
-        const user = document.createElement('a');
-        user.href = `#User/view/${data.userId}`;
-        user.dataset.id = data.userId;
-        user.dataset.scope = 'User';
-        user.innerText = data.userName;
+        let entity;
+
+        if (relatedId) {
+            entity = document.createElement('a');
+            entity.href = `#Email/view/${relatedId}`;
+            entity.dataset.id = relatedId;
+            entity.dataset.scope = 'Email';
+        } else {
+            entity = document.createElement('span');
+        }
+
+        entity.innerText = data.emailName ?? '';
+
+        let user;
+
+        if (data.userId) {
+            user = document.createElement('a');
+            user.href = `#User/view/${data.userId}`;
+            user.dataset.id = data.userId;
+            user.dataset.scope = 'User';
+        } else {
+            user = document.createElement('span');
+        }
+
+        user.innerText = data.userName ?? '';
 
         this.messageData['entity'] = entity;
         this.messageData['user'] = user;

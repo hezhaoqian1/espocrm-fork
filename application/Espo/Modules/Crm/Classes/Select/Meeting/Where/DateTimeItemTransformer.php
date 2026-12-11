@@ -81,11 +81,12 @@ class DateTimeItemTransformer implements DateTimeItemTransformerInterface
             'attribute' => $attributeDate,
             'type' => $type,
             'value' => $value,
+            'date' => true,
         ];
 
         $data = $item->getData();
 
-        if ($data instanceof Item\Data\DateTime) {
+        if ($data instanceof Item\Data\DateTime && $data->getTimeZone() !== null) {
             $datePartRaw['timeZone'] = $data->getTimeZone();
         }
 

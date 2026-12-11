@@ -49,19 +49,20 @@ class TokenSetter
         bool $keepExistingRefreshToken = false,
     ): void {
         $accessToken = $this->crypt->encrypt($tokens->getToken());
-
         $rawRefreshToken = $tokens->getRefreshToken();
-
-        $refreshToken = $rawRefreshToken !== null && $rawRefreshToken !== ''
-            ? $this->crypt->encrypt($rawRefreshToken)
-            : ($keepExistingRefreshToken ? $account->getRefreshToken() : null);
 
         $expires = $tokens->getExpires() !== null ?
             DateTime::fromTimestamp($tokens->getExpires()) :
             null;
 
         $account->setAccessToken($accessToken);
-        $account->setRefreshToken($refreshToken);
+
+        if ($rawRefreshToken !== null && $rawRefreshToken !== '') {
+            $account->setRefreshToken($this->crypt->encrypt($rawRefreshToken));
+        } elseif (!$keepExistingRefreshToken) {
+            $account->setRefreshToken(null);
+        }
+
         $account->setExpiresAt($expires);
     }
 }

@@ -31,12 +31,8 @@ namespace Espo\Tools\DataPrivacy;
 
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
-use Espo\Core\Di;
-use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
-use Espo\Core\Field\Date as DateField;
-use Espo\Core\Field\DateTime as DateTimeField;
 use Espo\Core\FieldProcessing\EmailAddress\AccessChecker as EmailAddressAccessChecker;
 use Espo\Core\FieldProcessing\PhoneNumber\AccessChecker as PhoneNumberAccessChecker;
 use Espo\Core\Name\Field;
@@ -44,17 +40,18 @@ use Espo\Core\Name\Link;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
+use Espo\Core\Utils\SystemUser;
+
+use Espo\Core\Di;
+use Espo\Entities\AppLogRecord;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\PhoneNumber;
-use Espo\ORM\BaseEntity;
-use Espo\ORM\Defs\Params\AttributeParam;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
-use Espo\ORM\EntityCollection;
-use Espo\ORM\SthCollection;
-use InvalidArgumentException;
-use stdClass;
+use Espo\ORM\Name\Attribute;
+use Traversable;
 
 class Erasor implements
 
@@ -80,9 +77,38 @@ class Erasor implements
         private PhoneNumberAccessChecker $phoneNumberAccessChecker,
     ) {}
 
+    /** @var string[] */
+    private const array ATTACHMENT_LOCK_COLUMN_LIST = [
+        Attribute::ID,
+        'name',
+        'type',
+        'size',
+        'parentType',
+        'parentId',
+        'relatedType',
+        'relatedId',
+        'sourceId',
+        'field',
+        'isBeingUploaded',
+        'role',
+        'storage',
+        'storageFilePath',
+        'global',
+        'createdById',
+        'createdAt',
+        'modifiedAt',
+        Attribute::DELETED,
+    ];
+
+    /** @var string[] */
+    private const array EMAIL_IMMUTABLE_ALLOWED_FIELD_LIST = [
+        Field::PARENT,
+        Field::TEAMS,
+        Field::ASSIGNED_USER,
+    ];
+
     /**
      * @param string[] $fieldList
-     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      */
@@ -92,110 +118,305 @@ class Erasor implements
             throw new Forbidden();
         }
 
-        if (!$this->metadata->get(['scopes', $entityType, 'entity'])) {
-            throw new BadRequest("Entity type '$entityType' does not exist.");
+        if (
+            in_array(
+                $entityType,
+                [
+                    \Espo\Entities\Integration::ENTITY_TYPE,
+                    \Espo\Entities\ExternalAccount::ENTITY_TYPE,
+                    Attachment::ENTITY_TYPE,
+                    AppLogRecord::ENTITY_TYPE,
+                ],
+                true
+            ) ||
+            $this->metadata->get(['entityAcl', $entityType, 'systemWriteForbidden'])
+        ) {
+            throw new Forbidden("Cannot erase '$entityType' entity.");
         }
 
-        if (!$this->acl->tryCheck($entityType, Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access.");
+        [
+            'entityFieldDefs' => $entityFieldDefs,
+            'forbiddenAttributeMap' => $forbiddenAttributeMap,
+            'readOnlyAfterCreateAttributeMap' => $readOnlyAfterCreateAttributeMap,
+            'forbiddenLinkAttributeMap' => $forbiddenLinkAttributeMap,
+        ] = $this->buildEditRestrictionMaps($entityType);
+
+        foreach ($fieldList as $field) {
+            if (!is_string($field) || $field === '') {
+                throw new Forbidden("Invalid field name.");
+            }
+
+            if (!array_key_exists($field, $entityFieldDefs)) {
+                throw new Forbidden("Invalid field '$field'.");
+            }
+
+            if ($this->isFieldInAttributeMap($entityType, $field, $forbiddenAttributeMap)) {
+                throw new Forbidden("Field '$field' is forbidden to edit.");
+            }
+
+            if ($this->isFieldInAttributeMap($entityType, $field, $readOnlyAfterCreateAttributeMap)) {
+                throw new Forbidden("Field '$field' is read-only after create.");
+            }
+
+            $deniedLink = $this->findDeniedLinkForField($entityType, $field, $forbiddenLinkAttributeMap);
+
+            if ($deniedLink !== null) {
+                throw new Forbidden("Link '$deniedLink' is forbidden to edit.");
+            }
         }
 
         $service = $this->recordServiceContainer->get($entityType);
 
-        $entity = $this->entityManager->getEntityById($entityType, $id);
+        if ($entityType === Email::ENTITY_TYPE) {
+            $this->entityManager->getTransactionManager()->run(
+                function () use (
+                    $entityType,
+                    $id,
+                    $fieldList,
+                    $service,
+                    $forbiddenAttributeMap,
+                    $readOnlyAfterCreateAttributeMap,
+                    $forbiddenLinkAttributeMap,
+                ): void {
+                    $lockedEmail = $this->lockEmailForErase($id);
 
-        if (!$entity) {
-            throw new NotFound();
-        }
+                    $entity = $this->loadAndCheckEntity($entityType, $id);
 
-        if (!$this->acl->tryCheck($entity, Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access.");
-        }
+                    $this->assertLockedEmailErasable($lockedEmail, $fieldList);
 
-        $fieldList = array_values(array_unique($fieldList));
+                    $this->eraseEntity(
+                        $entity,
+                        $entityType,
+                        $fieldList,
+                        $service,
+                        $forbiddenAttributeMap,
+                        $readOnlyAfterCreateAttributeMap,
+                        $forbiddenLinkAttributeMap,
+                    );
+                }
+            );
 
-        if ($fieldList === []) {
             return;
         }
 
-        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
-        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT);
-        $forbiddenLinkList = $this->acl->getScopeForbiddenLinkList($entityType, Table::ACTION_EDIT);
-        $forbiddenLinkAttributeMap = $this->getForbiddenLinkAttributeMap($entityType, $forbiddenLinkList);
-        $readOnlyAfterCreateAttributeMap = $this->getReadOnlyAfterCreateAttributeMap($entityType);
+        $this->entityManager->getTransactionManager()->run(
+            function () use (
+                $entityType,
+                $id,
+                $fieldList,
+                $service,
+                $forbiddenAttributeMap,
+                $readOnlyAfterCreateAttributeMap,
+                $forbiddenLinkAttributeMap,
+            ): void {
+                $this->lockEntityForErase($entityType, $id);
 
-        foreach ($fieldList as $field) {
-            if (
-                in_array($field, $forbiddenFieldList, true) ||
-                in_array($field, $forbiddenLinkList, true)
-            ) {
-                throw new Forbidden("Field '$field' is forbidden to edit.");
+                $entity = $this->loadAndCheckEntity($entityType, $id);
+
+                $this->eraseEntity(
+                    $entity,
+                    $entityType,
+                    $fieldList,
+                    $service,
+                    $forbiddenAttributeMap,
+                    $readOnlyAfterCreateAttributeMap,
+                    $forbiddenLinkAttributeMap,
+                );
             }
+        );
+    }
 
-            $fieldAttributeList = $this->fieldUtil->getAttributeList($entityType, $field);
+    /**
+     * @throws NotFound
+     */
+    private function lockEntityForErase(string $entityType, string $id): void
+    {
+        $locked = $this->entityManager
+            ->getRDBRepository($entityType)
+            ->select([Attribute::ID])
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $id,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
 
-            foreach ($fieldAttributeList as $attribute) {
-                if (in_array($attribute, $forbiddenAttributeList, true)) {
-                    throw new Forbidden("Field '$field' is forbidden to edit.");
-                }
-            }
+        if (!$locked || $locked->getId() !== $id) {
+            throw new NotFound();
+        }
+    }
 
-            $fieldType = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function loadAndCheckEntity(string $entityType, string $id): Entity
+    {
+        $entity = $this->entityManager->getEntityById($entityType, $id);
 
-            if (!$fieldType) {
-                throw new BadRequest("Field '$field' does not exist.");
-            }
-
-            if (
-                ($fieldType === FieldType::EMAIL && in_array(Link::EMAIL_ADDRESSES, $forbiddenLinkList, true)) ||
-                ($fieldType === FieldType::PHONE && in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true))
-            ) {
-                throw new Forbidden("Field '$field' is forbidden to edit.");
-            }
-
-            foreach ($fieldAttributeList as $attribute) {
-                if (isset($forbiddenLinkAttributeMap[$attribute])) {
-                    throw new Forbidden("Field '$field' is forbidden to edit.");
-                }
-            }
-
-            if ($this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])) {
-                throw new Forbidden("Field '$field' is forbidden to edit.");
-            }
-
-            foreach ($fieldAttributeList as $attribute) {
-                if (isset($readOnlyAfterCreateAttributeMap[$attribute])) {
-                    throw new Forbidden("Field '$field' is forbidden to edit.");
-                }
-            }
+        if (!$entity || $entity->isNew() || $entity->getId() !== $id) {
+            throw new NotFound();
         }
 
+        if (!$this->acl->check($entity, Table::ACTION_EDIT)) {
+            throw new Forbidden("No edit access.");
+        }
+
+        return $entity;
+    }
+
+    /**
+     * @throws NotFound
+     */
+    private function lockEmailForErase(string $id): Email
+    {
+        $lockedEmail = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->select([
+                Attribute::ID,
+                'status',
+                'createdById',
+            ])
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $id,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (!$lockedEmail || $lockedEmail->getId() !== $id) {
+            throw new NotFound();
+        }
+
+        return $lockedEmail;
+    }
+
+    /**
+     * @param string[] $fieldList
+     * @throws Forbidden
+     */
+    private function assertLockedEmailErasable(Email $lockedEmail, array $fieldList): void
+    {
+        $persistedStatus = $lockedEmail->getStatus();
+
+        if ($persistedStatus === Email::STATUS_SENDING) {
+            throw new Forbidden("Cannot erase an email while sending.");
+        }
+
+        $isAdminOrSystem = $this->acl->checkAdmin() || $this->user->isSystem();
+
+        if ($isAdminOrSystem) {
+            return;
+        }
+
+        $isImmutable =
+            $persistedStatus === Email::STATUS_SENT ||
+            (
+                $persistedStatus === Email::STATUS_ARCHIVED &&
+                !$this->isEmailManuallyArchived($lockedEmail, $persistedStatus)
+            );
+
+        if (!$isImmutable) {
+            return;
+        }
+
+        foreach ($fieldList as $field) {
+            if (!in_array($field, self::EMAIL_IMMUTABLE_ALLOWED_FIELD_LIST, true)) {
+                throw new Forbidden("Cannot erase field '$field' of a non-editable email.");
+            }
+        }
+    }
+
+    private function isEmailManuallyArchived(Email $email, ?string $status): bool
+    {
+        if ($status !== Email::STATUS_ARCHIVED) {
+            return false;
+        }
+
+        $userId = $email->getCreatedBy()?->getId();
+
+        if (!$userId) {
+            return false;
+        }
+
+        $user = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getById($userId);
+
+        if (!$user) {
+            return true;
+        }
+
+        return $user->getUserName() !== SystemUser::NAME;
+    }
+
+    /**
+     * @param string[] $fieldList
+     * @param \Espo\Core\Record\Service<Entity> $service
+     * @param array<string, true> $forbiddenAttributeMap
+     * @param array<string, true> $readOnlyAfterCreateAttributeMap
+     * @param array<string, string> $forbiddenLinkAttributeMap
+     * @throws Forbidden
+     */
+    private function eraseEntity(
+        Entity $entity,
+        string $entityType,
+        array $fieldList,
+        \Espo\Core\Record\Service $service,
+        array $forbiddenAttributeMap,
+        array $readOnlyAfterCreateAttributeMap,
+        array $forbiddenLinkAttributeMap,
+    ): void {
         $service->loadAdditionalFields($entity);
 
         $fieldUtil = $this->fieldUtil;
-
-        $eraseEmail = false;
-        $erasePhone = false;
-        /** @var string[] $fileAttachmentIdList */
-        $fileAttachmentIdList = [];
-        /** @var string[] $attachmentMultipleFieldList */
-        $attachmentMultipleFieldList = [];
-        /** @var string[] $noSaveLinkMultipleFieldList */
-        $noSaveLinkMultipleFieldList = [];
+        $isAdminOrSystem = $this->acl->checkAdmin() || $this->user->isSystem();
 
         foreach ($fieldList as $field) {
             $type = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
 
-            if ($type === FieldType::EMAIL && $entity->hasRelation(Link::EMAIL_ADDRESSES)) {
-                $eraseEmail = true;
+            $attributeList = $fieldUtil->getActualAttributeList($entityType, $field);
+
+            if ($type === FieldType::EMAIL) {
+                /** @var Traversable<int, EmailAddress> $emailAddresses */
+                $emailAddresses = $this->entityManager
+                    ->getRelation($entity, Link::EMAIL_ADDRESSES)
+                    ->find();
+
+                foreach ($emailAddresses as $emailAddress) {
+                    if (
+                        $this->emailAddressAccessChecker->checkEdit($this->user, $emailAddress, $entity)
+                    ) {
+                        $emailAddress->set(Field::NAME, 'ERASED:' . $emailAddress->getId());
+                        $emailAddress->setOptedOut(true);
+
+                        $this->entityManager->saveEntity($emailAddress);
+                    }
+                }
+
                 $entity->clear($field);
                 $entity->clear($field . 'Data');
 
                 continue;
             }
 
-            if ($type === FieldType::PHONE && $entity->hasRelation(Link::PHONE_NUMBERS)) {
-                $erasePhone = true;
+            if ($type === FieldType::PHONE) {
+                /** @var Traversable<int, PhoneNumber> $phoneNumbers */
+                $phoneNumbers = $this->entityManager
+                    ->getRelation($entity, Link::PHONE_NUMBERS)
+                    ->find();
+
+                foreach ($phoneNumbers as $phoneNumber) {
+                    if (
+                        $this->phoneNumberAccessChecker->checkEdit($this->user, $phoneNumber, $entity)
+                    ) {
+                        $phoneNumber->set(Field::NAME, 'ERASED:' . $phoneNumber->getId());
+                        $phoneNumber->setOptedOut(true);
+
+                        $this->entityManager->saveEntity($phoneNumber);
+                    }
+                }
+
                 $entity->clear($field);
                 $entity->clear($field . 'Data');
 
@@ -203,29 +424,46 @@ class Erasor implements
             }
 
             if ($type === FieldType::LINK_MULTIPLE) {
-                $isNoSave = (bool) $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'noSave']);
+                $primaryLink = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'primaryLink']);
 
-                if ($isNoSave && $entity->hasRelation($field)) {
-                    $noSaveLinkMultipleFieldList[] = $field;
-                    $entity->clear($field . 'Ids');
-                } else {
+                if (!is_string($primaryLink) || $primaryLink === '') {
+                    $primaryLink = ($entityType === 'Contact' && $field === 'accounts') ? 'account' : null;
+                }
+
+                if ($primaryLink !== null) {
+                    $primaryIsForbidden =
+                        $this->isFieldInAttributeMap($entityType, $primaryLink, $forbiddenAttributeMap) ||
+                        $this->isFieldInAttributeMap($entityType, $primaryLink, $readOnlyAfterCreateAttributeMap) ||
+                        $this->findDeniedLinkForField($entityType, $primaryLink, $forbiddenLinkAttributeMap) !== null ||
+                        !$this->acl->checkLink($entityType, $primaryLink, Table::ACTION_EDIT);
+                    $currentPrimaryId = $entity->get($primaryLink . 'Id');
+                    $hasPrimaryValue = $currentPrimaryId !== null && $currentPrimaryId !== '';
+
+                    if ($hasPrimaryValue && $primaryIsForbidden) {
+                        throw new Forbidden("Field '$primaryLink' is forbidden to edit.");
+                    }
+
+                    if (!$primaryIsForbidden) {
+                        if ($entity->hasAttribute($primaryLink . 'Id')) {
+                            $entity->set($primaryLink . 'Id', null);
+                        }
+
+                        if ($entity->hasAttribute($primaryLink . 'Name')) {
+                            $entity->set($primaryLink . 'Name', null);
+                        }
+                    }
+                }
+
+                if ($entity->hasAttribute($field . 'Ids')) {
                     $entity->set($field . 'Ids', []);
                 }
 
-                $entity->clear($field . 'Names');
-                $entity->clear($field . 'Columns');
+                if ($entity->hasAttribute($field . 'Columns')) {
+                    $entity->clear($field . 'Columns');
+                }
 
-                continue;
-            }
-
-            if ($type === FieldType::ATTACHMENT_MULTIPLE) {
-                $attachmentMultipleFieldList[] = $field;
-                $entity->clear($field . 'Ids');
-                $entity->clear($field . 'Names');
-                $entity->clear($field . 'Types');
-
-                if ($entityType === Email::ENTITY_TYPE && $field === 'attachments') {
-                    $entity->set('hasAttachment', false);
+                if ($entity->hasAttribute($field . 'Names')) {
+                    $entity->set($field . 'Names', (object) []);
                 }
 
                 continue;
@@ -235,399 +473,356 @@ class Erasor implements
                 $attachmentId = $entity->get($field . 'Id');
 
                 if (is_string($attachmentId) && $attachmentId !== '') {
-                    $fileAttachmentIdList[] = $attachmentId;
+                    $attachment = $this->lockSingleAttachmentForErase($attachmentId);
+
+                    if ($attachment instanceof Attachment) {
+                        $this->assertFileAttachmentBelongsToEntity($attachment, $entity, $field);
+
+                        if ($attachment->isBeingUploaded()) {
+                            throw new Forbidden("Attachment is still being uploaded.");
+                        }
+
+                        $this->entityManager->removeEntity($attachment);
+                    }
                 }
+            } else if ($type === FieldType::ATTACHMENT_MULTIPLE) {
+                if ($entityType === Email::ENTITY_TYPE && $field === 'attachments') {
+                    // Explicit direct-column SELECT prevents LEFT JOIN user X-lock amplification.
+                    $lockedAttachments = $this->entityManager
+                        ->getRDBRepositoryByClass(Attachment::class)
+                        ->select(self::ATTACHMENT_LOCK_COLUMN_LIST)
+                        ->forUpdate()
+                        ->where([
+                            Attribute::DELETED => false,
+                            'parentType' => Email::ENTITY_TYPE,
+                            'parentId' => $entity->getId(),
+                            'OR' => [
+                                ['field' => null],
+                                ['field' => 'attachments'],
+                            ],
+                        ])
+                        ->order(Attribute::ID, 'ASC')
+                        ->find();
 
-                $entity->clear($field . 'Name');
+                    /** @var list<Attachment> $toRemove */
+                    $toRemove = [];
+
+                    foreach ($lockedAttachments as $attachment) {
+                        $this->assertAttachmentMultipleAllowed($attachment, $entityType, $field, $isAdminOrSystem);
+                        $toRemove[] = $attachment;
+                    }
+
+                    foreach ($toRemove as $attachment) {
+                        $this->entityManager->removeEntity($attachment);
+                    }
+                } else if ($entity->hasRelation($field)) {
+                    $lockedAttachments = $this->lockRelatedAttachmentsForErase($entity, $field);
+
+                    foreach ($lockedAttachments as $attachment) {
+                        $this->assertAttachmentMultipleAllowed($attachment, $entityType, $field, $isAdminOrSystem);
+                    }
+
+                    foreach ($lockedAttachments as $attachment) {
+                        $this->entityManager->removeEntity($attachment);
+                    }
+                }
             }
-
-            $attributeList = $fieldUtil->getActualAttributeList($entityType, $field);
 
             foreach ($attributeList as $attribute) {
-                $entity->set(
-                    $attribute,
-                    $this->getErasedAttributeValue($entity, $entityType, $field, $attribute, $type)
-                );
-            }
-
-            foreach ($fieldUtil->getNotActualAttributeList($entityType, $field) as $notActualAttribute) {
-                $entity->clear($notActualAttribute);
-            }
-        }
-
-        $this->entityManager->saveEntity($entity, [
-            SaveOption::SKIP_AUDITED => true,
-            SaveOption::NO_STREAM => true,
-        ]);
-
-        if ($eraseEmail) {
-            $this->eraseEmailAddresses($entity);
-        }
-
-        if ($erasePhone) {
-            $this->erasePhoneNumbers($entity);
-        }
-
-        foreach ($noSaveLinkMultipleFieldList as $field) {
-            $this->unrelateAllLinkMultiple($entity, $field);
-        }
-
-        foreach ($attachmentMultipleFieldList as $field) {
-            if (!$entity->hasRelation($field)) {
-                continue;
-            }
-
-            $this->eraseAttachmentMultiple($entity, $field);
-        }
-
-        foreach (array_unique($fileAttachmentIdList) as $attachmentId) {
-            $attachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $attachmentId);
-
-            if ($attachment) {
-                $this->entityManager->removeEntity($attachment);
-            }
-        }
-    }
-
-    private function eraseEmailAddresses(Entity $entity): void
-    {
-        $relation = $this->entityManager->getRelation($entity, Link::EMAIL_ADDRESSES);
-
-        /** @var EntityCollection<EmailAddress>|SthCollection<EmailAddress> $emailAddresses */
-        $emailAddresses = $relation->find();
-
-        $emailAddressList = $emailAddresses instanceof SthCollection
-            ? iterator_to_array($emailAddresses, false)
-            : $emailAddresses;
-
-        $unrelated = false;
-        /** @var EmailAddress[] $keptList */
-        $keptList = [];
-
-        foreach ($emailAddressList as $emailAddress) {
-            if ($this->emailAddressAccessChecker->checkEdit($this->user, $emailAddress, $entity)) {
-                $emailAddress->set(Field::NAME, 'ERASED:' . $emailAddress->getId());
-                $emailAddress->setOptedOut(true);
-
-                $this->entityManager->saveEntity($emailAddress);
-
-                $keptList[] = $emailAddress;
-            } else {
-                $relation->unrelate($emailAddress, [SaveOption::NO_STREAM => true]);
-
-                $unrelated = true;
-            }
-        }
-
-        if ($unrelated && $keptList !== []) {
-            $hasPrimary = false;
-
-            foreach ($keptList as $kept) {
-                if ($relation->getColumn($kept, 'primary')) {
-                    $hasPrimary = true;
-
-                    break;
+                if (
+                    in_array($entity->getAttributeType($attribute), [$entity::VARCHAR, $entity::TEXT]) &&
+                    $entity->get($attribute)
+                ) {
+                    $entity->set($attribute, null);
+                } else {
+                    $entity->set($attribute, null);
                 }
             }
-
-            if (!$hasPrimary) {
-                $relation->updateColumns($keptList[0], ['primary' => true]);
-            }
         }
+
+        $saveOptions = [];
+
+        if ($entityType === Email::ENTITY_TYPE && !$this->user->isSystem()) {
+            $saveOptions[SaveOption::MODIFIED_BY_ID] = $this->user->getId();
+        }
+
+        $this->entityManager->saveEntity($entity, $saveOptions);
     }
 
-    private function erasePhoneNumbers(Entity $entity): void
+    private function lockSingleAttachmentForErase(string $attachmentId): ?Attachment
     {
-        $relation = $this->entityManager->getRelation($entity, Link::PHONE_NUMBERS);
+        $attachment = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select(self::ATTACHMENT_LOCK_COLUMN_LIST)
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $attachmentId,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
 
-        /** @var EntityCollection<PhoneNumber>|SthCollection<PhoneNumber> $phoneNumbers */
-        $phoneNumbers = $relation->find();
-
-        $phoneNumberList = $phoneNumbers instanceof SthCollection
-            ? iterator_to_array($phoneNumbers, false)
-            : $phoneNumbers;
-
-        $unrelated = false;
-        /** @var PhoneNumber[] $keptList */
-        $keptList = [];
-
-        foreach ($phoneNumberList as $phoneNumber) {
-            if ($this->phoneNumberAccessChecker->checkEdit($this->user, $phoneNumber, $entity)) {
-                $phoneNumber->set(Field::NAME, 'ERASED:' . $phoneNumber->getId());
-                $phoneNumber->setOptedOut(true);
-
-                $this->entityManager->saveEntity($phoneNumber);
-
-                $keptList[] = $phoneNumber;
-            } else {
-                $relation->unrelate($phoneNumber, [SaveOption::NO_STREAM => true]);
-
-                $unrelated = true;
-            }
-        }
-
-        if ($unrelated && $keptList !== []) {
-            $hasPrimary = false;
-
-            foreach ($keptList as $kept) {
-                if ($relation->getColumn($kept, 'primary')) {
-                    $hasPrimary = true;
-
-                    break;
-                }
-            }
-
-            if (!$hasPrimary) {
-                $relation->updateColumns($keptList[0], ['primary' => true]);
-            }
-        }
-    }
-
-    private function unrelateAllLinkMultiple(Entity $entity, string $field): void
-    {
-        $relation = $this->entityManager->getRelation($entity, $field);
-        $relatedCollection = $relation->find();
-
-        $relatedList = $relatedCollection instanceof SthCollection
-            ? iterator_to_array($relatedCollection, false)
-            : $relatedCollection;
-
-        foreach ($relatedList as $related) {
-            $relation->unrelate($related, [SaveOption::NO_STREAM => true]);
-        }
-    }
-
-    private function eraseAttachmentMultiple(Entity $entity, string $field): void
-    {
-        $attachmentMultipleFieldList = $this->fieldUtil->getFieldByTypeList(
-            $entity->getEntityType(),
-            FieldType::ATTACHMENT_MULTIPLE
-        );
-
-        $includeNullField = $field === 'attachments' || count($attachmentMultipleFieldList) <= 1;
-
-        $relation = $this->entityManager->getRelation($entity, $field);
-
-        $where = $includeNullField
-            ? ['OR' => [['field' => $field], ['field' => null]]]
-            : ['field' => $field];
-
-        /** @var EntityCollection<Attachment>|SthCollection<Attachment> $attachmentList */
-        $attachmentList = $relation
-            ->where($where)
-            ->find();
-
-        $attachments = $attachmentList instanceof SthCollection
-            ? iterator_to_array($attachmentList, false)
-            : $attachmentList;
-
-        foreach ($attachments as $attachment) {
-            $this->entityManager->removeEntity($attachment);
-        }
-    }
-
-    private function getErasedAttributeValue(
-        Entity $entity,
-        string $entityType,
-        string $field,
-        string $attribute,
-        mixed $fieldType,
-    ): mixed {
-
-        $attributeType = $entity->getAttributeType($attribute);
-
-        if ($attributeType === Entity::BOOL || $fieldType === FieldType::BOOL) {
-            return false;
-        }
-
-        if ($attributeType === Entity::JSON_ARRAY) {
-            return [];
-        }
-
-        $isSingleFieldAttribute = $attribute === $field;
-
-        $isNotNull = (
-            $entity instanceof BaseEntity &&
-            $entity->getAttributeParam($attribute, AttributeParam::NOT_NULL)
-        ) || (
-            $isSingleFieldAttribute &&
-            (bool) $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'notNull'])
-        );
-
-        if (!$isNotNull) {
+        if (!$attachment || $attachment->getId() !== $attachmentId) {
             return null;
         }
 
-        $default = $entity instanceof BaseEntity
-            ? $entity->getAttributeParam($attribute, AttributeParam::DEFAULT)
-            : null;
+        return $attachment;
+    }
 
-        if ($default === null && $isSingleFieldAttribute) {
-            $default = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'default']);
+    /**
+     * @throws Forbidden
+     */
+    private function assertFileAttachmentBelongsToEntity(Attachment $attachment, Entity $entity, string $field): void
+    {
+        $entityType = $entity->getEntityType();
+        $entityId = $entity->getId();
+
+        $relatedType = $attachment->get('relatedType');
+        $relatedId = $attachment->get('relatedId');
+        $parentType = $attachment->get('parentType');
+        $parentId = $attachment->get('parentId');
+
+        $hasRelatedBinding = $relatedType === $entityType && $relatedId === $entityId;
+        $hasParentBinding = $parentType === $entityType && $parentId === $entityId;
+
+        if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entityType) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
         }
 
-        if (is_string($default) && preg_match('/^\s*javascript:/i', $default)) {
-            $default = null;
+        if ($relatedId !== null && $relatedId !== '' && !$hasRelatedBinding) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
         }
 
-        $isDecimal = $entity instanceof BaseEntity &&
-            $entity->getAttributeParam($attribute, AttributeParam::DB_TYPE) === 'decimal';
+        if ($parentType !== null && $parentType !== '' && $parentType !== $entityType) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
 
-        if ($isDecimal && $default !== null) {
-            if (is_string($default)) {
-                $default = trim($default);
+        if ($parentId !== null && $parentId !== '' && !$hasParentBinding) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
+
+        if (!$hasRelatedBinding && !$hasParentBinding) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
+
+        $attField = $attachment->get('field');
+
+        if (is_string($attField) && $attField !== '' && $attField !== $field) {
+            throw new Forbidden("Attachment field does not match.");
+        }
+    }
+
+    /**
+     * @return Attachment[]
+     */
+    private function lockRelatedAttachmentsForErase(Entity $entity, string $field): array
+    {
+        $entityType = $entity->getEntityType();
+
+        $where = [
+            Attribute::DELETED => false,
+            'parentType' => $entityType,
+            'parentId' => $entity->getId(),
+        ];
+
+        $relationDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity($entityType)
+            ->tryGetRelation($field);
+
+        $conditions = $relationDefs?->getParam('conditions');
+
+        if (is_array($conditions) && $conditions !== []) {
+            $where = array_merge($where, $conditions);
+        } else if ($field === 'attachments') {
+            $where['OR'] = [
+                ['field' => null],
+                ['field' => $field],
+            ];
+        } else {
+            $where['field'] = $field;
+        }
+
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select(self::ATTACHMENT_LOCK_COLUMN_LIST)
+            ->forUpdate()
+            ->where($where)
+            ->order(Attribute::ID, 'ASC')
+            ->find();
+
+        $list = [];
+
+        foreach ($collection as $attachment) {
+            $list[] = $attachment;
+        }
+
+        return $list;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertAttachmentMultipleAllowed(
+        Attachment $attachment,
+        string $entityType,
+        string $field,
+        bool $isAdminOrSystem,
+    ): void {
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is still being uploaded.");
+        }
+
+        $attRole = $attachment->getRole();
+
+        if ($attRole === Attachment::ROLE_INLINE_ATTACHMENT && !$isAdminOrSystem) {
+            throw new Forbidden("Cannot erase a bound inline attachment.");
+        }
+
+        if (
+            $attRole !== null &&
+            $attRole !== '' &&
+            $attRole !== Attachment::ROLE_ATTACHMENT &&
+            (!$isAdminOrSystem || $attRole !== Attachment::ROLE_INLINE_ATTACHMENT)
+        ) {
+            throw new Forbidden("Attachment role is not allowed for {$entityType}.{$field}.");
+        }
+    }
+
+    /**
+     * @return array{
+     *     entityFieldDefs: array<string, mixed>,
+     *     forbiddenAttributeMap: array<string, true>,
+     *     readOnlyAfterCreateAttributeMap: array<string, true>,
+     *     forbiddenLinkAttributeMap: array<string, string>,
+     * }
+     */
+    private function buildEditRestrictionMaps(string $entityType): array
+    {
+        $rawEntityFieldDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+        /** @var array<string, mixed> $entityFieldDefs */
+        $entityFieldDefs = is_array($rawEntityFieldDefs) ? $rawEntityFieldDefs : [];
+
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT);
+
+        $forbiddenAttributeMap = [];
+
+        foreach ($forbiddenAttributeList as $forbiddenAttribute) {
+            $forbiddenAttributeMap[$forbiddenAttribute] = true;
+        }
+
+        foreach ($forbiddenFieldList as $forbiddenField) {
+            $forbiddenAttributeMap[$forbiddenField] = true;
+
+            foreach ($this->fieldUtil->getAttributeList($entityType, $forbiddenField) as $forbiddenAttribute) {
+                $forbiddenAttributeMap[$forbiddenAttribute] = true;
+            }
+        }
+
+        $readOnlyAfterCreateAttributeMap = [];
+        $forbiddenLinkAttributeMap = [];
+        $checkedLinks = [];
+
+        foreach ($entityFieldDefs as $definedField => $fieldDef) {
+            if (!is_array($fieldDef)) {
+                continue;
             }
 
-            if (
-                !is_scalar($default) ||
-                is_bool($default) ||
-                (is_float($default) && !is_finite($default)) ||
-                preg_match('/^-?[0-9]+(?:\.[0-9]+)?$/', (string) $default) !== 1
-            ) {
-                $default = null;
-            }
-        }
+            if (!empty($fieldDef['readOnlyAfterCreate'])) {
+                $readOnlyAfterCreateAttributeMap[$definedField] = true;
 
-        if ($attributeType === Entity::FLOAT && $default !== null) {
-            if (
-                !is_scalar($default) ||
-                is_bool($default) ||
-                !is_numeric($default) ||
-                !is_finite((float) $default)
-            ) {
-                $default = null;
-            }
-        }
-
-        if ($attributeType === Entity::DATE && $default !== null) {
-            if (!is_string($default)) {
-                $default = null;
-            } else {
-                try {
-                    $default = DateField::fromString(trim($default))->toString();
-                } catch (InvalidArgumentException) {
-                    $default = null;
+                foreach ($this->fieldUtil->getAttributeList($entityType, $definedField) as $roAttribute) {
+                    $readOnlyAfterCreateAttributeMap[$roAttribute] = true;
                 }
             }
-        }
 
-        if ($attributeType === Entity::DATETIME && $default !== null) {
-            if (!is_string($default)) {
-                $default = null;
-            } else {
-                try {
-                    $default = DateTimeField::fromString(trim($default))->toString();
-                } catch (InvalidArgumentException) {
-                    $default = null;
-                }
+            $link = $this->resolveFieldLink($definedField, $fieldDef['type'] ?? null);
+
+            if ($link === null) {
+                continue;
+            }
+
+            if (!array_key_exists($link, $checkedLinks)) {
+                $checkedLinks[$link] = $this->acl->checkLink($entityType, $link, Table::ACTION_EDIT);
+            }
+
+            if ($checkedLinks[$link]) {
+                continue;
+            }
+
+            $forbiddenLinkAttributeMap[$definedField] = $link;
+
+            foreach ($this->fieldUtil->getAttributeList($entityType, $definedField) as $linkAttribute) {
+                $forbiddenLinkAttributeMap[$linkAttribute] = $link;
             }
         }
 
-        if ($attributeType === Entity::JSON_OBJECT && $default !== null) {
-            $isValidJsonObject = $default instanceof stdClass ||
-                (is_string($default) && json_decode($default) instanceof stdClass) ||
-                (is_array($default) && ($default === [] || !array_is_list($default)));
+        return [
+            'entityFieldDefs' => $entityFieldDefs,
+            'forbiddenAttributeMap' => $forbiddenAttributeMap,
+            'readOnlyAfterCreateAttributeMap' => $readOnlyAfterCreateAttributeMap,
+            'forbiddenLinkAttributeMap' => $forbiddenLinkAttributeMap,
+        ];
+    }
 
-            if (!$isValidJsonObject) {
-                $default = null;
-            }
-        }
-
-        if ($default !== null) {
-            return $default;
-        }
-
-        if ($isDecimal) {
-            return '0';
-        }
-
-        return match ($attributeType) {
-            Entity::INT => 0,
-            Entity::FLOAT => 0.0,
-            Entity::DATE => '1970-01-01',
-            Entity::DATETIME => '1970-01-01 00:00:00',
-            Entity::JSON_OBJECT => (object) [],
-            default => '',
+    private function resolveFieldLink(string $field, mixed $fieldType): ?string
+    {
+        return match (true) {
+            in_array(
+                $fieldType,
+                [
+                    FieldType::LINK,
+                    FieldType::LINK_ONE,
+                    FieldType::LINK_MULTIPLE,
+                    FieldType::LINK_PARENT,
+                    FieldType::FILE,
+                    FieldType::IMAGE,
+                    FieldType::ATTACHMENT_MULTIPLE,
+                ],
+                true
+            ) => $field,
+            $fieldType === FieldType::EMAIL => Link::EMAIL_ADDRESSES,
+            $fieldType === FieldType::PHONE => Link::PHONE_NUMBERS,
+            default => null,
         };
     }
 
     /**
-     * @param string[] $forbiddenLinkList
-     * @return array<string, true>
+     * @param array<string, true> $attributeMap
      */
-    private function getForbiddenLinkAttributeMap(string $entityType, array $forbiddenLinkList): array
+    private function isFieldInAttributeMap(string $entityType, string $field, array $attributeMap): bool
     {
-        if ($forbiddenLinkList === []) {
-            return [];
+        if (isset($attributeMap[$field])) {
+            return true;
         }
 
-        $map = [];
-
-        $fields = $this->metadata->get(['entityDefs', $entityType, 'fields']);
-        $fieldsMap = is_array($fields) ? $fields : [];
-
-        foreach ($forbiddenLinkList as $link) {
-            if (array_key_exists($link, $fieldsMap)) {
-                foreach ($this->fieldUtil->getAttributeList($entityType, $link) as $attribute) {
-                    $map[$attribute] = true;
-                }
+        foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+            if (isset($attributeMap[$attribute])) {
+                return true;
             }
         }
 
-        $forbidEmail = in_array(Link::EMAIL_ADDRESSES, $forbiddenLinkList, true);
-        $forbidPhone = in_array(Link::PHONE_NUMBERS, $forbiddenLinkList, true);
-
-        if ((!$forbidEmail && !$forbidPhone) || $fieldsMap === []) {
-            return $map;
-        }
-
-        foreach ($fieldsMap as $fieldName => $fieldDefs) {
-            if (!is_string($fieldName) || !is_array($fieldDefs)) {
-                continue;
-            }
-
-            $type = $fieldDefs['type'] ?? null;
-
-            if (
-                ($forbidEmail && $type === FieldType::EMAIL) ||
-                ($forbidPhone && $type === FieldType::PHONE)
-            ) {
-                foreach ($this->fieldUtil->getAttributeList($entityType, $fieldName) as $attribute) {
-                    $map[$attribute] = true;
-                }
-            }
-        }
-
-        return $map;
+        return false;
     }
 
     /**
-     * @return array<string, true>
+     * @param array<string, string> $forbiddenLinkAttributeMap
      */
-    private function getReadOnlyAfterCreateAttributeMap(string $entityType): array
-    {
-        $fields = $this->metadata->get(['entityDefs', $entityType, 'fields']);
-
-        if (!is_array($fields)) {
-            return [];
+    private function findDeniedLinkForField(
+        string $entityType,
+        string $field,
+        array $forbiddenLinkAttributeMap,
+    ): ?string {
+        if (isset($forbiddenLinkAttributeMap[$field])) {
+            return $forbiddenLinkAttributeMap[$field];
         }
 
-        $map = [];
-
-        foreach ($fields as $fieldName => $fieldDefs) {
-            if (!is_string($fieldName) || !is_array($fieldDefs)) {
-                continue;
-            }
-
-            if (empty($fieldDefs['readOnlyAfterCreate'])) {
-                continue;
-            }
-
-            foreach ($this->fieldUtil->getAttributeList($entityType, $fieldName) as $attribute) {
-                $map[$attribute] = true;
+        foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+            if (isset($forbiddenLinkAttributeMap[$attribute])) {
+                return $forbiddenLinkAttributeMap[$attribute];
             }
         }
 
-        return $map;
+        return null;
     }
 }

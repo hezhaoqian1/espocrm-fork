@@ -1,3 +1,8 @@
 {
+    "fields": {
+        "code": {
+            "forbidden": true
+        }
+    },
     "systemWriteForbidden": true
 }

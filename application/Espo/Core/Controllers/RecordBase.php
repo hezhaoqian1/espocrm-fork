@@ -301,13 +301,13 @@ class RecordBase
      */
     public function postActionRestoreDeleted(Request $request): bool
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->acl->checkAdmin()) {
             throw new Forbidden();
         }
 
         $id = $request->getParsedBody()->id ?? null;
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest();
         }
 

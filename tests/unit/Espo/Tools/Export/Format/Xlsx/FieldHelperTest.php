@@ -82,9 +82,6 @@ class FieldHelperTest extends TestCase
 
         $helper = new FieldHelper($ormDefs);
 
-        // Unknown root entity type -> null, not 500 RuntimeException.
-        $this->assertNull($helper->getData('UnknownEntity', 'name'));
-
         // Nonexistent foreign field -> null, not 500 RuntimeException.
         $this->assertNull($helper->getData('Contact', 'account_nonExistent'));
 

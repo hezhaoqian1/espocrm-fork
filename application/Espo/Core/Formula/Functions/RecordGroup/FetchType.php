@@ -36,6 +36,7 @@ use Espo\Core\Formula\Exceptions\TooFewArguments;
 use Espo\Core\Formula\Func;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Entities\Integration;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use stdClass;
@@ -74,6 +75,16 @@ class FetchType implements Func
 
         foreach ($this->systemRestriction->getReadRestrictedAttributeList($entityType) as $attribute) {
             $entity->clear($attribute);
+        }
+
+        if ($entity instanceof Integration) {
+            $entity->clear('data');
+        }
+
+        foreach ($entity->getAttributeList() as $attribute) {
+            if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
+                $entity->clear($attribute);
+            }
         }
 
         return $entity->getValueMap();

@@ -33,9 +33,11 @@ use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Webhook\Queue;
 use Espo\Core\Webhook\Sender;
-use Espo\ORM\EntityManager;
+use Espo\Entities\User;
 use Espo\Entities\Webhook;
+use Espo\Entities\WebhookQueueItem;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\ORM\EntityManager;
 use tests\integration\Core\BaseTestCase;
 
 class ProcessingTest extends BaseTestCase
@@ -343,5 +345,225 @@ class ProcessingTest extends BaseTestCase
         $queue->process();
 
         $this->assertFalse($notSame);
+    }
+
+    public function testDeactivatedPortalAndForbiddenFieldUpdateWebhooksAreBlocked(): void
+    {
+        $activeApiUser = $this->createUser(
+            [
+                'userName' => 'wh_active_api',
+                'type' => User::TYPE_API,
+            ],
+            [
+                'data' => [
+                    'Account' => [
+                        'read' => 'all',
+                    ],
+                ],
+            ]
+        );
+        $inactiveApiUser = $this->createUser(
+            [
+                'userName' => 'wh_inactive_api',
+                'type' => User::TYPE_API,
+            ],
+            [
+                'data' => [
+                    'Account' => [
+                        'read' => 'all',
+                    ],
+                ],
+            ]
+        );
+        $restrictedFieldUser = $this->createUser(
+            [
+                'userName' => 'wh_restricted_field',
+                'type' => User::TYPE_API,
+            ],
+            [
+                'data' => [
+                    'Account' => [
+                        'read' => 'all',
+                    ],
+                ],
+                'fieldData' => [
+                    'Account' => [
+                        'description' => [
+                            'read' => 'no',
+                            'edit' => 'no',
+                        ],
+                    ],
+                ],
+            ]
+        );
+
+        $portalUser = $this->createUser([
+            'userName' => 'wh_portal_user',
+            'type' => User::TYPE_PORTAL,
+        ]);
+
+        $em = $this->getEntityManager();
+
+        $whActive = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.create',
+            'userId' => $activeApiUser->getId(),
+            'url' => 'https://active.example.test/hook',
+        ]);
+        $whInactive = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.create',
+            'userId' => $inactiveApiUser->getId(),
+            'url' => 'https://inactive.example.test/hook',
+        ]);
+        $whPortal = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.create',
+            'userId' => $portalUser->getId(),
+            'url' => 'https://portal.example.test/hook',
+        ]);
+        $whFieldForbidden = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.fieldUpdate.description',
+            'userId' => $restrictedFieldUser->getId(),
+            'url' => 'https://forbidden-field.example.test/hook',
+        ]);
+
+        // Deactivate API user after webhook creation.
+        $inactiveApiUser->set('isActive', false);
+        $em->saveEntity($inactiveApiUser);
+
+        $this->getDataManager()->clearCache();
+        $this->authenticate(null);
+
+        $em = $this->getEntityManager();
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Top Secret Account',
+            'description' => 'Initial Secret',
+        ]);
+        $account->set('description', 'Updated Secret');
+        $em->saveEntity($account);
+
+        $deliveredWebhookIds = [];
+        $sender = $this->createMock(Sender::class);
+        $sender->method('send')->willReturnCallback(
+            static function (Webhook $webhook) use (&$deliveredWebhookIds): int {
+                $deliveredWebhookIds[] = $webhook->getId();
+
+                return 200;
+            }
+        );
+
+        $queue = $this->getInjectableFactory()->createWith(Queue::class, [
+            'sender' => $sender,
+        ]);
+
+        $queue->process();
+        $queue->process();
+
+        $this->assertSame(
+            [$whActive->getId()],
+            $deliveredWebhookIds,
+            'Only active authorized webhook must deliver; deactivated and forbidden fieldUpdate webhooks must be blocked.'
+        );
+
+        // Verify blocked queue items were purged rather than retried forever.
+        $remainingBlocked = $em->getRDBRepositoryByClass(WebhookQueueItem::class)
+            ->where([
+                'webhookId' => [$whInactive->getId(), $whPortal->getId(), $whFieldForbidden->getId()],
+            ])
+            ->count();
+        $this->assertSame(0, $remainingBlocked);
+    }
+
+    public function testNullEntityTypeWebhookDoesNotThrowTypeError(): void
+    {
+        $user = $this->createUser([
+            'userName' => 'wh_null_entity_user',
+        ], [
+            'data' => [
+                'Webhook' => true,
+                'Account' => ['read' => 'all'],
+            ],
+            'fieldData' => [
+                'Account' => [
+                    'description' => ['read' => 'no'],
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+        $whAllowed = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.create',
+            'userId' => $user->getId(),
+            'url' => 'https://null-allowed.example.test/hook',
+        ]);
+        $whForbiddenField = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.fieldUpdate.description',
+            'userId' => $user->getId(),
+            'url' => 'https://null-forbidden.example.test/hook',
+        ]);
+
+        // Force entity_type = NULL directly in DB (simulating legacy/raw row where hooksDisabled=true).
+        $nullQuery = $em->getQueryBuilder()
+            ->update()
+            ->in(Webhook::ENTITY_TYPE)
+            ->set(['entityType' => null])
+            ->where(['id' => [$whAllowed->getId(), $whForbiddenField->getId()]])
+            ->build();
+        $em->getQueryExecutor()->execute($nullQuery);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Null EntityType Target',
+            'description' => 'Forbidden Desc',
+        ]);
+
+        $em->createEntity(WebhookQueueItem::ENTITY_TYPE, [
+            'webhookId' => $whAllowed->getId(),
+            'event' => 'Account.create',
+            'targetId' => $account->getId(),
+            'targetType' => Account::ENTITY_TYPE,
+            'status' => 'Pending',
+            'data' => (object) ['id' => $account->getId(), 'name' => 'Null EntityType Target', 'description' => 'Forbidden Desc'],
+        ]);
+        $em->createEntity(WebhookQueueItem::ENTITY_TYPE, [
+            'webhookId' => $whForbiddenField->getId(),
+            'event' => 'Account.fieldUpdate.description',
+            'targetId' => $account->getId(),
+            'targetType' => Account::ENTITY_TYPE,
+            'status' => 'Pending',
+            'data' => (object) ['id' => $account->getId(), 'description' => 'Forbidden Desc'],
+        ]);
+
+        $this->authenticate(null);
+
+        $delivered = [];
+        $sender = $this->createMock(Sender::class);
+        $sender->method('send')->willReturnCallback(
+            static function (Webhook $webhook, array $dataList) use (&$delivered): int {
+                $delivered[$webhook->getId()] = $dataList;
+
+                return 200;
+            }
+        );
+
+        $queue = $this->getInjectableFactory()->createWith(Queue::class, [
+            'sender' => $sender,
+        ]);
+
+        $queue->process();
+        $queue->process();
+
+        $this->assertArrayHasKey(
+            $whAllowed->getId(),
+            $delivered,
+            'Webhook with SQL NULL entity_type must fall back to event prefix without TypeError.'
+        );
+        $this->assertArrayNotHasKey(
+            'description',
+            (array) ($delivered[$whAllowed->getId()][0] ?? []),
+            'Forbidden attribute must still be stripped when entity_type is NULL.'
+        );
+        $this->assertArrayNotHasKey(
+            $whForbiddenField->getId(),
+            $delivered,
+            'fieldUpdate webhook on forbidden field with NULL entity_type must be blocked.'
+        );
     }
 }

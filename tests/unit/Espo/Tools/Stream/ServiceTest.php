@@ -162,6 +162,10 @@ class ServiceTest extends TestCase
             ->method('checkEntityStream')
             ->with($regularUser, $entity)
             ->willReturn(true);
+        $regularAclManager->expects($this->once())
+            ->method('checkEntityRead')
+            ->with($regularUser, $entity)
+            ->willReturn(true);
 
         $aclProvider = $this->createMock(UserAclManagerProvider::class);
         $aclProvider->method('get')->willReturnCallback(

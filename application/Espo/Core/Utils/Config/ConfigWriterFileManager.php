@@ -68,6 +68,8 @@ class ConfigWriterFileManager
 
     public function isFile(string $filePath): bool
     {
+        clearstatcache(true);
+
         return $this->fileManager->isFile($filePath);
     }
 
@@ -81,6 +83,8 @@ class ConfigWriterFileManager
         if ($result === false) {
             throw new RuntimeException();
         }
+
+        $this->invalidatePath($path);
     }
 
     /**
@@ -106,6 +110,8 @@ class ConfigWriterFileManager
      */
     public function getPhpContents(string $path)
     {
+        $this->invalidatePath($path);
+
         try {
             $data = $this->fileManager->getPhpContents($path);
         } catch (RuntimeException) {
@@ -118,5 +124,22 @@ class ConfigWriterFileManager
 
         /** @var array<string, mixed> */
         return $data;
+    }
+
+    private function invalidatePath(string $path): void
+    {
+        clearstatcache(true);
+
+        if (!function_exists('opcache_invalidate')) {
+            return;
+        }
+
+        @opcache_invalidate($path, true);
+
+        $realPath = realpath($path);
+
+        if ($realPath !== false && $realPath !== $path) {
+            @opcache_invalidate($realPath, true);
+        }
     }
 }

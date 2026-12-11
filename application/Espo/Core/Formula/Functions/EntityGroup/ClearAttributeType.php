@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula\Functions\EntityGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\EvaluatedArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
@@ -70,11 +71,30 @@ class ClearAttributeType implements Func
 
         $entityType = $entity->getEntityType();
 
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
         if (!$this->systemRestriction->checkAttributeWrite($entityType, $attribute)) {
             throw new NotAllowedUsage("Cannot write restricted attribute $entityType.$attribute.");
         }
 
+        $hadBefore = $entity->has($attribute);
+        $previousValue = $hadBefore ? $entity->get($attribute) : null;
+
         $entity->clear($attribute);
+
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            if ($hadBefore) {
+                $entity->set($attribute, $previousValue);
+            }
+
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
 
         return null;
     }

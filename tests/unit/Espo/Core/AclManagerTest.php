@@ -29,7 +29,9 @@
 
 namespace tests\unit\Espo\Core;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\AccessChecker\AccessCheckerFactory;
+use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerFactory;
 use Espo\Core\Acl\Events\UserRoleUpdate;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Map\Map;
@@ -40,9 +42,13 @@ use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Acl\Table\TableFactory;
 use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainer;
+use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Event\EventDispatcher;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
+use Espo\Modules\Crm\Classes\Acl\Meeting\AssignmentChecker as MeetingAssignmentChecker;
 use PHPUnit\Framework\TestCase;
 
 class AclManagerTest extends TestCase
@@ -114,66 +120,40 @@ class AclManagerTest extends TestCase
         $this->aclManager->getPermissionLevel($this->user, Permission::ASSIGNMENT);
     }
 
-    public function testCachesTableAndMapSeparatelyByUserScopesAndInvalidatesAllOnRoleUpdate(): void
+    public function testScopeAwareInMemoryCacheIsolationAndPrefixEviction(): void
     {
-        $tableFactory = $this->createMock(TableFactory::class);
-        $mapFactory = $this->createMock(MapFactory::class);
+        $subscribers = [];
 
-        $tableUnscoped = $this->createMock(Table::class);
-        $tableUnscoped->method('getPermissionLevel')->willReturn(Table::LEVEL_ALL);
-
-        $tableContactOnly = $this->createMock(Table::class);
-        $tableContactOnly->method('getPermissionLevel')->willReturn(Table::LEVEL_NO);
-
-        $tableBoth = $this->createMock(Table::class);
-        $tableBoth->method('getPermissionLevel')->willReturn(Table::LEVEL_TEAM);
-
-        $tableEmpty = $this->createMock(Table::class);
-        $tableEmpty->method('getPermissionLevel')->willReturn(Table::LEVEL_OWN);
-
-        $tableCalls = 0;
-        $tableFactory->method('create')->willReturnCallback(
-            function (User $u) use (&$tableCalls, $tableUnscoped, $tableContactOnly, $tableBoth, $tableEmpty): Table {
-                $tableCalls++;
-                $scopes = $u->getScopes();
-
-                if ($scopes === null) {
-                    return $tableUnscoped;
-                }
-                if ($scopes === []) {
-                    return $tableEmpty;
-                }
-                if ($scopes === ['Contact']) {
-                    return $tableContactOnly;
-                }
-
-                return $tableBoth;
-            }
-        );
-
-        $mapCalls = 0;
-        $mapFactory->method('create')->willReturnCallback(
-            function (User $u, Table $table) use (&$mapCalls): Map {
-                $mapCalls++;
-                $map = $this->createMock(Map::class);
-                $map->method('getHash')->willReturn('hash-' . $mapCalls);
-
-                return $map;
-            }
-        );
-
-        /** @var ?callable $roleUpdateListener */
-        $roleUpdateListener = null;
         $eventDispatcher = $this->createMock(EventDispatcher::class);
         $eventDispatcher->method('subscribe')->willReturnCallback(
-            function (string $eventClass, callable $listener) use (&$roleUpdateListener): void {
-                if ($eventClass === UserRoleUpdate::class) {
-                    $roleUpdateListener = $listener;
-                }
+            function (string $eventClass, callable $cb) use (&$subscribers): void {
+                $subscribers[$eventClass][] = $cb;
             }
         );
 
-        $aclManager = new AclManager(
+        $createdCount = 0;
+        $tableFactory = $this->createMock(TableFactory::class);
+        $tableFactory->method('create')->willReturnCallback(
+            function (User $u) use (&$createdCount): Table {
+                $createdCount++;
+                $scopes = $u->getScopes();
+                $level = ($scopes === null || in_array('Account', $scopes, true)) ?
+                    Table::LEVEL_ALL :
+                    Table::LEVEL_NO;
+
+                $table = $this->createMock(Table::class);
+                $table->method('getPermissionLevel')->willReturn($level);
+
+                return $table;
+            }
+        );
+
+        $mapFactory = $this->createMock(MapFactory::class);
+        $mapFactory->method('create')->willReturnCallback(
+            fn (): Map => $this->createMock(Map::class)
+        );
+
+        $manager = new AclManager(
             accessCheckerFactory: $this->createMock(AccessCheckerFactory::class),
             ownershipCheckerFactory: $this->createMock(OwnershipCheckerFactory::class),
             tableFactory: $tableFactory,
@@ -187,39 +167,72 @@ class AclManagerTest extends TestCase
         $makeUser = function (?array $scopes): User {
             $u = $this->createMock(User::class);
             $u->method('hasId')->willReturn(true);
-            $u->method('getId')->willReturn('u1');
+            $u->method('getId')->willReturn('user-42');
             $u->method('getScopes')->willReturn($scopes);
 
             return $u;
         };
 
-        $uNull = $makeUser(null);
-        $uContact = $makeUser(['Contact']);
-        $uBoth1 = $makeUser(['Account', 'Contact']);
-        $uBoth2 = $makeUser(['Contact', 'Account']);
-        $uEmpty = $makeUser([]);
+        $unscoped = $makeUser(null);
+        $contactOnly = $makeUser(['Contact']);
+        $bothOrderA = $makeUser(['Contact', 'Account']);
+        $bothOrderB = $makeUser(['Account', 'Contact', 'Account']);
+        $emptyScopes = $makeUser([]);
 
-        // Unscoped and scoped users with the SAME ID must NOT collide in tableHashMap or mapHashMap.
-        $this->assertSame(Table::LEVEL_ALL, $aclManager->getPermissionLevel($uNull, Permission::EXPORT));
-        $this->assertSame(Table::LEVEL_NO, $aclManager->getPermissionLevel($uContact, Permission::EXPORT));
-        $this->assertSame(Table::LEVEL_TEAM, $aclManager->getPermissionLevel($uBoth1, Permission::EXPORT));
-        $this->assertSame(Table::LEVEL_TEAM, $aclManager->getPermissionLevel($uBoth2, Permission::EXPORT));
-        $this->assertSame(Table::LEVEL_OWN, $aclManager->getPermissionLevel($uEmpty, Permission::EXPORT));
+        $this->assertSame(Table::LEVEL_ALL, $manager->getPermissionLevel($unscoped, Permission::ASSIGNMENT));
+        $this->assertSame(Table::LEVEL_NO, $manager->getPermissionLevel($contactOnly, Permission::ASSIGNMENT));
+        $this->assertSame(Table::LEVEL_ALL, $manager->getPermissionLevel($bothOrderA, Permission::ASSIGNMENT));
+        $this->assertSame(Table::LEVEL_ALL, $manager->getPermissionLevel($bothOrderB, Permission::ASSIGNMENT));
+        $this->assertSame(Table::LEVEL_NO, $manager->getPermissionLevel($emptyScopes, Permission::ASSIGNMENT));
 
-        // 4 distinct scope sets: null, ['Contact'], ['Account','Contact'] (reused by ['Contact','Account']), [].
-        $this->assertSame(4, $tableCalls);
+        // 4 distinct cache keys: null, ['Contact'], ['Account','Contact'] (deduped/sorted), [].
+        $this->assertSame(4, $createdCount);
 
-        $hashNull = $aclManager->getHash($uNull);
-        $hashContact = $aclManager->getHash($uContact);
-        $this->assertNotSame($hashNull, $hashContact);
-        $this->assertSame(2, $mapCalls);
+        // UserRoleUpdate must evict BOTH unscoped and all scoped keys for 'user-42'.
+        $this->assertArrayHasKey(UserRoleUpdate::class, $subscribers);
+        foreach ($subscribers[UserRoleUpdate::class] as $cb) {
+            $cb(new UserRoleUpdate('user-42'));
+        }
 
-        // Role update for 'u1' must invalidate BOTH unscoped and all scoped cache entries.
-        $this->assertNotNull($roleUpdateListener);
-        $roleUpdateListener(new UserRoleUpdate('u1'));
+        $manager->getPermissionLevel($unscoped, Permission::ASSIGNMENT);
+        $manager->getPermissionLevel($contactOnly, Permission::ASSIGNMENT);
+        $this->assertSame(6, $createdCount);
+    }
 
-        $aclManager->getPermissionLevel($uNull, Permission::EXPORT);
-        $aclManager->getPermissionLevel($uContact, Permission::EXPORT);
-        $this->assertSame(6, $tableCalls, 'UserRoleUpdate must evict both unscoped and scoped cached tables.');
+    public function testAssignmentCheckerFactoryDerivesAclWhenOnlyUserIsPassed(): void
+    {
+        $user = $this->createMock(User::class);
+        $derivedAcl = $this->createMock(Acl::class);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->expects($this->once())
+            ->method('createUserAcl')
+            ->with($user)
+            ->willReturn($derivedAcl);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->with(['aclDefs', 'Meeting', 'assignmentCheckerClassName'])
+            ->willReturn(MeetingAssignmentChecker::class);
+
+        $checker = $this->createMock(MeetingAssignmentChecker::class);
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->expects($this->once())
+            ->method('createWithBinding')
+            ->with(
+                MeetingAssignmentChecker::class,
+                $this->callback(function (BindingContainer $bc) use ($user, $derivedAcl): bool {
+                    return $bc->hasByInterface(User::class) &&
+                        $bc->getByInterface(User::class)->getValue() === $user &&
+                        $bc->hasByInterface(Acl::class) &&
+                        $bc->getByInterface(Acl::class)->getValue() === $derivedAcl;
+                })
+            )
+            ->willReturn($checker);
+
+        $factory = new AssignmentCheckerFactory($metadata, $injectableFactory, $aclManager);
+
+        $this->assertSame($checker, $factory->create('Meeting', $user));
     }
 }

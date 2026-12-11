@@ -29,15 +29,14 @@
 
 namespace Espo\EntryPoints;
 
+use Espo\Core\Acl;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Util;
-use Espo\Entities\Template;
 use Espo\ORM\Entity;
 use Espo\Tools\Pdf\Service;
 
@@ -46,6 +45,7 @@ class Pdf implements EntryPoint
     public function __construct(
         private EntityManager $entityManager,
         private Service $service,
+        private ?Acl $acl = null,
     ) {}
 
     public function run(Request $request, Response $response): void
@@ -58,21 +58,18 @@ class Pdf implements EntryPoint
             throw new BadRequest("No entityId or entityType or templateId.");
         }
 
-        $entity = $this->entityManager->getEntityById($entityType, $entityId);
-        /** @var ?Template $template */
-        $template = $this->entityManager->getEntityById(Template::ENTITY_TYPE, $templateId);
-
-        if (!$entity) {
-            throw new NotFound("Record not found.");
-        }
-
-        if (!$template) {
-            throw new NotFound("Template not found.");
-        }
-
         $result = $this->service->generate($entityType, $entityId, $templateId);
 
-        $fileName = $result->getFilename() ?? $this->composeFileName($entity);
+        $fileName = $result->getFilename();
+
+        if ($fileName === null) {
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
+
+            $fileName = $entity !== null ?
+                $this->composeFileName($entity) :
+                $entityId . '.pdf';
+        }
+
         $fileName = Util::sanitizeFileName($fileName);
 
         $response
@@ -91,7 +88,13 @@ class Pdf implements EntryPoint
 
     private function composeFileName(Entity $entity): string
     {
-        $name = $entity->get(Field::NAME) ?? $entity->getId();
+        $name = null;
+
+        if (!$this->acl || $this->acl->checkField($entity->getEntityType(), Field::NAME)) {
+            $name = $entity->get(Field::NAME);
+        }
+
+        $name = (is_string($name) && $name !== '') ? $name : $entity->getId();
 
         return $name . '.pdf';
     }

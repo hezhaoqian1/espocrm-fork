@@ -32,16 +32,18 @@ namespace Espo\Tools\Export\Jobs;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
-use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Export;
 use Espo\Entities\Notification;
+use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Export\Factory;
 use Espo\Tools\Export\Result;
 
@@ -59,6 +61,7 @@ class Process implements Job
         private AclManager $aclManager,
         private Config $config,
         private Metadata $metadata,
+        private LanguageFactory $languageFactory,
     ) {}
 
     public function run(JobData $data): void
@@ -75,15 +78,44 @@ class Process implements Job
             throw new RuntimeException("Export '$id' not found.");
         }
 
+        if ($entity->getStatus() !== Export::STATUS_PENDING) {
+            throw new RuntimeException(
+                "Export '$id' has status '{$entity->getStatus()}', expected '" .
+                Export::STATUS_PENDING . "'."
+            );
+        }
+
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(Export::ENTITY_TYPE)
+            ->set(['status' => Export::STATUS_RUNNING])
+            ->where([
+                Attribute::ID => $id,
+                'status' => Export::STATUS_PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $claimed = $this->entityManager->getQueryExecutor()->execute($claimQuery)->rowCount();
+
+        if ($claimed !== 1) {
+            throw new RuntimeException(
+                "Export '$id' could not be claimed from '" . Export::STATUS_PENDING . "' status."
+            );
+        }
+
+        $entity->setStatus(Export::STATUS_RUNNING);
+        $entity->setFetched('status', Export::STATUS_RUNNING);
+
         try {
             $user = $this->getUser($entity, $data);
+
             $params = $entity->getParams();
 
             $this->checkAccess($user, $params->getEntityType());
 
             $export = $this->factory->createForUser($user);
-
-            $this->setRunning($entity);
 
             $result = $export
                 ->setParams($params)
@@ -91,7 +123,7 @@ class Process implements Job
         } catch (Throwable $e) {
             $this->setFailed($entity);
 
-            throw new RuntimeException("Export job error: " . $e->getMessage(), 0, $e);
+            throw new RuntimeException("Export job error: " . $e->getMessage(), previous: $e);
         }
 
         $this->setSuccess($entity, $result);
@@ -99,20 +131,43 @@ class Process implements Job
         $this->entityManager->refreshEntity($entity);
 
         if ($entity->notifyOnFinish()) {
-            $this->notifyFinish($entity);
+            $this->notifyFinish($entity, $user);
         }
     }
 
-    private function notifyFinish(Export $entity): void
+    private function checkAccess(User $user, string $entityType): void
+    {
+        if ($this->config->get('exportDisabled') && !$user->isEffectiveAdmin()) {
+            throw new RuntimeException("Export disabled for non-admin users.");
+        }
+
+        $acl = $this->aclManager->createUserAcl($user);
+
+        if ($acl->getPermissionLevel(Permission::EXPORT) !== Table::LEVEL_YES) {
+            throw new RuntimeException("No 'export' permission.");
+        }
+
+        if (!$acl->check($entityType, Table::ACTION_READ)) {
+            throw new RuntimeException("No 'read' access to '$entityType'.");
+        }
+
+        if ($this->metadata->get(['recordDefs', $entityType, 'exportDisabled'])) {
+            throw new RuntimeException("Export disabled for '$entityType'.");
+        }
+    }
+
+    private function notifyFinish(Export $entity, User $user): void
     {
         $notification = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
 
         $url = '?entryPoint=download&id=' . $entity->getAttachmentId();
 
+        $language = $this->getUserLanguage($user);
+
         $message = str_replace(
             '{url}',
             $url,
-            $this->language->translateLabel('exportProcessed', 'messages', 'Export')
+            $language->translateLabel('exportProcessed', 'messages', 'Export')
         );
 
         $notification
@@ -123,16 +178,27 @@ class Process implements Job
         $this->entityManager->saveEntity($notification);
     }
 
+    private function getUserLanguage(User $user): Language
+    {
+        if (!$user->hasId()) {
+            return $this->language;
+        }
+
+        /** @var ?Preferences $preferences */
+        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+
+        $langName = $preferences?->get('language');
+
+        if (!is_string($langName) || $langName === '') {
+            return $this->language;
+        }
+
+        return $this->languageFactory->create($langName);
+    }
+
     private function setFailed(Export $entity): void
     {
         $entity->setStatus(Export::STATUS_FAILED);
-
-        $this->entityManager->saveEntity($entity);
-    }
-
-    private function setRunning(Export $entity): void
-    {
-        $entity->setStatus(Export::STATUS_RUNNING);
 
         $this->entityManager->saveEntity($entity);
     }
@@ -154,6 +220,14 @@ class Process implements Job
             throw new RuntimeException("Export entity '{$entity->getId()}', user not found.");
         }
 
+        if (!$user->isActive()) {
+            throw new RuntimeException("Export entity '{$entity->getId()}', user is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("Export entity '{$entity->getId()}', idle exports are not allowed for portal users.");
+        }
+
         $userScopes = $data->get(self::PARAM_USER_SCOPES);
 
         if (is_array($userScopes)) {
@@ -161,37 +235,5 @@ class Process implements Job
         }
 
         return $user;
-    }
-
-    /**
-     * @throws ForbiddenSilent
-     */
-    private function checkAccess(User $user, string $entityType): void
-    {
-        if (!$user->isActive()) {
-            throw new ForbiddenSilent("Export user is not active.");
-        }
-
-        if ($user->isPortal()) {
-            throw new ForbiddenSilent("Idle export is not allowed for portal users.");
-        }
-
-        if ($this->config->get('exportDisabled') && !$user->isEffectiveAdmin()) {
-            throw new ForbiddenSilent("Export disabled for non-admin users.");
-        }
-
-        $acl = $this->aclManager->createUserAcl($user);
-
-        if ($acl->getPermissionLevel(Permission::EXPORT) !== Table::LEVEL_YES) {
-            throw new ForbiddenSilent("No 'export' permission.");
-        }
-
-        if (!$acl->tryCheck($entityType, Table::ACTION_READ)) {
-            throw new ForbiddenSilent("No 'read' access.");
-        }
-
-        if ($this->metadata->get(['recordDefs', $entityType, 'exportDisabled'])) {
-            throw new ForbiddenSilent("Export disabled for '$entityType'.");
-        }
     }
 }

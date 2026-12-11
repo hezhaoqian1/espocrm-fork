@@ -29,8 +29,13 @@
 
 namespace Espo\ORM\DataLoader;
 
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Mapper\RDBMapper;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Type\AttributeType;
 
 class RDBLoader implements Loader
 {
@@ -41,6 +46,27 @@ class RDBLoader implements Loader
     public function load(Entity $entity, array $clearedMap): void
     {
         $loaded = $this->entityManager->getEntityById($entity->getEntityType(), $entity->getId());
+
+        if (
+            !$loaded &&
+            $entity instanceof BaseEntity &&
+            $entity->hasAttribute(Attribute::DELETED) &&
+            $entity->getAttributeType(Attribute::DELETED) === AttributeType::BOOL &&
+            $entity->hasLoadedAttribute(Attribute::DELETED) &&
+            $entity->get(Attribute::DELETED) === true
+        ) {
+            $mapper = $this->entityManager->getMapper();
+
+            if ($mapper instanceof RDBMapper) {
+                $select = SelectBuilder::create()
+                    ->from($entity->getEntityType())
+                    ->where([Attribute::ID => $entity->getId()])
+                    ->withDeleted()
+                    ->build();
+
+                $loaded = $mapper->selectOne($select);
+            }
+        }
 
         if (!$loaded) {
             return;

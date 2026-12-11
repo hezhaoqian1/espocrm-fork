@@ -32,6 +32,7 @@ namespace tests\integration\Espo\Stream;
 use Espo\Core\Acl\Table;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Role;
 use Espo\Entities\Team;
@@ -300,6 +301,55 @@ class GlobalStreamTest extends BaseTestCase
     }
 
     /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testForbiddenRelatedScopeAndEmailNotesExcludedWithoutPoisoningParent(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $this->createRecordSilently(Account::ENTITY_TYPE, ['name' => 'Global Account']);
+        $lead = $this->createRecordSilently(Lead::ENTITY_TYPE, ['lastName' => 'Confidential Lead']);
+        $email = $this->createRecordSilently(Email::ENTITY_TYPE, ['name' => 'Confidential Email']);
+
+        // Lead has READ=no and Email has READ=no in setUp().
+        $leadNote = $this->createRelatedNote($account, $lead, [], []);
+
+        $emailNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailNote
+            ->setType(Note::TYPE_EMAIL_RECEIVED)
+            ->setParent($account)
+            ->setRelated($email)
+            ->setData((object) ['emailId' => $email->getId(), 'emailName' => 'Confidential Email']);
+        $em->saveEntity($emailNote);
+
+        $validPost = $this->createPost($account);
+
+        // QA #156 test note + HIGH-1: Task has READ=own in setUp() (passes SQL pre-filter and hits PHP checkRelatedAccess!).
+        // 1. Live unreadable Task owned by otherUser arrives on the SAME Account (must drop WITHOUT poisoning Account cache!).
+        $otherTask = $this->createRecordSilently(Task::ENTITY_TYPE, [
+            'name' => 'Other User Secret Task',
+            'assignedUserId' => $this->otherUser->getId(),
+        ]);
+        $otherTaskNote = $this->createRelatedNote($account, $otherTask, [], [$this->user->getId()]);
+
+        // 2. Soft-deleted Task under Task READ=own MUST fail closed (dropped!).
+        $deletedTask = $this->createRecordSilently(Task::ENTITY_TYPE, [
+            'name' => 'Soft Deleted Secret Task',
+            'assignedUserId' => $this->otherUser->getId(),
+        ]);
+        $deletedTaskNote = $this->createRelatedNote($account, $deletedTask, [], [$this->user->getId()]);
+        $em->removeEntity($deletedTask);
+
+        $ids = $this->findIds();
+
+        $this->assertContains($validPost->getId(), $ids, 'Valid parent post must remain visible.');
+        $this->assertNotContains($leadNote->getId(), $ids, 'GlobalStream must hide notes whose relatedType has READ=no.');
+        $this->assertNotContains($emailNote->getId(), $ids, 'GlobalStream must hide EmailReceived notes when Email has READ=no.');
+        $this->assertNotContains($otherTaskNote->getId(), $ids, 'GlobalStream PHP checkRelatedAccess() must drop unreadable Task without poisoning Account parent.');
+        $this->assertNotContains($deletedTaskNote->getId(), $ids, 'QA #156 HIGH-1: GlobalStream must fail closed on soft-deleted related Task under Task READ=own.');
+    }
+
+    /**
      * @return string[]
      * @noinspection PhpUnhandledExceptionInspection
      * @noinspection PhpSameParameterValueInspection
@@ -369,5 +419,123 @@ class GlobalStreamTest extends BaseTestCase
         $em->saveEntity($note);
 
         return $note;
+    }
+
+    /**
+     * Wave #172 Defect 2: GlobalRecordService must enforce live Email READ ACL on data->emailId,
+     * relatedType='Email', soft-deleted Email (even under Email READ=all), hybrid non-Email relatedType,
+     * and physically hard-deleted mandatory-filter Case records.
+     */
+    public function testWave172DataEmailIdSoftDeletedEmailHybridAndMandatoryHardDelete(): void
+    {
+        $em = $this->getEntityManager();
+
+        $userAllEmail = $this->createUser([
+            User::FIELD_USER_NAME => 'w172_global_all_email',
+            User::LINK_TEAMS . 'Ids' => [$this->team->getId()],
+            User::LINK_DEFAULT_TEAM . 'Id' => $this->team->getId(),
+        ], [
+            Role::FIELD_DATA => [
+                GlobalRecordService::SCOPE_NAME => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $account = $this->createRecordSilently(Account::ENTITY_TYPE, ['name' => 'W172 Global Acc']);
+        $otherOpp = $this->createRecordSilently(Opportunity::ENTITY_TYPE, [
+            'name' => 'W172 Other Opp',
+            'assignedUserId' => $this->otherUser->getId(),
+        ]);
+
+        $liveEmail = $this->createRecordSilently(Email::ENTITY_TYPE, [
+            'name' => 'W172 Live Email',
+            'assignedUserId' => $userAllEmail->getId(),
+        ]);
+        $softDeletedEmail = $this->createRecordSilently(Email::ENTITY_TYPE, [
+            'name' => 'W172 Deleted Email',
+            'assignedUserId' => $this->otherUser->getId(),
+        ]);
+        $em->removeEntity($softDeletedEmail, [SaveOption::SILENT => true]);
+
+        $tempCase = $this->createRecordSilently(CaseObj::ENTITY_TYPE, ['name' => 'W172 HD Case']);
+        $hardDeletedCaseId = $tempCase->getId();
+        $em->getRDBRepository(CaseObj::ENTITY_TYPE)->deleteFromDb($hardDeletedCaseId);
+
+        // (a) Post note with soft-deleted data->emailId
+        $noteDeletedData = $this->createRecordSilently(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'data' => (object) ['emailId' => $softDeletedEmail->getId()],
+        ]);
+        // (b) Post note with relatedType=Email pointing to soft-deleted Email
+        $noteDeletedRelEmail = $this->createRecordSilently(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $softDeletedEmail->getId(),
+        ]);
+        // (c) EmailReceived note pointing to soft-deleted Email
+        $noteEmailRecDeleted = $this->createRecordSilently(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $softDeletedEmail->getId(),
+            'data' => (object) ['emailId' => $softDeletedEmail->getId()],
+        ]);
+        // (d) Hybrid Post note: readable data->emailId + forbidden Opportunity related
+        $noteHybridForbiddenOpp = $this->createRecordSilently(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Opportunity::ENTITY_TYPE,
+            'relatedId' => $otherOpp->getId(),
+            'data' => (object) ['emailId' => $liveEmail->getId()],
+        ]);
+        // (e) Hard-deleted Case (mandatory-filter scope) under Case READ=all
+        $noteHardDeletedCase = $this->createRecordSilently(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => CaseObj::ENTITY_TYPE,
+            'relatedId' => $hardDeletedCaseId,
+        ]);
+        // Positive control: Post note with live readable data->emailId
+        $noteLiveData = $this->createRecordSilently(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'data' => (object) ['emailId' => $liveEmail->getId()],
+        ]);
+
+        $this->authenticate('w172_global_all_email');
+        $service = $this->getInjectableFactory()->create(GlobalRecordService::class);
+        $ids = array_map(
+            static fn (Note $n): string => $n->getId(),
+            [...$service->find(SearchParams::create()->withMaxSize(100))->getCollection()]
+        );
+
+        $this->assertNotContains($noteDeletedData->getId(), $ids, 'GlobalRecordService must drop Post note with soft-deleted data->emailId under Email READ=all.');
+        $this->assertNotContains($noteDeletedRelEmail->getId(), $ids, 'GlobalRecordService must drop Post note with relatedType=Email pointing to soft-deleted Email.');
+        $this->assertNotContains($noteEmailRecDeleted->getId(), $ids, 'GlobalRecordService must drop EmailReceived note pointing to soft-deleted Email under Email READ=all.');
+        $this->assertNotContains($noteHybridForbiddenOpp->getId(), $ids, 'GlobalRecordService must drop hybrid data->emailId + forbidden Opportunity note.');
+        $this->assertNotContains($noteHardDeletedCase->getId(), $ids, 'GlobalRecordService must fail closed on physically hard-deleted mandatory-filter Case.');
+        $this->assertContains($noteLiveData->getId(), $ids, 'Positive control: GlobalRecordService preserves Post note with live readable data->emailId.');
     }
 }

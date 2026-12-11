@@ -31,8 +31,11 @@ namespace Espo\Modules\Crm\Tools\Activities;
 
 use DateInterval;
 use DateTime;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\User;
@@ -49,16 +52,11 @@ class PopupNotificationsProvider implements Provider
 {
     private const REMINDER_PAST_HOURS = 24;
 
-    private Config $config;
-    private EntityManager $entityManager;
-
     public function __construct(
-        Config $config,
-        EntityManager $entityManager
-    ) {
-        $this->config = $config;
-        $this->entityManager = $entityManager;
-    }
+        private Config $config,
+        private EntityManager $entityManager,
+        private UserAclManagerProvider $userAclManagerProvider,
+    ) {}
 
     /**
      * @return Item[]
@@ -66,6 +64,16 @@ class PopupNotificationsProvider implements Provider
      */
     public function get(User $user): array
     {
+        if (!$user->isActive() || $user->isPortal()) {
+            return [];
+        }
+
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return [];
+        }
+
         $userId = $user->getId();
 
         $dt = new DateTime();
@@ -101,17 +109,31 @@ class PopupNotificationsProvider implements Provider
             $entityType = $reminder->getTargetEntityType();
             $entityId = $reminder->getTargetEntityId();
 
-            if (!$entityId || !$entityType) {
+            if (!$entityId || !$entityType || !$this->entityManager->hasRepository($entityType)) {
+                $this->removeReminder($reminderId);
+
                 continue;
             }
 
             $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
+                $this->removeReminder($reminderId);
+
                 continue;
             }
 
-            $data = null;
+            try {
+                $hasAccess = $aclManager->checkEntityRead($user, $entity);
+            } catch (NotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
+                $this->removeReminder($reminderId);
+
+                continue;
+            }
 
             if (
                 $entity instanceof CoreEntity &&
@@ -131,14 +153,25 @@ class PopupNotificationsProvider implements Provider
                 'dateEnd' :
                 'dateStart';
 
+            $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+            if ($entityDefs->hasField('reminders')) {
+                $dateField = $entityDefs
+                    ->getField('reminders')
+                    ->getParam('dateField') ?? $dateField;
+            }
+
+            $canReadName = $aclManager->checkField($user, $entityType, Field::NAME);
+            $canReadDate = $aclManager->checkField($user, $entityType, $dateField);
+
             $data = (object) [
                 'id' => $entity->getId(),
                 'entityType' => $entityType,
-                'name' => $entity->get(Field::NAME),
+                'name' => $canReadName ? $entity->get(Field::NAME) : null,
                 'dateField' => $dateField,
                 'attributes' => (object) [
-                    $dateField => $entity->get($dateField),
-                    $dateField . 'Date' => $entity->get($dateField . 'Date'),
+                    $dateField => $canReadDate ? $entity->get($dateField) : null,
+                    $dateField . 'Date' => $canReadDate ? $entity->get($dateField . 'Date') : null,
                 ],
             ];
 

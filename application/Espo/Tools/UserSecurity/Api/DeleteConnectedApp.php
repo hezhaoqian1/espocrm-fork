@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\UserSecurity\Api;
 
+use Espo\Core\Acl;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -51,6 +52,7 @@ class DeleteConnectedApp implements Action
         private User $user,
         private ConnectedAppService $oAuthService,
         private UserCheck $userCheck,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -75,11 +77,19 @@ class DeleteConnectedApp implements Action
     {
         $id = $request->getRouteParam('id') ?? throw new BadRequest();
 
-        if ($id !== $this->user->getId() && !$this->user->isEffectiveAdmin()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if ($id !== $this->user->getId() && !$isAdmin) {
             throw new Forbidden();
         }
 
         $user = $this->entityProvider->getByClass(User::class, $id);
+
+        if ($user->getId() !== $id) {
+            throw new NotFound();
+        }
 
         $this->userCheck->assert($user);
 

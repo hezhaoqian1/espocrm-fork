@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula\Functions\EntityGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\EvaluatedArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
@@ -81,12 +82,61 @@ class SetLinkMultipleColumnType implements Func
 
         $entityType = $entity->getEntityType();
 
-        if (!$this->systemRestriction->checkFieldWrite($entityType, $link)) {
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        if (
+            !$this->systemRestriction->checkFieldWrite($entityType, $link) ||
+            !$this->systemRestriction->checkLinkWrite($entityType, $link)
+        ) {
             throw new NotAllowedUsage("Cannot write restricted field $entityType.$link.");
         }
 
+        $idsAttribute = $link . 'Ids';
+        $columnsAttribute = $link . 'Columns';
+        $hasPrevIds = $entity->has($idsAttribute);
+        $prevIds = $hasPrevIds ? $entity->get($idsAttribute) : null;
+        $hasPrevColumns = $entity->has($columnsAttribute);
+        $prevColumns = $hasPrevColumns ? self::cloneColumnSnapshot($entity->get($columnsAttribute)) : null;
+
         $entity->setLinkMultipleColumn($link, $column, $id, $value);
 
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            if ($hasPrevIds) {
+                $entity->set($idsAttribute, $prevIds);
+            } else {
+                $entity->clear($idsAttribute);
+            }
+
+            if ($hasPrevColumns) {
+                $entity->set($columnsAttribute, $prevColumns);
+            } else {
+                $entity->clear($columnsAttribute);
+            }
+
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
         return null;
+    }
+
+    private static function cloneColumnSnapshot(mixed $value): mixed
+    {
+        if (!$value instanceof \stdClass) {
+            return $value;
+        }
+
+        $copy = (object) [];
+
+        foreach (get_object_vars($value) as $key => $item) {
+            $copy->$key = $item instanceof \stdClass ? clone $item : $item;
+        }
+
+        return $copy;
     }
 }

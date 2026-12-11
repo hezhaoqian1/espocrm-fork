@@ -189,11 +189,28 @@ class BaseLockerTest extends TestCase
         $metadata = $this->getMockBuilder(Metadata::class)->disableOriginalConstructor()->getMock();
 
         foreach ($deadlockCases as $label => $errorInfo) {
+            $inTx = false;
             $pdo = $this->createMock(PDO::class);
-            $pdo->expects($this->once())->method('beginTransaction')->willReturn(true);
+            $pdo->expects($this->once())->method('beginTransaction')->willReturnCallback(
+                function () use (&$inTx): bool {
+                    $inTx = true;
+
+                    return true;
+                }
+            );
             $pdo->method('exec')->willReturn(0);
-            $pdo->method('inTransaction')->willReturn(true);
-            $pdo->expects($this->once())->method('rollBack')->willReturn(true);
+            $pdo->method('inTransaction')->willReturnCallback(
+                function () use (&$inTx): bool {
+                    return $inTx;
+                }
+            );
+            $pdo->expects($this->once())->method('rollBack')->willReturnCallback(
+                function () use (&$inTx): bool {
+                    $inTx = false;
+
+                    return true;
+                }
+            );
 
             $pdoException = new PDOException("Commit failure ($label)");
             $pdoException->errorInfo = $errorInfo;
@@ -216,11 +233,28 @@ class BaseLockerTest extends TestCase
         }
 
         // Non-deadlock PDOException (e.g. deferred constraint 23505) passes through AND rolls back aborted tx.
+        $inTx2 = false;
         $pdoConstraint = $this->createMock(PDO::class);
-        $pdoConstraint->expects($this->once())->method('beginTransaction')->willReturn(true);
+        $pdoConstraint->expects($this->once())->method('beginTransaction')->willReturnCallback(
+            function () use (&$inTx2): bool {
+                $inTx2 = true;
+
+                return true;
+            }
+        );
         $pdoConstraint->method('exec')->willReturn(0);
-        $pdoConstraint->method('inTransaction')->willReturn(true);
-        $pdoConstraint->expects($this->once())->method('rollBack')->willReturn(true);
+        $pdoConstraint->method('inTransaction')->willReturnCallback(
+            function () use (&$inTx2): bool {
+                return $inTx2;
+            }
+        );
+        $pdoConstraint->expects($this->once())->method('rollBack')->willReturnCallback(
+            function () use (&$inTx2): bool {
+                $inTx2 = false;
+
+                return true;
+            }
+        );
 
         $constraintException = new PDOException('Deferred unique violation');
         $constraintException->errorInfo = ['23505', 7, 'unique_violation'];
@@ -283,6 +317,115 @@ class BaseLockerTest extends TestCase
             $this->assertFalse($locker->isLocked());
             $this->assertFalse($tx->isStarted());
             $this->assertSame(0, $tx->getLevel());
+        }
+    }
+
+    public function testNestedAndOuterTxSavepointReleaseFailureUnwindsToPreLockLevel(): void
+    {
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn([]);
+
+        // Case 1: lockDepth = 2 (no outer tx), RELEASE SAVEPOINT throws deadlock 40P01 ->
+        // must unwind TransactionManager to level 0, roll back PDO transaction, and clear lock state.
+        $inTx1 = false;
+        $pdo1 = $this->createMock(PDO::class);
+        $pdo1->expects($this->once())->method('beginTransaction')->willReturnCallback(
+            function () use (&$inTx1): bool {
+                $inTx1 = true;
+
+                return true;
+            }
+        );
+        $pdo1->method('inTransaction')->willReturnCallback(static function () use (&$inTx1): bool {
+            return $inTx1;
+        });
+        $pdo1->expects($this->once())->method('rollBack')->willReturnCallback(
+            function () use (&$inTx1): bool {
+                $inTx1 = false;
+
+                return true;
+            }
+        );
+
+        $releaseDeadlock = new PDOException('SQLSTATE[40P01]: deadlock detected on RELEASE SAVEPOINT');
+        $releaseDeadlock->errorInfo = ['40P01', 7, 'deadlock detected'];
+
+        $pdo1->method('exec')->willReturnCallback(
+            function (string $sql) use ($releaseDeadlock): int {
+                if (str_contains($sql, 'RELEASE SAVEPOINT')) {
+                    throw $releaseDeadlock;
+                }
+
+                return 0;
+            }
+        );
+
+        $composer1 = new PostgresqlQueryComposer($pdo1, $entityFactory, $metadata);
+        $tx1 = new TransactionManager($pdo1, $composer1);
+        $locker1 = new BaseLocker($pdo1, $composer1, $tx1);
+
+        $locker1->lockExclusive('Account');
+        $locker1->lockShare('Contact');
+        $this->assertSame(2, $tx1->getLevel());
+
+        try {
+            $locker1->commit();
+            $this->fail('Expected DeadlockException when RELEASE SAVEPOINT fails with 40P01.');
+        } catch (DeadlockException $e) {
+            $this->assertSame($releaseDeadlock, $e->getPrevious());
+            $this->assertFalse($locker1->isLocked());
+            $this->assertFalse($tx1->isStarted(), 'Outer tx must not leak after nested savepoint release failure.');
+            $this->assertSame(0, $tx1->getLevel());
+            $this->assertFalse($inTx1, 'PDO transaction must be rolled back.');
+        }
+
+        // Case 2: lockDepth = 1 inside an active outer tx (level 1 -> 2), RELEASE SAVEPOINT throws ->
+        // must unwind back to pre-lock level 1 WITHOUT rolling back the outer caller's PDO transaction!
+        $inTx2 = false;
+        $pdo2 = $this->createMock(PDO::class);
+        $pdo2->expects($this->once())->method('beginTransaction')->willReturnCallback(
+            function () use (&$inTx2): bool {
+                $inTx2 = true;
+
+                return true;
+            }
+        );
+        $pdo2->method('inTransaction')->willReturnCallback(static function () use (&$inTx2): bool {
+            return $inTx2;
+        });
+        $pdo2->expects($this->never())->method('rollBack');
+
+        $savepointErr = new PDOException('SQLSTATE[3B001]: savepoint does not exist');
+        $savepointErr->errorInfo = ['3B001', 7, 'savepoint does not exist'];
+
+        $pdo2->method('exec')->willReturnCallback(
+            function (string $sql) use ($savepointErr): int {
+                if (str_contains($sql, 'RELEASE SAVEPOINT')) {
+                    throw $savepointErr;
+                }
+
+                return 0;
+            }
+        );
+
+        $composer2 = new PostgresqlQueryComposer($pdo2, $entityFactory, $metadata);
+        $tx2 = new TransactionManager($pdo2, $composer2);
+        $locker2 = new BaseLocker($pdo2, $composer2, $tx2);
+
+        $tx2->start();
+        $locker2->lockExclusive('Account');
+        $this->assertSame(2, $tx2->getLevel());
+
+        try {
+            $locker2->commit();
+            $this->fail('Expected PDOException on savepoint release failure.');
+        } catch (PDOException $e) {
+            $this->assertSame($savepointErr, $e);
+            $this->assertFalse($locker2->isLocked());
+            $this->assertTrue($tx2->isStarted(), 'Outer caller transaction must remain open.');
+            $this->assertSame(1, $tx2->getLevel(), 'TransactionManager level must unwind strictly to pre-lock level 1.');
+            $this->assertTrue($inTx2);
         }
     }
 }

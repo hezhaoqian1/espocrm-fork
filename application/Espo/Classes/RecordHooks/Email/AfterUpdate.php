@@ -29,25 +29,132 @@
 
 namespace Espo\Classes\RecordHooks\Email;
 
+use Closure;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
-use Espo\Core\Record\Hook\SaveHook;
+use Espo\Core\Record\Hook\UpdateHook;
+use Espo\Core\Record\UpdateParams;
 use Espo\Entities\Email;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\TransactionManager;
+use Espo\Repositories\Email as EmailRepository;
 use Espo\Tools\Email\SendService;
+use Throwable;
 
 /**
- * @implements SaveHook<Email>
+ * @implements UpdateHook<Email>
  */
-class AfterUpdate implements SaveHook
+class AfterUpdate implements UpdateHook
 {
+    /** @var list<list<Closure(): void>> */
+    private static array $deferredSendStack = [];
+
     public function __construct(
         private User $user,
-        private SendService $sendService
+        private SendService $sendService,
+        private ?EntityManager $entityManager = null,
     ) {}
+
+    /**
+     * @internal
+     */
+    public static function beginDeferredSendScope(): void
+    {
+        self::$deferredSendStack[] = [];
+    }
+
+    /**
+     * Clears queued send callbacks in the top scope (e.g. before a deadlock retry).
+     *
+     * @internal
+     */
+    public static function resetTopDeferredSendScope(): void
+    {
+        if (self::$deferredSendStack !== []) {
+            self::$deferredSendStack[count(self::$deferredSendStack) - 1] = [];
+        }
+    }
+
+    /**
+     * Pops and returns queued send callbacks from the top deferred scope.
+     *
+     * @internal
+     * @return list<Closure(): void>
+     */
+    public static function popDeferredSendScope(): array
+    {
+        return array_pop(self::$deferredSendStack) ?? [];
+    }
+
+    /**
+     * Runs deferred SMTP send callbacks after the DB transaction commits.
+     * When an enclosing outer DB transaction is still active, hands off callbacks
+     * to `TransactionManager::addAfterCommitCallback()` so SMTP never runs before
+     * the outermost commit (and is discarded on outer rollback).
+     * Returns true if at least one send callback was executed immediately.
+     *
+     * @internal
+     * @throws BadRequest
+     * @throws Error
+     * @throws NoSmtp
+     * @throws SendingError
+     */
+    public static function flushDeferredSendScope(?TransactionManager $transactionManager = null): bool
+    {
+        $callbacks = self::popDeferredSendScope();
+
+        if ($callbacks === []) {
+            return false;
+        }
+
+        if ($transactionManager !== null && $transactionManager->isStarted()) {
+            foreach ($callbacks as $callback) {
+                $transactionManager->addAfterCommitCallback($callback);
+            }
+
+            return false;
+        }
+
+        if (self::$deferredSendStack !== []) {
+            $topIndex = count(self::$deferredSendStack) - 1;
+
+            foreach ($callbacks as $callback) {
+                self::$deferredSendStack[$topIndex][] = $callback;
+            }
+
+            return false;
+        }
+
+        $firstException = null;
+
+        foreach ($callbacks as $callback) {
+            try {
+                $callback();
+            } catch (Throwable $e) {
+                $firstException ??= $e;
+            }
+        }
+
+        if ($firstException !== null) {
+            throw $firstException;
+        }
+
+        return true;
+    }
+
+    /**
+     * Discards deferred send callbacks when the DB transaction rolls back.
+     *
+     * @internal
+     */
+    public static function discardDeferredSendScope(): void
+    {
+        array_pop(self::$deferredSendStack);
+    }
 
     /**
      * @throws BadRequest
@@ -55,10 +162,58 @@ class AfterUpdate implements SaveHook
      * @throws NoSmtp
      * @throws SendingError
      */
-    public function process(Entity $entity): void
+    public function process(Entity $entity, UpdateParams $params = new UpdateParams()): void
     {
-        if ($entity->getStatus() === Email::STATUS_SENDING) {
-            $this->sendService->send($entity, $this->user);
+        if ($params->isMassUpdate()) {
+            return;
         }
+
+        if ($entity->getStatus() === Email::STATUS_SENDING) {
+            if (self::$deferredSendStack !== []) {
+                // Capture an unstripped clone and reload the committed Email + address fields
+                // post-commit so ACTION_READ-forbidden fields (e.g. bcc/cc/replyTo/parent/replied/messageId)
+                // cleared by getEntity() / prepareEntityForOutput() are never silently dropped during SMTP send.
+                $sendEntity = clone $entity;
+                $topIndex = count(self::$deferredSendStack) - 1;
+                self::$deferredSendStack[$topIndex][] = function () use ($sendEntity): void {
+                    $resolved = $this->resolveSendEntity($sendEntity);
+
+                    if ($resolved !== null) {
+                        $this->sendService->send($resolved, $this->user);
+                    }
+                };
+
+                return;
+            }
+
+            $resolved = $this->resolveSendEntity($entity);
+
+            if ($resolved !== null) {
+                $this->sendService->send($resolved, $this->user);
+            }
+        }
+    }
+
+    private function resolveSendEntity(Email $entity): ?Email
+    {
+        if ($this->entityManager === null || !$entity->hasId()) {
+            return $entity;
+        }
+
+        /** @var EmailRepository $repository */
+        $repository = $this->entityManager->getRDBRepositoryByClass(Email::class);
+        $fresh = $repository->getById($entity->getId());
+
+        if (!$fresh || $fresh->getStatus() !== Email::STATUS_SENDING) {
+            return null;
+        }
+
+        $repository->loadFromField($fresh);
+        $repository->loadToField($fresh);
+        $repository->loadCcField($fresh);
+        $repository->loadBccField($fresh);
+        $repository->loadReplyToField($fresh);
+
+        return $fresh;
     }
 }

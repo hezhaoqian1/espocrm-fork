@@ -43,8 +43,8 @@ use Espo\Tools\Export\Format\CellValuePreparatorFactory;
 use Espo\Tools\Export\Processor as ProcessorInterface;
 use Espo\Tools\Export\Processor\Params;
 
+use Espo\Tools\Export\Processor\TempFileStream;
 use Espo\Tools\Export\Processor\Util;
-use GuzzleHttp\Psr7\Stream;
 use LogicException;
 use OpenSpout\Common\Entity\Cell;
 use OpenSpout\Common\Entity\Style\Style;
@@ -93,17 +93,16 @@ class OpenSpoutProcessor implements ProcessorInterface
             throw new RuntimeException("Could not create a temp file.");
         }
 
-        $writer = null;
-        $sourceResource = null;
-        $resource = null;
+        $options = new Options();
+        $options->setColumnWidthForRange(20, 1, count($params->getFieldList()));
+
+        $writer = new Writer($options);
+        $opened = false;
+        $closed = false;
 
         try {
-            $options = new Options();
-            $options->setColumnWidthForRange(20, 1, count($params->getFieldList()));
-
-            $writer = new Writer($options);
-
             $writer->openToFile($filePath);
+            $opened = true;
 
             $sheetView = (new SheetView())
                 ->withFreezeRow(2);
@@ -113,9 +112,9 @@ class OpenSpoutProcessor implements ProcessorInterface
             $headerCells = [];
 
             foreach ($params->getFieldList() as $name) {
-                $label = $this->translateLabel($params->getEntityType(), $name);
+                $label = Util::sanitizeCellValue($this->translateLabel($params->getEntityType(), $name));
 
-                $headerCells[] = Cell::fromValue($label, (new Style())->withFontBold(true));
+                $headerCells[] = new Cell\StringCell($label, (new Style())->withFontBold(true));
             }
 
             $writer->addRow(new Row($headerCells));
@@ -125,50 +124,22 @@ class OpenSpoutProcessor implements ProcessorInterface
             }
 
             $writer->close();
-            $writer = null;
+            $closed = true;
 
-            $sourceResource = fopen($filePath, 'rb');
-
-            if ($sourceResource === false) {
-                throw new RuntimeException("Could not open temp.");
-            }
-
-            $resource = fopen('php://temp', 'r+b');
-
-            if ($resource === false) {
-                throw new RuntimeException("Could not open temp stream.");
-            }
-
-            if (stream_copy_to_stream($sourceResource, $resource) === false) {
-                throw new RuntimeException("Could not copy temp file.");
-            }
-
-            fclose($sourceResource);
-            $sourceResource = null;
-
-            $stream = new Stream($resource);
-            $resource = null;
-            $stream->seek(0);
-
-            return $stream;
-        } finally {
-            if ($writer !== null) {
+            return new TempFileStream($filePath);
+        } catch (Throwable $e) {
+            if ($opened && !$closed) {
                 try {
                     $writer->close();
-                } catch (Throwable) {}
+                } catch (Throwable) {
+                }
             }
 
-            if (is_resource($sourceResource)) {
-                fclose($sourceResource);
-            }
-
-            if (is_resource($resource)) {
-                fclose($resource);
-            }
-
-            if (file_exists($filePath)) {
+            if (is_file($filePath)) {
                 @unlink($filePath);
             }
+
+            throw $e;
         }
     }
 
@@ -217,7 +188,9 @@ class OpenSpoutProcessor implements ProcessorInterface
         if (is_string($value)) {
             $value = Util::sanitizeCellValue($value);
 
-            return Cell\StringCell::fromValue($value);
+            return $value === '' ?
+                new Cell\EmptyCell($value) :
+                new Cell\StringCell($value, null);
         }
 
         if (is_int($value)) {
@@ -233,7 +206,7 @@ class OpenSpoutProcessor implements ProcessorInterface
         }
 
         if ($value instanceof Date) {
-            $dateFormat = self::convertDateFormat($this->dateTime->getDateFormat());
+            $dateFormat = DateFormatConverter::convert($this->dateTime->getDateFormat());
 
             $style = (new Style())->withFormat($dateFormat);
 
@@ -241,7 +214,7 @@ class OpenSpoutProcessor implements ProcessorInterface
         }
 
         if ($value instanceof DateTime) {
-            $dateTimeFormat = self::convertDateFormat($this->dateTime->getDateTimeFormat());
+            $dateTimeFormat = DateFormatConverter::convert($this->dateTime->getDateTimeFormat());
 
             $style = (new Style())->withFormat($dateTimeFormat);
 
@@ -281,27 +254,6 @@ class OpenSpoutProcessor implements ProcessorInterface
         }
 
         return $this->preparatorsCache[$type];
-    }
-
-    private static function convertDateFormat(string $format): string
-    {
-        $map = [
-            'MM' => 'mm',
-            'DD' => 'dd',
-            'YYYY' => 'yyyy',
-            'HH' => 'hh',
-            'mm' => 'mm',
-            'hh' => 'hh',
-            'A' => 'AM/PM',
-            'a' => 'AM/PM',
-            'ss' => 'ss',
-        ];
-
-        return str_replace(
-            array_keys($map),
-            array_values($map),
-            $format
-        );
     }
 
     private function getCurrencyFormat(string $code): string

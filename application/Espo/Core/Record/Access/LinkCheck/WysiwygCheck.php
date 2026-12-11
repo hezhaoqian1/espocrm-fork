@@ -89,18 +89,32 @@ class WysiwygCheck
         $contents = $entity->get($field);
         $previousContents = $entity->getFetched($field);
 
+        if ($this->hasPlain($entity, $field) && !$entity->getFetched(Field::IS_HTML)) {
+            $previousContents = null;
+        }
+
         if (!is_string($contents)) {
             return;
         }
 
-        $ids = InlineAttachmentUtil::extractIds($contents);
-        $previousIds = InlineAttachmentUtil::extractIds($previousContents ?? '');
+        $ids = InlineAttachmentUtil::extractDecodedIds($contents);
+        $previousIds = InlineAttachmentUtil::extractAttributeIds(
+            is_string($previousContents) ? $previousContents : ''
+        );
 
         foreach (array_diff($ids, $previousIds) as $id) {
             $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
             if (!$attachment) {
                 continue;
+            }
+
+            if ($attachment->getId() !== $id) {
+                throw new Forbidden("Not allowed inline attachment '$id'.");
+            }
+
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Attachment is still being uploaded.");
             }
 
             if ($attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT) {

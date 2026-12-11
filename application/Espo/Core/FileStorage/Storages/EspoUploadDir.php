@@ -37,6 +37,7 @@ use Espo\Core\Utils\File\Exceptions\FileError;
 
 use Psr\Http\Message\StreamInterface;
 use GuzzleHttp\Psr7\Stream;
+use Throwable;
 
 class EspoUploadDir implements Storage, Local
 {
@@ -92,15 +93,70 @@ class EspoUploadDir implements Storage, Local
     {
         $filePath = $this->getFilePath($attachment);
 
-        $stream->rewind();
+        if ($stream->isSeekable()) {
+            $stream->rewind();
+        }
 
-        // @todo Use a resource to write a file (add a method to the file manager).
-        $contents = $stream->getContents();
+        $dir = dirname($filePath);
 
-        $result = $this->fileManager->putContents($filePath, $contents);
+        if (!$this->fileManager->isDir($dir) && !$this->fileManager->mkdir($dir)) {
+            throw new FileError("Could not create upload directory '$dir'.");
+        }
 
-        if (!$result) {
-            throw new FileError("Could not store a file '$filePath'.");
+        $tmpPath = tempnam($dir, '.upload-');
+
+        if ($tmpPath === false) {
+            throw new FileError("Could not create temp upload file in '$dir'.");
+        }
+
+        $fp = fopen($tmpPath, 'wb');
+
+        if ($fp === false) {
+            @unlink($tmpPath);
+
+            throw new FileError("Could not open temp upload file '$tmpPath'.");
+        }
+
+        $closeAttempted = false;
+
+        try {
+            while (!$stream->eof()) {
+                $chunk = $stream->read(65536);
+
+                if ($chunk === '') {
+                    break;
+                }
+
+                $written = fwrite($fp, $chunk);
+
+                if ($written === false || $written !== strlen($chunk)) {
+                    throw new FileError("Could not write to temp upload file '$tmpPath'.");
+                }
+            }
+
+            $closeAttempted = true;
+
+            if (!fclose($fp)) {
+                throw new FileError("Could not close temp upload file '$tmpPath'.");
+            }
+
+            $this->fileManager->getPermissionUtils()->setDefaultPermissions($tmpPath);
+
+            if (!@rename($tmpPath, $filePath)) {
+                throw new FileError("Could not store a file '$filePath'.");
+            }
+        } catch (Throwable $e) {
+            if (!$closeAttempted) {
+                @fclose($fp);
+            }
+
+            @unlink($tmpPath);
+
+            if ($e instanceof FileError) {
+                throw $e;
+            }
+
+            throw new FileError("Could not store a file '$filePath': " . $e->getMessage(), 0, $e);
         }
     }
 

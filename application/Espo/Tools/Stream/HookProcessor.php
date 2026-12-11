@@ -526,19 +526,80 @@ class HookProcessor
                     $entity->isAttributeChanged('assignedUserId') ||
                     $entity->isAttributeChanged('teamsIds') ||
                     $entity->isAttributeChanged('assignedUsersIds') ||
-                    $entity->isAttributeChanged('collaboratorsIds')
+                    $entity->isAttributeChanged('collaboratorsIds') ||
+                    $entity->isAttributeChanged('accountId') ||
+                    $entity->isAttributeChanged('accountsIds') ||
+                    $entity->isAttributeChanged('contactId') ||
+                    $entity->isAttributeChanged('contactsIds') ||
+                    $entity->isAttributeChanged('isInternal') ||
+                    $entity->isAttributeChanged('parentId') ||
+                    $entity->isAttributeChanged('parentType')
                 )
             )
         ) {
-            $this->jobSchedulerFactory
-                ->create()
-                ->setClassName(ControlFollowersJob::class)
-                ->setQueue(QueueName::Q1)
-                ->setData([
-                    'entityType' => $entity->getEntityType(),
-                    'entityId' => $entity->getId(),
-                ])
-                ->schedule();
+            $this->scheduleControlFollowers($entity->getEntityType(), $entity->getId());
+        }
+    }
+
+    private function scheduleControlFollowers(string $entityType, string $entityId): void
+    {
+        $this->jobSchedulerFactory
+            ->create()
+            ->setClassName(ControlFollowersJob::class)
+            ->setQueue(QueueName::Q1)
+            ->setData([
+                'entityType' => $entityType,
+                'entityId' => $entityId,
+            ])
+            ->schedule();
+    }
+
+    private function isAclAffectingLink(string $entityType, string $link): bool
+    {
+        if (
+            in_array(
+                $link,
+                ['teams', 'assignedUsers', 'collaborators', 'account', 'accounts', 'contact', 'contacts'],
+                true
+            )
+        ) {
+            return true;
+        }
+
+        $accountLink = $this->metadata->get(['aclDefs', $entityType, 'accountLink']);
+        $contactLink = $this->metadata->get(['aclDefs', $entityType, 'contactLink']);
+
+        return $link === $accountLink || $link === $contactLink;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private function processRelationAclFollowers(
+        CoreEntity $entity,
+        Entity $foreignEntity,
+        string $link,
+        ?string $foreignLink,
+        array $options
+    ): void {
+        if (!empty($options['linkMultiple'])) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+        $foreignEntityType = $foreignEntity->getEntityType();
+
+        if ($this->checkHasStream($entityType) && $this->isAclAffectingLink($entityType, $link)) {
+            $this->scheduleControlFollowers($entityType, $entity->getId());
+        }
+
+        if (
+            is_string($foreignLink) &&
+            $foreignLink !== '' &&
+            $this->checkHasStream($foreignEntityType) &&
+            $this->isAclAffectingLink($foreignEntityType, $foreignLink)
+        ) {
+            $this->scheduleControlFollowers($foreignEntityType, $foreignEntity->getId());
         }
     }
 
@@ -555,6 +616,8 @@ class HookProcessor
         $foreignEntityType = $foreignEntity->getEntityType();
 
         $foreignLink = $entity->getRelationParam($link, RelationParam::FOREIGN);
+
+        $this->processRelationAclFollowers($entity, $foreignEntity, $link, $foreignLink, $options);
 
         if (
             !empty($options[SaveOption::NO_STREAM]) ||
@@ -602,6 +665,8 @@ class HookProcessor
         $entityType = $entity->getEntityType();
         $foreignEntityType = $foreignEntity->getEntityType();
         $foreignLink = $entity->getRelationParam($link, RelationParam::FOREIGN);
+
+        $this->processRelationAclFollowers($entity, $foreignEntity, $link, $foreignLink, $options);
 
         if (
             !empty($options[SaveOption::NO_STREAM]) ||

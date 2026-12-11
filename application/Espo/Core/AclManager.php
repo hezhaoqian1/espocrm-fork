@@ -157,6 +157,41 @@ class AclManager
         return $this->ownershipCheckerHashMap[$scope];
     }
 
+    protected function getUserCacheKey(User $user): string
+    {
+        $baseKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $scopes = $user->getScopes();
+
+        if ($scopes === null) {
+            return $baseKey;
+        }
+
+        $normalized = array_values(array_unique($scopes));
+        sort($normalized, SORT_STRING);
+
+        return $baseKey . ':scopes:' . hash('xxh128', implode("\0", $normalized));
+    }
+
+    protected function clearUserCache(string $userId): void
+    {
+        $prefix = $userId . ':scopes:';
+
+        unset($this->tableHashMap[$userId]);
+        unset($this->mapHashMap[$userId]);
+
+        foreach (array_keys($this->tableHashMap) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->tableHashMap[$key]);
+            }
+        }
+
+        foreach (array_keys($this->mapHashMap) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->mapHashMap[$key]);
+            }
+        }
+    }
+
     protected function getTable(User $user): Table
     {
         $key = $this->getUserCacheKey($user);
@@ -177,40 +212,6 @@ class AclManager
         }
 
         return $this->mapHashMap[$key];
-    }
-
-    protected function getUserCacheKey(User $user): string
-    {
-        $baseKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
-        $scopes = $user->getScopes();
-
-        if ($scopes === null) {
-            return $baseKey;
-        }
-
-        sort($scopes, SORT_STRING);
-
-        return $baseKey . ':' . hash('xxh128', implode("\0", $scopes));
-    }
-
-    protected function clearUserCache(string $userId): void
-    {
-        unset($this->tableHashMap[$userId]);
-        unset($this->mapHashMap[$userId]);
-
-        $prefix = $userId . ':';
-
-        foreach (array_keys($this->tableHashMap) as $key) {
-            if (str_starts_with((string) $key, $prefix)) {
-                unset($this->tableHashMap[$key]);
-            }
-        }
-
-        foreach (array_keys($this->mapHashMap) as $key) {
-            if (str_starts_with((string) $key, $prefix)) {
-                unset($this->mapHashMap[$key]);
-            }
-        }
     }
 
     /**
@@ -667,7 +668,7 @@ class AclManager
             return false;
         }
 
-        if ($permission === Table::LEVEL_YES) {
+        if ($permission === Table::LEVEL_YES || $permission === Table::LEVEL_ALL) {
             return true;
         }
 
@@ -677,12 +678,10 @@ class AclManager
             /** @var \Espo\Repositories\User $userRepository */
             $userRepository = $this->entityManager->getRepository(User::ENTITY_TYPE);
 
-            if (!$userRepository->checkBelongsToAnyOfTeams($userId, $teamIdList)) {
-                return false;
-            }
+            return $userRepository->checkBelongsToAnyOfTeams($userId, $teamIdList);
         }
 
-        return true;
+        return false;
     }
 
     /**

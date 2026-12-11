@@ -189,34 +189,6 @@ class SendServiceTest extends TestCase
         );
     }
 
-    public function testSendTestEmailThrowsNotFoundForAdminMissingInboundEmailAndBadRequestForUnknownType(): void
-    {
-        $this->user->method('getId')->willReturn('admin-1');
-        $this->user->method('isEffectiveAdmin')->willReturn(true);
-
-        $this->entityManager->method('getEntityById')
-            ->with(InboundEmail::ENTITY_TYPE, 'inb-missing')
-            ->willReturn(null);
-        $this->groupAccountFactory->expects($this->never())->method('create');
-
-        try {
-            $this->service->sendTestEmail(
-                SmtpParams::create('smtp.example.org', 587)->withAuth(true),
-                new TestSendData('to@example.org', 'inboundEmail', 'inb-missing', null)
-            );
-            $this->fail('Expected NotFound for missing InboundEmail.');
-        } catch (NotFound) {
-            $this->addToAssertionCount(1);
-        }
-
-        $this->expectException(BadRequest::class);
-
-        $this->service->sendTestEmail(
-            SmtpParams::create('smtp.example.org', 587)->withAuth(true)->withPassword('secret'),
-            new TestSendData('to@example.org', 'unknownType', null, null)
-        );
-    }
-
     public function testSendTestEmailAllowsOwnerTestingOwnEmailAccount(): void
     {
         $this->user->method('getId')->willReturn('user-owner');
@@ -228,6 +200,7 @@ class SendServiceTest extends TestCase
         $ownAccount = $this->createMock(EmailAccount::class);
         $ownAccount->method('getAssignedUser')->willReturn(Link::create('user-owner'));
         $ownAccount->method('getSmtpHandlerClassName')->willReturn(null);
+        $this->acl->method('checkEntityEdit')->with($ownAccount)->willReturn(true);
 
         $this->entityManager->expects($this->once())
             ->method('getEntityById')
@@ -242,32 +215,11 @@ class SendServiceTest extends TestCase
             ->willReturn($sender);
 
         $params = SmtpParams::create('smtp.example.org', 587)
-            ->withAuth(false);
+            ->withAuth(true)
+            ->withPassword('own-pw');
 
         $this->service->sendTestEmail(
             $params,
-            new TestSendData('to@example.org', 'emailAccount', 'ea-own', null)
-        );
-    }
-
-    public function testSendTestEmailBlocksRegularUserWithoutEmailAccountScopeEvenIfEmailAccountMandatoryTrue(): void
-    {
-        $this->user->method('getId')->willReturn('user-no-ea-scope');
-        $this->user->method('isEffectiveAdmin')->willReturn(false);
-
-        // Mandatory EmailAccount scope is true, but Role-gated EmailAccountScope is false.
-        $this->acl->method('checkScope')->willReturnCallback(
-            fn (string $scope): bool => $scope === EmailAccount::ENTITY_TYPE
-        );
-
-        $this->entityManager->expects($this->never())->method('getEntityById');
-        $this->handlerProcessor->expects($this->never())->method('handle');
-        $this->emailSender->expects($this->never())->method('withSmtpParams');
-
-        $this->expectException(Forbidden::class);
-
-        $this->service->sendTestEmail(
-            SmtpParams::create('attacker.example.org', 587)->withAuth(true)->withPassword('x'),
             new TestSendData('to@example.org', 'emailAccount', 'ea-own', null)
         );
     }

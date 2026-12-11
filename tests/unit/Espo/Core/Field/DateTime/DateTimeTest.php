@@ -404,5 +404,40 @@ class DateTimeTest extends TestCase
 
         $this->assertEquals($timestamp, $value->toTimestamp());
     }
+
+    public function testR18F1FromDateTimeWithTimezoneAndAddPreserveDstFallbackInstant(): void
+    {
+        $ny = new DateTimeZone('America/New_York');
+
+        // 2026-11-01 06:30:00 UTC is 01:30:00 EST (-05:00), the SECOND occurrence of the ambiguous 01:xx hour.
+        $utc = DateTime::fromString('2026-11-01 06:30:00');
+        $inNy = $utc->withTimezone($ny);
+
+        $this->assertSame(
+            '2026-11-01 06:30:00',
+            $inNy->toString(),
+            'R18-F1: withTimezone() across DST fall-back ambiguous hour must preserve UTC instant (no -3600s shift).'
+        );
+        $this->assertSame($utc->toTimestamp(), $inNy->toTimestamp());
+        $this->assertSame('America/New_York', $inNy->getTimezone()->getName());
+        $this->assertSame(-18000, $inNy->getDateTime()->getOffset());
+
+        // Direct fromDateTime() with microseconds during ambiguous hour must truncate microseconds without shifting UTC.
+        $rawEst = new \DateTimeImmutable('2026-11-01 01:30:00.123456 -05:00');
+        $rawEstNy = $rawEst->setTimezone($ny);
+        $wrapped = DateTime::fromDateTime($rawEstNy);
+        $this->assertSame('2026-11-01 06:30:00', $wrapped->toString());
+        $this->assertSame(0, (int) $wrapped->getDateTime()->format('u'));
+
+        // Stepping forward by PT30M across fall-back boundary must advance monotonically (never loop backwards).
+        $step0 = DateTime::fromString('2026-11-01 05:45:00')->withTimezone($ny); // 01:45 EDT (-04:00)
+        $step1 = $step0->add(new DateInterval('PT30M'));                         // 01:15 EST (-05:00) = 06:15 UTC
+        $step2 = $step1->add(new DateInterval('PT30M'));                         // 01:45 EST (-05:00) = 06:45 UTC
+
+        $this->assertSame('2026-11-01 06:15:00', $step1->toString());
+        $this->assertSame('2026-11-01 06:45:00', $step2->toString());
+        $this->assertTrue($step1->isGreaterThan($step0));
+        $this->assertTrue($step2->isGreaterThan($step1));
+    }
 }
 

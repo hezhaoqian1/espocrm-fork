@@ -70,8 +70,6 @@ class ArrayValue extends Database
             throw new RuntimeException("ArrayValue: Bad value passed to JSON_ARRAY attribute '$attribute'.");
         }
 
-        $valueList = array_unique($valueList);
-
         if (!$entity->isNew() && !$populateMode) {
             $this->entityManager->getTransactionManager()
                 ->run(
@@ -95,7 +93,7 @@ class ArrayValue extends Database
     }
 
     /**
-     * @param string[] $valueList
+     * @param mixed[] $valueList
      */
     private function storeInternal(
         CoreEntity $entity,
@@ -104,7 +102,35 @@ class ArrayValue extends Database
         array $valueList,
     ): void {
 
-        $toSkipValueList = [];
+        $itemMaxLength = $this->entityManager
+            ->getDefs()
+            ->getEntity(ArrayValueEntity::ENTITY_TYPE)
+            ->getField(ArrayValueEntity::FIELD_VALUE)
+            ->getParam(FieldParam::MAX_LENGTH) ?? self::ITEM_MAX_LENGTH;
+
+        $normalizedList = [];
+        $desiredSet = [];
+
+        foreach ($valueList as $value) {
+            if (!is_string($value)) {
+                continue;
+            }
+
+            if (mb_strlen($value) > $itemMaxLength) {
+                $value = mb_substr($value, 0, $itemMaxLength);
+            }
+
+            $key = 's:' . $value;
+
+            if (isset($desiredSet[$key])) {
+                continue;
+            }
+
+            $desiredSet[$key] = true;
+            $normalizedList[] = $value;
+        }
+
+        $keptSet = [];
 
         if (!$entity->isNew() && !$populateMode) {
             $existingList = $this
@@ -118,33 +144,25 @@ class ArrayValue extends Database
                 ->find();
 
             foreach ($existingList as $existing) {
-                if (!in_array($existing->getValue(), $valueList)) {
+                $existingValue = $existing->getValue();
+
+                if (
+                    !is_string($existingValue) ||
+                    !isset($desiredSet['s:' . $existingValue]) ||
+                    isset($keptSet['s:' . $existingValue])
+                ) {
                     $this->deleteFromDb($existing->getId());
 
                     continue;
                 }
 
-                $toSkipValueList[] = $existing->getValue();
+                $keptSet['s:' . $existingValue] = true;
             }
         }
 
-        $itemMaxLength = $this->entityManager
-            ->getDefs()
-            ->getEntity(ArrayValueEntity::ENTITY_TYPE)
-            ->getField(ArrayValueEntity::FIELD_VALUE)
-            ->getParam(FieldParam::MAX_LENGTH) ?? self::ITEM_MAX_LENGTH;
-
-        foreach ($valueList as $value) {
-            if (in_array($value, $toSkipValueList)) {
+        foreach ($normalizedList as $value) {
+            if (isset($keptSet['s:' . $value])) {
                 continue;
-            }
-
-            if (!is_string($value)) {
-                continue;
-            }
-
-            if (mb_strlen($value) > $itemMaxLength) {
-                $value = mb_substr($value, 0, $itemMaxLength);
             }
 
             $arrayValue = $this->getNew();

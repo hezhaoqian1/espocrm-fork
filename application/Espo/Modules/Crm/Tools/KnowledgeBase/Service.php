@@ -100,7 +100,7 @@ class Service
             ->getRDBRepositoryByClass(Attachment::class)
             ->getById($attachmentId);
 
-        if (!$attachment) {
+        if (!$attachment || $attachment->isBeingUploaded()) {
             return null;
         }
 

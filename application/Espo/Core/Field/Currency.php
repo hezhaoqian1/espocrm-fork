@@ -38,8 +38,6 @@ use InvalidArgumentException;
  */
 class Currency
 {
-    private const int DEFAULT_SCALE = 14;
-
     /** @var numeric-string */
     private string $amount;
     private string $code;
@@ -63,6 +61,12 @@ class Currency
             $amount = (string) $amount;
         } else if (is_float($amount)) {
             $amount = self::floatToString($amount);
+        } else {
+            $normalized = CalculatorUtil::normalizeNumericString($amount);
+
+            if (preg_match('/^0\.\d+\z/', $amount) !== 1) {
+                $amount = $normalized;
+            }
         }
 
         $this->amount = $amount;
@@ -216,7 +220,6 @@ class Currency
      */
     private static function floatToString(float $amount): string
     {
-        /** @var numeric-string */
-        return rtrim(rtrim(sprintf('%.' . self::DEFAULT_SCALE . 'f', $amount), '0'), '.');
+        return CalculatorUtil::floatToDecimalString($amount);
     }
 }

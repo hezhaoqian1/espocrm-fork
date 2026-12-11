@@ -29,8 +29,8 @@
 
 namespace Espo\Core\FieldProcessing\EmailAddress;
 
-use Espo\Repositories\EmailAddress as Repository;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 
 use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
@@ -47,21 +47,167 @@ class AccessChecker
 
     public function checkEdit(User $user, EmailAddress $emailAddress, Entity $excludeEntity): bool
     {
-        /** @var Repository $repository */
-        $repository = $this->entityManager->getRepository('EmailAddress');
+        if (!$this->checkLinkedUsersEditable($user, $emailAddress, $excludeEntity)) {
+            return false;
+        }
 
-        $entityWithSameAddressList = $repository->getEntityListByAddressId($emailAddress->getId(), $excludeEntity);
+        $where = [
+            'emailAddressId' => $emailAddress->getId(),
+            'entityType!=' => User::ENTITY_TYPE,
+            Attribute::DELETED => false,
+        ];
 
-        foreach ($entityWithSameAddressList as $e) {
-            if ($this->aclManager->checkEntityEdit($user, $e)) {
+        if ($excludeEntity->hasId() && $excludeEntity->getEntityType() !== User::ENTITY_TYPE) {
+            $where[] = [
+                'OR' => [
+                    'entityType!=' => $excludeEntity->getEntityType(),
+                    'entityId!=' => $excludeEntity->getId(),
+                ],
+            ];
+        }
+
+        $itemList = $this->entityManager
+            ->getRDBRepository(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->sth()
+            ->select(['entityType', 'entityId'])
+            ->where($where)
+            ->find();
+
+        foreach ($itemList as $item) {
+            $itemEntityType = $item->get('entityType');
+            $itemEntityId = $item->get('entityId');
+
+            if (
+                !is_string($itemEntityType) ||
+                $itemEntityType === '' ||
+                !is_string($itemEntityId) ||
+                $itemEntityId === ''
+            ) {
+                continue;
+            }
+
+            if (!$this->entityManager->hasRepository($itemEntityType)) {
+                continue;
+            }
+
+            $e = $this->entityManager->getEntityById($itemEntityType, $itemEntityId);
+
+            if (!$e) {
+                continue;
+            }
+
+            if (!$this->aclManager->checkEntityEdit($user, $e)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether any super-admin or system User (including inactive or soft-deleted) is linked to this EmailAddress.
+     */
+    public function isLinkedToProtectedUser(EmailAddress $emailAddress, ?Entity $excludeEntity = null): bool
+    {
+        $userLinkWhere = [
+            'emailAddressId' => $emailAddress->getId(),
+            'entityType' => User::ENTITY_TYPE,
+            Attribute::DELETED => false,
+        ];
+
+        if (
+            $excludeEntity !== null &&
+            $excludeEntity->getEntityType() === User::ENTITY_TYPE &&
+            $excludeEntity->hasId()
+        ) {
+            $userLinkWhere['entityId!='] = $excludeEntity->getId();
+        }
+
+        $userLinks = $this->entityManager
+            ->getRDBRepository(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->sth()
+            ->select(['entityId'])
+            ->where($userLinkWhere)
+            ->find();
+
+        foreach ($userLinks as $link) {
+            $userId = $link->get('entityId');
+
+            if (!is_string($userId) || $userId === '') {
+                continue;
+            }
+
+            $linkedUser = $this->findUserIncludingDeleted($userId);
+
+            if ($linkedUser instanceof User && ($linkedUser->isSuperAdmin() || $linkedUser->isSystem())) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function checkLinkedUsersEditable(User $user, EmailAddress $emailAddress, Entity $excludeEntity): bool
+    {
+        $userLinkWhere = [
+            'emailAddressId' => $emailAddress->getId(),
+            'entityType' => User::ENTITY_TYPE,
+            Attribute::DELETED => false,
+        ];
+
+        if ($excludeEntity->getEntityType() === User::ENTITY_TYPE && $excludeEntity->hasId()) {
+            $userLinkWhere['entityId!='] = $excludeEntity->getId();
+        }
+
+        $userLinks = $this->entityManager
+            ->getRDBRepository(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->sth()
+            ->select(['entityId'])
+            ->where($userLinkWhere)
+            ->find();
+
+        foreach ($userLinks as $link) {
+            $userId = $link->get('entityId');
+
+            if (!is_string($userId) || $userId === '') {
+                continue;
+            }
+
+            $linkedUser = $this->findUserIncludingDeleted($userId);
+
+            if (!$linkedUser instanceof User) {
+                continue;
+            }
+
+            if ($linkedUser->isSuperAdmin() || $linkedUser->isSystem()) {
+                if ($user->isSystem() && $user->getScopes() === null) {
+                    continue;
+                }
+
+                if (!$user->isSuperAdmin()) {
+                    return false;
+                }
+
+                if (!$this->aclManager->checkEntityEdit($user, $linkedUser)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ((bool) $linkedUser->get(Attribute::DELETED) || !$linkedUser->isActive()) {
+                continue;
+            }
+
+            if ($this->aclManager->checkEntityEdit($user, $linkedUser)) {
                 continue;
             }
 
             if (
-                $e instanceof User &&
-                $e->isPortal() &&
+                $linkedUser->isPortal() &&
                 $excludeEntity->getEntityType() === 'Contact' &&
-                $e->get('contactId') === $excludeEntity->getId()
+                $excludeEntity->hasId() &&
+                $linkedUser->get('contactId') === $excludeEntity->getId()
             ) {
                 continue;
             }
@@ -70,5 +216,21 @@ class AccessChecker
         }
 
         return true;
+    }
+
+    private function findUserIncludingDeleted(string $userId): ?User
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(User::ENTITY_TYPE)
+            ->where([Attribute::ID => $userId])
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($query)
+            ->findOne();
     }
 }

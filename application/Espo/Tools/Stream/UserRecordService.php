@@ -41,12 +41,16 @@ use Espo\Entities\User;
 use Espo\Entities\Note;
 use Espo\Entities\Email;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\AclManager;
 use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\NoteHelper;
@@ -55,12 +59,10 @@ use Espo\Tools\Stream\RecordService\QueryHelper;
 class UserRecordService
 {
     private const string FILTER_POSTS = 'posts';
-    private const int FILTERED_FIRST_BATCH_MIN_SIZE = 20;
-    private const int FILTERED_OFFSET_MIN_BATCH_SIZE = 50;
-    private const int FILTERED_MAX_BATCH_SIZE = 100;
-    private const int FILTERED_DEFAULT_BATCH_SIZE = 100;
-    private const int FILTERED_MAX_BATCHES = 50;
-    private const int FILTERED_MAX_UNCACHED_ACL_CHECKS = 500;
+    private const int MIN_FILTER_BATCH_SIZE = 50;
+    private const int SEEK_FILTER_BATCH_SIZE = 200;
+    private const int MAX_DENIED_SCAN = 2000;
+    private const int MAX_OFFSET_FALLBACK_BATCHES = 200;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -86,7 +88,10 @@ class UserRecordService
     {
         $userId ??= $this->user->getId();
 
-        if ($this->user->isPortal() && $userId !== $this->user->getId()) {
+        if (
+            $userId !== $this->user->getId() &&
+            $this->acl->getPermissionLevel(Acl\Permission::USER) === Table::LEVEL_NO
+        ) {
             throw new Forbidden("No user permission access.");
         }
 
@@ -103,71 +108,29 @@ class UserRecordService
             throw new Forbidden("No user permission access.");
         }
 
-        $offset = max(0, $searchParams->getOffset() ?? 0);
+        $offset = $searchParams->getOffset() ?? 0;
         $maxSize = $searchParams->getMaxSize();
-
-        if ($maxSize !== null) {
-            $maxSize = max(0, $maxSize);
-        }
+        $isCrossUser = $user->getId() !== $this->user->getId();
+        $needsCallerAclFilter = $isCrossUser && !$this->acl->checkAdmin();
+        $needsEmailDataFilter = !$needsCallerAclFilter &&
+            !($this->user->isEffectiveAdmin() && !$this->user->isPortal() && $this->acl->checkAdmin());
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
             ->order('number', Order::DESC);
 
-        $isCrossUserNonAdmin =
-            $user->getId() !== $this->user->getId() &&
-            !$this->user->isEffectiveAdmin();
+        if ($needsCallerAclFilter) {
+            $callerIgnoreWhere = $this->getSubscriptionIgnoreWhereClause($this->user);
 
-        if ($isCrossUserNonAdmin) {
-            $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+            if ($callerIgnoreWhere !== []) {
+                $baseBuilder->where($callerIgnoreWhere);
+            }
 
-            return $this->findFilteredForRequester(
-                offset: $offset,
-                maxSize: $maxSize,
-                batchFetcher: function (?int $beforeNumber, int $batchSize) use ($user, $baseBuilder, $searchParams): array {
-                    $iterBuilder = (clone $baseBuilder)->limit(0, $batchSize);
-
-                    if ($beforeNumber !== null) {
-                        $iterBuilder->where(['number<' => $beforeNumber]);
-                    }
-
-                    $queryList = [];
-
-                    $this->buildSubscriptionQueries($user, $iterBuilder, $queryList, $searchParams);
-                    $this->buildSubscriptionSuperQuery($user, $iterBuilder, $queryList, $searchParams);
-                    $this->buildPostedToUserQuery($user, $iterBuilder, $queryList);
-                    $this->buildPostedToPortalQuery($user, $iterBuilder, $queryList);
-                    $this->buildPostedToTeamsQuery($user, $iterBuilder, $queryList);
-                    $this->buildPostedByUserQuery($user, $iterBuilder, $queryList);
-                    $this->buildPostedToGlobalQuery($user, $iterBuilder, $queryList);
-
-                    $unionBuilder = $this->entityManager
-                        ->getQueryBuilder()
-                        ->union()
-                        ->all()
-                        ->order('number', Order::DESC)
-                        ->limit(0, $batchSize);
-
-                    foreach ($queryList as $query) {
-                        $unionBuilder->query($query);
-                    }
-
-                    $sql = $this->entityManager
-                        ->getQueryComposer()
-                        ->compose($unionBuilder->build());
-
-                    $sth = $this->entityManager
-                        ->getRDBRepositoryByClass(Note::class)
-                        ->findBySql($sql);
-
-                    /** @var Note[] */
-                    return iterator_to_array($sth);
-                },
-            );
-        }
-
-        if ($maxSize !== null) {
+            if ($this->user->isPortal()) {
+                $baseBuilder->where(['isInternal' => false]);
+            }
+        } elseif (!$needsEmailDataFilter && $maxSize !== null) {
             $baseBuilder->limit(0, $offset + $maxSize + 1);
         }
 
@@ -181,7 +144,7 @@ class UserRecordService
         $this->buildPostedByUserQuery($user, $baseBuilder, $queryList);
         $this->buildPostedToGlobalQuery($user, $baseBuilder, $queryList);
 
-        return $this->processQueryList($queryList, $offset, $maxSize);
+        return $this->processQueryList($queryList, $offset, $maxSize, $needsCallerAclFilter, $needsEmailDataFilter);
     }
 
     /**
@@ -194,7 +157,10 @@ class UserRecordService
      */
     public function findOwn(string $userId, SearchParams $searchParams): RecordCollection
     {
-        if ($this->user->isPortal() && $userId !== $this->user->getId()) {
+        if (
+            $userId !== $this->user->getId() &&
+            $this->acl->getPermissionLevel(Acl\Permission::USER) === Table::LEVEL_NO
+        ) {
             throw new Forbidden("No user permission access.");
         }
 
@@ -209,182 +175,36 @@ class UserRecordService
             throw new Forbidden("No user permission access.");
         }
 
-        $offset = max(0, $searchParams->getOffset() ?? 0);
+        $offset = $searchParams->getOffset() ?? 0;
         $maxSize = $searchParams->getMaxSize();
-
-        if ($maxSize !== null) {
-            $maxSize = max(0, $maxSize);
-        }
+        $needsCallerAclFilter = !$this->acl->checkAdmin();
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
-            ->where(['createdById' => $user->getId()])
-            ->where($this->getSubscriptionIgnoreWhereClause($this->user))
             ->order('number', Order::DESC);
 
-        if ($this->user->isPortal()) {
-            $baseBuilder->where(['isInternal' => false]);
-        }
+        if ($needsCallerAclFilter) {
+            $callerIgnoreWhere = $this->getSubscriptionIgnoreWhereClause($this->user);
 
-        if ($this->user->isEffectiveAdmin()) {
-            $adminBuilder = clone $baseBuilder;
-
-            if ($maxSize !== null) {
-                $adminBuilder->limit(0, $offset + $maxSize + 1);
+            if ($callerIgnoreWhere !== []) {
+                $baseBuilder->where($callerIgnoreWhere);
             }
 
-            return $this->processQueryList([$adminBuilder->build()], $offset, $maxSize);
-        }
-
-        return $this->findFilteredForRequester(
-            offset: $offset,
-            maxSize: $maxSize,
-            batchFetcher: function (?int $beforeNumber, int $batchSize) use ($baseBuilder): array {
-                $iterBuilder = (clone $baseBuilder)->limit(0, $batchSize);
-
-                if ($beforeNumber !== null) {
-                    $iterBuilder->where(['number<' => $beforeNumber]);
-                }
-
-                $batchCollection = $this->entityManager
-                    ->getRDBRepositoryByClass(Note::class)
-                    ->clone($iterBuilder->build())
-                    ->find();
-
-                /** @var Note[] */
-                return iterator_to_array($batchCollection);
-            },
-        );
-    }
-
-    /**
-     * @param callable(?int, int): Note[] $batchFetcher
-     * @return RecordCollection<Note>
-     */
-    private function findFilteredForRequester(
-        int $offset,
-        ?int $maxSize,
-        callable $batchFetcher,
-    ): RecordCollection {
-        if ($maxSize === null) {
-            $firstBatchSize = self::FILTERED_DEFAULT_BATCH_SIZE;
-        } else if ($offset === 0) {
-            $firstBatchSize = min(
-                max($maxSize + 1, self::FILTERED_FIRST_BATCH_MIN_SIZE),
-                self::FILTERED_MAX_BATCH_SIZE,
-            );
-        } else {
-            $firstBatchSize = min(
-                max($offset + $maxSize + 1, self::FILTERED_OFFSET_MIN_BATCH_SIZE),
-                self::FILTERED_MAX_BATCH_SIZE,
-            );
-        }
-
-        $needed = $maxSize !== null ? $maxSize + 1 : null;
-
-        /** @var Note[] $pageList */
-        $pageList = [];
-        /** @var array<string, bool> $aclCache */
-        $aclCache = [];
-        $skippedCount = 0;
-        $uncachedAclChecks = 0;
-        $beforeNumber = null;
-
-        for ($batchIndex = 0; $batchIndex < self::FILTERED_MAX_BATCHES; $batchIndex++) {
-            $currentBatchSize = $batchIndex === 0 ? $firstBatchSize : self::FILTERED_MAX_BATCH_SIZE;
-
-            $batch = $batchFetcher($beforeNumber, $currentBatchSize);
-
-            if ($batch === []) {
-                break;
+            if ($this->user->isPortal()) {
+                $baseBuilder->where(['isInternal' => false]);
             }
-
-            $lastNumber = end($batch)->getNumber();
-
-            foreach ($batch as $note) {
-                $allowed = $this->checkNoteReadForRequester($note, $aclCache, $uncachedAclChecks);
-
-                if ($allowed === null) {
-                    break 2;
-                }
-
-                if (!$allowed) {
-                    continue;
-                }
-
-                if ($skippedCount < $offset) {
-                    $skippedCount++;
-
-                    continue;
-                }
-
-                $pageList[] = $note;
-
-                if ($needed !== null && count($pageList) >= $needed) {
-                    break 2;
-                }
-            }
-
-            if (count($batch) < $currentBatchSize) {
-                break;
-            }
-
-            $beforeNumber = $lastNumber;
+        } elseif ($maxSize !== null) {
+            $baseBuilder->limit(0, $offset + $maxSize + 1);
         }
 
-        /** @var \Espo\ORM\Collection<Note> $collection */
-        $collection = $this->entityManager
-            ->getCollectionFactory()
-            ->create(Note::ENTITY_TYPE, $pageList);
+        $queryList = [
+            (clone $baseBuilder)
+                ->where(['createdById' => $user->getId()])
+                ->build(),
+        ];
 
-        foreach ($collection as $e) {
-            $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $this->user);
-            $this->noteHelper->prepare($e);
-        }
-
-        $this->massNotePreparator->prepare($collection);
-
-        return RecordCollection::createNoCount($collection, $maxSize);
-    }
-
-    /**
-     * @param array<string, bool> $aclCache
-     * @return ?bool Null when the per-request uncached ACL check budget is exhausted.
-     */
-    private function checkNoteReadForRequester(Note $note, array &$aclCache, int &$uncachedAclChecks): ?bool
-    {
-        $parentType = $note->getParentType();
-        $parentId = $note->getParentId();
-        $relatedType = $note->getRelatedType();
-        $relatedId = $note->getRelatedId();
-
-        // Only cache notes anchored to a parent entity (standalone posts have per-note targets/creators).
-        $cacheKey = null;
-
-        if ($parentType && $parentId) {
-            $internalFlag = $this->user->isPortal() && $note->isInternal() ? '1' : '0';
-            $cacheKey = $internalFlag . '|' . $parentType . '|' . $parentId . '|' .
-                ($relatedType ?? '') . '|' . ($relatedId ?? '');
-
-            if (array_key_exists($cacheKey, $aclCache)) {
-                return $aclCache[$cacheKey];
-            }
-        }
-
-        if ($uncachedAclChecks >= self::FILTERED_MAX_UNCACHED_ACL_CHECKS) {
-            return null;
-        }
-
-        $uncachedAclChecks++;
-        $allowed = $this->acl->tryCheck($note, Table::ACTION_READ);
-
-        if ($cacheKey !== null) {
-            $aclCache[$cacheKey] = $allowed;
-        }
-
-        return $allowed;
+        return $this->processQueryList($queryList, $offset, $maxSize, $needsCallerAclFilter);
     }
 
     /**
@@ -394,10 +214,6 @@ class UserRecordService
     {
         $ignoreScopeList = $this->helper->getIgnoreScopeList($user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($user);
-
-        if ($ignoreScopeList === [] && $ignoreRelatedScopeList === []) {
-            return [];
-        }
 
         $whereClause = [];
 
@@ -421,9 +237,14 @@ class UserRecordService
 
         if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList, true)) {
             $whereClause[] = [
-                'type!=' => [
-                    Note::TYPE_EMAIL_RECEIVED,
-                    Note::TYPE_EMAIL_SENT,
+                'OR' => [
+                    ['type' => null],
+                    [
+                        'type!=' => [
+                            Note::TYPE_EMAIL_RECEIVED,
+                            Note::TYPE_EMAIL_SENT,
+                        ],
+                    ],
                 ],
             ];
         }
@@ -462,38 +283,51 @@ class UserRecordService
             'isInternal' => false,
         ]);
 
-        $orGroup = [
-            [
-                'relatedId' => null,
-            ],
-            [
-                'relatedId!=' => null,
-                'relatedType!=' => $this->helper->getNotAllEntityTypeList($user),
-            ],
-        ];
+        $notAllEntityTypeList = $this->helper->getNotAllEntityTypeList($user);
 
         $aclManager = $this->getUserAclManager($user);
+        $canReadEmail = $aclManager !== null && $aclManager->check($user, Email::ENTITY_TYPE, Table::ACTION_READ);
+        $isEmailRestricted = in_array(Email::ENTITY_TYPE, $notAllEntityTypeList, true);
 
-        if ($aclManager && $aclManager->check($user, Email::ENTITY_TYPE, Table::ACTION_READ)) {
-            $orGroup[] = [
-                'relatedId!=' => null,
-                'relatedType' => Email::ENTITY_TYPE,
-                'noteUser.userId' => $user->getId(),
+        if ($notAllEntityTypeList !== []) {
+            $orGroup = [
+                [
+                    'relatedId' => null,
+                ],
+                [
+                    'relatedId!=' => null,
+                    'relatedType!=' => $notAllEntityTypeList,
+                ],
             ];
 
-            $builder->leftJoin(
-                'noteUser',
-                'noteUser', [
-                    'noteUser.noteId=:' => 'id',
-                    'noteUser.deleted' => false,
-                    'note.relatedType' => Email::ENTITY_TYPE,
-                ]
-            );
+            if ($canReadEmail && $isEmailRestricted) {
+                $readableEmailsQuery = $this->queryHelper->buildPortalReadableEmailSubquery($user);
+
+                if ($readableEmailsQuery !== null) {
+                    $orGroup[] = [
+                        'relatedId!=' => null,
+                        'relatedType' => Email::ENTITY_TYPE,
+                        'relatedId=s' => $readableEmailsQuery,
+                        'id=s' => SelectBuilder::create()
+                            ->from('NoteUser')
+                            ->select('noteId')
+                            ->where([
+                                'userId' => $user->getId(),
+                                'deleted' => false,
+                            ])
+                            ->build(),
+                    ];
+                }
+            }
+
+            $builder->where([
+                'OR' => $orGroup,
+            ]);
         }
 
-        $builder->where([
-            'OR' => $orGroup,
-        ]);
+        if ($isEmailRestricted || !$canReadEmail) {
+            $builder->where($this->queryHelper->buildRestrictedEmailNoteGuard());
+        }
 
         $queryList[] = $builder->build();
     }
@@ -527,13 +361,6 @@ class UserRecordService
 
         if ($user->isPortal()) {
             $this->buildSubscriptionQueriesPortal($user, $builder, $queryList);
-
-            return;
-        }
-
-        if ($searchParams->getPrimaryFilter() === self::FILTER_POSTS) {
-            // No need access control as posts do not have a 'related' link.
-            $queryList[] = $builder->build();
 
             return;
         }
@@ -676,17 +503,207 @@ class UserRecordService
     private function processQueryList(
         array $queryList,
         int $offset,
-        ?int $maxSize
+        ?int $maxSize,
+        bool $needsCallerAclFilter = false,
+        bool $needsEmailDataFilter = false,
     ): RecordCollection {
+        if ($queryList === []) {
+            return RecordCollection::createNoCount(new EntityCollection([], Note::ENTITY_TYPE), $maxSize);
+        }
 
+        if (!$needsCallerAclFilter && !$needsEmailDataFilter) {
+            $collection = $this->executeUnionQuery($queryList, $offset, $maxSize !== null ? $maxSize + 1 : null);
+
+            foreach ($collection as $e) {
+                $this->loadNoteAdditionalFields($e);
+                $this->noteAccessControl->apply($e, $this->user);
+                $this->noteHelper->prepare($e, $this->acl);
+            }
+
+            $this->massNotePreparator->prepare($collection);
+
+            return RecordCollection::createNoCount($collection, $maxSize);
+        }
+
+        $canReadEmailScope = false;
+        $hasValidEmailRepo = false;
+
+        if ($needsEmailDataFilter) {
+            try {
+                $canReadEmailScope = $this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $canReadEmailScope = false;
+            }
+
+            $hasValidEmailRepo = $this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE);
+        }
+
+        $targetReadable = $maxSize !== null ? $offset + $maxSize + 1 : null;
+        $minBatch = ($offset > 0 || $maxSize === null)
+            ? self::SEEK_FILTER_BATCH_SIZE
+            : self::MIN_FILTER_BATCH_SIZE;
+        $batchSize = $maxSize !== null ? max($maxSize + 1, $minBatch) : self::SEEK_FILTER_BATCH_SIZE;
+
+        $cursorNumber = null;
+        $fallbackOffset = 0;
+        $fallbackBatches = 0;
+        $seenReadable = 0;
+        $deniedCount = 0;
+        $stoppedByBudget = false;
+        /** @var list<Note> $pageNotes */
+        $pageNotes = [];
+        $isPortalCaller = $this->user->isPortal();
+
+        while (true) {
+            if ($cursorNumber !== null) {
+                $boundedQueries = array_map(
+                    static fn (Select $q): Select => SelectBuilder::create()
+                        ->clone($q)
+                        ->where(['number<' => $cursorNumber])
+                        ->limit(0, $batchSize)
+                        ->build(),
+                    $queryList
+                );
+                $batchCollection = $this->executeUnionQuery($boundedQueries, 0, $batchSize);
+            } else {
+                $branchLimit = $fallbackOffset + $batchSize;
+                $boundedQueries = array_map(
+                    static fn (Select $q): Select => SelectBuilder::create()
+                        ->clone($q)
+                        ->limit(0, $branchLimit)
+                        ->build(),
+                    $queryList
+                );
+                $batchCollection = $this->executeUnionQuery($boundedQueries, $fallbackOffset, $batchSize);
+            }
+
+            /** @var array<string, Entity> $batchEmailMap */
+            $batchEmailMap = [];
+
+            if ($needsEmailDataFilter && $canReadEmailScope && $hasValidEmailRepo) {
+                $batchEmailIds = [];
+
+                foreach ($batchCollection as $e) {
+                    foreach ($this->extractNoteEmailIds($e) as $emId) {
+                        $batchEmailIds[$emId] = true;
+                    }
+                }
+
+                if ($batchEmailIds !== []) {
+                    $emails = $this->entityManager
+                        ->getRDBRepository(Email::ENTITY_TYPE)
+                        ->where([Attribute::ID => array_map('strval', array_keys($batchEmailIds))])
+                        ->find();
+
+                    foreach ($emails as $email) {
+                        $batchEmailMap[$email->getId()] = $email;
+                    }
+                }
+            }
+
+            $batchCount = 0;
+            $batchLastNumber = null;
+
+            foreach ($batchCollection as $e) {
+                $batchCount++;
+                $rawNumber = $e->get('number');
+
+                if (is_int($rawNumber) || (is_string($rawNumber) && ctype_digit($rawNumber))) {
+                    $num = (int) $rawNumber;
+
+                    if ($batchLastNumber === null || $num < $batchLastNumber) {
+                        $batchLastNumber = $num;
+                    }
+                }
+
+                $isAllowed = $needsCallerAclFilter
+                    ? (!($isPortalCaller && $e->isInternal()) && $this->acl->tryCheck($e, Table::ACTION_READ))
+                    : $this->isAllowedForSameUserEmailDataFilter(
+                        $e,
+                        $isPortalCaller,
+                        $canReadEmailScope,
+                        $hasValidEmailRepo,
+                        $batchEmailMap
+                    );
+
+                if (!$isAllowed) {
+                    $deniedCount++;
+
+                    if ($deniedCount >= self::MAX_DENIED_SCAN) {
+                        $stoppedByBudget = true;
+
+                        break 2;
+                    }
+
+                    continue;
+                }
+
+                if ($seenReadable >= $offset) {
+                    $pageNotes[] = $e;
+                }
+
+                $seenReadable++;
+
+                if ($targetReadable !== null && $seenReadable >= $targetReadable) {
+                    break 2;
+                }
+            }
+
+            if ($batchCount < $batchSize) {
+                break;
+            }
+
+            if ($batchLastNumber !== null) {
+                if ($cursorNumber !== null && $batchLastNumber >= $cursorNumber) {
+                    break;
+                }
+
+                $cursorNumber = $batchLastNumber;
+            } else {
+                $fallbackBatches++;
+
+                if ($fallbackBatches >= self::MAX_OFFSET_FALLBACK_BATCHES) {
+                    $stoppedByBudget = true;
+
+                    break;
+                }
+
+                $fallbackOffset += $batchSize;
+            }
+        }
+
+        /** @var EntityCollection<Note> $collection */
+        $collection = new EntityCollection($pageNotes, Note::ENTITY_TYPE);
+
+        foreach ($collection as $e) {
+            $this->loadNoteAdditionalFields($e);
+            $this->noteAccessControl->apply($e, $this->user);
+            $this->noteHelper->prepare($e, $this->acl);
+        }
+
+        $this->massNotePreparator->prepare($collection);
+
+        if ($stoppedByBudget && count($collection) > 0) {
+            return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_MORE);
+        }
+
+        return RecordCollection::createNoCount($collection, $maxSize);
+    }
+
+    /**
+     * @param Select[] $queryList
+     * @return EntityCollection<Note>
+     */
+    private function executeUnionQuery(array $queryList, int $offset, ?int $limit): EntityCollection
+    {
         $builder = $this->entityManager
             ->getQueryBuilder()
             ->union()
             ->all()
             ->order('number', Order::DESC);
 
-        if ($maxSize !== null) {
-            $builder->limit($offset, $maxSize + 1);
+        if ($limit !== null) {
+            $builder->limit($offset, $limit);
         }
 
         foreach ($queryList as $query) {
@@ -703,18 +720,67 @@ class UserRecordService
             ->getRDBRepositoryByClass(Note::class)
             ->findBySql($sql);
 
-        $collection = $this->entityManager
+        return $this->entityManager
             ->getCollectionFactory()
             ->createFromSthCollection($sthCollection);
+    }
 
-        foreach ($collection as $e) {
-            $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $this->user);
-            $this->noteHelper->prepare($e);
+    /**
+     * @return string[]
+     */
+    private function extractNoteEmailIds(Note $note): array
+    {
+        $ids = [];
+
+        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+            $relatedId = $note->getRelatedId();
+
+            if (is_string($relatedId) && $relatedId !== '') {
+                $ids[$relatedId] = true;
+            }
         }
 
-        $this->massNotePreparator->prepare($collection);
+        $dataEmailId = $note->getData()->emailId ?? null;
 
-        return RecordCollection::createNoCount($collection, $maxSize);
+        if (is_string($dataEmailId) && $dataEmailId !== '') {
+            $ids[$dataEmailId] = true;
+        }
+
+        return array_map('strval', array_keys($ids));
+    }
+
+    /**
+     * @param array<string, Entity> $batchEmailMap
+     */
+    private function isAllowedForSameUserEmailDataFilter(
+        Note $note,
+        bool $isPortalCaller,
+        bool $canReadEmailScope,
+        bool $hasValidEmailRepo,
+        array $batchEmailMap,
+    ): bool {
+        if ($isPortalCaller && $note->isInternal()) {
+            return false;
+        }
+
+        $emailIds = $this->extractNoteEmailIds($note);
+
+        if ($emailIds === []) {
+            return true;
+        }
+
+        if (!$canReadEmailScope || !$hasValidEmailRepo) {
+            return false;
+        }
+
+        foreach ($emailIds as $emailId) {
+            $email = $batchEmailMap[$emailId] ?? null;
+
+            if (!$email instanceof Entity || !$this->acl->tryCheck($email, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

@@ -30,6 +30,7 @@
 namespace Espo\Core\FieldProcessing\Wysiwyg;
 
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil;
 use Espo\Entities\Attachment;
@@ -108,7 +109,7 @@ class Saver implements SaverInterface
 
             $attachment->setRelated($entity);
 
-            $this->entityManager->saveEntity($attachment);
+            $this->entityManager->saveEntity($attachment, [SaveOption::SKIP_MODIFIED_BY => true]);
         }
     }
 

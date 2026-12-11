@@ -37,7 +37,6 @@ use Espo\Core\Utils\Event\EventDispatcher;
 use Espo\Entities\CurrencyRecord;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
 use Espo\Tools\Currency\Exceptions\NotEnabled;
@@ -117,32 +116,38 @@ class SyncManager
 
     private function lock(): void
     {
-        $query = SelectBuilder::create()
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
             ->from(CurrencyRecord::ENTITY_TYPE)
             ->select([Attribute::ID])
+            ->where([Attribute::DELETED => false])
             ->order(Attribute::ID)
             ->forUpdate()
             ->build();
 
-        $sth = $this->entityManager->getQueryExecutor()->execute($query);
-
-        while ($sth->fetch() !== false) {
-        }
+        $this->entityManager->getQueryExecutor()->execute($query)->fetchAll();
     }
 
     public function refreshCache(): void
     {
+        $this->clearCache();
+        $this->dispatchUpdateEvent();
+
         $this->entityManager->getTransactionManager()->run(function () {
             $this->syncToConfigInTransaction();
         });
 
-        $this->dispatchUpdateEvent();
         $this->clearCache();
+        $this->dispatchUpdateEvent();
     }
 
     private function syncToConfigInTransaction(): void
     {
         $this->lock();
+
+        $this->clearCache();
+        $this->dispatchUpdateEvent();
 
         $rates = $this->configDataProvider->getCurrencyRates()->toAssoc();
 
@@ -155,17 +160,27 @@ class SyncManager
      */
     public function updateCode(string $code): void
     {
-        $rates = $this->configDataProvider->getCurrencyRates()->toAssoc();
-
-        $rate = $this->rateEntryProvider->getRate($code) ?? '1.0';
-
-        $rates[$code] = (float) $rate;
-
-        $this->configWriter->set('currencyRates', $rates);
-        $this->configWriter->save();
-
-        $this->dispatchUpdateEvent();
         $this->clearCache();
+        $this->dispatchUpdateEvent();
+
+        $this->entityManager->getTransactionManager()->run(function () use ($code): void {
+            $this->lock();
+
+            $this->clearCache();
+            $this->dispatchUpdateEvent();
+
+            $rates = $this->configDataProvider->getCurrencyRates()->toAssoc();
+
+            $rate = $this->rateEntryProvider->getRate($code) ?? '1.0';
+
+            $rates[$code] = (float) $rate;
+
+            $this->configWriter->set('currencyRates', $rates);
+            $this->configWriter->save();
+        });
+
+        $this->clearCache();
+        $this->dispatchUpdateEvent();
     }
 
     private function clearCache(): void

@@ -62,7 +62,7 @@ class SmsUserSetup implements UserSetup
     {
         $code = $payloadData->code ?? null;
 
-        if ($code === null) {
+        if (!is_string($code)) {
             throw new BadRequest("No code.");
         }
 

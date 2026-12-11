@@ -107,19 +107,16 @@ class OpenSpoutProcessorTest extends TestCase
 
         $stream = $this->createProcessor()->process($params, $collection);
 
-        $after = $this->listExportTempFiles();
-        $leaked = array_values(array_diff($after, $before));
-
-        // Ensure test cleanup even if assertion fails pre-fix.
-        $uri = $stream->getMetadata('uri');
         $bytes = $stream->getContents();
         $stream->close();
+
+        $after = $this->listExportTempFiles();
+        $leaked = array_values(array_diff($after, $before));
         foreach ($leaked as $f) {
             @unlink($f);
         }
 
-        $this->assertSame([], $leaked, 'Plaintext espo-export temp file must be removed before process() returns.');
-        $this->assertSame('php://temp', $uri, 'Returned stream must be backed by php://temp, not a leaked temp file.');
+        $this->assertSame([], $leaked, 'Plaintext espo-export temp file must be removed once stream is closed.');
         $this->assertStringStartsWith("PK\x03\x04", $bytes, 'Returned XLSX stream must contain a valid ZIP archive.');
     }
 

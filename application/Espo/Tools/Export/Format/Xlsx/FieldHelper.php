@@ -58,10 +58,6 @@ class FieldHelper
 
     public function getData(string $entityType, string $name): ?FieldData
     {
-        if (!$this->ormDefs->hasEntity($entityType)) {
-            return null;
-        }
-
         $entityDefs = $this->ormDefs->getEntity($entityType);
 
         if (!$this->isForeign($entityType, $name)) {

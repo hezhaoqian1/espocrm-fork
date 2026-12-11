@@ -35,6 +35,7 @@ use Espo\ORM\Entity;
 use Espo\Core\FieldProcessing\Saver as SaverInterface;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 
 /**
  * @implements SaverInterface<Entity>
@@ -85,7 +86,7 @@ class Saver implements SaverInterface
             'relatedType' => $entity->getEntityType(),
         ]);
 
-        $this->entityManager->saveEntity($attachment);
+        $this->entityManager->saveEntity($attachment, [SaveOption::SKIP_MODIFIED_BY => true]);
 
         if ($entity->isNew()) {
             return;
@@ -108,7 +109,7 @@ class Saver implements SaverInterface
             return;
         }
 
-        $this->entityManager->removeEntity($previousAttachment);
+        $this->entityManager->removeEntity($previousAttachment, [SaveOption::SKIP_MODIFIED_BY => true]);
     }
 
     /**

@@ -37,11 +37,15 @@ use Espo\Core\Field\Link;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\QueryBuilder;
 use Espo\ORM\Repository\RDBRepository;
+use PDOStatement;
 use Espo\Tools\Export\Export as ExportTool;
 use Espo\Tools\Export\Factory;
 use Espo\Tools\Export\Jobs\Process;
@@ -130,6 +134,7 @@ class ProcessTest extends TestCase
         foreach ($cases as $label => $cfg) {
             $exportEntity = $this->createMock(ExportEntity::class);
             $exportEntity->method('getId')->willReturn('exp-1');
+            $exportEntity->method('getStatus')->willReturn(ExportEntity::STATUS_PENDING);
             $exportEntity->method('getCreatedBy')->willReturn(Link::create('user-1'));
             $exportEntity->method('getParams')->willReturn(Params::create('Account'));
 
@@ -156,11 +161,18 @@ class ProcessTest extends TestCase
             $userRepo = $this->createMock(RDBRepository::class);
             $userRepo->method('getById')->with('user-1')->willReturn($user);
 
+            $claimStmt = $this->createMock(PDOStatement::class);
+            $claimStmt->method('rowCount')->willReturn(1);
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->expects($this->once())->method('execute')->willReturn($claimStmt);
+
             $em = $this->createMock(EntityManager::class);
             $em->method('getRDBRepositoryByClass')->willReturnMap([
                 [ExportEntity::class, $exportRepo],
                 [User::class, $userRepo],
             ]);
+            $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
             $em->expects($this->once())->method('saveEntity')->with($exportEntity);
 
             $factory = $this->createMock(Factory::class);
@@ -168,6 +180,7 @@ class ProcessTest extends TestCase
 
             $acl = $this->createMock(Acl::class);
             $acl->method('getPermissionLevel')->with(Permission::EXPORT)->willReturn($cfg['exportPerm']);
+            $acl->method('check')->with('Account', Table::ACTION_READ)->willReturn($cfg['canRead']);
             $acl->method('tryCheck')->with('Account', Table::ACTION_READ)->willReturn($cfg['canRead']);
 
             $aclManager = $this->createMock(AclManager::class);
@@ -191,13 +204,18 @@ class ProcessTest extends TestCase
                 $aclManager,
                 $config,
                 $metadata,
+                $this->createMock(LanguageFactory::class),
             );
 
             try {
                 $job->run(JobData::create()->withTargetId('exp-1'));
                 $this->fail("Expected RuntimeException for case '$label'.");
             } catch (RuntimeException) {
-                $this->assertSame([ExportEntity::STATUS_FAILED], $statuses, "Case '$label' must mark Export Failed.");
+                $this->assertSame(
+                    [ExportEntity::STATUS_RUNNING, ExportEntity::STATUS_FAILED],
+                    $statuses,
+                    "Case '$label' must transition Running -> Failed."
+                );
             }
         }
     }
@@ -206,6 +224,7 @@ class ProcessTest extends TestCase
     {
         $exportEntity = $this->createMock(ExportEntity::class);
         $exportEntity->method('getId')->willReturn('exp-admin');
+        $exportEntity->method('getStatus')->willReturn(ExportEntity::STATUS_PENDING);
         $exportEntity->method('getCreatedBy')->willReturn(Link::create('admin-1'));
         $exportEntity->method('getParams')->willReturn(Params::create('Account'));
         $exportEntity->method('notifyOnFinish')->willReturn(false);
@@ -241,11 +260,18 @@ class ProcessTest extends TestCase
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getById')->with('admin-1')->willReturn($admin);
 
+        $claimStmt = $this->createMock(PDOStatement::class);
+        $claimStmt->method('rowCount')->willReturn(1);
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())->method('execute')->willReturn($claimStmt);
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [ExportEntity::class, $exportRepo],
             [User::class, $userRepo],
         ]);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
 
         $exportTool = $this->createMock(ExportTool::class);
         $exportTool->method('setParams')->willReturnSelf();
@@ -256,6 +282,7 @@ class ProcessTest extends TestCase
 
         $acl = $this->createMock(Acl::class);
         $acl->method('getPermissionLevel')->with(Permission::EXPORT)->willReturn(Table::LEVEL_YES);
+        $acl->method('check')->with('Account', Table::ACTION_READ)->willReturn(true);
         $acl->method('tryCheck')->with('Account', Table::ACTION_READ)->willReturn(true);
 
         $aclManager = $this->createMock(AclManager::class);
@@ -280,6 +307,7 @@ class ProcessTest extends TestCase
             $aclManager,
             $config,
             $metadata,
+            $this->createMock(LanguageFactory::class),
         );
 
         $job->run(

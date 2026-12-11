@@ -42,7 +42,7 @@ class DashboardTemplate extends Record
 {
     protected function checkAccess(): bool
     {
-        return $this->user->isEffectiveAdmin();
+        return $this->acl->checkAdmin();
     }
 
     /**
@@ -54,12 +54,18 @@ class DashboardTemplate extends Record
     {
         $data = $request->getParsedBody();
 
-        if (empty($data->id)) {
+        if (!isset($data->id) || !is_string($data->id) || $data->id === '') {
             throw new BadRequest();
         }
 
-        if (empty($data->userIdList)) {
+        if (!isset($data->userIdList) || !is_array($data->userIdList) || $data->userIdList === []) {
             throw new BadRequest();
+        }
+
+        foreach ($data->userIdList as $userId) {
+            if (!is_string($userId) || $userId === '') {
+                throw new BadRequest();
+            }
         }
 
         $this->getDashboardTemplateService()->deployTemplateToUsers(
@@ -73,17 +79,18 @@ class DashboardTemplate extends Record
 
     /**
      * @throws BadRequest
+     * @throws Forbidden
      * @throws NotFound
      */
     public function postActionDeployToTeam(Request $request): bool
     {
         $data = $request->getParsedBody();
 
-        if (empty($data->id)) {
+        if (!isset($data->id) || !is_string($data->id) || $data->id === '') {
             throw new BadRequest();
         }
 
-        if (empty($data->teamId)) {
+        if (!isset($data->teamId) || !is_string($data->teamId) || $data->teamId === '') {
             throw new BadRequest();
         }
 

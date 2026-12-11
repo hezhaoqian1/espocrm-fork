@@ -325,4 +325,167 @@ class HtmlizerTest extends TestCase
 
         $this->assertEquals('test t1 v1 v2 ', $html);
     }
+
+    public function testDateFormatWithNullAndEmptyDateReturnsEmptyString(): void
+    {
+        $entity = new Entity(
+            entityType: 'Test',
+            defs: [
+                'attributes' => $this->entityAttributes,
+            ],
+            entityManager: $this->entityManager,
+        );
+
+        $entity->setMultiple([
+            'name' => 'NoDate',
+            'date' => null,
+            'dateTime' => '',
+        ]);
+
+        $html = $this->htmlizer->render(
+            $entity,
+            '[{{dateFormat date}}][{{dateFormat dateTime}}]'
+        );
+
+        $this->assertSame('[][]', $html);
+    }
+
+    public function testNullEnumValueSkipsTranslateOption(): void
+    {
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->willReturnCallback(static function (array|string $path) {
+                if ($path === ['entityDefs', 'Test', 'fields', 'status', 'type']) {
+                    return 'enum';
+                }
+
+                return null;
+            });
+
+        $language = $this->createMock(Language::class);
+        $language->expects($this->never())
+            ->method('translateOption');
+
+        $htmlizer = new Htmlizer(
+            dateTime: $this->dateTime,
+            number: $this->number,
+            user: $this->createMock(User::class),
+            entityManager: $this->entityManager,
+            metadata: $metadata,
+            language: $language,
+            config: $this->createMock(Config::class),
+            log: $this->createMock(Log::class),
+            injectableFactory: $this->createMock(InjectableFactory::class),
+            precisionProvider: $this->createMock(PrecisionProvider::class),
+            aclManager: $this->createMock(AclManager::class),
+        );
+
+        $entity = new Entity(
+            entityType: 'Test',
+            defs: [
+                'attributes' => array_merge($this->entityAttributes, [
+                    'status' => ['type' => EntityAlias::VARCHAR],
+                ]),
+            ],
+            entityManager: $this->entityManager,
+        );
+
+        $entity->set('status', null);
+
+        $html = $htmlizer->render($entity, '[{{status}}]');
+
+        $this->assertSame('[]', $html);
+    }
+
+    public function testB1lTodayRawUsesIsoYyyyMmDdFormat(): void
+    {
+        $dt = new DateTime('MM/DD/YYYY', 'HH:mm', 'America/New_York', 'en_US');
+        $htmlizer = new Htmlizer(
+            dateTime: $dt,
+            number: $this->number,
+            user: $this->createMock(User::class),
+            entityManager: $this->entityManager,
+            metadata: $this->createMock(Metadata::class),
+            language: $this->createMock(Language::class),
+            config: $this->createMock(Config::class),
+            log: $this->createMock(Log::class),
+            injectableFactory: $this->createMock(InjectableFactory::class),
+            precisionProvider: $this->createMock(PrecisionProvider::class),
+            aclManager: $this->createMock(AclManager::class),
+        );
+
+        $rendered = $htmlizer->render(null, '{{today_RAW}}');
+        $expected = $dt->getToday()->toString();
+
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/',
+            $rendered,
+            'B1l/DEFECT-2: {{today_RAW}} must render valid ISO YYYY-MM-DD, not Carbon isoFormat(Y-m-d) minute/weekday.'
+        );
+        $this->assertSame($expected, $rendered);
+    }
+
+    public function testR9F1PostProcessHtmlWithoutAclRestrictsToInlineAttachmentRole(): void
+    {
+        $inlineAttachment = $this->createMock(\Espo\Entities\Attachment::class);
+        $inlineAttachment->method('getId')->willReturn('att-inline-1');
+        $inlineAttachment->method('isBeingUploaded')->willReturn(false);
+        $inlineAttachment->method('getRole')->willReturn(\Espo\Entities\Attachment::ROLE_INLINE_ATTACHMENT);
+
+        $exportAttachment = $this->createMock(\Espo\Entities\Attachment::class);
+        $exportAttachment->method('getId')->willReturn('att-export-1');
+        $exportAttachment->method('isBeingUploaded')->willReturn(false);
+        $exportAttachment->method('getRole')->willReturn(\Espo\Entities\Attachment::ROLE_EXPORT_FILE);
+
+        $regularAttachment = $this->createMock(\Espo\Entities\Attachment::class);
+        $regularAttachment->method('getId')->willReturn('att-regular-1');
+        $regularAttachment->method('isBeingUploaded')->willReturn(false);
+        $regularAttachment->method('getRole')->willReturn(\Espo\Entities\Attachment::ROLE_ATTACHMENT);
+
+        $attachmentRepo = $this->createMock(\Espo\Repositories\Attachment::class);
+        $attachmentRepo->method('getFilePath')->willReturnCallback(
+            static fn (\Espo\Entities\Attachment $a): string => '/upload/' . $a->getId()
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getEntityById')->willReturnCallback(
+            static fn (string $type, string $id): ?\Espo\Entities\Attachment => match ($id) {
+                'att-inline-1' => $inlineAttachment,
+                'att-export-1' => $exportAttachment,
+                'att-regular-1' => $regularAttachment,
+                default => null,
+            }
+        );
+        $em->method('getRepository')->willReturn($attachmentRepo);
+
+        // No Acl injected ($this->acl === null, matching HtmlizerFactory::createNoAcl()).
+        $htmlizer = new Htmlizer(
+            dateTime: $this->dateTime,
+            number: $this->number,
+            user: null,
+            entityManager: $em,
+            metadata: $this->createMock(Metadata::class),
+            language: $this->createMock(Language::class),
+            config: $this->createMock(Config::class),
+            log: $this->createMock(Log::class),
+            injectableFactory: $this->createMock(InjectableFactory::class),
+            precisionProvider: $this->createMock(PrecisionProvider::class),
+            aclManager: $this->createMock(AclManager::class),
+            acl: null,
+        );
+
+        $rendered = $htmlizer->render(
+            null,
+            'inline=[?entryPoint=attachment&amp;id=att-inline-1] ' .
+            'export=[?entryPoint=attachment&amp;id=att-export-1] ' .
+            'regular=[?entryPoint=attachment&amp;id=att-regular-1]',
+            skipInlineAttachmentHandling: false,
+        );
+
+        $this->assertSame(
+            'inline=[/upload/att-inline-1] export=[] regular=[]',
+            $rendered,
+            'R9-F1: Htmlizer::postProcessHtml() with $acl === null must allow only ROLE_INLINE_ATTACHMENT.'
+        );
+    }
 }

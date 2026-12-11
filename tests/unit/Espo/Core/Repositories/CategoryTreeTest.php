@@ -150,9 +150,12 @@ class CategoryTreeTest extends TestCase
         $repo->save($entity);
 
         $this->assertNotEmpty($forUpdateQueries, 'Saving a new child category must lock parent ancestor path rows FOR UPDATE.');
-        $lockQuery = $forUpdateQueries[0];
-        $this->assertSame('TestCategoryPath', $lockQuery->getFrom());
-        $where = $lockQuery->getWhere();
+        $pathLockQueries = array_values(array_filter(
+            $forUpdateQueries,
+            static fn (Select $query): bool => $query->getFrom() === 'TestCategoryPath'
+        ));
+        $this->assertNotEmpty($pathLockQueries, 'Must acquire FOR UPDATE lock on TestCategoryPath.');
+        $where = $pathLockQueries[0]->getWhere();
         $this->assertNotNull($where);
         $this->assertStringContainsString('parent-a', json_encode($where->getRaw()) ?: '');
     }

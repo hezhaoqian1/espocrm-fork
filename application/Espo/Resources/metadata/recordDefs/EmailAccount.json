@@ -1,4 +1,5 @@
 {
+    "exportDisabled": true,
     "massActions": {
         "update": {
             "allowed": true

@@ -29,34 +29,42 @@
 
 namespace Espo\Tools\EmailNotification;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Binding\Attributes\Qualify;
 use Espo\Core\Field\LinkParent;
-use Espo\Core\Name\Field;
-use Espo\Core\Name\Link;
-use Espo\Core\Notification\EmailNotificationHandler;
-use Espo\Core\Mail\SenderParams;
-use Espo\Core\Utils\Config\ApplicationConfig;
-use Espo\Core\Utils\DateTime as DateTimeUtil;
-use Espo\Core\Utils\Markdown\Markdown;
-use Espo\Entities\Note;
-use Espo\ORM\Collection;
-use Espo\Repositories\Portal as PortalRepository;
-use Espo\Entities\Email;
-use Espo\Entities\Notification;
-use Espo\Entities\Portal;
-use Espo\Entities\Preferences;
-use Espo\Entities\User;
-use Espo\ORM\EntityManager;
-use Espo\ORM\Query\SelectBuilder as SelectBuilder;
 use Espo\Core\Htmlizer\Htmlizer;
 use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Mail\EmailSender as EmailSender;
+use Espo\Core\Mail\SenderParams;
+use Espo\Core\Name\Field;
+use Espo\Core\Name\Link;
+use Espo\Core\Notification\EmailNotificationHandler;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Log;
+use Espo\Core\Utils\Markdown\Markdown;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\TemplateFileManager;
 use Espo\Core\Utils\Util;
+use Espo\Entities\Email;
+use Espo\Entities\Note;
+use Espo\Entities\Notification;
+use Espo\Entities\Portal;
+use Espo\Entities\Preferences;
+use Espo\Entities\User;
+use Espo\ORM\Collection;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Query\SelectBuilder as SelectBuilder;
+use Espo\Repositories\Portal as PortalRepository;
 use Espo\Tools\Stream\NoteAccessControl;
 
 use Exception;
@@ -70,12 +78,12 @@ class Processor
 
     private const TYPE_STATUS = 'Status';
 
-    private ?Htmlizer $htmlizer = null;
-
     /** @var array<string,?EmailNotificationHandler>  */
     private $emailNotificationEntityHandlerHash = [];
     /** @var array<string,?Portal> */
     private $userIdPortalCacheMap = [];
+    private UserAclManagerProvider $userAclManagerProvider;
+    private LanguageFactory $languageFactory;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -85,11 +93,19 @@ class Processor
         private InjectableFactory $injectableFactory,
         private TemplateFileManager $templateFileManager,
         private Metadata $metadata,
+        #[Qualify(Language::QUALIFIER_DEFAULT)]
         private Language $language,
         private Log $log,
         private NoteAccessControl $noteAccessControl,
         private ApplicationConfig $applicationConfig,
-    ) {}
+        ?UserAclManagerProvider $userAclManagerProvider = null,
+        ?LanguageFactory $languageFactory = null,
+    ) {
+        $this->userAclManagerProvider = $userAclManagerProvider ??
+            $this->injectableFactory->create(UserAclManagerProvider::class);
+        $this->languageFactory = $languageFactory ??
+            $this->injectableFactory->create(LanguageFactory::class);
+    }
 
     public function process(): void
     {
@@ -269,7 +285,7 @@ class Processor
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || !$user->isActive()) {
             return;
         }
 
@@ -279,6 +295,7 @@ class Processor
             return;
         }
 
+        /** @var ?Preferences $preferences */
         $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
 
         if (!$preferences) {
@@ -300,6 +317,22 @@ class Processor
             return;
         }
 
+        if ($user->isPortal() && $note->isInternal()) {
+            return;
+        }
+
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return;
+        }
+
+        $related = $note->getRelated();
+
+        if ($related && !$aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
+            return;
+        }
+
         $parent = null;
 
         $parentId = $note->getParentId();
@@ -308,18 +341,30 @@ class Processor
         $data = [];
 
         if ($parentId && $parentType) {
+            if (!$this->entityManager->hasRepository($parentType)) {
+                return;
+            }
+
             $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-            if (!$parent) {
+            if (!$parent || !$this->checkParentAccess($aclManager, $user, $parent)) {
                 return;
             }
 
             $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-            $data['parentName'] = $parent->get(Field::NAME);
+            $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+                $parent->get(Field::NAME) :
+                '';
             $data['parentType'] = $parentType;
             $data['parentId'] = $parentId;
         } else {
-            $data['url'] = $this->getSiteUrl($user) . '/#Notification';
+            $matchedPortal = null;
+
+            if (!$this->checkNoteAccessWithoutParent($aclManager, $user, $note, $matchedPortal)) {
+                return;
+            }
+
+            $data['url'] = $this->getSiteUrl($user, $matchedPortal) . '/#Notification';
         }
 
         $data['userName'] = $note->get('createdByName');
@@ -334,8 +379,10 @@ class Processor
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-        $subject = $this->getHtmlizer()->render($note, $subjectTpl, $data, true);
-        $body = $this->getHtmlizer()->render($note, $bodyTpl, $data, true);
+        $htmlizer = $this->getHtmlizer($user);
+
+        $subject = $htmlizer->render($note, $subjectTpl, $data, true, true);
+        $body = $htmlizer->render($note, $bodyTpl, $data, true, true);
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getNew();
 
@@ -361,6 +408,8 @@ class Processor
                 $senderParams = $handler->getSenderParams($parent, $user) ?? $senderParams;
             }
         }
+
+        $senderParams = $senderParams->withoutInlineAttachments();
 
         $sender = $this->emailSender
             ->withParams($senderParams);
@@ -401,7 +450,15 @@ class Processor
 
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || !$user->isActive()) {
+            return;
+        }
+
+        if ($user->isPortal() && $note->isInternal()) {
+            return;
+        }
+
+        if (!$this->getUserAclManager($user)) {
             return;
         }
 
@@ -471,6 +528,22 @@ class Processor
 
     protected function processNotificationNotePost(Note $note, User $user): void
     {
+        if (!$user->isActive() || ($user->isPortal() && $note->isInternal())) {
+            return;
+        }
+
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return;
+        }
+
+        $related = $note->getRelated();
+
+        if ($related && !$aclManager->tryCheck($user, $related, Table::ACTION_READ)) {
+            return;
+        }
+
         $parentId = $note->getParentId();
         $parentType = $note->getParentType();
 
@@ -487,22 +560,30 @@ class Processor
         $data['post'] = Markdown::transform($note->getPost() ?? '');
 
         $parent = null;
+        $userLanguage = $this->getUserLanguage($user);
+        $htmlizer = $this->getHtmlizer($user);
 
         if ($parentId && $parentType) {
+            if (!$this->entityManager->hasRepository($parentType)) {
+                return;
+            }
+
             $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-            if (!$parent) {
+            if (!$parent || !$this->checkParentAccess($aclManager, $user, $parent)) {
                 return;
             }
 
             $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-            $data['parentName'] = $parent->get(Field::NAME);
+            $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+                $parent->get(Field::NAME) :
+                '';
             $data['parentType'] = $parentType;
             $data['parentId'] = $parentId;
 
             $data['name'] = $data['parentName'];
 
-            $data['entityType'] = $this->language->translateLabel($parentType, 'scopeNames');
+            $data['entityType'] = $userLanguage->translateLabel($parentType, 'scopeNames');
             $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
 
             $subjectTpl = $this->templateFileManager->getTemplate('notePost', 'subject', $parentType);
@@ -510,29 +591,37 @@ class Processor
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-            $subject = $this->getHtmlizer()->render(
+            $subject = $htmlizer->render(
                 $note,
                 $subjectTpl,
                 $data,
+                true,
                 true
             );
 
-            $body = $this->getHtmlizer()->render(
+            $body = $htmlizer->render(
                 $note,
                 $bodyTpl,
                 $data,
+                true,
                 true
             );
         } else {
-            $data['url'] = "{$this->getSiteUrl($user)}/#Notification";
+            $matchedPortal = null;
+
+            if (!$this->checkNoteAccessWithoutParent($aclManager, $user, $note, $matchedPortal)) {
+                return;
+            }
+
+            $data['url'] = "{$this->getSiteUrl($user, $matchedPortal)}/#Notification";
 
             $subjectTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'subject');
             $bodyTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'body');
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-            $subject = $this->getHtmlizer()->render($note, $subjectTpl, $data, true);
-            $body = $this->getHtmlizer()->render($note, $bodyTpl, $data, true);
+            $subject = $htmlizer->render($note, $subjectTpl, $data, true, true);
+            $body = $htmlizer->render($note, $bodyTpl, $data, true, true);
         }
 
         /** @var Email $email */
@@ -562,6 +651,8 @@ class Processor
             }
         }
 
+        $senderParams = $senderParams->withoutInlineAttachments();
+
         try {
             $this->emailSender
                 ->withParams($senderParams)
@@ -571,7 +662,7 @@ class Processor
         }
     }
 
-    private function getSiteUrl(User $user): string
+    private function getSiteUrl(User $user, ?Portal $preferredPortal = null): string
     {
         $portal = null;
 
@@ -579,25 +670,20 @@ class Processor
             return $this->applicationConfig->getSiteUrl();
         }
 
+        if ($preferredPortal) {
+            $this->getPortalRepository()->loadUrlField($preferredPortal);
+
+            $preferredUrl = $preferredPortal->get('url');
+
+            if (is_string($preferredUrl) && $preferredUrl !== '') {
+                return rtrim($preferredUrl, '/');
+            }
+        }
+
         if (!array_key_exists($user->getId(), $this->userIdPortalCacheMap)) {
             $this->userIdPortalCacheMap[$user->getId()] = null;
 
-            $portalIdList = $user->getLinkMultipleIdList('portals');
-
-            $defaultPortalId = $this->config->get('defaultPortalId');
-
-            $portalId = null;
-
-            if (in_array($defaultPortalId, $portalIdList)) {
-                $portalId = $defaultPortalId;
-            } else if (count($portalIdList)) {
-                $portalId = $portalIdList[0];
-            }
-
-            if ($portalId) {
-                /** @var ?Portal $portal */
-                $portal = $this->entityManager->getEntityById(Portal::ENTITY_TYPE, $portalId);
-            }
+            $portal = $this->userAclManagerProvider->resolveActivePortal($user);
 
             if ($portal) {
                 $this->getPortalRepository()->loadUrlField($portal);
@@ -617,6 +703,16 @@ class Processor
 
     protected function processNotificationNoteStatus(Note $note, User $user): void
     {
+        if (!$user->isActive() || ($user->isPortal() && $note->isInternal())) {
+            return;
+        }
+
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return;
+        }
+
         $this->noteAccessControl->apply($note, $user);
 
         $parentId = $note->getParentId();
@@ -630,27 +726,39 @@ class Processor
 
         $data = [];
 
-        if (!$parentId || !$parentType) {
+        if (!$parentId || !$parentType || !$this->entityManager->hasRepository($parentType)) {
             return;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if (!$parent) {
+        if (!$parent || !$this->checkParentAccess($aclManager, $user, $parent)) {
             return;
         }
 
         $note->loadParentNameField('superParent');
 
+        $superParent = $note->getSuperParent();
+        $canReadSuperParent = $superParent !== null &&
+            $aclManager->tryCheck($user, $superParent, Table::ACTION_READ);
+
+        $userLanguage = $this->getUserLanguage($user);
+        $htmlizer = $this->getHtmlizer($user);
+
         $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-        $data['parentName'] = $parent->get(Field::NAME);
+        $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+            $parent->get(Field::NAME) :
+            '';
         $data['parentType'] = $parentType;
         $data['parentId'] = $parentId;
-        $data['superParentName'] = $note->get('superParentName');
-        $data['superParentType'] = $note->getSuperParentType();
-        $data['superParentId'] = $note->getSuperParentId();
+        $data['superParentName'] = $canReadSuperParent &&
+            $aclManager->checkField($user, $superParent->getEntityType(), Field::NAME) ?
+            $note->get('superParentName') :
+            null;
+        $data['superParentType'] = $canReadSuperParent ? $note->getSuperParentType() : null;
+        $data['superParentId'] = $canReadSuperParent ? $note->getSuperParentId() : null;
         $data['name'] = $data['parentName'];
-        $data['entityType'] = $this->language->translateLabel($parentType, 'scopeNames');
+        $data['entityType'] = $userLanguage->translateLabel($parentType, 'scopeNames');
         $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
 
         $noteData = $note->getData();
@@ -664,8 +772,8 @@ class Processor
 
         $data['value'] = $value;
         $data['field'] = $field;
-        $data['valueTranslated'] = $this->language->translateOption($value, $field, $parentType);
-        $data['fieldTranslated'] = $this->language->translateLabel($field, 'fields', $parentType);
+        $data['valueTranslated'] = $userLanguage->translateOption($value, $field, $parentType);
+        $data['fieldTranslated'] = $userLanguage->translateLabel($field, 'fields', $parentType);
         $data['fieldTranslatedLowerCase'] = Util::mbLowerCaseFirst($data['fieldTranslated']);
 
         $data['userName'] = $note->get('createdByName');
@@ -675,18 +783,20 @@ class Processor
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-        $subject = $this->getHtmlizer()->render(
+        $subject = $htmlizer->render(
             entity: $note,
             template: $subjectTpl,
             additionalData: $data,
             skipLinks: true,
+            skipInlineAttachmentHandling: true,
         );
 
-        $body = $this->getHtmlizer()->render(
+        $body = $htmlizer->render(
             entity: $note,
             template: $bodyTpl,
             additionalData: $data,
             skipLinks: true,
+            skipInlineAttachmentHandling: true,
         );
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getNew();
@@ -710,6 +820,8 @@ class Processor
             $senderParams = $handler->getSenderParams($parent, $user) ?? $senderParams;
         }
 
+        $senderParams = $senderParams->withoutInlineAttachments();
+
         $sender = $this->emailSender->withParams($senderParams);
 
         try {
@@ -721,6 +833,16 @@ class Processor
 
     protected function processNotificationNoteEmailReceived(Note $note, User $user): void
     {
+        if (!$user->isActive() || ($user->isPortal() && $note->isInternal())) {
+            return;
+        }
+
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return;
+        }
+
         $parentId = $note->get('parentId');
         $parentType = $note->getParentType();
 
@@ -747,7 +869,7 @@ class Processor
 
         $emailSubject = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $noteData->emailId);
 
-        if (!$emailSubject) {
+        if (!$emailSubject || !$aclManager->tryCheck($user, $emailSubject, Table::ACTION_READ)) {
             return;
         }
 
@@ -764,42 +886,86 @@ class Processor
             }
         }
 
+        $noteForUser = clone $note;
+        $this->noteAccessControl->apply($noteForUser, $user);
+        $noteData = $noteForUser->getData();
+
         $data = [];
 
         $data['fromName'] = '';
 
-        if (isset($noteData->personEntityName)) {
-            $data['fromName'] = $noteData->personEntityName;
-        } else if (isset($noteData->fromString)) {
-            $data['fromName'] = $noteData->fromString;
+        if ($aclManager->checkField($user, Email::ENTITY_TYPE, 'from')) {
+            if (isset($noteData->personEntityName)) {
+                $personType = $noteData->personEntityType ?? null;
+                $personId = $noteData->personEntityId ?? null;
+
+                if (
+                    is_string($personType) &&
+                    $personType !== '' &&
+                    is_string($personId) &&
+                    $personId !== '' &&
+                    $this->entityManager->hasRepository($personType)
+                ) {
+                    $personEntity = $this->entityManager->getEntityById($personType, $personId);
+
+                    if (
+                        $personEntity &&
+                        $aclManager->tryCheck($user, $personEntity, Table::ACTION_READ) &&
+                        $aclManager->checkField($user, $personType, Field::NAME)
+                    ) {
+                        $data['fromName'] = $noteData->personEntityName;
+                    } elseif (isset($noteData->fromString)) {
+                        $data['fromName'] = $noteData->fromString;
+                    }
+                } elseif (isset($noteData->fromString)) {
+                    $data['fromName'] = $noteData->fromString;
+                }
+            } elseif (isset($noteData->fromString)) {
+                $data['fromName'] = $noteData->fromString;
+            }
         }
 
         $data['subject'] = '';
 
-        if (isset($noteData->emailName)) {
+        if (
+            isset($noteData->emailName) &&
+            $aclManager->checkField($user, Email::ENTITY_TYPE, Field::NAME) &&
+            $aclManager->checkField($user, Email::ENTITY_TYPE, 'subject')
+        ) {
             $data['subject'] = $noteData->emailName;
         }
 
-        $data['post'] = Markdown::transform($note->getPost() ?? '');
+        $canReadEmailBody =
+            $aclManager->checkField($user, Email::ENTITY_TYPE, 'body') &&
+            $aclManager->checkField($user, Email::ENTITY_TYPE, 'bodyPlain');
 
-        if (!$parentId || !$parentType) {
+        $data['post'] = ($canReadEmailBody && $noteForUser->has('post')) ?
+            Markdown::transform($noteForUser->getPost() ?? '') :
+            '';
+
+        if (!$parentId || !$parentType || !$this->entityManager->hasRepository($parentType)) {
             return;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if (!$parent) {
+        if (!$parent || !$this->checkParentAccess($aclManager, $user, $parent)) {
             return;
         }
 
+        $userLanguage = $this->getUserLanguage($user);
+        $htmlizer = $this->getHtmlizer($user);
+
         $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-        $data['parentName'] = $parent->get(Field::NAME);
+        $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+            $parent->get(Field::NAME) :
+            '';
         $data['parentType'] = $parentType;
         $data['parentId'] = $parentId;
 
         $data['name'] = $data['parentName'];
 
-        $data['entityType'] = $this->language->translateLabel($parentType, 'scopeNames');
+        $data['entityType'] = $userLanguage->translateLabel($parentType, 'scopeNames');
         $data['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($data['entityType']);
 
         $subjectTpl = $this->templateFileManager->getTemplate('noteEmailReceived', 'subject', $parentType);
@@ -807,17 +973,19 @@ class Processor
 
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-        $subject = $this->getHtmlizer()->render(
-            $note,
+        $subject = $htmlizer->render(
+            $noteForUser,
             $subjectTpl,
             $data,
+            true,
             true
         );
 
-        $body = $this->getHtmlizer()->render(
-            $note,
+        $body = $htmlizer->render(
+            $noteForUser,
             $bodyTpl,
             $data,
+            true,
             true
         );
 
@@ -843,6 +1011,8 @@ class Processor
             $senderParams = $handler->getSenderParams($parent, $user) ?? $senderParams;
         }
 
+        $senderParams = $senderParams->withoutInlineAttachments();
+
         try {
             $this->emailSender
                 ->withParams($senderParams)
@@ -852,13 +1022,110 @@ class Processor
         }
     }
 
-    private function getHtmlizer(): Htmlizer
+    private function getHtmlizer(User $user): Htmlizer
     {
-        if (!$this->htmlizer) {
-            $this->htmlizer = $this->htmlizerFactory->create(true);
+        return $this->htmlizerFactory->createForUser($user);
+    }
+
+    private function getUserAclManager(User $user): ?AclManager
+    {
+        try {
+            return $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return null;
+        }
+    }
+
+    private function getUserLanguage(User $user): Language
+    {
+        /** @var ?Preferences $preferences */
+        $preferences = $user->hasId() ?
+            $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId()) :
+            null;
+
+        $langName = $preferences?->get('language');
+
+        if (is_string($langName) && $langName !== '') {
+            return $this->languageFactory->create($langName);
         }
 
-        return $this->htmlizer;
+        if ($user->isPortal()) {
+            $portalLang = $this->userAclManagerProvider->resolveActivePortal($user)?->get('language');
+
+            if (is_string($portalLang) && $portalLang !== '') {
+                return $this->languageFactory->create($portalLang);
+            }
+        }
+
+        return $this->language;
+    }
+
+    private function checkParentAccess(AclManager $aclManager, User $user, Entity $parent): bool
+    {
+        try {
+            return $aclManager->checkEntityStream($user, $parent) &&
+                $aclManager->checkEntityRead($user, $parent);
+        } catch (NotImplemented) {
+            return false;
+        }
+    }
+
+    private function checkNoteAccessWithoutParent(
+        AclManager $aclManager,
+        User $user,
+        Note $note,
+        ?Portal &$matchedPortal = null,
+    ): bool {
+        if ($user->isPortal()) {
+            if ($note->isInternal()) {
+                return false;
+            }
+
+            if ($note->getCreatedById() === $user->getId()) {
+                $matchedPortal = $this->userAclManagerProvider->resolveActivePortal($user);
+
+                return true;
+            }
+
+            if ($note->get('targetType') !== Note::TARGET_PORTALS) {
+                return false;
+            }
+
+            $notePortalIdList = $note->getLinkMultipleIdList('portals');
+
+            if ($notePortalIdList === []) {
+                return false;
+            }
+
+            $primaryPortal = $this->userAclManagerProvider->resolveActivePortal($user);
+
+            if ($primaryPortal && in_array($primaryPortal->getId(), $notePortalIdList, true)) {
+                $matchedPortal = $primaryPortal;
+
+                return true;
+            }
+
+            /** @var ?Portal $activePortal */
+            $activePortal = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->getRelation($user, 'portals')
+                ->where([
+                    'id' => $notePortalIdList,
+                    'isActive' => true,
+                ])
+                ->order('id')
+                ->findOne();
+
+            if (!$activePortal) {
+                return false;
+            }
+
+            $matchedPortal = $activePortal;
+
+            return true;
+        }
+
+        return $aclManager->tryCheck($user, $note, Table::ACTION_READ);
     }
 
     private function getPortalRepository(): PortalRepository

@@ -76,7 +76,13 @@ class GetOwn implements Action
         $beforeNumber = $request->getQueryParam('beforeNumber');
 
         if ($beforeNumber !== null && $beforeNumber !== '') {
-            if (!ctype_digit($beforeNumber)) {
+            $normalized = ltrim($beforeNumber, '0');
+
+            if (
+                !ctype_digit($beforeNumber) ||
+                strlen($normalized) > 19 ||
+                (strlen($normalized) === 19 && strcmp($normalized, '9223372036854775807') > 0)
+            ) {
                 throw new BadRequest("Bad `beforeNumber`.");
             }
 

@@ -34,6 +34,7 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Currency\Rates;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Tools\Currency\RateService as Service;
 
 /**
@@ -48,7 +49,17 @@ class PutUpdate implements Action
     {
         $data = $request->getParsedBody();
 
-        $rates = Rates::fromAssoc(get_object_vars($data), '___');
+        $rateMap = [];
+
+        foreach (get_object_vars($data) as $code => $value) {
+            if (!is_int($value) && !is_float($value)) {
+                throw new BadRequest("Bad value.");
+            }
+
+            $rateMap[$code] = (float) $value;
+        }
+
+        $rates = Rates::fromAssoc($rateMap, '___');
 
         $this->service->set($rates);
 

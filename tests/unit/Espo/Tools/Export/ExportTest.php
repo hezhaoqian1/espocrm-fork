@@ -35,7 +35,7 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Record\Select\ApplierClassNameListProvider;
 use Espo\Core\Record\Service as RecordService;
-use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -167,8 +167,8 @@ class ExportTest extends TestCase
                 ->method('prepareEntityForOutput')
                 ->with($entity);
 
-            $serviceContainer = $this->createMock(ServiceContainer::class);
-            $serviceContainer->method('get')->with('Note')->willReturn($recordService);
+            $recordServiceFactory = $this->createMock(RecordServiceFactory::class);
+            $recordServiceFactory->method('createForUser')->with('Note', $this->isInstanceOf(User::class))->willReturn($recordService);
 
             $processor = $this->createMock(Processor::class);
             $processor->method('process')->willReturnCallback(
@@ -203,7 +203,7 @@ class ExportTest extends TestCase
                 $this->createMock(ProcessorParamsHandlerFactory::class),
                 $this->createMock(AdditionalFieldsLoaderFactory::class),
                 $this->createMock(SelectBuilderFactory::class),
-                $serviceContainer,
+                $recordServiceFactory,
                 $acl,
                 $em,
                 $metadata,
@@ -329,8 +329,8 @@ class ExportTest extends TestCase
         $processorFactory = $this->createMock(ProcessorFactory::class);
         $processorFactory->method('create')->willReturn($processor);
 
-        $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->willReturn($this->createMock(RecordService::class));
+        $recordServiceFactory = $this->createMock(RecordServiceFactory::class);
+        $recordServiceFactory->method('createForUser')->willReturn($this->createMock(RecordService::class));
 
         $acl = $this->createMock(Acl::class);
         $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
@@ -346,7 +346,7 @@ class ExportTest extends TestCase
             $this->createMock(ProcessorParamsHandlerFactory::class),
             $this->createMock(AdditionalFieldsLoaderFactory::class),
             $selectBuilderFactory,
-            $serviceContainer,
+            $recordServiceFactory,
             $acl,
             $em,
             $metadata,
@@ -395,7 +395,7 @@ class ExportTest extends TestCase
             $this->createMock(ProcessorParamsHandlerFactory::class),
             $this->createMock(AdditionalFieldsLoaderFactory::class),
             $this->createMock(SelectBuilderFactory::class),
-            $this->createMock(ServiceContainer::class),
+            $this->createMock(RecordServiceFactory::class),
             $acl,
             $em,
             $this->createMock(Metadata::class),

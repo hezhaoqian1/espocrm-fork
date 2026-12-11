@@ -41,6 +41,7 @@ use Espo\Core\Field\EmailAddressGroup;
 use Espo\Core\Field\PhoneNumber as PhoneNumberValue;
 use Espo\Core\Field\PhoneNumberGroup;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
@@ -212,7 +213,7 @@ class ConvertService
 
                     $attachment = $this->getRelatedOne($lead, $leadField);
 
-                    if ($attachment instanceof Attachment) {
+                    if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
                         $attachment = $this->getAttachmentRepository()->getCopiedAttachment($attachment);
 
                         $idAttribute = $field . 'Id';
@@ -242,6 +243,10 @@ class ConvertService
                         $typeHash = (object) [];
 
                         foreach ($attachmentList as $attachment) {
+                            if ($attachment->isBeingUploaded()) {
+                                continue;
+                            }
+
                             $attachment = $this->getAttachmentRepository()->getCopiedAttachment($attachment);
 
                             $idList[] = $attachment->getId();
@@ -570,12 +575,16 @@ class ConvertService
                     $email->set('parentId', $opportunity->getId());
                     $email->set('parentType', Opportunity::ENTITY_TYPE);
 
-                    $this->entityManager->saveEntity($email);
+                    $this->entityManager->saveEntity($email, [
+                        SaveOption::SKIP_MODIFIED_BY => true,
+                    ]);
                 } else if ($hasAccount && $account !== null) {
                     $email->set('parentId', $account->getId());
                     $email->set('parentType', Account::ENTITY_TYPE);
 
-                    $this->entityManager->saveEntity($email);
+                    $this->entityManager->saveEntity($email, [
+                        SaveOption::SKIP_MODIFIED_BY => true,
+                    ]);
                 }
             }
         }

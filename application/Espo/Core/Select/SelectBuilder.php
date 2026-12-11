@@ -394,6 +394,7 @@ class SelectBuilder
         $params = OrderParams::fromAssoc([
             'forceDefault' => true,
             'order' => $order,
+            'applyPermissionCheck' => $this->applyWherePermissionCheck,
         ]);
 
         $this->createOrderApplier()

@@ -80,13 +80,14 @@ class Sender
 
         $htmlizer = $this->htmlizerFactory->createNoAcl();
 
-        $subject = $htmlizer->render($user, $subjectTpl ?? '', $data, true);
-        $body = $htmlizer->render($user, $bodyTpl ?? '', $data, true);
+        $subject = $htmlizer->render($user, $subjectTpl ?? '', $data, true, true);
+        $body = $htmlizer->render($user, $bodyTpl ?? '', $data, true, true);
 
         $email
             ->addToAddress($emailAddress)
             ->setSubject($subject)
             ->setBody($body);
+        $email->set('isSystem', true);
 
         $this->createSender()
             ->withAddedHeader('Auto-Submitted', 'auto-generated')
@@ -121,13 +122,14 @@ class Sender
 
         $htmlizer = $this->htmlizerFactory->createNoAcl();
 
-        $subject = $htmlizer->render($user, $subjectTpl ?? '', $data, true);
-        $body = $htmlizer->render($user, $bodyTpl ?? '', $data, true);
+        $subject = $htmlizer->render($user, $subjectTpl ?? '', $data, true, true);
+        $body = $htmlizer->render($user, $bodyTpl ?? '', $data, true, true);
 
         $email
             ->setSubject($subject)
             ->setBody($body)
             ->addToAddress($emailAddress);
+        $email->set('isSystem', true);
 
         $this->createSender()
             ->withAddedHeader('Auto-Submitted', 'auto-generated')
@@ -136,7 +138,7 @@ class Sender
 
     private function createSender(): EmailSenderSender
     {
-        return $this->emailSender->create();
+        return $this->emailSender->create()->withoutInlineAttachments();
     }
 
     /**

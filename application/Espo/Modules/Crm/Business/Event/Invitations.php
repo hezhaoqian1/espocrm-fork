@@ -161,7 +161,7 @@ class Invitations
             ->setType('text/calendar')
             ->setContents($this->getIcsContents($entity, $type));
 
-        $sender = $this->emailSender->create();
+        $sender = $this->emailSender->create()->withoutInlineAttachments();
 
         if ($this->smtpParams) {
             $sender->withSmtpParams($this->smtpParams);

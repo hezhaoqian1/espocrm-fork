@@ -282,14 +282,15 @@ class Util
             'code' => $code,
         ];
 
-        $subject = $htmlizer->render($user, $subjectTpl, $data, true);
-        $body = $htmlizer->render($user, $bodyTpl, $data, true);
+        $subject = $htmlizer->render($user, $subjectTpl, $data, true, true);
+        $body = $htmlizer->render($user, $bodyTpl, $data, true, true);
 
         $email = $this->emailFactory->create();
 
         $email->setSubject($subject);
         $email->setBody($body);
         $email->addToAddress($emailAddress);
+        $email->set('isSystem', true);
 
         return $email;
     }

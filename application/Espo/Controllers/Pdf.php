@@ -34,6 +34,7 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 
 use Espo\Core\Exceptions\NotFound;
@@ -75,11 +76,11 @@ class Pdf
             throw new BadRequest();
         }
 
-        if (!$this->acl->checkScope(TemplateEntity::ENTITY_TYPE)) {
+        if (!$this->acl->check(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
             throw new Forbidden();
         }
 
-        if (!$this->acl->checkScope($data->entityType)) {
+        if (!$this->acl->check($data->entityType, Table::ACTION_READ)) {
             throw new Forbidden();
         }
 

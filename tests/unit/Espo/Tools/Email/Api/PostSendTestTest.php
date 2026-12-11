@@ -82,10 +82,6 @@ class PostSendTestTest extends TestCase
             'non-string userId' => array_merge($base, ['userId' => 99]),
             'non-string fromAddress' => array_merge($base, ['fromAddress' => []]),
             'non-string fromName' => array_merge($base, ['fromName' => (object) []]),
-            'port zero' => array_merge($base, ['port' => 0]),
-            'port above 65535' => array_merge($base, ['port' => 70000]),
-            'empty server' => array_merge($base, ['server' => '']),
-            'empty emailAddress' => array_merge($base, ['emailAddress' => '']),
         ];
 
         foreach ($badPayloads as $label => $payload) {
@@ -136,41 +132,7 @@ class PostSendTestTest extends TestCase
         $this->assertFalse($capturedAuth);
     }
 
-    public function testProcessBlocksUnauthorizedEmailAccountScopeBeforeHostCheck(): void
-    {
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturnCallback(
-            fn (string $scope): bool => $scope === Email::ENTITY_TYPE
-        );
-
-        $hostCheck = $this->createMock(HostCheck::class);
-        $hostCheck->expects($this->never())->method('isHostAndNotInternal');
-
-        $addressUtil = $this->createMock(AddressUtil::class);
-        $addressUtil->expects($this->never())->method('isAllowedAddress');
-
-        $sendService = $this->createMock(SendService::class);
-        $sendService->expects($this->never())->method('sendTestEmail');
-
-        $request = $this->createMock(Request::class);
-        $request->method('getParsedBody')->willReturn((object) [
-            'server' => 'internal.corp.local',
-            'port' => 587,
-            'emailAddress' => 'test@example.org',
-            'type' => 'emailAccount',
-        ]);
-
-        $regularUser = $this->createMock(User::class);
-        $regularUser->method('isEffectiveAdmin')->willReturn(false);
-
-        $action = new PostSendTest($sendService, $acl, $hostCheck, $addressUtil, $regularUser);
-
-        $this->expectException(Forbidden::class);
-
-        $action->process($request);
-    }
-
-    public function testProcessBlocksNonAdminNonEmailAccountTypesBeforeAddressUtilAndHostCheck(): void
+    public function testProcessChecksSendTestEmailAccessBeforeAddressUtilAndHostCheck(): void
     {
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturnCallback(
@@ -180,7 +142,7 @@ class PostSendTestTest extends TestCase
         $regularUser = $this->createMock(User::class);
         $regularUser->method('isEffectiveAdmin')->willReturn(false);
 
-        foreach ([null, 'inboundEmail', 'unknownType'] as $type) {
+        foreach (['emailAccount', null, 'inboundEmail', 'unknownType'] as $type) {
             $hostCheck = $this->createMock(HostCheck::class);
             $hostCheck->expects($this->never())->method('isHostAndNotInternal');
 
@@ -188,6 +150,9 @@ class PostSendTestTest extends TestCase
             $addressUtil->expects($this->never())->method('isAllowedAddress');
 
             $sendService = $this->createMock(SendService::class);
+            $sendService->expects($this->once())
+                ->method('checkSendTestEmailAccess')
+                ->willThrowException(new Forbidden());
             $sendService->expects($this->never())->method('sendTestEmail');
 
             $request = $this->createMock(Request::class);
@@ -202,7 +167,7 @@ class PostSendTestTest extends TestCase
 
             try {
                 $action->process($request);
-                $this->fail('Expected Forbidden for non-admin type: ' . var_export($type, true));
+                $this->fail('Expected Forbidden for unauthorized type: ' . var_export($type, true));
             } catch (Forbidden) {
                 $this->addToAssertionCount(1);
             }

@@ -43,6 +43,7 @@ class BaseLocker implements Locker
 {
     private bool $isLocked = false;
     private int $lockDepth = 0;
+    private int $baseTransactionLevel = 0;
 
     public function __construct(
         private PDO $pdo,
@@ -84,6 +85,10 @@ class BaseLocker implements Locker
 
         $sql = $this->queryComposer->composeLockTable($query);
 
+        if ($this->lockDepth === 0) {
+            $this->baseTransactionLevel = $this->transactionManager->getLevel();
+        }
+
         $this->transactionManager->start();
 
         try {
@@ -94,6 +99,10 @@ class BaseLocker implements Locker
             try {
                 $this->transactionManager->rollback();
             } catch (Throwable) {
+            }
+
+            if ($this->lockDepth === 0) {
+                $this->baseTransactionLevel = 0;
             }
 
             if ($this->isDeadlockException($e)) {
@@ -135,13 +144,15 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't commit, it was not locked.");
         }
 
+        $targetLevel = $this->baseTransactionLevel;
+
         try {
             while ($this->lockDepth > 0) {
-                $this->lockDepth--;
                 $this->transactionManager->commit();
+                $this->lockDepth--;
             }
         } catch (Throwable $e) {
-            $this->cleanupAfterFailedCommit();
+            $this->cleanupAfterFailedCommit($targetLevel);
 
             if ($this->isDeadlockException($e)) {
                 throw new DeadlockException($e->getMessage(), previous: $e);
@@ -150,6 +161,7 @@ class BaseLocker implements Locker
             throw $e;
         } finally {
             $this->lockDepth = 0;
+            $this->baseTransactionLevel = 0;
             $this->isLocked = false;
         }
     }
@@ -163,6 +175,7 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't rollback, it was not locked.");
         }
 
+        $targetLevel = $this->baseTransactionLevel;
         $firstException = null;
 
         try {
@@ -176,7 +189,7 @@ class BaseLocker implements Locker
                 }
             }
 
-            if ($firstException !== null && !$this->transactionManager->isStarted()) {
+            if ($firstException !== null && $targetLevel === 0 && !$this->transactionManager->isStarted()) {
                 try {
                     if ($this->pdo->inTransaction()) {
                         $this->pdo->rollBack();
@@ -190,14 +203,20 @@ class BaseLocker implements Locker
             }
         } finally {
             $this->lockDepth = 0;
+            $this->baseTransactionLevel = 0;
             $this->isLocked = false;
         }
     }
 
-    private function cleanupAfterFailedCommit(): void
+    private function cleanupAfterFailedCommit(int $targetLevel): void
     {
-        while ($this->lockDepth > 0) {
-            $this->lockDepth--;
+        $remaining = max(
+            $this->lockDepth,
+            max(0, $this->transactionManager->getLevel() - $targetLevel)
+        );
+
+        while ($remaining > 0 && $this->transactionManager->getLevel() > $targetLevel) {
+            $remaining--;
 
             try {
                 $this->transactionManager->rollback();
@@ -205,7 +224,7 @@ class BaseLocker implements Locker
             }
         }
 
-        if (!$this->transactionManager->isStarted()) {
+        if ($targetLevel === 0 && !$this->transactionManager->isStarted()) {
             try {
                 if ($this->pdo->inTransaction()) {
                     $this->pdo->rollBack();

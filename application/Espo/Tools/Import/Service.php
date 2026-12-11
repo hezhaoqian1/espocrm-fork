@@ -30,7 +30,6 @@
 namespace Espo\Tools\Import;
 
 use Espo\Core\Name\Field;
-use Espo\ORM\Name\Attribute;
 use Exception;
 use GuzzleHttp\Psr7\Utils as Psr7Utils;
 
@@ -54,7 +53,6 @@ use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\Attachment;
 
 use DateTime;
-use SplFileObject;
 use RuntimeException;
 
 class Service
@@ -180,7 +178,8 @@ class Service
         }
 
         $params = $import->getParams()
-            ->withStartFromLastIndex($startFromLastIndex);
+            ->withStartFromLastIndex($startFromLastIndex)
+            ->withIdleMode(false);
 
         $attachmentId = $import->getFileId();
 
@@ -208,6 +207,7 @@ class Service
             throw new Forbidden("No access to Import scope.");
         }
 
+        /** @var ?ImportEntity $import */
         $import = $this->entityManager->getEntityById(ImportEntity::ENTITY_TYPE, $id);
 
         if (!$import) {
@@ -216,6 +216,12 @@ class Service
 
         if (!$this->acl->checkEntityDelete($import)) {
             throw new Forbidden("No access to import record.");
+        }
+
+        $targetEntityType = $import->getTargetEntityType();
+
+        if ($targetEntityType && !$this->acl->check($targetEntityType, Table::ACTION_DELETE)) {
+            throw new Forbidden("No delete access for '$targetEntityType'.");
         }
 
         $importEntityList = $this->entityManager
@@ -247,6 +253,9 @@ class Service
             }
         }
 
+        $deletedCount = 0;
+        $skippedCount = 0;
+
         foreach ($importEntityList as $importEntity) {
             $entityType = $importEntity->get('entityType');
             $entityId = $importEntity->get('entityId');
@@ -259,13 +268,15 @@ class Service
                 continue;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select([Attribute::ID])
-                ->where([Attribute::ID => $entityId])
-                ->findOne();
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
+                continue;
+            }
+
+            if (!$this->acl->checkEntityDelete($entity)) {
+                $skippedCount++;
+
                 continue;
             }
 
@@ -285,13 +296,23 @@ class Service
                     ->getRDBRepository($entityType)
                     ->deleteFromDb($entityId);
             }
+
+            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+            $deletedCount++;
         }
 
-        $this->entityManager->removeEntity($import);
+        if ($deletedCount === 0 && $skippedCount > 0) {
+            throw new Forbidden("No delete access to imported records.");
+        }
 
-        $this->recordServiceContainer
-            ->get(ImportEntity::ENTITY_TYPE)
-            ->processActionHistoryRecord(Action::DELETE, $import);
+        if ($skippedCount === 0) {
+            $this->entityManager->removeEntity($import);
+
+            $this->recordServiceContainer
+                ->get(ImportEntity::ENTITY_TYPE)
+                ->processActionHistoryRecord(Action::DELETE, $import);
+        }
     }
 
     private function deleteRelations(Entity $entity): void
@@ -359,6 +380,7 @@ class Service
             throw new Forbidden("No access to Import scope.");
         }
 
+        /** @var ?ImportEntity $import */
         $import = $this->entityManager->getEntityById(ImportEntity::ENTITY_TYPE, $id);
 
         if (!$import) {
@@ -369,6 +391,12 @@ class Service
             throw new Forbidden("No delete access.");
         }
 
+        $targetEntityType = $import->getTargetEntityType();
+
+        if ($targetEntityType && !$this->acl->check($targetEntityType, Table::ACTION_DELETE)) {
+            throw new Forbidden("No delete access for '$targetEntityType'.");
+        }
+
         $importEntityList = $this->entityManager
             ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
             ->sth()
@@ -377,6 +405,9 @@ class Service
                 'isDuplicate' => true,
             ])
             ->find();
+
+        $deletedCount = 0;
+        $skippedCount = 0;
 
         foreach ($importEntityList as $importEntity) {
             $entityType = $importEntity->get('entityType');
@@ -390,13 +421,15 @@ class Service
                 continue;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select([Attribute::ID])
-                ->where([Attribute::ID => $entityId])
-                ->findOne();
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
+                continue;
+            }
+
+            if (!$this->acl->checkEntityDelete($entity)) {
+                $skippedCount++;
+
                 continue;
             }
 
@@ -412,7 +445,31 @@ class Service
             $this->entityManager
                 ->getRDBRepository($entityType)
                 ->deleteFromDb($entityId);
+
+            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+            $deletedCount++;
         }
+
+        if ($deletedCount === 0 && $skippedCount > 0) {
+            throw new Forbidden("No delete access to duplicate records.");
+        }
+    }
+
+    private function deleteImportEntityRecord(string $importId, string $entityType, string $entityId): void
+    {
+        $delete = $this->entityManager
+            ->getQueryBuilder()
+            ->delete()
+            ->from(ImportEntityEntity::ENTITY_TYPE)
+            ->where([
+                'importId' => $importId,
+                'entityType' => $entityType,
+                'entityId' => $entityId,
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($delete);
     }
 
     /**
@@ -478,9 +535,27 @@ class Service
             throw new RuntimeException("No import attachment.");
         }
 
-        $filePath = $this->fileStorageManager->getLocalFilePath($importAttachment);
+        $rawContents = $this->fileStorageManager->getContents($importAttachment);
+        $contentsPrepared = CsvRowReader::prepareContents($rawContents);
 
-        $file = new SplFileObject($filePath);
+        $importParams = $import->getParams();
+        $delimiter = CsvRowReader::resolveDelimiter($importParams);
+        $enclosure = CsvRowReader::resolveEnclosure($importParams);
+
+        if (strlen($delimiter) !== 1 || $delimiter === "\n" || $delimiter === "\r") {
+            $delimiter = CsvRowReader::DEFAULT_DELIMITER;
+        }
+
+        if (
+            strlen($enclosure) !== 1 ||
+            $enclosure === "\n" ||
+            $enclosure === "\r" ||
+            $enclosure === $delimiter
+        ) {
+            $enclosure = $delimiter === CsvRowReader::DEFAULT_TEXT_QUALIFIER ?
+                "'" :
+                CsvRowReader::DEFAULT_TEXT_QUALIFIER;
+        }
 
         $resource = fopen('php://temp', 'w+');
 
@@ -499,30 +574,49 @@ class Service
             ->order('rowIndex')
             ->find();
 
-        if ($import->getParams()->headerRow()) {
-            $file->seek(0);
-
-            /** @var string|false $line */
-            $line = $file->current();
-
-            if ($line === false) {
-                throw new RuntimeException();
-            }
-
-            $stream->write($line);
-        }
+        $errorRowIndexMap = [];
+        $maxErrorRowIndex = -1;
 
         foreach ($errorList as $error) {
-            $file->seek($error->getRowIndex());
+            $idx = $error->getRowIndex();
+            $errorRowIndexMap[$idx] = true;
 
-            /** @var string|false $line */
-            $line = $file->current();
+            if ($idx > $maxErrorRowIndex) {
+                $maxErrorRowIndex = $idx;
+            }
+        }
 
-            if ($line === false) {
-                throw new RuntimeException();
+        $hasHeader = $importParams->headerRow();
+        $offset = 0;
+        $contentsLength = strlen($contentsPrepared);
+        $rowIndex = -1;
+
+        while (
+            ($rawRecord = CsvRowReader::readRawRecord(
+                $contentsPrepared,
+                $offset,
+                $contentsLength,
+                $delimiter,
+                $enclosure
+            )) !== null
+        ) {
+            $rowIndex++;
+
+            $shouldWrite =
+                ($hasHeader && $rowIndex === 0) ||
+                isset($errorRowIndexMap[$rowIndex]);
+
+            if ($shouldWrite) {
+                if (!str_ends_with($rawRecord, "\n")) {
+                    $rawRecord .= "\n";
+                }
+
+                $stream->write($rawRecord);
             }
 
-            $stream->write($line);
+            if ($rowIndex >= $maxErrorRowIndex) {
+                break;
+            }
         }
 
         $name = 'Errors_' . substr($importAttachment->getName() ?? '', 0, -4) . '.csv';

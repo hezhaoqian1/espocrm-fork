@@ -84,7 +84,7 @@ class Order implements BeforeSave, AfterRemove
             : 0;
 
         if ($max >= self::MAX_ORDER_VALUE) {
-            $this->moveService->reOrder(Pipeline::class, $entityType);
+            $this->moveService->reOrder(Pipeline::class);
 
             $sth = $this->entityManager->getQueryExecutor()->execute($query);
 
@@ -101,12 +101,6 @@ class Order implements BeforeSave, AfterRemove
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void
     {
-        $targetEntityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
-
-        if (!is_string($targetEntityType) || $targetEntityType === '') {
-            return;
-        }
-
-        $this->moveService->reOrder($entity::class, $targetEntityType);
+        $this->moveService->reOrder($entity::class);
     }
 }

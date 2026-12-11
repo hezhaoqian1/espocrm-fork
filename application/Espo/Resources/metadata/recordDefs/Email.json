@@ -56,6 +56,12 @@
     "afterUpdateHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Email\\AfterUpdate"
     ],
+    "beforeLinkHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Email\\BeforeLink"
+    ],
+    "beforeUnlinkHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Email\\BeforeLink"
+    ],
     "relationships": {
         "body": {
             "linkCheckDisabled": true

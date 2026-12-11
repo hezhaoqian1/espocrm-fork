@@ -45,6 +45,7 @@ use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Join;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem as WhereClauseItem;
@@ -155,7 +156,7 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         if ($type === Type::IS_NOT_LINKED_WITH) {
-            return WhereClause::fromRaw($this->processNotLinkedWith($attribute, $value));
+            return WhereClause::fromRaw($this->processNotLinkedWith($queryBuilder, $attribute, $value));
         }
 
         if ($type === Type::IS_LINKED_WITH_ALL) {
@@ -227,47 +228,47 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         if ($type === Type::CURRENT_MONTH) {
-            return WhereClause::fromRaw($this->processCurrentMonth($attribute));
+            return WhereClause::fromRaw($this->processCurrentMonth($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_MONTH) {
-            return WhereClause::fromRaw($this->processLastMonth($attribute));
+            return WhereClause::fromRaw($this->processLastMonth($attribute, $item->getData()));
         }
 
         if ($type === Type::NEXT_MONTH) {
-            return WhereClause::fromRaw($this->processNextMonth($attribute));
+            return WhereClause::fromRaw($this->processNextMonth($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_QUARTER) {
-            return WhereClause::fromRaw($this->processCurrentQuarter($attribute));
+            return WhereClause::fromRaw($this->processCurrentQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_QUARTER) {
-            return WhereClause::fromRaw($this->processLastQuarter($attribute));
+            return WhereClause::fromRaw($this->processLastQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_YEAR) {
-            return WhereClause::fromRaw($this->processCurrentYear($attribute));
+            return WhereClause::fromRaw($this->processCurrentYear($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_YEAR) {
-            return WhereClause::fromRaw($this->processLastYear($attribute));
+            return WhereClause::fromRaw($this->processLastYear($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_FISCAL_YEAR) {
-            return WhereClause::fromRaw($this->processCurrentFiscalYear($attribute));
+            return WhereClause::fromRaw($this->processCurrentFiscalYear($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_FISCAL_YEAR) {
-            return WhereClause::fromRaw($this->processLastFiscalYear($attribute));
+            return WhereClause::fromRaw($this->processLastFiscalYear($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_FISCAL_QUARTER) {
-            return WhereClause::fromRaw($this->processCurrentFiscalQuarter($attribute));
+            return WhereClause::fromRaw($this->processCurrentFiscalQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_FISCAL_QUARTER) {
-            return WhereClause::fromRaw($this->processLastFiscalQuarter($attribute));
+            return WhereClause::fromRaw($this->processLastFiscalQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::BEFORE) {
@@ -412,14 +413,20 @@ class ItemGeneralConverter implements ItemConverter
 
         $key = $type === Type::SUBQUERY_IN ? 'id=s' : 'id!=s';
 
+        $subQueryRaw = [
+            'select' => [Attribute::ID],
+            'from' => $this->entityType,
+            'whereClause' => $whereClause,
+            'leftJoins' => $rawParams['leftJoins'] ?? [],
+            'joins' => $rawParams['joins'] ?? [],
+        ];
+
+        if (!empty($rawParams['fromAlias'])) {
+            $subQueryRaw['fromAlias'] = $rawParams['fromAlias'];
+        }
+
         return [
-            $key => Select::fromRaw([
-                'select' => [Attribute::ID],
-                'from' => $this->entityType,
-                'whereClause' => $whereClause,
-                'leftJoins' => $rawParams['leftJoins'] ?? [],
-                'joins' => $rawParams['joins'] ?? [],
-            ]),
+            $key => Select::fromRaw($subQueryRaw),
         ];
     }
 
@@ -558,6 +565,8 @@ class ItemGeneralConverter implements ItemConverter
                 throw new BadRequest("Bad where item 'array'. No value.");
             }
 
+            $correlatedId = $isForeign ? $idPart : $this->getOuterEntityIdColumn($queryBuilder);
+
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
@@ -567,7 +576,7 @@ class ItemGeneralConverter implements ItemConverter
                             'entityType' => $arrayEntityType,
                             'attribute' => $arrayAttribute,
                             'value' => $value,
-                            'entityId:' => lcfirst($arrayEntityType) . '.id'
+                            'entityId:' => $correlatedId,
                         ])
                         ->build()
                 )
@@ -575,6 +584,8 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         if ($type === Type::ARRAY_IS_EMPTY) {
+            $correlatedId = $isForeign ? $idPart : $this->getOuterEntityIdColumn($queryBuilder);
+
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
@@ -583,7 +594,7 @@ class ItemGeneralConverter implements ItemConverter
                         ->where([
                             'entityType' => $arrayEntityType,
                             'attribute' => $arrayAttribute,
-                            'entityId:' => lcfirst($arrayEntityType) . '.id'
+                            'entityId:' => $correlatedId,
                         ])
                         ->build()
                 )
@@ -1081,11 +1092,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentMonth(string $attribute): array
+    private function processCurrentMonth(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of this month');
 
         $to = $from->addMonths(1);
@@ -1100,11 +1112,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastMonth( string $attribute): array
+    private function processLastMonth(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of last month');
 
         $to = $from->addMonths(1);
@@ -1119,11 +1132,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processNextMonth(string $attribute): array
+    private function processNextMonth(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of next month');
 
         $to = $from->addMonths(1);
@@ -1138,11 +1152,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentQuarter(string $attribute): array
+    private function processCurrentQuarter(string $attribute, ?Data $data): array
     {
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarter = intval(ceil($now->getMonth() / 3));
 
@@ -1162,11 +1177,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastQuarter(string $attribute): array
+    private function processLastQuarter(string $attribute, ?Data $data): array
     {
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarter = intval(ceil($now->getMonth() / 3));
 
@@ -1193,11 +1209,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentYear(string $attribute): array
+    private function processCurrentYear(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of January this year');
 
         $to = $from->addYears(1);
@@ -1212,11 +1229,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastYear(string $attribute): array
+    private function processLastYear(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of January last year');
 
         $to = $from->addYears(1);
@@ -1231,13 +1249,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentFiscalYear(string $attribute): array
+    private function processCurrentFiscalYear(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $from = $now
             ->modify('first day of January this year')
@@ -1259,13 +1278,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastFiscalYear(string $attribute): array
+    private function processLastFiscalYear(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $from = $now
             ->modify('first day of January this year')
@@ -1288,13 +1308,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentFiscalQuarter(string $attribute): array
+    private function processCurrentFiscalQuarter(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarterShift = (int) floor(($now->getMonth() - $fiscalYearShift - 1) / 3);
 
@@ -1315,13 +1336,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastFiscalQuarter(string $attribute): array
+    private function processLastFiscalQuarter(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarterShift = (int) floor(($now->getMonth() - $fiscalYearShift - 1) / 3);
 
@@ -1535,7 +1557,7 @@ class ItemGeneralConverter implements ItemConverter
      * @return array<string|int, mixed>
      * @throws BadRequest
      */
-    private function processNotLinkedWith(string $attribute, $value): array
+    private function processNotLinkedWith(SelectBuilder $queryBuilder, string $attribute, $value): array
     {
         $link = $attribute;
 
@@ -1561,12 +1583,14 @@ class ItemGeneralConverter implements ItemConverter
 
         if ($relationType == Entity::MANY_MANY) {
             $key = $defs->getForeignMidKey();
+            $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
+            $subQueryAlias = 'sq' . $this->randomStringGenerator->generate();
 
             // MariaDB and MySQL perform slow, PostgreSQL – fast.
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
-                        ->from($this->entityType, 'sq')
+                        ->from($this->entityType, $subQueryAlias)
                         ->join(
                             Join::create($link, $alias)
                                 ->withOnlyMiddle()
@@ -1574,8 +1598,8 @@ class ItemGeneralConverter implements ItemConverter
                         ->where(["$alias.$key" => $value])
                         ->where(
                             Cond::equal(
-                                Cond::column('sq.id'),
-                                Cond::column(lcfirst($this->entityType) . '.id')
+                                Cond::column("$subQueryAlias.id"),
+                                Expression::create($outerEntityIdColumn)
                             )
                         )
                         ->build()
@@ -1587,14 +1611,17 @@ class ItemGeneralConverter implements ItemConverter
             $relationType == Entity::HAS_MANY ||
             $relationType == Entity::HAS_ONE
         ) {
+            $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
+            $subQueryAlias = 'sq' . $this->randomStringGenerator->generate();
+
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
                         ->select(Attribute::ID)
-                        ->from($this->entityType, 'sq')
+                        ->from($this->entityType, $subQueryAlias)
                         ->join($link, $alias)
                         ->where(["$alias.id" => $value])
-                        ->where(['sq.id:' => lcfirst($this->entityType) . '.id'])
+                        ->where(["$subQueryAlias.id:" => $outerEntityIdColumn])
                         ->build()
                 )
             )->getRaw();
@@ -1709,5 +1736,23 @@ class ItemGeneralConverter implements ItemConverter
         } catch (Exception $e) {
             throw new BadRequest($e->getMessage());
         }
+    }
+
+    private function getOuterEntityIdColumn(SelectBuilder $queryBuilder): string
+    {
+        $select = $queryBuilder->build();
+        $fromAlias = $select->getFromAlias();
+
+        if ($fromAlias !== null && $fromAlias !== '') {
+            return $fromAlias . '.' . Attribute::ID;
+        }
+
+        $defaultAlias = lcfirst($this->entityType);
+
+        if ($select->getFrom() !== null && $select->getFromQuery() === null) {
+            $queryBuilder->from($select->getFrom(), $defaultAlias);
+        }
+
+        return $defaultAlias . '.' . Attribute::ID;
     }
 }

@@ -58,7 +58,12 @@ class MassUpdate implements MassAction
     private array $notAllowedAttributeList = [
         'type',
         'password',
+        'passwordConfirm',
+        'authMethod',
         'emailAddress',
+        'emailAddressData',
+        'emailAddressIsOptedOut',
+        'emailAddressIsInvalid',
         'isAdmin',
         'isSuperAdmin',
         'isPortalUser',

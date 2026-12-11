@@ -31,6 +31,7 @@ namespace Espo\Modules\Crm\Classes\RecordHooks\Case;
 
 use Espo\Core\Acl;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Record\Hook\SaveHook;
 use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Account;
@@ -93,7 +94,9 @@ class AfterCreate implements SaveHook
         }
 
         $email->setParent($entity);
-        $this->entityManager->saveEntity($email);
+        $this->entityManager->saveEntity($email, [
+            SaveOption::SKIP_MODIFIED_BY => true,
+        ]);
 
         if ($level === self::EMAIL_REPLY_LEVEL) {
             return;

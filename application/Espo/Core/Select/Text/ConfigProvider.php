@@ -71,6 +71,13 @@ class ConfigProvider
         return $this->config->get('phoneNumberInternational') ?? false;
     }
 
+    public function getPersonNameFormat(): ?string
+    {
+        $format = $this->config->get('personNameFormat');
+
+        return is_string($format) ? $format : null;
+    }
+
     /**
      * @return int[]
      * @since 10.0.8

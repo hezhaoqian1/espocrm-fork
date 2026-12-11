@@ -46,6 +46,8 @@ use stdClass;
 
 class RecordTree extends Record
 {
+    private const int MAX_DEPTH_LIMIT = 100;
+
     /**
      * Get a category tree.
      *
@@ -56,8 +58,6 @@ class RecordTree extends Record
      */
     public function getActionListTree(Request $request): stdClass
     {
-        $selectParams = $this->fetchSearchParamsFromRequest($request);
-
         $parentId = $request->getQueryParam('parentId');
         $currentId = $request->getQueryParam('currentId');
         $maxDepth = $request->getQueryParam('maxDepth');
@@ -68,8 +68,16 @@ class RecordTree extends Record
         }
 
         if ($maxDepth !== null) {
-            $maxDepth = (int) $maxDepth;
+            $parsedMaxDepth = filter_var($maxDepth, FILTER_VALIDATE_INT);
+
+            if ($parsedMaxDepth === false || $parsedMaxDepth < 1 || $parsedMaxDepth > self::MAX_DEPTH_LIMIT) {
+                throw new BadRequest("Bad maxDepth.");
+            }
+
+            $maxDepth = $parsedMaxDepth;
         }
+
+        $selectParams = $this->fetchSearchParamsFromRequest($request);
 
         $params = new ReadTreeParams(
             where: $selectParams->getWhere(),
@@ -80,6 +88,8 @@ class RecordTree extends Record
         );
 
         $service = $this->getRecordTreeService();
+
+        $categoryData = $service->getCategoryData($parentId);
 
         $collection = $service->getTree($params);
 
@@ -96,7 +106,7 @@ class RecordTree extends Record
         return (object) [
             'list' => $collection->getValueMapList(),
             'path' => $service->getTreeItemPath($parentId),
-            'data' => $service->getCategoryData($parentId),
+            'data' => $categoryData,
             'openPath' => $openPath,
         ];
     }
@@ -135,11 +145,15 @@ class RecordTree extends Record
         $referenceId = $request->getParsedBody()->referenceId ?? null;
         $type = $request->getParsedBody()->type ?? null;
 
-        if (!is_string($id)) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest("Bad id.");
         }
 
-        if (!is_string($referenceId)) {
+        if ($type !== 'into' && (!is_string($referenceId) || $referenceId === '')) {
+            throw new BadRequest("Bad referenceId.");
+        }
+
+        if ($type === 'into' && $referenceId !== null && !is_string($referenceId)) {
             throw new BadRequest("Bad referenceId.");
         }
 
@@ -153,6 +167,8 @@ class RecordTree extends Record
         if ($typeInternal === null) {
             throw new BadRequest("Bad type.");
         }
+
+        $normalizedReferenceId = ($referenceId !== null && $referenceId !== '') ? $referenceId : null;
 
         $entity = $this->getRecordService()->getEntity($id);
 
@@ -170,7 +186,7 @@ class RecordTree extends Record
 
         $params = new MoveParams(
             type: $typeInternal,
-            referenceId: $referenceId,
+            referenceId: $normalizedReferenceId,
         );
 
         $service = $this->injectableFactory->create(MoveService::class);

@@ -32,6 +32,7 @@ namespace Espo\Tools\Pdf\Util;
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil as CoreInlineAttachmentUtil;
 use Espo\Entities\Attachment;
 use Espo\Entities\Template;
 use Espo\ORM\EntityManager;
@@ -91,13 +92,21 @@ class Validation
     private function assertContent(string $content, ?string $previous): void
     {
         $previousIds = InlineAttachmentUtil::extractIds($previous ?? '');
-        $ids = InlineAttachmentUtil::extractIds($content);
+        $ids = CoreInlineAttachmentUtil::extractDecodedIds($content);
 
         foreach (array_diff($ids, $previousIds) as $id) {
             $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
-            if (!$attachment) {
+            if (!$attachment || $attachment->getId() !== $id) {
                 throw new BadRequest("Inline attachment '$id' not found. Remove the inline image.");
+            }
+
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Attachment is still being uploaded.");
+            }
+
+            if ($attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Not inline attachment record.");
             }
 
             if (!$this->acl->checkEntityRead($attachment)) {
@@ -112,20 +121,6 @@ class Validation
      */
     public static function parseIds(string $content): array
     {
-        $ids = [];
-
-        preg_match_all(RegExp::INLINE_ATTACHMENT, $content, $matches, PREG_SET_ORDER);
-
-        foreach ($matches as $match) {
-            $id = $match[1];
-
-            if (!$id) {
-                continue;
-            }
-
-            $ids[] = $id;
-        }
-
-        return $ids;
+        return InlineAttachmentUtil::extractIds($content);
     }
 }

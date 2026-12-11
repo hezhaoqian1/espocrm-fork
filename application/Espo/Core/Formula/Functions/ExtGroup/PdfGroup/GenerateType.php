@@ -29,8 +29,10 @@
 
 namespace Espo\Core\Formula\Functions\ExtGroup\PdfGroup;
 
+use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Formula\Exceptions\FunctionRuntimeError;
+use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Name\Field;
 use Espo\Entities\Attachment;
 use Espo\Entities\Template;
@@ -85,17 +87,23 @@ class GenerateType extends BaseFunction implements
             $this->throwBadArgumentType(4, 'string');
         }
 
+        $restriction = $this->injectableFactory->create(SystemRestriction::class);
+
+        if (!$restriction->checkEntityTypeWrite($entityType)) {
+            throw new NotAllowedUsage("Entity type '$entityType' is not allowed for PDF generation.");
+        }
+
         $em = $this->entityManager;
 
         $entity = $em->getEntityById($entityType, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new FunctionRuntimeError("Record $entityType $id does not exist.");
         }
 
         $template = $em->getRDBRepositoryByClass(Template::class)->getById($templateId);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $templateId) {
             throw new FunctionRuntimeError("Template $templateId does not exist.");
         }
 
@@ -141,12 +149,16 @@ class GenerateType extends BaseFunction implements
 
     private function prepareFilename(mixed $fileName, Result $result, Entity $entity): string
     {
-        if ($fileName) {
-            if (!str_ends_with($fileName, '.pdf')) {
-                $fileName .= '.pdf';
-            }
+        if (is_string($fileName) && $fileName !== '') {
+            $sanitized = Util::sanitizeFileName($fileName);
 
-            return $fileName;
+            if ($sanitized !== '') {
+                if (!str_ends_with(strtolower($sanitized), '.pdf')) {
+                    $sanitized .= '.pdf';
+                }
+
+                return $sanitized;
+            }
         }
 
         return $result->getFilename() ?? $this->composeFilename($entity);

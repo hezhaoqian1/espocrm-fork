@@ -74,6 +74,10 @@ class AttachmentMultiple implements FieldDuplicator
         $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
 
         foreach ($attachmentList as $attachment) {
+            if ($attachment->isBeingUploaded()) {
+                continue;
+            }
+
             $copiedAttachment = $attachmentRepository->getCopiedAttachment($attachment);
 
             $copiedAttachment->set('field', $field);

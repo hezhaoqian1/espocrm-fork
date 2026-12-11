@@ -618,7 +618,7 @@ class DefaultImporter implements Importer
             $attachment->setTargetField('body');
             $attachment->setRelated(LinkParent::fromEntity($email));
 
-            $this->entityManager->saveEntity($attachment);
+            $this->entityManager->saveEntity($attachment, [SaveOption::SKIP_MODIFIED_BY => true]);
         }
     }
 

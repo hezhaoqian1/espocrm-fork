@@ -60,8 +60,14 @@ class Merge implements Action
         $sourceIdList = $data->get('sourceIdList');
         $attributes = $data->get('attributes');
 
-        if (!is_array($sourceIdList)) {
+        if (!is_array($sourceIdList) || $sourceIdList === []) {
             throw new BadRequest("No 'sourceIdList'.");
+        }
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!is_string($sourceId) || $sourceId === '') {
+                throw new BadRequest("Bad 'sourceIdList'.");
+            }
         }
 
         if (!$attributes instanceof stdClass) {

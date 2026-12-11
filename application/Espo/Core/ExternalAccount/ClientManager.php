@@ -89,30 +89,39 @@ class ClientManager
             $account->setRefreshToken($data['refreshToken']);
         }
 
-        /** @var ?ExternalAccount $account */
-        $account = $this->entityManager->getEntityById(ExternalAccount::ENTITY_TYPE, $account->getId());
+        $accountId = $account->getId();
 
-        if (!$account) {
-            throw new Error("External Account: Account removed.");
-        }
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($accountId, $data): void {
+                $lockedAccount = $this->entityManager
+                    ->getRDBRepositoryByClass(ExternalAccount::class)
+                    ->forUpdate()
+                    ->where([Attribute::ID => $accountId])
+                    ->findOne();
 
-        if (!$account->isEnabled()) {
-            throw new Error("External Account: Account disabled.");
-        }
+                if (!$lockedAccount || $lockedAccount->getId() !== $accountId) {
+                    throw new Error("External Account: Account removed.");
+                }
 
-        $account->setAccessToken($data['accessToken']);
-        $account->setTokenType($data['tokenType']);
-        $account->setExpiresAt($data['expiresAt'] ?? null);
-        $account->setRefreshTokenAttempts(null);
+                if (!$lockedAccount->isEnabled()) {
+                    throw new Error("External Account: Account disabled.");
+                }
 
-        if ($data['refreshToken'] ?? null) {
-            $account->setRefreshToken($data['refreshToken'] ?? null);
-        }
+                $lockedAccount->setAccessToken($data['accessToken']);
+                $lockedAccount->setTokenType($data['tokenType']);
+                $lockedAccount->setExpiresAt($data['expiresAt'] ?? null);
+                $lockedAccount->setRefreshTokenAttempts(null);
 
-        $this->entityManager->saveEntity($account, [
-            'isTokenRenewal' => true,
-            SaveOption::SKIP_HOOKS => true,
-        ]);
+                if ($data['refreshToken'] ?? null) {
+                    $lockedAccount->setRefreshToken($data['refreshToken']);
+                }
+
+                $this->entityManager->saveEntity($lockedAccount, [
+                    'isTokenRenewal' => true,
+                    SaveOption::SKIP_HOOKS => true,
+                ]);
+            }
+        );
     }
 
     /**
@@ -121,6 +130,10 @@ class ClientManager
     public function create(string $integration, string $userId): ?object
     {
         $authMethod = $this->metadata->get("integrations.$integration.authMethod");
+
+        if (!is_string($authMethod) || $authMethod === '') {
+            return null;
+        }
 
         if (ucfirst($authMethod) === 'OAuth2') {
             return $this->createOAuth2($integration, $userId);
@@ -353,37 +366,73 @@ class ClientManager
     public function controlRefreshTokenAttempts(object $client): void
     {
         $accountSet = $this->getClientRecord($client);
+        $accountId = $accountSet->getId();
+        $staleRefreshToken = $accountSet->getRefreshToken();
+        $staleAccessToken = $accountSet->getAccessToken();
 
-        $account = $this->entityManager
-            ->getRDBRepositoryByClass(ExternalAccount::class)
-            ->getById($accountSet->getId());
+        /** @var ?ExternalAccount $disabledAccount */
+        $disabledAccount = $this->entityManager->getTransactionManager()->run(
+            function () use ($accountId, $staleRefreshToken, $staleAccessToken): ?ExternalAccount {
+                $account = $this->entityManager
+                    ->getRDBRepositoryByClass(ExternalAccount::class)
+                    ->forUpdate()
+                    ->where([Attribute::ID => $accountId])
+                    ->findOne();
 
-        if (!$account) {
-            return;
-        }
+                if (
+                    !$account ||
+                    $account->getId() !== $accountId ||
+                    !$account->isEnabled()
+                ) {
+                    return null;
+                }
 
-        $attempts = $account->getRefreshTokenAttempts();
+                // If another request already refreshed or reconnected this ExternalAccount with newer
+                // tokens, do not penalize or wipe the freshly committed connection.
+                if (
+                    $staleRefreshToken !== null &&
+                    $account->getRefreshToken() !== $staleRefreshToken
+                ) {
+                    return null;
+                }
 
-        $account->setRefreshTokenAttempts($attempts + 1);
+                if (
+                    $staleAccessToken !== null &&
+                    $account->getAccessToken() !== $staleAccessToken &&
+                    ($account->getExpiresAt() === null || $account->getExpiresAt()->isGreaterThan(DateTime::createNow()))
+                ) {
+                    return null;
+                }
 
-        if (
-            $attempts >= self::REFRESH_TOKEN_ATTEMPTS_LIMIT &&
-            $account->getExpiresAt() &&
-            $account->getExpiresAt()
-                ->modify('+' . self::REFRESH_TOKEN_ATTEMPTS_PERIOD)
-                ->isLessThan(DateTime::createNow())
-        ) {
-            $account->setIsEnabled(false);
-            $account->unsetData();
-        }
+                $attempts = $account->getRefreshTokenAttempts();
 
-        $this->entityManager->saveEntity($account, [
-            SaveOption::SKIP_HOOKS => true,
-            SaveOption::SILENT => true,
-        ]);
+                $account->setRefreshTokenAttempts($attempts + 1);
 
-        if (!$account->isEnabled()) {
-            $this->createDisableNotification($account);
+                $didDisable = false;
+
+                if (
+                    $attempts >= self::REFRESH_TOKEN_ATTEMPTS_LIMIT &&
+                    $account->getExpiresAt() &&
+                    $account->getExpiresAt()
+                        ->modify('+' . self::REFRESH_TOKEN_ATTEMPTS_PERIOD)
+                        ->isLessThan(DateTime::createNow())
+                ) {
+                    $account->setIsEnabled(false);
+                    $account->unsetData();
+                    $didDisable = true;
+                }
+
+                $this->entityManager->saveEntity($account, [
+                    SaveOption::SKIP_HOOKS => true,
+                    SaveOption::SILENT => true,
+                ]);
+
+                return $didDisable ? $account : null;
+            }
+        );
+
+        if ($disabledAccount !== null) {
+            $this->createDisableNotification($disabledAccount);
         }
     }
 

@@ -1000,17 +1000,42 @@ class Service
         ?string $entityType = null,
         ?string $ignoreId = null
     ): array {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
 
         $scopeList = $this->getBusyRangesEntityList();
 
         if ($entityType) {
-            if (!$this->acl->check($entityType)) {
+            if (
+                !$this->metadata->get(['scopes', $entityType, 'calendar']) ||
+                !$this->acl->check($entityType)
+            ) {
                 throw new Forbidden();
             }
 
             if (!in_array($entityType, $scopeList)) {
                 $scopeList[] = $entityType;
             }
+        }
+
+        $hasCalendarAccess = $this->acl->check('Calendar');
+
+        if (!$hasCalendarAccess) {
+            foreach ($scopeList as $scope) {
+                if (
+                    $this->metadata->get(['scopes', $scope, 'calendar']) &&
+                    $this->acl->check($scope)
+                ) {
+                    $hasCalendarAccess = true;
+
+                    break;
+                }
+            }
+        }
+
+        if (!$hasCalendarAccess) {
+            throw new Forbidden();
         }
 
         $toReturn = true;
@@ -1046,6 +1071,12 @@ class Service
             $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
             if (!$user) {
+                continue;
+            }
+
+            try {
+                $this->accessCheck($user);
+            } catch (Forbidden) {
                 continue;
             }
 

@@ -30,6 +30,8 @@
 namespace Espo\Tools\Pdf;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -83,9 +85,27 @@ class Service
 
         $applyAcl = $params->applyAcl();
 
+        if ($applyAcl && !$this->acl->check($entityType, Table::ACTION_READ)) {
+            throw new Forbidden("No access to record.");
+        }
+
+        if ($applyAcl && !$this->acl->check(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No access to template.");
+        }
+
+        if (
+            in_array(
+                $entityType,
+                [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                true
+            )
+        ) {
+            throw new Forbidden("No access to record.");
+        }
+
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound("Record not found.");
         }
 
@@ -93,12 +113,8 @@ class Service
             ->getRDBRepositoryByClass(TemplateEntity::class)
             ->getById($templateId);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $templateId) {
             throw new NotFound("Template not found.");
-        }
-
-        if (!$template->isActive()) {
-            throw new Forbidden("Template is not active.");
         }
 
         if ($applyAcl && !$this->acl->checkEntityRead($entity)) {
@@ -107,6 +123,10 @@ class Service
 
         if ($applyAcl && !$this->acl->checkEntityRead($template)) {
             throw new Forbidden("No access to template.");
+        }
+
+        if (!$template->isActive()) {
+            throw new Forbidden("Template is not active.");
         }
 
         $service = $this->serviceContainer->get($entityType);
@@ -149,24 +169,47 @@ class Service
             return null;
         }
 
-        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entity->getEntityType());
+        $entityType = $entity->getEntityType();
+        $restrictedAttributeList = $this->acl->getScopeRestrictedAttributeList(
+            $entityType,
+            [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+                GlobalRestriction::TYPE_ONLY_ADMIN,
+            ]
+        );
+
+        $forbiddenAttributeList = $params->applyAcl()
+            ? array_merge(
+                $restrictedAttributeList,
+                $this->acl->getScopeForbiddenAttributeList($entityType)
+            )
+            : $restrictedAttributeList;
+
+        $forbiddenMap = array_fill_keys($forbiddenAttributeList, true);
+        /** @var array<string, string> $replacements */
+        $replacements = [];
 
         foreach ($entity->getAttributeList() as $attribute) {
+            if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
+                continue;
+            }
+
+            if (isset($forbiddenMap[$attribute])) {
+                continue;
+            }
+
             $value = $entity->get($attribute);
 
             if (!is_scalar($value)) {
                 continue;
             }
 
-            if ($params->applyAcl() && in_array($attribute, $forbiddenAttributeList)) {
-                continue;
-            }
-
-            $filename = str_replace('{{' . $attribute . '}}', (string) $value, $filename);
+            $replacements['{{' . $attribute . '}}'] = (string) $value;
         }
 
-        $today = $this->dateTime->getTodayString(null, DateTime::SYSTEM_DATE_FORMAT);
-        $filename = str_replace('{{today}}', $today, $filename);
+        $replacements['{{today}}'] ??= $this->dateTime->getToday()->toString();
+        $filename = strtr($filename, $replacements);
 
         if (!str_ends_with(strtolower($filename), '.pdf')) {
             $filename .= '.pdf';

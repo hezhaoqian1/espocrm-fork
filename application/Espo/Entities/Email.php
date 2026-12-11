@@ -77,6 +77,8 @@ class Email extends Entity
 
     private const ATTR_BODY_PLAIN = 'bodyPlain';
 
+    private bool $suppressBodyPlainPartialLoad = false;
+
     /** @since 10.2.0 */
     public const string FIELD_IS_IMPORTED = 'isImported';
 
@@ -91,26 +93,50 @@ class Email extends Entity
     public function get(string $attribute): mixed
     {
         if ($attribute === 'subject') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->get(Field::NAME);
         }
 
         if ($attribute === 'fromName') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return EmailUtil::parseFromName($this->get('fromString') ?? '') ?: null;
         }
 
         if ($attribute === 'fromAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return EmailUtil::parseFromAddress($this->get('fromString') ?? '') ?: null;
         }
 
         if ($attribute === 'replyToName') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->getReplyToNameInternal();
         }
 
         if ($attribute === 'replyToAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->getReplyToAddressInternal();
         }
 
         if ($attribute === self::ATTR_BODY_PLAIN) {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->getBodyPlain();
         }
 
@@ -120,14 +146,26 @@ class Email extends Entity
     public function has(string $attribute): bool
     {
         if ($attribute === 'subject') {
+            if ($this->isAttributeCleared($attribute)) {
+                return false;
+            }
+
             return $this->has(Field::NAME);
         }
 
         if ($attribute === 'fromName' || $attribute === 'fromAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return false;
+            }
+
             return $this->has('fromString');
         }
 
         if ($attribute === 'replyToName' || $attribute === 'replyToAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return false;
+            }
+
             return $this->has('replyToString');
         }
 
@@ -155,7 +193,133 @@ class Email extends Entity
     /** @noinspection PhpUnused */
     protected function _setSubject(?string $value): void
     {
+        $this->unsetAttributeCleared('subject');
         $this->set(Field::NAME, $value);
+    }
+
+    public function clear(string $attribute): void
+    {
+        if ($attribute === self::ATTR_BODY_PLAIN) {
+            $this->suppressBodyPlainPartialLoad = false;
+        }
+
+        parent::clear($attribute);
+    }
+
+    public function reset(): void
+    {
+        $this->suppressBodyPlainPartialLoad = false;
+
+        parent::reset();
+    }
+
+    public function setAsPartiallyLoaded(): void
+    {
+        $this->suppressBodyPlainPartialLoad = false;
+
+        parent::setAsPartiallyLoaded();
+    }
+
+    public function setAsNotPartiallyLoaded(): void
+    {
+        $this->suppressBodyPlainPartialLoad = false;
+
+        parent::setAsNotPartiallyLoaded();
+    }
+
+    public function captureSaveState(): array
+    {
+        $state = parent::captureSaveState();
+        $state['emailSuppressBodyPlainPartialLoad'] = $this->suppressBodyPlainPartialLoad;
+
+        return $state;
+    }
+
+    /**
+     * @internal
+     * @param array{
+     *     isNotNew: bool,
+     *     isSaved: bool,
+     *     isFetched: bool,
+     *     isPartiallyLoaded: bool,
+     *     id: ?string,
+     *     valuesContainer: array<string, mixed>,
+     *     fetchedValuesContainer: array<string, mixed>,
+     *     writtenMap: array<string, bool>,
+     *     clearedMap: array<string, true>,
+     *     relationsSetData?: ?array<string, ?\Espo\ORM\Entity>,
+     *     emailSuppressBodyPlainPartialLoad?: bool,
+     * } $state
+     */
+    public function restoreSaveState(array $state): void
+    {
+        parent::restoreSaveState($state);
+
+        $this->suppressBodyPlainPartialLoad = $state['emailSuppressBodyPlainPartialLoad'] ?? false;
+    }
+
+    protected function setInContainer(string $attribute, mixed $value): void
+    {
+        $wasBodyPlainCleared =
+            $attribute === 'body' &&
+            $this->isPartiallyLoaded() &&
+            ($this->isAttributeCleared(self::ATTR_BODY_PLAIN) || $this->isAttributeCleared('body'));
+
+        if ($attribute === self::ATTR_BODY_PLAIN) {
+            $this->suppressBodyPlainPartialLoad = false;
+        } elseif ($wasBodyPlainCleared) {
+            $this->suppressBodyPlainPartialLoad = true;
+        }
+
+        parent::setInContainer($attribute, $value);
+        $this->unsetDependentClearedAttributes($attribute);
+    }
+
+    protected function getPartialLoadClearedMap(): array
+    {
+        $map = parent::getPartialLoadClearedMap();
+
+        if (isset($map[Field::NAME])) {
+            $map['subject'] = true;
+        }
+
+        if (isset($map['fromString'])) {
+            $map['fromName'] = true;
+            $map['fromAddress'] = true;
+        }
+
+        if (isset($map['replyToString'])) {
+            $map['replyToName'] = true;
+            $map['replyToAddress'] = true;
+        }
+
+        if (isset($map['body'])) {
+            $map[self::ATTR_BODY_PLAIN] = true;
+        }
+
+        if (
+            $this->suppressBodyPlainPartialLoad &&
+            !$this->hasInContainer(self::ATTR_BODY_PLAIN)
+        ) {
+            $map[self::ATTR_BODY_PLAIN] = true;
+        }
+
+        return $map;
+    }
+
+    private function unsetDependentClearedAttributes(string $attribute): void
+    {
+        if ($attribute === Field::NAME) {
+            $this->unsetAttributeCleared('subject');
+        } elseif ($attribute === 'fromString') {
+            $this->unsetAttributeCleared('fromName');
+            $this->unsetAttributeCleared('fromAddress');
+        } elseif ($attribute === 'replyToString') {
+            $this->unsetAttributeCleared('replyToName');
+            $this->unsetAttributeCleared('replyToAddress');
+        } elseif ($attribute === 'body') {
+            $this->unsetAttributeCleared(self::ATTR_BODY_PLAIN);
+        }
     }
 
     private function getReplyToNameInternal(): ?string
@@ -227,6 +391,19 @@ class Email extends Entity
 
     public function getBodyPlain(): ?string
     {
+        if ($this->isAttributeCleared(self::ATTR_BODY_PLAIN)) {
+            return null;
+        }
+
+        if (
+            !$this->isNew() &&
+            $this->isPartiallyLoaded() &&
+            !$this->hasInContainer(self::ATTR_BODY_PLAIN) &&
+            !($this->getPartialLoadClearedMap()[self::ATTR_BODY_PLAIN] ?? false)
+        ) {
+            $this->ensureFullyLoaded();
+        }
+
         if ($this->getFromContainer(self::ATTR_BODY_PLAIN)) {
             return $this->getFromContainer(self::ATTR_BODY_PLAIN);
         }
@@ -249,7 +426,7 @@ class Email extends Entity
     {
         $body = $this->getBody() ?: '';
 
-        if (!$body || !$this->isHtml()) {
+        if (!$body || !$this->isHtml() || (bool) $this->get('isSystem')) {
             return $body;
         }
 
@@ -259,7 +436,7 @@ class Email extends Entity
             $idMap[$attachment->getId()] = true;
         }
 
-        return InlineAttachmentUtil::replace($body, function ($id) use ($idMap) {
+        return InlineAttachmentUtil::replaceAttribute($body, function ($id) use ($idMap) {
             return isset($idMap[$id]) ? "cid:$id@espo" : null;
         });
     }
@@ -269,7 +446,7 @@ class Email extends Entity
      */
     public function getInlineAttachmentList(): array
     {
-        if (!$this->isHtml()) {
+        if (!$this->isHtml() || (bool) $this->get('isSystem')) {
             return [];
         }
 
@@ -279,7 +456,7 @@ class Email extends Entity
             return [];
         }
 
-        $idList = InlineAttachmentUtil::extractIds($body);
+        $idList = InlineAttachmentUtil::extractAttributeIds($body);
 
         if (!$idList) {
             return [];
@@ -289,17 +466,154 @@ class Email extends Entity
             throw new RuntimeException();
         }
 
+        $emailId = $this->hasId() ? $this->getId() : null;
+        $repliedId = $this->get('repliedId');
+        $repliedId = is_string($repliedId) && $repliedId !== '' ? $repliedId : null;
+        /** @var array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache */
+        $ancestorCache = [];
+
         $attachmentList = [];
 
         foreach ($idList as $id) {
             $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
-            if ($attachment) {
-                $attachmentList[] = $attachment;
+            if (
+                !$attachment ||
+                $attachment->getId() !== $id ||
+                $attachment->isBeingUploaded() ||
+                $attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT
+            ) {
+                continue;
             }
+
+            $parentType = $attachment->getParentType();
+            $parentType = $parentType !== null && $parentType !== '' ? $parentType : null;
+            $parentId = $attachment->getParentId();
+            $parentId = $parentId !== null && $parentId !== '' ? $parentId : null;
+            $relatedType = $attachment->getRelatedType();
+            $relatedType = $relatedType !== null && $relatedType !== '' ? $relatedType : null;
+            $relatedId = $attachment->getRelatedId();
+            $relatedId = $relatedId !== null && $relatedId !== '' ? $relatedId : null;
+
+            if (
+                !$this->isInlineAttachmentOwnerSideAllowed($parentType, $parentId, $id, $emailId, $repliedId, $ancestorCache) ||
+                !$this->isInlineAttachmentOwnerSideAllowed($relatedType, $relatedId, $id, $emailId, $repliedId, $ancestorCache)
+            ) {
+                continue;
+            }
+
+            $attachmentList[] = $attachment;
         }
 
         return $attachmentList;
+    }
+
+    /**
+     * @param array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache
+     */
+    private function isInlineAttachmentOwnerSideAllowed(
+        ?string $type,
+        ?string $ownerId,
+        string $attachmentId,
+        ?string $emailId,
+        ?string $repliedId,
+        array &$ancestorCache,
+    ): bool {
+        if ($type === null) {
+            return $ownerId === null;
+        }
+
+        if ($type === self::ENTITY_TYPE) {
+            if ($ownerId === null || ($emailId !== null && $ownerId === $emailId)) {
+                return true;
+            }
+
+            if ($repliedId === null) {
+                return false;
+            }
+
+            return $this->isEmailAncestorReferencingAttachment(
+                $ownerId,
+                $attachmentId,
+                $repliedId,
+                $ancestorCache
+            );
+        }
+
+        return $ownerId !== null && in_array($type, [
+            EmailTemplate::ENTITY_TYPE,
+            Preferences::ENTITY_TYPE,
+            'KnowledgeBaseArticle',
+        ], true);
+    }
+
+    /**
+     * Walk the replied-email ancestor chain (bounded, fail-closed) verifying every hop exists with canonical ID,
+     * is non-system HTML, and references $attachmentId in an HTML src/href attribute.
+     *
+     * @param array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache
+     */
+    private function isEmailAncestorReferencingAttachment(
+        string $ownerEmailId,
+        string $attachmentId,
+        string $startRepliedId,
+        array &$ancestorCache,
+    ): bool {
+        if (!$this->entityManager) {
+            return false;
+        }
+
+        $currentId = $startRepliedId;
+        /** @var array<string, true> $visited */
+        $visited = [];
+        $maxHops = 20;
+
+        while ($currentId !== null && count($visited) < $maxHops && !isset($visited[$currentId])) {
+            $visited[$currentId] = true;
+
+            if (!array_key_exists($currentId, $ancestorCache)) {
+                $hop = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $currentId);
+
+                if (
+                    $hop instanceof self &&
+                    $hop->getId() === $currentId &&
+                    !(bool) $hop->get('isSystem') &&
+                    $hop->isHtml()
+                ) {
+                    $nextRaw = $hop->get('repliedId');
+                    $nextId = is_string($nextRaw) && $nextRaw !== '' ? $nextRaw : null;
+
+                    $ancestorCache[$currentId] = [
+                        'valid' => true,
+                        'inlineIds' => array_fill_keys(
+                            InlineAttachmentUtil::extractAttributeIds($hop->getBody() ?? ''),
+                            true
+                        ),
+                        'nextRepliedId' => $nextId,
+                    ];
+                } else {
+                    $ancestorCache[$currentId] = [
+                        'valid' => false,
+                        'inlineIds' => [],
+                        'nextRepliedId' => null,
+                    ];
+                }
+            }
+
+            $entry = $ancestorCache[$currentId];
+
+            if (!$entry['valid'] || !isset($entry['inlineIds'][$attachmentId])) {
+                return false;
+            }
+
+            if ($currentId === $ownerEmailId) {
+                return true;
+            }
+
+            $currentId = $entry['nextRepliedId'];
+        }
+
+        return false;
     }
 
     public function getDateSent(): ?DateTime

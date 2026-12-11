@@ -31,7 +31,9 @@ namespace Espo\Tools\Export;
 
 use Espo\Core\ORM\Defs\AttributeParam;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Select\ApplierClassNameListProvider;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\ORM\Defs\Params\AttributeParam as OrmAttributeParam;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Export\Collection as ExportCollection;
@@ -45,7 +47,6 @@ use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
-use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\FieldUtil;
@@ -55,6 +56,7 @@ use Espo\ORM\EntityManager;
 
 use RuntimeException;
 use LogicException;
+use Throwable;
 
 class Export
 {
@@ -70,7 +72,7 @@ class Export
         private ProcessorParamsHandlerFactory $processorParamsHandlerFactory,
         private AdditionalFieldsLoaderFactory $additionalFieldsLoaderFactory,
         private SelectBuilderFactory $selectBuilderFactory,
-        private ServiceContainer $serviceContainer,
+        private RecordServiceFactory $recordServiceFactory,
         private Acl $acl,
         private EntityManager $entityManager,
         private Metadata $metadata,
@@ -128,7 +130,7 @@ class Export
         $loaderParams = LoaderParams::create()
             ->withSelect($processorParams->getAttributeList());
 
-        $recordService = $this->serviceContainer->get($entityType);
+        $recordService = $this->recordServiceFactory->createForUser($entityType, $this->user);
 
         $loader = $this->additionalFieldsLoaderFactory->isCreatable($format) ?
             $this->additionalFieldsLoaderFactory->create($format) : null;
@@ -145,22 +147,32 @@ class Export
 
         $stream = $processor->process($processorParams, $exportCollection);
 
-        $mimeType = $this->metadata->get(['app', 'export', 'formatDefs', $format, 'mimeType']);
+        try {
+            $mimeType = $this->metadata->get(['app', 'export', 'formatDefs', $format, 'mimeType']);
 
-        /** @var Attachment $attachment */
-        $attachment = $this->entityManager->getRepositoryByClass(Attachment::class)->getNew();
+            /** @var Attachment $attachment */
+            $attachment = $this->entityManager->getRepositoryByClass(Attachment::class)->getNew();
 
-        $attachment
-            ->setName($processorParams->getFileName())
-            ->setRole(Attachment::ROLE_EXPORT_FILE)
-            ->setType($mimeType)
-            ->setSize($stream->getSize());
+            $attachment
+                ->setName($processorParams->getFileName())
+                ->setRole(Attachment::ROLE_EXPORT_FILE)
+                ->setType($mimeType)
+                ->setSize($stream->getSize());
 
-        $this->entityManager->saveEntity($attachment, [
-            SaveOption::CREATED_BY_ID => $this->user->getId(),
-        ]);
+            $this->entityManager->saveEntity($attachment, [
+                SaveOption::CREATED_BY_ID => $this->user->getId(),
+            ]);
 
-        $this->fileStorageManager->putStream($attachment, $stream);
+            try {
+                $this->fileStorageManager->putStream($attachment, $stream);
+            } catch (Throwable $e) {
+                $this->entityManager->removeEntity($attachment);
+
+                throw $e;
+            }
+        } finally {
+            $stream->close();
+        }
 
         return new Result($attachment->getId());
     }
@@ -461,7 +473,18 @@ class Export
                 continue;
             }
 
-            if ($entityDefs->getField($field)->getParam('exportDisabled')) {
+            $fieldDefs = $entityDefs->getField($field);
+
+            if ($fieldDefs->getParam('exportDisabled')) {
+                unset($fieldList[$i]);
+
+                continue;
+            }
+
+            if (
+                $params->allFields() &&
+                in_array($fieldDefs->getType(), [FieldType::LINK_MULTIPLE, FieldType::ATTACHMENT_MULTIPLE], true)
+            ) {
                 unset($fieldList[$i]);
             }
         }
