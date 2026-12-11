@@ -37,6 +37,7 @@ use GuzzleHttp\Psr7\Utils as Psr7Utils;
 use Espo\Core\Record\ActionHistory\Action;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\DeleteBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\RelationType;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\ImportEntity as ImportEntityEntity;
@@ -54,12 +55,14 @@ use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\Attachment;
 
 use DateTime;
+use ReflectionMethod;
 use SplFileObject;
 use RuntimeException;
 
 class Service
 {
     private const REVERT_PERMANENTLY_REMOVE_PERIOD_DAYS = 2;
+    private const int BATCH_SIZE = 200;
 
     public function __construct(
         private ImportFactory $factory,
@@ -247,45 +250,7 @@ class Service
             }
         }
 
-        foreach ($importEntityList as $importEntity) {
-            $entityType = $importEntity->get('entityType');
-            $entityId = $importEntity->get('entityId');
-
-            if (!$entityType || !$entityId) {
-                continue;
-            }
-
-            if (!$this->entityManager->hasRepository($entityType)) {
-                continue;
-            }
-
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select([Attribute::ID])
-                ->where([Attribute::ID => $entityId])
-                ->findOne();
-
-            if (!$entity) {
-                continue;
-            }
-
-            if ($removeFromDb) {
-                $this->deleteRelations($entity);
-            }
-
-            $this->entityManager->removeEntity($entity, [
-                SaveOption::NO_STREAM => true,
-                SaveOption::NO_NOTIFICATIONS => true,
-                SaveOption::SILENT => true,
-                SaveOption::IMPORT => true,
-            ]);
-
-            if ($removeFromDb) {
-                $this->entityManager
-                    ->getRDBRepository($entityType)
-                    ->deleteFromDb($entityId);
-            }
-        }
+        $this->removeImportedEntities($importEntityList, $removeFromDb);
 
         $this->entityManager->removeEntity($import);
 
@@ -294,11 +259,146 @@ class Service
             ->processActionHistoryRecord(Action::DELETE, $import);
     }
 
-    private function deleteRelations(Entity $entity): void
+    /**
+     * @param Collection<Entity> $importEntityList
+     */
+    private function removeImportedEntities(Collection $importEntityList, bool $removeFromDb): void
+    {
+        /** @var array<string, array<int|string, string>> $chunkByEntityType */
+        $chunkByEntityType = [];
+        $chunkSize = 0;
+        /** @var array<string, bool> $defaultDeleteFromDbMap */
+        $defaultDeleteFromDbMap = [];
+
+        foreach ($importEntityList as $importEntity) {
+            $entityType = $importEntity->get('entityType');
+            $entityId = $importEntity->get('entityId');
+
+            if (
+                !is_string($entityType) ||
+                $entityType === '' ||
+                !is_string($entityId) ||
+                $entityId === ''
+            ) {
+                continue;
+            }
+
+            if (!$this->entityManager->hasRepository($entityType)) {
+                continue;
+            }
+
+            if (isset($chunkByEntityType[$entityType][$entityId])) {
+                continue;
+            }
+
+            $chunkByEntityType[$entityType][$entityId] = $entityId;
+            $chunkSize++;
+
+            if ($chunkSize >= self::BATCH_SIZE) {
+                $this->removeImportedEntityChunk(
+                    $chunkByEntityType,
+                    $removeFromDb,
+                    $defaultDeleteFromDbMap,
+                );
+
+                $chunkByEntityType = [];
+                $chunkSize = 0;
+            }
+        }
+
+        if ($chunkByEntityType !== []) {
+            $this->removeImportedEntityChunk(
+                $chunkByEntityType,
+                $removeFromDb,
+                $defaultDeleteFromDbMap,
+            );
+        }
+    }
+
+    /**
+     * @param array<string, array<int|string, string>> $chunkByEntityType
+     * @param array<string, bool> $defaultDeleteFromDbMap
+     */
+    private function removeImportedEntityChunk(
+        array $chunkByEntityType,
+        bool $removeFromDb,
+        array &$defaultDeleteFromDbMap,
+    ): void {
+        foreach ($chunkByEntityType as $entityType => $entityIdMap) {
+            $uniqueIds = array_values($entityIdMap);
+
+            if ($uniqueIds === []) {
+                continue;
+            }
+
+            $repository = $this->entityManager->getRDBRepository($entityType);
+
+            $entityList = $repository
+                ->select([Attribute::ID])
+                ->where([Attribute::ID => $uniqueIds])
+                ->find();
+
+            /** @var array<int|string, Entity> $foundById */
+            $foundById = [];
+
+            foreach ($entityList as $entity) {
+                if (!$entity->hasId()) {
+                    continue;
+                }
+
+                $foundById[$entity->getId()] = $entity;
+            }
+
+            /** @var list<Entity> $foundEntities */
+            $foundEntities = [];
+            /** @var list<string> $foundIds */
+            $foundIds = [];
+
+            foreach ($uniqueIds as $entityId) {
+                if (!isset($foundById[$entityId])) {
+                    continue;
+                }
+
+                $foundEntities[] = $foundById[$entityId];
+                $foundIds[] = $entityId;
+            }
+
+            if ($foundIds === []) {
+                continue;
+            }
+
+            if ($removeFromDb) {
+                $this->deleteRelationsByIds($entityType, $foundIds);
+            }
+
+            foreach ($foundEntities as $entity) {
+                $this->entityManager->removeEntity($entity, [
+                    SaveOption::NO_STREAM => true,
+                    SaveOption::NO_NOTIFICATIONS => true,
+                    SaveOption::SILENT => true,
+                    SaveOption::IMPORT => true,
+                ]);
+            }
+
+            if ($removeFromDb) {
+                $this->deleteEntitiesFromDb(
+                    $repository,
+                    $entityType,
+                    $foundIds,
+                    $defaultDeleteFromDbMap,
+                );
+            }
+        }
+    }
+
+    /**
+     * @param non-empty-list<string> $ids
+     */
+    private function deleteRelationsByIds(string $entityType, array $ids): void
     {
         $relationDefsList = $this->entityManager
             ->getDefs()
-            ->getEntity($entity->getEntityType())
+            ->getEntity($entityType)
             ->getRelationList();
 
         foreach ($relationDefsList as $relationDefs) {
@@ -306,25 +406,81 @@ class Service
                 continue;
             }
 
-            $middleEntityType = ucfirst($relationDefs->getRelationshipName());
-
-            $midKey = $relationDefs->getMidKey();
-
-            $where = [$midKey => $entity->getId()];
-
-            foreach ($relationDefs->getConditions() as $key => $value) {
-                $where[$key] = $value;
+            if (!$relationDefs->hasRelationshipName() || !$relationDefs->hasMidKey()) {
+                continue;
             }
 
-            $deleteQuery = DeleteBuilder::create()
-                ->from($middleEntityType)
-                ->where($where)
+            $relationshipName = $relationDefs->getRelationshipName();
+            $midKey = $relationDefs->getMidKey();
+
+            if ($relationshipName === '' || $midKey === '') {
+                continue;
+            }
+
+            $middleEntityType = ucfirst($relationshipName);
+
+            $deleteBuilder = DeleteBuilder::create()
+                ->from($middleEntityType);
+
+            $conditions = $relationDefs->getConditions();
+
+            if ($conditions !== []) {
+                $deleteBuilder->where($conditions);
+            }
+
+            $deleteQuery = $deleteBuilder
+                ->where([$midKey => $ids])
                 ->build();
 
             $this->entityManager
                 ->getQueryExecutor()
                 ->execute($deleteQuery);
         }
+    }
+
+    /**
+     * @param RDBRepository<Entity> $repository
+     * @param non-empty-list<string> $ids
+     * @param array<string, bool> $defaultDeleteFromDbMap
+     */
+    private function deleteEntitiesFromDb(
+        RDBRepository $repository,
+        string $entityType,
+        array $ids,
+        array &$defaultDeleteFromDbMap,
+    ): void {
+        if (!array_key_exists($entityType, $defaultDeleteFromDbMap)) {
+            $defaultDeleteFromDbMap[$entityType] = $this->usesDefaultDeleteFromDb($repository);
+        }
+
+        if ($defaultDeleteFromDbMap[$entityType]) {
+            $deleteQuery = DeleteBuilder::create()
+                ->from($entityType)
+                ->where([Attribute::ID => $ids])
+                ->build();
+
+            $this->entityManager
+                ->getQueryExecutor()
+                ->execute($deleteQuery);
+
+            return;
+        }
+
+        foreach ($ids as $id) {
+            $repository->deleteFromDb($id);
+        }
+    }
+
+    /**
+     * @param RDBRepository<Entity> $repository
+     */
+    private function usesDefaultDeleteFromDb(RDBRepository $repository): bool
+    {
+        $deleteFromDbMethod = new ReflectionMethod($repository, 'deleteFromDb');
+        $getMapperMethod = new ReflectionMethod($repository, 'getMapper');
+
+        return $deleteFromDbMethod->getDeclaringClass()->getName() === RDBRepository::class &&
+            $getMapperMethod->getDeclaringClass()->getName() === RDBRepository::class;
     }
 
     /**
@@ -378,41 +534,7 @@ class Service
             ])
             ->find();
 
-        foreach ($importEntityList as $importEntity) {
-            $entityType = $importEntity->get('entityType');
-            $entityId = $importEntity->get('entityId');
-
-            if (!$entityType || !$entityId) {
-                continue;
-            }
-
-            if (!$this->entityManager->hasRepository($entityType)) {
-                continue;
-            }
-
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select([Attribute::ID])
-                ->where([Attribute::ID => $entityId])
-                ->findOne();
-
-            if (!$entity) {
-                continue;
-            }
-
-            $this->deleteRelations($entity);
-
-            $this->entityManager->removeEntity($entity, [
-                SaveOption::NO_STREAM => true,
-                SaveOption::NO_NOTIFICATIONS => true,
-                SaveOption::SILENT => true,
-                SaveOption::IMPORT => true,
-            ]);
-
-            $this->entityManager
-                ->getRDBRepository($entityType)
-                ->deleteFromDb($entityId);
-        }
+        $this->removeImportedEntities($importEntityList, true);
     }
 
     /**
