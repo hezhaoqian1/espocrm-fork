@@ -712,7 +712,23 @@ foreach ($pf in $validProofFiles) {
         $unfixedFailedTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $unfixedErrorTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $unfixedAllFaultTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^"\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:[^;"\r\n]*(?:;|\z)|(?:P|F|E|FE|S)(?:"|;|\z))))*"))?\z'
+        $hasAnyStructuredOutcomes = $false
+        foreach ($rStructChk in $fObj.runs) {
+            if ($null -ne $rStructChk -and $rStructChk -is [PSCustomObject] -and $rStructChk.PSObject.Properties['testOutcomes']) {
+                $hasAnyStructuredOutcomes = $true
+                break
+            }
+        }
+        $strictStructuredTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^\r\n]*"))?\z'
+        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?<ds>(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^";\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:(?:P|F|E|FE|S)(?![A-Za-z0-9_])|[^;"\r\n]*;[^;:"\r\n]*::|[^;"\r\n]*\z)))*)"))?\z'
+        $dsNestedPrefixPat = ';[^;:"\r\n]*::[^;:"\r\n]* with data set "'
+        $hasNestedDatasetSmuggle = {
+            param([System.Text.RegularExpressions.Match]$MatchObj)
+            if (-not $MatchObj.Groups['ds'].Success) { return $false }
+            $dsVal = $MatchObj.Groups['ds'].Value
+            $pM = [regex]::Match($dsVal, $dsNestedPrefixPat)
+            return ($pM.Success -and [regex]::IsMatch($dsVal.Substring($pM.Index + $pM.Length), '"\s*='))
+        }
         if ($uObj.PSObject.Properties['failures'] -and ($uObj.failures -is [System.Array])) {
             $allFailRecsWellFormed = $true
             foreach ($frItem in $uObj.failures) {
@@ -722,9 +738,22 @@ foreach ($pf in $validProofFiles) {
                 }
                 $frKind = if ($frItem.PSObject.Properties['kind'] -and ($frItem.kind -is [string])) { $frItem.kind } else { '' }
                 $frTest = if ($frItem.PSObject.Properties['test'] -and ($frItem.test -is [string])) { $frItem.test } else { '' }
-                if (($frTest -cnotmatch $strictFailTestIdPat) -or ($frKind -notin @('failure', 'error'))) {
+                if ($frKind -notin @('failure', 'error')) {
                     $allFailRecsWellFormed = $false
                     break
+                }
+                if ($hasAnyStructuredOutcomes) {
+                    if ($frTest -cnotmatch $strictStructuredTestIdPat) {
+                        $allFailRecsWellFormed = $false
+                        break
+                    }
+                }
+                else {
+                    $frMatch = [regex]::Match($frTest, $strictFailTestIdPat)
+                    if (-not $frMatch.Success -or (& $hasNestedDatasetSmuggle $frMatch)) {
+                        $allFailRecsWellFormed = $false
+                        break
+                    }
                 }
                 if ($frKind -eq 'failure') {
                     [void]$unfixedFailedTestIds.Add($frTest)
@@ -792,9 +821,11 @@ foreach ($pf in $validProofFiles) {
         $runsDeterministic = $true
         $expectedRunNum = 1
         $firstRunSignature = $null
+        $firstRunOutcomesKey = $null
         $firstRunSigIds = $null
         $firstRunOutcome = $null
         foreach ($runItem in $fObj.runs) {
+            $runOutcomesKey = $null
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             $runCountsStrict = (& $isStrictInt $runItem.run) `
                 -and ([int]$runItem.run -eq $expectedRunNum) `
@@ -813,8 +844,50 @@ foreach ($pf in $validProofFiles) {
                 elseif (-not $runCountsStrict -or [int]$runItem.total -le 0) {
                     $runSigOk = $false
                 }
+                elseif ($hasAnyStructuredOutcomes) {
+                    if (-not ($runItem.PSObject.Properties['testOutcomes'] -and ($runItem.testOutcomes -is [System.Array]))) {
+                        $runSigOk = $false
+                    }
+                    elseif ($runItem.testOutcomes.Count -ne [int]$runItem.total) {
+                        $runSigOk = $false
+                    }
+                    else {
+                        $seenSigIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+                        $rebuiltParts = [System.Collections.Generic.List[string]]::new()
+                        $rebuiltCanonParts = [System.Collections.Generic.List[string]]::new()
+                        foreach ($toItem in $runItem.testOutcomes) {
+                            if ($null -eq $toItem -or $toItem -isnot [PSCustomObject]) {
+                                $runSigOk = $false
+                                break
+                            }
+                            $toTest = if ($toItem.PSObject.Properties['test'] -and ($toItem.test -is [string])) { $toItem.test } else { '' }
+                            $toStatus = if ($toItem.PSObject.Properties['status'] -and ($toItem.status -is [string])) { $toItem.status } else { '' }
+                            if ($toStatus -cne 'P' -or $toTest -cnotmatch $strictStructuredTestIdPat -or (-not $seenSigIds.Add($toTest))) {
+                                $runSigOk = $false
+                                break
+                            }
+                            $rebuiltParts.Add("${toTest}=${toStatus}")
+                            $rebuiltCanonParts.Add("$($toTest.Length):${toTest}=${toStatus}")
+                        }
+                        if ($runSigOk -and (($rebuiltParts -join ';') -cne $sigVal)) {
+                            $runSigOk = $false
+                        }
+                        if ($runSigOk) {
+                            $runOutcomesKey = ($rebuiltCanonParts -join '|')
+                            if ($null -eq $firstRunOutcomesKey) {
+                                $firstRunOutcomesKey = $runOutcomesKey
+                            }
+                            elseif ($runOutcomesKey -cne $firstRunOutcomesKey) {
+                                $runSigOk = $false
+                            }
+                        }
+                        if ($runSigOk -and $null -eq $firstRunSigIds) {
+                            $firstRunSigIds = $seenSigIds
+                        }
+                    }
+                }
                 else {
-                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^"\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:[^;"\r\n]*(?:;|\z)|(?:P|F|E|FE|S)(?:"|;|\z))))*"))?)=P'
+                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?<ds>(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^";\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:(?:P|F|E|FE|S)(?![A-Za-z0-9_])|[^;"\r\n]*;[^;:"\r\n]*::|[^;"\r\n]*\z)))*)"))?)=P'
                     $sigMatches = [regex]::Matches($sigVal, '(?:\A|(?!\A)\G;)' + $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
                     if ($sigMatches.Count -ne [int]$runItem.total) {
                         $runSigOk = $false
@@ -827,6 +900,10 @@ foreach ($pf in $validProofFiles) {
                         else {
                             $seenSigIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                             foreach ($sigMatch in $sigMatches) {
+                                if (& $hasNestedDatasetSmuggle $sigMatch) {
+                                    $runSigOk = $false
+                                    break
+                                }
                                 $idPart = $sigMatch.Groups['id'].Value
                                 if (-not $seenSigIds.Add($idPart)) {
                                     $runSigOk = $false

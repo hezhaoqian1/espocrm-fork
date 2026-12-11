@@ -305,7 +305,11 @@ try {
         $dbHostValid = preg_match('/\A[0-9A-Fa-f:.]+\z/', $dbHost) === 1
             && filter_var($dbHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
     } elseif (strlen($dbHost) <= 253) {
-        $dbHostValid = preg_match('/\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z/', $dbHost) === 1;
+        if (preg_match('/\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z/', $dbHost) === 1) {
+            $dbHostValid = preg_match('/(?:\A|\.)[0-9]+\z/', $dbHost) === 1
+                ? filter_var($dbHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
+                : true;
+        }
     }
     if (!$dbHostValid) {
         throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a valid RFC 1123 hostname, IPv4, or IPv6 address (without port).");

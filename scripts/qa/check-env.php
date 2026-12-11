@@ -260,6 +260,18 @@ function qaIsSafeDbHost(string $host): bool
         }
     }
 
+    $lastLabel = $labels[count($labels) - 1];
+    $lastAllDigits = true;
+    for ($di = 0, $dLen = strlen($lastLabel); $di < $dLen; $di++) {
+        if ($lastLabel[$di] < '0' || $lastLabel[$di] > '9') {
+            $lastAllDigits = false;
+            break;
+        }
+    }
+    if ($lastAllDigits) {
+        return qaIsValidIpv4Literal($host);
+    }
+
     return true;
 }
 
@@ -1648,6 +1660,15 @@ function qaCompareVersionTuple(string $a, string $b): int
     return 0;
 }
 
+if (
+    function_exists('defined')
+    && defined('QA_CHECK_ENV_LIB_ONLY')
+    && function_exists('constant')
+    && constant('QA_CHECK_ENV_LIB_ONLY') === true
+) {
+    return;
+}
+
 $thisFileNorm = qaNormalizePathForCompare(__FILE__);
 $includedFiles = function_exists('get_included_files') ? get_included_files() : [];
 $scriptFilename = isset($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME'])
@@ -1738,7 +1759,7 @@ for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
         }
         if ($optName === 'db-host') {
             if (!qaIsSafeDbHost($optVal)) {
-                $cliArgIssues[] = "Invalid --db-host value '{$optVal}': must be a non-flag ASCII hostname/IPv4/IPv6 address.";
+                $cliArgIssues[] = "Invalid --db-host value '{$optVal}': must be a valid RFC 1123 hostname, IPv4, or IPv6 address (without port).";
                 continue;
             }
         }

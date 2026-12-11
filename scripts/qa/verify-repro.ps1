@@ -247,8 +247,42 @@ function Test-QaFixedRunsDeterministic {
         return $false
     }
     $baselineSig = [string]$base.signature
+    $hasAnyOutcomes = @($FixedRuns | Where-Object { $null -ne $_ -and $_.PSObject.Properties['testOutcomes'] -and $null -ne $_.testOutcomes }).Count -gt 0
+    $buildOutcomesKey = {
+        param($runObj)
+        if ($null -eq $runObj -or -not $runObj.PSObject.Properties['testOutcomes'] -or $null -eq $runObj.testOutcomes) {
+            return $null
+        }
+        $arr = @($runObj.testOutcomes)
+        if ($arr.Count -ne [int]$runObj.total) {
+            return $null
+        }
+        $parts = [System.Collections.Generic.List[string]]::new()
+        foreach ($item in $arr) {
+            if ($null -eq $item -or $item -isnot [PSCustomObject]) { return $null }
+            if (-not ($item.PSObject.Properties['test'] -and ($item.test -is [string]))) { return $null }
+            if (-not ($item.PSObject.Properties['status'] -and ($item.status -is [string]))) { return $null }
+            $parts.Add("$($item.test.Length):$($item.test)=$($item.status)")
+        }
+        return ($parts -join '|')
+    }
+    $baselineOutcomesKey = $null
+    if ($hasAnyOutcomes) {
+        $baselineOutcomesKey = & $buildOutcomesKey $base
+        if ($null -eq $baselineOutcomesKey) {
+            return $false
+        }
+    }
     return (@($FixedRuns | Where-Object {
+        $outcomesBad = $false
+        if ($hasAnyOutcomes) {
+            $curKey = & $buildOutcomesKey $_
+            if ($null -eq $curKey -or $curKey -cne $baselineOutcomesKey) {
+                $outcomesBad = $true
+            }
+        }
         $_.parseError -or
+        $outcomesBad -or
         ([string]::IsNullOrWhiteSpace([string]$_.signature)) -or
         ([string]$_.signature -cne $baselineSig) -or
         ($_.exitCode -ne $base.exitCode) -or
@@ -263,7 +297,8 @@ function Test-QaFixedRunsDeterministic {
 function Test-QaUnfixedFaultsCoveredByFixed {
     param(
         [Parameter(Mandatory = $true)][AllowNull()][AllowEmptyCollection()][object[]]$UnfixedFailures,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$FixedSignature
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$FixedSignature,
+        [AllowNull()][AllowEmptyCollection()][object[]]$FixedTestOutcomes = $null
     )
 
     if ($null -eq $UnfixedFailures) {
@@ -277,23 +312,62 @@ function Test-QaUnfixedFaultsCoveredByFixed {
         return $false
     }
 
-    $idCorePat = '(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^"\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:[^;"\r\n]*(?:;|\z)|(?:P|F|E|FE|S)(?:"|;|\z))))*"))?'
+    $strictStructuredTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^\r\n]*"))?\z'
+    $idCorePat = '(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?<ds>(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^";\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:(?:P|F|E|FE|S)(?![A-Za-z0-9_])|[^;"\r\n]*;[^;:"\r\n]*::|[^;"\r\n]*\z)))*)"))?'
+    $dsNestedPrefixPat = ';[^;:"\r\n]*::[^;:"\r\n]* with data set "'
+    $hasNestedDatasetSmuggle = {
+        param([System.Text.RegularExpressions.Match]$MatchObj)
+        if (-not $MatchObj.Groups['ds'].Success) { return $false }
+        $dsVal = $MatchObj.Groups['ds'].Value
+        $pM = [regex]::Match($dsVal, $dsNestedPrefixPat)
+        return ($pM.Success -and [regex]::IsMatch($dsVal.Substring($pM.Index + $pM.Length), '"\s*='))
+    }
     $strictFailTestIdPat = '\A' + $idCorePat + '\z'
     $sigEntryPat = '(?:\A|(?!\A)\G;)(?<id>' + $idCorePat + ')=P'
 
-    $sigMatches = [regex]::Matches($FixedSignature, $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
-    if ($sigMatches.Count -eq 0) {
-        return $false
-    }
-    $lastMatch = $sigMatches[$sigMatches.Count - 1]
-    if (($lastMatch.Index + $lastMatch.Length) -ne $FixedSignature.Length) {
-        return $false
-    }
-
     $fixedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($m in $sigMatches) {
-        if (-not $fixedIds.Add($m.Groups['id'].Value)) {
+    $useStructuredOutcomes = $PSBoundParameters.ContainsKey('FixedTestOutcomes') -and ($null -ne $FixedTestOutcomes)
+    if ($useStructuredOutcomes) {
+        $outcomesArr = @($FixedTestOutcomes)
+        if ($outcomesArr.Count -eq 0) {
             return $false
+        }
+        $rebuiltParts = [System.Collections.Generic.List[string]]::new()
+        foreach ($item in $outcomesArr) {
+            if ($null -eq $item -or $item -isnot [PSCustomObject]) {
+                return $false
+            }
+            $oTest = if ($item.PSObject.Properties['test'] -and ($item.test -is [string])) { $item.test } else { '' }
+            $oStatus = if ($item.PSObject.Properties['status'] -and ($item.status -is [string])) { $item.status } else { '' }
+            if ($oStatus -cne 'P' -or $oTest -cnotmatch $strictStructuredTestIdPat) {
+                return $false
+            }
+            if (-not $fixedIds.Add($oTest)) {
+                return $false
+            }
+            $rebuiltParts.Add("${oTest}=${oStatus}")
+        }
+        if (($rebuiltParts -join ';') -cne $FixedSignature) {
+            return $false
+        }
+    }
+    else {
+        $sigMatches = [regex]::Matches($FixedSignature, $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
+        if ($sigMatches.Count -eq 0) {
+            return $false
+        }
+        $lastMatch = $sigMatches[$sigMatches.Count - 1]
+        if (($lastMatch.Index + $lastMatch.Length) -ne $FixedSignature.Length) {
+            return $false
+        }
+
+        foreach ($m in $sigMatches) {
+            if (& $hasNestedDatasetSmuggle $m) {
+                return $false
+            }
+            if (-not $fixedIds.Add($m.Groups['id'].Value)) {
+                return $false
+            }
         }
     }
 
@@ -304,8 +378,19 @@ function Test-QaUnfixedFaultsCoveredByFixed {
         }
         $frKind = if ($fr.PSObject.Properties['kind'] -and ($fr.kind -is [string])) { $fr.kind } else { '' }
         $frTest = if ($fr.PSObject.Properties['test'] -and ($fr.test -is [string])) { $fr.test } else { '' }
-        if ($frKind -notin @('failure', 'error') -or $frTest -cnotmatch $strictFailTestIdPat) {
+        if ($frKind -notin @('failure', 'error')) {
             return $false
+        }
+        if ($useStructuredOutcomes) {
+            if ($frTest -cnotmatch $strictStructuredTestIdPat) {
+                return $false
+            }
+        }
+        else {
+            $frMatch = [regex]::Match($frTest, $strictFailTestIdPat)
+            if (-not $frMatch.Success -or (& $hasNestedDatasetSmuggle $frMatch)) {
+                return $false
+            }
         }
         if (-not $fixedIds.Contains($frTest)) {
             return $false
@@ -329,6 +414,7 @@ function Parse-QaJunitFile {
             DurationSec       = 0.0
             Failures          = @()
             Signature         = 'parse-error'
+            TestOutcomes      = @()
             ParseError        = $true
             ParseErrorMessage = 'JUnit XML file path is empty.'
         }
@@ -344,6 +430,7 @@ function Parse-QaJunitFile {
             DurationSec       = 0.0
             Failures          = @()
             Signature         = 'parse-error'
+            TestOutcomes      = @()
             ParseError        = $true
             ParseErrorMessage = "JUnit XML file not found: '$JunitFile'."
         }
@@ -361,6 +448,7 @@ function Parse-QaJunitFile {
                 DurationSec       = 0.0
                 Failures          = @()
                 Signature         = 'parse-error'
+                TestOutcomes      = @()
                 ParseError        = $true
                 ParseErrorMessage = "JUnit XML file '$JunitFile' is empty."
             }
@@ -443,7 +531,7 @@ function Parse-QaJunitFile {
         $skipped = 0
         $duration = 0.0
         $failures = [System.Collections.Generic.List[object]]::new()
-        $sigParts = [System.Collections.Generic.List[string]]::new()
+        $rawOutcomes = [System.Collections.Generic.List[object]]::new()
 
         foreach ($tc in $nodes) {
             $cls = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } else { '' }
@@ -517,10 +605,26 @@ function Parse-QaJunitFile {
                 $passed++
                 $st = 'P'
             }
-            $sigParts.Add("${cls}::${name}=${st}")
+            $rawOutcomes.Add([PSCustomObject]@{
+                key    = "${cls}::${name}=${st}"
+                test   = "${cls}::${name}"
+                status = $st
+            })
         }
 
-        $sigParts.Sort()
+        $rawOutcomes.Sort([System.Comparison[object]]{
+            param($a, $b)
+            return [System.StringComparer]::Ordinal.Compare([string]$a.key, [string]$b.key)
+        })
+        $sortedOutcomes = [System.Collections.Generic.List[object]]::new()
+        $sigParts = [System.Collections.Generic.List[string]]::new()
+        foreach ($ro in $rawOutcomes) {
+            $sortedOutcomes.Add([PSCustomObject]@{
+                test   = $ro.test
+                status = $ro.status
+            })
+            $sigParts.Add("$($ro.test)=$($ro.status)")
+        }
         return [PSCustomObject]@{
             Total             = $nodes.Count
             Passed            = $passed
@@ -530,6 +634,7 @@ function Parse-QaJunitFile {
             DurationSec       = [Math]::Round($duration, 3)
             Failures          = @($failures)
             Signature         = ($sigParts -join ';')
+            TestOutcomes      = @($sortedOutcomes)
             ParseError        = $false
             ParseErrorMessage = ''
         }
@@ -544,6 +649,7 @@ function Parse-QaJunitFile {
             DurationSec       = 0.0
             Failures          = @()
             Signature         = 'parse-error'
+            TestOutcomes      = @()
             ParseError        = $true
             ParseErrorMessage = $_.Exception.Message
         }
@@ -1024,6 +1130,7 @@ try {
                 durationSec       = $fRun.Parsed.DurationSec
                 junitFile         = $fJunit
                 signature         = $fRun.Parsed.Signature
+                testOutcomes      = @($fRun.Parsed.TestOutcomes)
                 parseError        = $fRun.Parsed.ParseError
                 parseErrorMessage = $fRun.Parsed.ParseErrorMessage
             })
@@ -1058,7 +1165,8 @@ try {
         Write-Host "WARNING: Test count mismatch between unfixed ($($unfixedRun.Parsed.Total)) and fixed ($($fixedRuns[0].total)) runs." -ForegroundColor Red
     }
     $firstFixedSig = if ($fixedRuns.Count -gt 0 -and $null -ne $fixedRuns[0].signature) { [string]$fixedRuns[0].signature } else { '' }
-    $unfixedFaultsCovered = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @($unfixedRun.Parsed.Failures) -FixedSignature $firstFixedSig
+    $firstFixedOutcomes = @(if ($fixedRuns.Count -gt 0 -and $null -ne $fixedRuns[0].testOutcomes) { @($fixedRuns[0].testOutcomes) })
+    $unfixedFaultsCovered = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @($unfixedRun.Parsed.Failures) -FixedSignature $firstFixedSig -FixedTestOutcomes $firstFixedOutcomes
     if (-not $unfixedFaultsCovered) {
         Write-Host 'WARNING: One or more unfixed failure/error test IDs are not covered by passing tests in fixed run 1.' -ForegroundColor Red
     }
@@ -1112,6 +1220,7 @@ try {
                     skipped           = $_.skipped
                     durationSec       = $_.durationSec
                     signature         = $_.signature
+                    testOutcomes      = @($_.testOutcomes)
                     junitFile         = $_.junitFile
                     parseError        = $_.parseError
                     parseErrorMessage = $_.parseErrorMessage

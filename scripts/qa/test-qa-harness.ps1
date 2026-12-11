@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -18743,8 +18743,8 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         $qaDoc78 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc78 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $docs78Ok = ($qaDoc78 -match '(?:7[8-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[8-9]|[8-9][0-9])`?') -and ($qaDoc78 -notmatch '77\s*项\s*`?T1\.\.T77`?') `
-            -and ($qaDoc78 -match '(?:9[2-9]|1[0-9]{2})\s*项') -and ($qaDoc78 -notmatch '89\s*项') `
-            -and ($qaDoc78 -match '(?:10[4-9]|1[1-9][0-9])\s*项') -and ($qaDoc78 -notmatch '96\s*项') `
+            -and ($qaDoc78 -match '(?:9[2-9]|1[0-9]{2})\s*项') -and ($qaDoc78 -notmatch '89\s*项核心类') `
+            -and ($qaDoc78 -match '(?:10[4-9]|1[1-9][0-9])\s*项') -and ($qaDoc78 -notmatch '96\s*项核心运行期') `
             -and ($qaDoc78 -match 'Random\\RandomException') -and ($qaDoc78 -match '\brawurldecode\b') -and ($qaDoc78 -match '\bstream_socket_accept\b') `
             -and ($winDoc78 -match '(?:9[2-9]|1[0-9]{2})\s*项核心类') -and ($winDoc78 -notmatch '89\s*项核心类') `
             -and ($winDoc78 -match '(?:10[4-9]|1[1-9][0-9])\s*项') -and ($winDoc78 -notmatch '96\s*项') `
@@ -19320,8 +19320,8 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'script' =
         $qaDoc80 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc80 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $docs80Ok = ($qaDoc80 -match '(?:8[0-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[0-9]|9[0-9])`?') -and ($qaDoc80 -notmatch '79\s*项\s*`?T1\.\.T79`?') `
-            -and ($qaDoc80 -match '100\s*项') -and ($qaDoc80 -notmatch '93\s*项') `
-            -and ($qaDoc80 -match '(?:13[6-9]|1[4-9][0-9])\s*项') -and ($qaDoc80 -notmatch '132\s*项') `
+            -and ($qaDoc80 -match '100\s*项') -and ($qaDoc80 -notmatch '93\s*项核心类') `
+            -and ($qaDoc80 -match '(?:13[6-9]|1[4-9][0-9])\s*项') -and ($qaDoc80 -notmatch '132\s*项核心运行期') `
             -and ($qaDoc80 -match '\bReflectionClassConstant\b') -and ($qaDoc80 -match '\biterator_to_array\b') `
             -and ($winDoc80 -match '100\s*项核心类') -and ($winDoc80 -notmatch '93\s*项核心类') `
             -and ($winDoc80 -match '(?:13[6-9]|1[4-9][0-9])\s*项') -and ($winDoc80 -notmatch '132\s*项') `
@@ -21242,36 +21242,31 @@ try {
         $caDir88 = Join-Path $t88Dir 'ca-valid'
         $badCaDir88 = Join-Path $t88Dir 'ca-badhash'
         New-Item -ItemType Directory -Path $caDir88, $badCaDir88 -Force | Out-Null
+        $ecdsa88 = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+        $pem88 = ''
+        try {
+            $req88 = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=qa-harness-t88-ca', $ecdsa88, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            $cert88 = $req88.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(365))
+            try { $pem88 = $cert88.ExportCertificatePem() } finally { $cert88.Dispose() }
+        }
+        finally { $ecdsa88.Dispose() }
+        $pemPath88 = Join-Path $t88Dir 't88-ca.pem'
+        [System.IO.File]::WriteAllText($pemPath88, $pem88, [System.Text.UTF8Encoding]::new($false))
         $genCaPhp88 = Join-Path $t88Dir 'gen-ca88.php'
         @'
 <?php
 declare(strict_types=1);
-$loc = openssl_get_cert_locations();
-$cands = array_filter([
-    (string) ini_get('openssl.cafile'),
-    (string) ini_get('curl.cainfo'),
-    (string) ($loc['default_cert_file'] ?? ''),
-]);
-$pem = '';
-foreach ($cands as $cf) {
-    if ($cf !== '' && is_file($cf) && is_readable($cf)) {
-        $raw = (string) file_get_contents($cf);
-        if (preg_match('/-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----/s', $raw, $m) === 1) {
-            $pem = $m[0] . "\n";
-            break;
-        }
-    }
-}
+$pem = (string) file_get_contents($argv[1]);
 if ($pem === '') { exit(2); }
 $parsed = openssl_x509_parse($pem);
 $hash = strtolower((string) ($parsed['hash'] ?? ''));
 if (strlen($hash) !== 8) { exit(3); }
-file_put_contents($argv[1] . DIRECTORY_SEPARATOR . $hash . '.0', $pem);
+file_put_contents($argv[2] . DIRECTORY_SEPARATOR . $hash . '.0', $pem);
 $wrongHash = ($hash[0] === 'a' ? 'b' : 'a') . substr($hash, 1);
-file_put_contents($argv[2] . DIRECTORY_SEPARATOR . $wrongHash . '.0', $pem);
+file_put_contents($argv[3] . DIRECTORY_SEPARATOR . $wrongHash . '.0', $pem);
 echo json_encode(['hash' => $hash]);
 '@ | Set-Content -LiteralPath $genCaPhp88 -Encoding UTF8 -NoNewline
-        $genRes88 = & $runPhp88 @() $genCaPhp88 @($caDir88, $badCaDir88)
+        $genRes88 = & $runPhp88 @('-d', 'openssl.cafile=', '-d', 'curl.cainfo=') $genCaPhp88 @($pemPath88, $caDir88, $badCaDir88)
         if ($genRes88.ExitCode -ne 0 -or -not $genRes88.JsonClean) {
             $q4903Fail.Add("gen-ca-failed(ec=$($genRes88.ExitCode))")
         }
@@ -21397,6 +21392,547 @@ echo json_encode(['fails' => $fails]);
 }
 catch {
     Add-HarnessTestResult -Id 'T88-AUDIT-4901' -Name 'AUDIT-4901 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T89-AUDIT-5001: Short-secret escaped-JSON & backslash-boundary redaction across all keys (Q50-01), ProofJson nested-quote smuggling closure + structured testOutcomes support (Q50-02), strict RFC 1123/IPv4/length --db-host/-DbHost parity across all 5 files (Q50-03), host-independent CA dir fixture + qaParseHashedCaFilename boundaries + end-to-end PCRE/Closure-free check-env openssl.capath (Q50-04), QA_CHECK_ENV_LIB_ONLY php -r support + verify-repro AST $verified & StrictMode Parse-QaJunitFile+Test-QaUnfixedFaultsCoveredByFixed (Q50-05), and docs89 env-var/host-guard contract parity (Q50-06)
+try {
+    $t89Dir = Join-Path $tmpRoot ("qa-harness-t89-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t89Dir -Force | Out-Null
+    try {
+        $phpExe89 = $toolchain.PhpBin
+        $pwshExe89 = (Get-Process -Id $PID).Path
+        $cePhp89 = Join-Path $PSScriptRoot 'check-env.php'
+        $cePs89 = Join-Path $PSScriptRoot 'check-env.ps1'
+        $iaPhp89 = Join-Path $PSScriptRoot 'install-app.php'
+        $vlbPhp89 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $grPs89 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $vrPs89 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $hsPs89 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+
+        $runPhp89 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $allArgs = @('-d', 'opcache.enable_cli=0') + $IniArgs + @($ScriptPath) + $ScriptArgs
+            $out89 = (& $phpExe89 @allArgs 2>&1 | Out-String).Trim()
+            $ec89 = $LASTEXITCODE
+            $obj89 = $null
+            $clean89 = $false
+            if ($out89.StartsWith('{') -and $out89.EndsWith('}')) {
+                try { $obj89 = $out89 | ConvertFrom-Json -ErrorAction Stop; $clean89 = ($null -ne $obj89) } catch { $obj89 = $null }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec89; Raw = $out89; Obj = $obj89; JsonClean = $clean89 }
+        }
+
+        # Q50-01: http-smoke Protect-QaSecretText redacts escaped JSON for non-Authorization keys, double-escaped JSON, leading/trailing spaces, and \n / \" boundaries
+        $q5001Fail = [System.Collections.Generic.List[string]]::new()
+        $hsRegFn89 = Get-AstFunctionDefinition -ScriptPath $hsPs89 -FunctionName 'Register-QaSecretValue'
+        $hsProFn89 = Get-AstFunctionDefinition -ScriptPath $hsPs89 -FunctionName 'Protect-QaSecretText'
+        if ($null -eq $hsRegFn89 -or $null -eq $hsProFn89) {
+            $q5001Fail.Add('hs:missing-helpers')
+        }
+        else {
+            $hsEval89 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $hsRegFn89.Extent.Text
+                Invoke-Expression $hsProFn89.Extent.Text
+                Register-QaSecretValue -Value 'ab' -MinLength 1
+                return [PSCustomObject]@{
+                    EscEspoAuth  = Protect-QaSecretText -Text '{"err":"{\"Espo-Authorization\":\"ab\"}"}'
+                    EscEspoTok   = Protect-QaSecretText -Text '{"err":"{\"Espo-Authorization-By-Token\":\"ab\"}"}'
+                    EscPwd       = Protect-QaSecretText -Text '{"err":"{\"password\":\"ab\"}"}'
+                    EscTok       = Protect-QaSecretText -Text '{"err":"{\"token\":\"ab\"}"}'
+                    EscApiKey    = Protect-QaSecretText -Text '{"err":"{\"apiKey\":\"ab\"}"}'
+                    EscXApiKey   = Protect-QaSecretText -Text '{"err":"{\"X-Api-Key\":\"ab\"}"}'
+                    DblEscAuth   = Protect-QaSecretText -Text '{\\"Authorization\\":\\"Bearer ab\\"}'
+                    DblEscEspo   = Protect-QaSecretText -Text '{\\"Espo-Authorization\\":\\"ab\\"}'
+                    PwdTrailSp   = Protect-QaSecretText -Text '{"password": "ab "}'
+                    PwdLeadSp    = Protect-QaSecretText -Text '{"password": " ab"}'
+                    AuthLeadSp   = Protect-QaSecretText -Text '{"Authorization": " Bearer ab"}'
+                    AuthNl       = Protect-QaSecretText -Text '{"err":"Authorization: Bearer ab\n"}'
+                    AuthEscQuote = Protect-QaSecretText -Text '{"err":"Authorization: Bearer ab\""}'
+                    CliEqNl      = Protect-QaSecretText -Text '{"err":"--admin-password=ab\n"}'
+                    CliSpNl      = Protect-QaSecretText -Text '{"err":"--admin-password ab\n"}'
+                    BenignProse  = Protect-QaSecretText -Text 'password about abcd and {"password":"abcd"}'
+                }
+            }
+            $expect89Map = [ordered]@{
+                EscEspoAuth  = '{"err":"{\"Espo-Authorization\":\"[REDACTED]\"}"}'
+                EscEspoTok   = '{"err":"{\"Espo-Authorization-By-Token\":\"[REDACTED]\"}"}'
+                EscPwd       = '{"err":"{\"password\":\"[REDACTED]\"}"}'
+                EscTok       = '{"err":"{\"token\":\"[REDACTED]\"}"}'
+                EscApiKey    = '{"err":"{\"apiKey\":\"[REDACTED]\"}"}'
+                EscXApiKey   = '{"err":"{\"X-Api-Key\":\"[REDACTED]\"}"}'
+                DblEscAuth   = '{\\"Authorization\\":\\"Bearer [REDACTED]\\"}'
+                DblEscEspo   = '{\\"Espo-Authorization\\":\\"[REDACTED]\\"}'
+                PwdTrailSp   = '{"password": "[REDACTED] "}'
+                PwdLeadSp    = '{"password": " [REDACTED]"}'
+                AuthLeadSp   = '{"Authorization": " Bearer [REDACTED]"}'
+                AuthNl       = '{"err":"Authorization: Bearer [REDACTED]\n"}'
+                AuthEscQuote = '{"err":"Authorization: Bearer [REDACTED]\""}'
+                CliEqNl      = '{"err":"--admin-password=[REDACTED]\n"}'
+                CliSpNl      = '{"err":"--admin-password [REDACTED]\n"}'
+                BenignProse  = 'password about abcd and {"password":"abcd"}'
+            }
+            foreach ($k89 in $expect89Map.Keys) {
+                $actual89 = [string]$hsEval89.$k89
+                if ($actual89 -cne $expect89Map[$k89]) { $q5001Fail.Add("${k89}=$actual89") }
+            }
+        }
+        $q5001Ok = ($q5001Fail.Count -eq 0)
+
+        # Q50-02: ProofJson closes nested-quote/space/paren smuggling, accepts valid "expr "a"=1;b=2", and supports structured testOutcomes in verify-repro & generate-report
+        $q5002Fail = [System.Collections.Generic.List[string]]::new()
+        $j89Path = Join-Path $t89Dir 'q50-pass.xml'
+        @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Q50" tests="1" assertions="1" errors="0" warnings="0" failures="0" skipped="0" time="0.01">
+    <testcase name="testOk" classname="Q50Test" assertions="1" time="0.01"/>
+  </testsuite>
+</testsuites>
+'@ | Set-Content -LiteralPath $j89Path -Encoding UTF8 -NoNewline
+
+        $buildProof89 = {
+            param([string]$TestId, [object[]]$RunsOverride = $null)
+            $runsArr = @(if ($null -ne $RunsOverride) {
+                $RunsOverride
+            }
+            else {
+                [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$TestId=P" }
+            })
+            $obj = [ordered]@{
+                verified                = $true
+                fixShortSha             = 'a1b2c3d4e5'
+                fixSubject              = 'Q50 test'
+                testPath                = 't.php'
+                filter                  = ''
+                parentCommit            = 'a1b2c3d4e5~1'
+                touchedApplicationFiles = @('a.php')
+                repeatFixed             = $runsArr.Count
+                allowUnfixedError       = $false
+                expectedErrorPattern    = ''
+                testCountParity         = $true
+                unfixedFaultsCovered    = $true
+                unfixed                 = [ordered]@{
+                    exitCode        = 1
+                    expectedFailure = $true
+                    actualFailed    = $true
+                    total           = 1
+                    passed          = 0
+                    failed          = 1
+                    errors          = 0
+                    skipped         = 0
+                    durationSec     = 0.1
+                    parseError      = $false
+                    failures        = @(
+                        [ordered]@{ test = $TestId; kind = 'failure'; type = 'AssertionFailedError'; message = 'fail' }
+                    )
+                }
+                fixed                   = [ordered]@{
+                    allPassed     = $true
+                    deterministic = $true
+                    runs          = @($runsArr)
+                }
+            }
+            return ($obj | ConvertTo-Json -Depth 10)
+        }
+
+        $q5002LegacyCases = @(
+            @{ Tag = 'smug-sayhi';  Test = 'Foo::testA with data set "x;Bar::testB with data set "say "hi""=F "'; ExpectPass = $false },
+            @{ Tag = 'smug-ab-sp';  Test = 'Foo::testA with data set "x;Bar::testB with data set "a"b"=F "';      ExpectPass = $false },
+            @{ Tag = 'smug-ab-x';   Test = 'Foo::testA with data set "x;Bar::testB with data set "a"b"=X"';       ExpectPass = $false },
+            @{ Tag = 'smug-ab-par'; Test = 'Foo::testA with data set "x;Bar::testB with data set "a"b"=F(err)"';  ExpectPass = $false },
+            @{ Tag = 'smug-inline'; Test = 'Foo::testA with data set "x"=F "y"';                                  ExpectPass = $false },
+            @{ Tag = 'smug-sem-cm'; Test = 'Foo::testA with data set "x;Bar::testB with data set "a;b"=F,err"';   ExpectPass = $false },
+            @{ Tag = 'smug-sem-cl'; Test = 'Foo::testA with data set "x;Bar::testB with data set "a;b"=F:err"';   ExpectPass = $false },
+            @{ Tag = 'smug-sem-sl'; Test = 'Foo::testA with data set "x;Bar::testB with data set "a;b"=F/1"';     ExpectPass = $false },
+            @{ Tag = 'smug-sem-x';  Test = 'Foo::testA with data set "x;Bar::testB with data set "a;b"=X"';       ExpectPass = $false },
+            @{ Tag = 'smug-in-cmF'; Test = 'Foo::testA with data set "x"=F,y"';                                   ExpectPass = $false },
+            @{ Tag = 'smug-in-cmP'; Test = 'Foo::testA with data set "x"=P,y"';                                   ExpectPass = $false },
+            @{ Tag = 'valid-semi';  Test = 'CsvTest::testParse with data set "expr "a"=1;b=2"';                   ExpectPass = $true }
+        )
+        foreach ($sc89 in $q5002LegacyCases) {
+            $p89 = Join-Path $t89Dir ("p5002-$($sc89.Tag).json")
+            $r89 = Join-Path $t89Dir ("r5002-$($sc89.Tag).md")
+            [System.IO.File]::WriteAllText($p89, (& $buildProof89 $sc89.Test), [System.Text.UTF8Encoding]::new($false))
+            & $grPs89 -JunitFiles @($j89Path) -ProofJson @($p89) -OutputPath $r89 *> $null
+            $txt89 = if (Test-Path -LiteralPath $r89) { Get-Content -LiteralPath $r89 -Raw -Encoding UTF8 } else { '' }
+            $got89 = $txt89 -match 'Overall Status \| \*\*PASS\*\*'
+            if ($got89 -ne $sc89.ExpectPass) { $q5002Fail.Add("gr-legacy:$($sc89.Tag)(got=$got89,exp=$($sc89.ExpectPass))") }
+        }
+
+        # Structured testOutcomes cases in generate-report.ps1 (accepts "flag "x"=P" and "a;std::max=1"; rejects tampered testOutcomes)
+        $structOkId1 = 'CsvTest::testParse with data set "flag "x"=P"'
+        $structOkId2 = 'ParserTest::testCpp with data set "a;std::max=1"'
+        $q5002StructCases = @(
+            @{ Tag = 'struct-flagP'; Test = $structOkId1; ExpectPass = $true; Runs = @([ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$structOkId1=P"; testOutcomes = @([ordered]@{ test = $structOkId1; status = 'P' }) }) },
+            @{ Tag = 'struct-cpp';   Test = $structOkId2; ExpectPass = $true; Runs = @([ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$structOkId2=P"; testOutcomes = @([ordered]@{ test = $structOkId2; status = 'P' }) }) },
+            @{ Tag = 'struct-badst'; Test = $structOkId1; ExpectPass = $false; Runs = @([ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$structOkId1=P"; testOutcomes = @([ordered]@{ test = $structOkId1; status = 'F' }) }) },
+            @{ Tag = 'struct-sigmm'; Test = $structOkId1; ExpectPass = $false; Runs = @([ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = 'Other::testX=P'; testOutcomes = @([ordered]@{ test = $structOkId1; status = 'P' }) }) },
+            @{ Tag = 'struct-part';  Test = $structOkId1; ExpectPass = $false; Runs = @(
+                [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$structOkId1=P"; testOutcomes = @([ordered]@{ test = $structOkId1; status = 'P' }) },
+                [ordered]@{ run = 2; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = "$structOkId1=P" }
+            ) }
+        )
+        foreach ($st89 in $q5002StructCases) {
+            $p89s = Join-Path $t89Dir ("p5002-$($st89.Tag).json")
+            $r89s = Join-Path $t89Dir ("r5002-$($st89.Tag).md")
+            [System.IO.File]::WriteAllText($p89s, (& $buildProof89 $st89.Test $st89.Runs), [System.Text.UTF8Encoding]::new($false))
+            & $grPs89 -JunitFiles @($j89Path) -ProofJson @($p89s) -OutputPath $r89s *> $null
+            $txt89s = if (Test-Path -LiteralPath $r89s) { Get-Content -LiteralPath $r89s -Raw -Encoding UTF8 } else { '' }
+            $got89s = $txt89s -match 'Overall Status \| \*\*PASS\*\*'
+            if ($got89s -ne $st89.ExpectPass) { $q5002Fail.Add("gr-struct:$($st89.Tag)(got=$got89s,exp=$($st89.ExpectPass))") }
+        }
+        # Cross-run testOutcomes signature collision attack: two different 2-test arrays collide to identical flat signature -> MUST FAIL in both generate-report & Test-QaFixedRunsDeterministic
+        $collSig = 'A::t with data set "1"=P;B::t with data set "2"=P;C::t with data set "3"=P'
+        $collR1Outcomes = @(
+            [PSCustomObject]@{ test = 'A::t with data set "1"=P;B::t with data set "2"'; status = 'P' },
+            [PSCustomObject]@{ test = 'C::t with data set "3"'; status = 'P' }
+        )
+        $collR2Outcomes = @(
+            [PSCustomObject]@{ test = 'A::t with data set "1"'; status = 'P' },
+            [PSCustomObject]@{ test = 'B::t with data set "2"=P;C::t with data set "3"'; status = 'P' }
+        )
+        $collProofObj = [ordered]@{
+            verified = $true; fixShortSha = 'a1b2c3d4e5'; fixSubject = 'Q50 collision'; testPath = 't.php'; filter = ''; parentCommit = 'a1b2c3d4e5~1'; touchedApplicationFiles = @('a.php'); repeatFixed = 2; allowUnfixedError = $false; expectedErrorPattern = ''; testCountParity = $true; unfixedFaultsCovered = $true
+            unfixed = [ordered]@{ exitCode = 1; expectedFailure = $true; actualFailed = $true; total = 2; passed = 1; failed = 1; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; failures = @([ordered]@{ test = 'A::t with data set "1"=P;B::t with data set "2"'; kind = 'failure'; type = 'F'; message = 'fail' }) }
+            fixed = [ordered]@{
+                allPassed = $true; deterministic = $true
+                runs = @(
+                    [ordered]@{ run = 1; exitCode = 0; total = 2; passed = 2; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = $collSig; testOutcomes = $collR1Outcomes },
+                    [ordered]@{ run = 2; exitCode = 0; total = 2; passed = 2; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; parseError = $false; signature = $collSig; testOutcomes = $collR2Outcomes }
+                )
+            }
+        }
+        $pColl89 = Join-Path $t89Dir 'p5002-collision.json'
+        $rColl89 = Join-Path $t89Dir 'r5002-collision.md'
+        [System.IO.File]::WriteAllText($pColl89, ($collProofObj | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
+        & $grPs89 -JunitFiles @($j89Path) -ProofJson @($pColl89) -OutputPath $rColl89 *> $null
+        $txtColl89 = if (Test-Path -LiteralPath $rColl89) { Get-Content -LiteralPath $rColl89 -Raw -Encoding UTF8 } else { '' }
+        if ($txtColl89 -match 'Overall Status \| \*\*PASS\*\*') { $q5002Fail.Add('gr-struct:collision-passed') }
+
+        $vrCovFn89 = Get-AstFunctionDefinition -ScriptPath $vrPs89 -FunctionName 'Test-QaUnfixedFaultsCoveredByFixed'
+        $vrDetFn89 = Get-AstFunctionDefinition -ScriptPath $vrPs89 -FunctionName 'Test-QaFixedRunsDeterministic'
+        $vrParseFn89 = Get-AstFunctionDefinition -ScriptPath $vrPs89 -FunctionName 'Parse-QaJunitFile'
+        if ($null -eq $vrCovFn89 -or $null -eq $vrDetFn89 -or $null -eq $vrParseFn89) {
+            $q5002Fail.Add('vr:missing-fns')
+        }
+        else {
+            $vrCheck89 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $vrCovFn89.Extent.Text
+                Invoke-Expression $vrDetFn89.Extent.Text
+                Invoke-Expression $vrParseFn89.Extent.Text
+                $resList = [System.Collections.Generic.List[string]]::new()
+                foreach ($sc89 in $q5002LegacyCases) {
+                    $vGot = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @([PSCustomObject]@{ test = $sc89.Test; kind = 'failure' }) -FixedSignature "$($sc89.Test)=P"
+                    if ($vGot -ne $sc89.ExpectPass) { $resList.Add("vr-legacy:$($sc89.Tag)(got=$vGot)") }
+                }
+                $detColl = Test-QaFixedRunsDeterministic -FixedRuns @(
+                    [PSCustomObject]@{ parseError = $false; signature = $collSig; exitCode = 0; total = 2; passed = 2; failed = 0; errors = 0; skipped = 0; testOutcomes = $collR1Outcomes },
+                    [PSCustomObject]@{ parseError = $false; signature = $collSig; exitCode = 0; total = 2; passed = 2; failed = 0; errors = 0; skipped = 0; testOutcomes = $collR2Outcomes }
+                )
+                if ($detColl) { $resList.Add('vr-det:collision-true') }
+                # Ordinal case-sensitive deterministic sorting in Parse-QaJunitFile ("a" vs "A" in opposite XML orders produce identical Signature & TestOutcomes)
+                $jCase1 = Join-Path $t89Dir 'q50-case-ab.xml'
+                $jCase2 = Join-Path $t89Dir 'q50-case-ba.xml'
+                @'
+<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="C" tests="2" failures="0" errors="0" skipped="0" time="0.01"><testcase name='testX with data set "a"' classname="CaseTest" time="0.005"/><testcase name='testX with data set "A"' classname="CaseTest" time="0.005"/></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $jCase1 -Encoding UTF8 -NoNewline
+                @'
+<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="C" tests="2" failures="0" errors="0" skipped="0" time="0.01"><testcase name='testX with data set "A"' classname="CaseTest" time="0.005"/><testcase name='testX with data set "a"' classname="CaseTest" time="0.005"/></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $jCase2 -Encoding UTF8 -NoNewline
+                $pCase1 = Parse-QaJunitFile -JunitFile $jCase1
+                $pCase2 = Parse-QaJunitFile -JunitFile $jCase2
+                if ($pCase1.Signature -cne $pCase2.Signature) { $resList.Add('vr-parse:case-order-nondet') }
+                $jStructXml = Join-Path $t89Dir 'q50-struct-junit.xml'
+                @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="Struct" tests="2" assertions="2" errors="0" warnings="0" failures="0" skipped="0" time="0.02">
+    <testcase name='testParse with data set "flag &quot;x&quot;=P"' classname="CsvTest" assertions="1" time="0.01"/>
+    <testcase name='testCpp with data set "a;std::max=1"' classname="ParserTest" assertions="1" time="0.01"/>
+  </testsuite>
+</testsuites>
+'@ | Set-Content -LiteralPath $jStructXml -Encoding UTF8 -NoNewline
+                $parsedStruct = Parse-QaJunitFile -JunitFile $jStructXml
+                $hasOutcomesProp = ($null -ne $parsedStruct.PSObject.Properties['TestOutcomes'])
+                if (-not $hasOutcomesProp) {
+                    $resList.Add('vr-parse:missing-TestOutcomes')
+                }
+                else {
+                    $outArr = @($parsedStruct.TestOutcomes)
+                    if ($outArr.Count -ne 2) { $resList.Add("vr-parse:outcomes-cnt=$($outArr.Count)") }
+                    $covStruct = Test-QaUnfixedFaultsCoveredByFixed `
+                        -UnfixedFailures @(
+                            [PSCustomObject]@{ test = $structOkId1; kind = 'failure' },
+                            [PSCustomObject]@{ test = $structOkId2; kind = 'failure' }
+                        ) `
+                        -FixedSignature $parsedStruct.Signature `
+                        -FixedTestOutcomes $outArr
+                    if (-not $covStruct) { $resList.Add('vr-struct:valid-rejected') }
+                }
+                return @($resList)
+            }
+            foreach ($vf89 in $vrCheck89) { $q5002Fail.Add($vf89) }
+        }
+        $q5002Ok = ($q5002Fail.Count -eq 0)
+
+        # Q50-03: All 5 --db-host/-DbHost guards reject invalid/octal/shorthand/int IPv4 & 64/254 boundaries, accept valid hosts + 63/253 boundaries, and align check-env.php error text
+        $q5003Fail = [System.Collections.Generic.List[string]]::new()
+        $lbl63 = 'a' * 63
+        $lbl64 = 'a' * 64
+        $host253 = (($lbl63 + '.') * 3) + ('b' * 61)
+        $host254 = (($lbl63 + '.') * 3) + ('b' * 62)
+        $badHosts89 = @('999.999.999.999', '127.0.0.256', '0177.0.0.1', '127.0.0.01', '2130706433', '127.1', 'foo.123', $lbl64, $host254)
+        $goodHosts89 = @('127.0.0.1', 'localhost', 'db-01.internal', '127.0.0.1.nip.io', '::1', '2001:db8::1', '[::1]', '::ffff:127.0.0.1', $lbl63, $host253)
+
+        foreach ($bh89 in $badHosts89) {
+            $ia89 = & $runPhp89 @() $iaPhp89 @('--target-dir=__qa_nonexistent_t89__', "--db-host=$bh89")
+            if ($ia89.ExitCode -eq 0 -or $ia89.Raw -notmatch 'Invalid --db-host') { $q5003Fail.Add("ia-bad:$bh89") }
+
+            $vlbOut89 = (& $phpExe89 -d opcache.enable_cli=0 $vlbPhp89 '--target-dir=__qa_nonexistent_t89__' "--db-host=$bh89" 2>$null | Out-String).Trim()
+            $vlbEc89 = $LASTEXITCODE
+            $vlbObj89 = $null
+            if ($vlbOut89.StartsWith('{') -and $vlbOut89.EndsWith('}')) {
+                try { $vlbObj89 = $vlbOut89 | ConvertFrom-Json -ErrorAction Stop } catch { $vlbObj89 = $null }
+            }
+            if ($vlbEc89 -eq 0 -or $null -eq $vlbObj89 -or [string]$vlbObj89.exception -ne 'InvalidArgumentException' -or [string]$vlbObj89.error -notmatch 'Invalid --db-host') {
+                $q5003Fail.Add("vlb-bad:$bh89")
+            }
+
+            $ce89 = & $runPhp89 @() $cePhp89 @('--json', "--db-host=$bh89")
+            $ceCliChk = @(if ($ce89.JsonClean) { @($ce89.Obj.checks | Where-Object { $_.name -eq 'PHP CLI Arguments' -and $_.status -eq 'FAIL' }) })
+            if ($ceCliChk.Count -eq 0 -or ([string]$ceCliChk[0].value -notmatch 'RFC 1123')) { $q5003Fail.Add("ce-php-bad:$bh89") }
+
+            $psErr89 = (& $pwshExe89 -NoProfile -ExecutionPolicy Bypass -File $cePs89 -Json -DbHost $bh89 2>&1 | Out-String)
+            if ($LASTEXITCODE -eq 0 -or $psErr89 -notmatch 'Invalid -DbHost') { $q5003Fail.Add("ce-ps-bad:$bh89") }
+
+            if (Test-QaSafeDbHost -DbHost $bh89) { $q5003Fail.Add("safe-bad:$bh89") }
+            $threwC89 = $false
+            try { $null = Resolve-QaManagedDbHost -DbHost $bh89 -UseExistingDb } catch { $threwC89 = $true }
+            if (-not $threwC89) { $q5003Fail.Add("resolve-bad:$bh89") }
+        }
+        # Positive parity across all 5 files for valid IPv4/hostname/IPv6/length boundaries
+        foreach ($gh89 in $goodHosts89) {
+            if (-not (Test-QaSafeDbHost -DbHost $gh89)) { $q5003Fail.Add("safe-pos:$gh89") }
+            if ((Resolve-QaManagedDbHost -DbHost $gh89 -UseExistingDb) -cne $gh89) { $q5003Fail.Add("resolve-pos:$gh89") }
+            # install-app & verify-live-bugs pass --db-host validation and fail later on target-dir (not Invalid --db-host)
+            $iaPos89 = & $runPhp89 @() $iaPhp89 @('--target-dir=__qa_nonexistent_t89__', "--db-host=$gh89")
+            if ($iaPos89.Raw -match 'Invalid --db-host') { $q5003Fail.Add("ia-pos:$gh89") }
+            $vlbPosOut89 = (& $phpExe89 -d opcache.enable_cli=0 $vlbPhp89 '--target-dir=__qa_nonexistent_t89__' "--db-host=$gh89" 2>$null | Out-String).Trim()
+            if ($vlbPosOut89 -match 'Invalid --db-host') { $q5003Fail.Add("vlb-pos:$gh89") }
+        }
+        # check-env.ps1 positive check on IPv6 + 253-char host (passes host guard; never throws Invalid -DbHost)
+        foreach ($ghPs89 in @('::1', '[::1]', '::ffff:127.0.0.1', '127.0.0.1.nip.io', $host253)) {
+            $cePsPos = (& $pwshExe89 -NoProfile -ExecutionPolicy Bypass -File $cePs89 -Json -DbHost $ghPs89 2>&1 | Out-String)
+            if ($cePsPos -match 'Invalid -DbHost') { $q5003Fail.Add("ce-ps-pos:$ghPs89") }
+        }
+        # Pure-PHP qaIsSafeDbHost parity under disabled preg_match, filter_var & Closure
+        $probeHost89 = Join-Path $t89Dir 'probe-host89.php'
+        @'
+<?php
+declare(strict_types=1);
+define('QA_CHECK_ENV_LIB_ONLY', true);
+require $argv[1];
+$lbl63 = str_repeat('a', 63);
+$lbl64 = str_repeat('a', 64);
+$h253 = str_repeat($lbl63 . '.', 3) . str_repeat('b', 61);
+$h254 = str_repeat($lbl63 . '.', 3) . str_repeat('b', 62);
+$good = ['127.0.0.1', 'localhost', 'db-01.internal', '127.0.0.1.nip.io', '::1', '2001:db8::1', '[::1]', '::ffff:127.0.0.1', $lbl63, $h253];
+$bad  = ['999.999.999.999', '127.0.0.256', '0177.0.0.1', '127.0.0.01', '2130706433', '127.1', 'foo.123', $lbl64, $h254];
+$fails = [];
+foreach ($good as $g) { if (!qaIsSafeDbHost($g)) { $fails[] = 'rej:' . $g; } }
+foreach ($bad as $b) { if (qaIsSafeDbHost($b)) { $fails[] = 'acc:' . $b; } }
+echo json_encode(['fails' => $fails]);
+'@ | Set-Content -LiteralPath $probeHost89 -Encoding UTF8 -NoNewline
+        $hRes89 = & $runPhp89 @('-d', 'disable_functions=preg_match,filter_var', '-d', 'disable_classes=Closure') $probeHost89 @($cePhp89)
+        if ($hRes89.ExitCode -ne 0 -or -not $hRes89.JsonClean -or @($hRes89.Obj.fails).Count -gt 0) {
+            $q5003Fail.Add("php-host-pure(ec=$($hRes89.ExitCode))")
+        }
+        $q5003Ok = ($q5003Fail.Count -eq 0)
+
+        # Q50-04: Host-independent self-signed X.509 PEM fixture (zero host CA file dependency) + qaParseHashedCaFilename boundary cases + end-to-end check-env.php --json openssl.capath under disabled PCRE/Closure
+        $q5004Fail = [System.Collections.Generic.List[string]]::new()
+        $caDir89 = Join-Path $t89Dir 'ca-valid89'
+        New-Item -ItemType Directory -Path $caDir89 -Force | Out-Null
+        $ecdsa89 = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+        $pem89 = ''
+        try {
+            $req89 = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=qa-harness-t89-ca', $ecdsa89, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            $cert89 = $req89.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(365))
+            try { $pem89 = $cert89.ExportCertificatePem() } finally { $cert89.Dispose() }
+        }
+        finally { $ecdsa89.Dispose() }
+        $hashScript89 = Join-Path $t89Dir 'hash89.php'
+        @'
+<?php
+declare(strict_types=1);
+$pem = (string) file_get_contents($argv[1]);
+$p = openssl_x509_parse($pem);
+echo json_encode(['hash' => strtolower((string) ($p['hash'] ?? ''))]);
+'@ | Set-Content -LiteralPath $hashScript89 -Encoding UTF8 -NoNewline
+        $pemPath89 = Join-Path $t89Dir 'test-ca.pem'
+        [System.IO.File]::WriteAllText($pemPath89, $pem89, [System.Text.UTF8Encoding]::new($false))
+        $hashRes89 = & $runPhp89 @('-d', 'openssl.cafile=', '-d', 'curl.cainfo=') $hashScript89 @($pemPath89)
+        if ($hashRes89.ExitCode -ne 0 -or -not $hashRes89.JsonClean -or ([string]$hashRes89.Obj.hash).Length -ne 8) {
+            $q5004Fail.Add("synth-hash-fail(ec=$($hashRes89.ExitCode))")
+        }
+        else {
+            $h89 = [string]$hashRes89.Obj.hash
+            [System.IO.File]::WriteAllText((Join-Path $caDir89 "$h89.0"), $pem89, [System.Text.UTF8Encoding]::new($false))
+            # Verify qaParseHashedCaFilename boundary cases (case-sensitive POSIX vs Windows, .1, wrong lengths, non-hex)
+            $probeCaFn89 = Join-Path $t89Dir 'probe-cafn89.php'
+            @'
+<?php
+declare(strict_types=1);
+define('QA_CHECK_ENV_LIB_ONLY', true);
+require $argv[1];
+$fails = [];
+if (qaParseHashedCaFilename('de6dab13.0', false) !== 'de6dab13') { $fails[] = 'lower-posix'; }
+if (qaParseHashedCaFilename('DE6DAB13.0', false) !== null) { $fails[] = 'upper-posix-acc'; }
+if (qaParseHashedCaFilename('DE6DAB13.0', true) !== 'de6dab13') { $fails[] = 'upper-win-rej'; }
+if (qaParseHashedCaFilename('de6dab13.1', true) !== null) { $fails[] = 'dot1-acc'; }
+if (qaParseHashedCaFilename('de6dab1.0', true) !== null) { $fails[] = 'len7-acc'; }
+if (qaParseHashedCaFilename('de6dab130.0', true) !== null) { $fails[] = 'len9-acc'; }
+if (qaParseHashedCaFilename('de6dab1g.0', true) !== null) { $fails[] = 'nonhex-acc'; }
+if (qaParseHashedCaFilename('de6dab13.r0', true) !== null) { $fails[] = 'crl-acc'; }
+echo json_encode(['fails' => $fails]);
+'@ | Set-Content -LiteralPath $probeCaFn89 -Encoding UTF8 -NoNewline
+            $caFnRes89 = & $runPhp89 @('-d', 'disable_functions=preg_match,preg_match_all', '-d', 'disable_classes=Closure') $probeCaFn89 @($cePhp89)
+            if ($caFnRes89.ExitCode -ne 0 -or -not $caFnRes89.JsonClean -or @($caFnRes89.Obj.fails).Count -gt 0) {
+                $q5004Fail.Add("parse-cafn(ec=$($caFnRes89.ExitCode))")
+            }
+            # End-to-end check-env.php --json with openssl.capath=<caDir89> and disabled preg_match/preg_match_all/Closure (clear host SSL_CERT_FILE/SSL_CERT_DIR for isolation)
+            $savedSslFile89 = [Environment]::GetEnvironmentVariable('SSL_CERT_FILE', 'Process')
+            $savedSslDir89 = [Environment]::GetEnvironmentVariable('SSL_CERT_DIR', 'Process')
+            try {
+                [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $null, 'Process')
+                [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $null, 'Process')
+                $e2eCa89 = & $runPhp89 @('-d', 'openssl.cafile=', '-d', 'curl.cainfo=', "-d", "openssl.capath=$caDir89", '-d', 'disable_functions=preg_match,preg_match_all', '-d', 'disable_classes=Closure') $cePhp89 @('--json')
+            }
+            finally {
+                [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $savedSslFile89, 'Process')
+                [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $savedSslDir89, 'Process')
+            }
+            $caChk89 = @(if ($e2eCa89.JsonClean) { @($e2eCa89.Obj.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) })
+            if ($caChk89.Count -eq 0 -or [string]$caChk89[0].status -ne 'PASS') {
+                $q5004Fail.Add("e2e-capath(clean=$($e2eCa89.JsonClean),st=$(if ($caChk89.Count -gt 0) { $caChk89[0].status } else { 'none' }))")
+            }
+        }
+        # Confirm T88-AUDIT-4901 section itself no longer depends solely on host openssl.cafile/curl.cainfo/default_cert_file
+        $t88SelfSrc = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $t88SecM = [regex]::Match($t88SelfSrc, '(?s)# T88-AUDIT-4901:.*?# T89-AUDIT-5001:')
+        if (-not $t88SecM.Success -or ($t88SecM.Value -notmatch 'CreateSelfSigned')) {
+            $q5004Fail.Add('t88-still-host-ca-dependent')
+        }
+        $q5004Ok = ($q5004Fail.Count -eq 0)
+
+        # Q50-05: QA_CHECK_ENV_LIB_ONLY honored under php -r even when SCRIPT_FILENAME is unset and get_included_files is disabled + verify-repro AST $verified positive conjunction & StrictMode Parse-QaJunitFile+Test-QaUnfixedFaultsCoveredByFixed
+        $q5005Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhpEsc89 = $cePhp89.Replace('\', '/').Replace("'", "\'")
+        $phpROut89 = (& $phpExe89 -d opcache.enable_cli=0 -d disable_functions=get_included_files -r "unset(`$_SERVER['SCRIPT_FILENAME']); define('QA_CHECK_ENV_LIB_ONLY', true); require '$cePhpEsc89'; echo json_encode(['libOnlyOk' => function_exists('qaIsSafeDbHost')]);" 2>&1 | Out-String).Trim()
+        $phpREc89 = $LASTEXITCODE
+        $phpRObj89 = $null
+        if ($phpROut89.StartsWith('{') -and $phpROut89.EndsWith('}')) {
+            try { $phpRObj89 = $phpROut89 | ConvertFrom-Json -ErrorAction Stop } catch { $phpRObj89 = $null }
+        }
+        if ($phpREc89 -ne 0 -or $null -eq $phpRObj89 -or -not ($phpRObj89.PSObject.Properties['libOnlyOk'] -and [bool]$phpRObj89.libOnlyOk)) {
+            $q5005Fail.Add("lib-only-php-r(ec=$phpREc89,raw=$($phpROut89.Substring(0, [Math]::Min(100, $phpROut89.Length))))")
+        }
+        # Real AST check on verify-repro.ps1: $verified = ... positively conjoins $unfixedFaultsCovered via -and (never negated)
+        $vrTokens89 = $null; $vrErrs89 = $null
+        $vrAst89 = [System.Management.Automation.Language.Parser]::ParseFile($vrPs89, [ref]$vrTokens89, [ref]$vrErrs89)
+        $verifiedAssigns89 = @($vrAst89.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $n.Left.VariablePath.UserPath -eq 'verified' -and
+            $n.Right -is [System.Management.Automation.Language.CommandExpressionAst] -and
+            $n.Right.Expression -is [System.Management.Automation.Language.BinaryExpressionAst]
+        }, $true))
+        $posConjoined89 = $false
+        foreach ($va89 in $verifiedAssigns89) {
+            # Walk -and binary tree leaves to verify bare $unfixedFaultsCovered (not wrapped in -not/!)
+            $stack89 = [System.Collections.Generic.Stack[System.Management.Automation.Language.Ast]]::new()
+            $stack89.Push($va89.Right.Expression)
+            $onlyAnd89 = $true
+            $foundBare89 = $false
+            while ($stack89.Count -gt 0) {
+                $cur89 = $stack89.Pop()
+                if ($cur89 -is [System.Management.Automation.Language.BinaryExpressionAst]) {
+                    if ($cur89.Operator -ne [System.Management.Automation.Language.TokenKind]::And) { $onlyAnd89 = $false; break }
+                    $stack89.Push($cur89.Left)
+                    $stack89.Push($cur89.Right)
+                }
+                elseif ($cur89 -is [System.Management.Automation.Language.VariableExpressionAst] -and $cur89.VariablePath.UserPath -eq 'unfixedFaultsCovered') {
+                    $foundBare89 = $true
+                }
+            }
+            if ($onlyAnd89 -and $foundBare89) { $posConjoined89 = $true; break }
+        }
+        if (-not $posConjoined89) { $q5005Fail.Add('vr-ast:verified-not-pos-conjoined') }
+
+        # StrictMode end-to-end Parse-QaJunitFile + Test-QaUnfixedFaultsCoveredByFixed on 0/1/2-failure JUnit XML
+        if ($null -ne $vrCovFn89 -and $null -ne $vrParseFn89) {
+            $smEval89 = & {
+                Set-StrictMode -Version Latest
+                Invoke-Expression $vrCovFn89.Extent.Text
+                Invoke-Expression $vrParseFn89.Extent.Text
+                $j0 = Join-Path $t89Dir 'sm-0fail.xml'
+                $j1 = Join-Path $t89Dir 'sm-1fail.xml'
+                $j2 = Join-Path $t89Dir 'sm-2fail.xml'
+                $jFix = Join-Path $t89Dir 'sm-fixed.xml'
+                @'
+<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="S" tests="2" failures="0" errors="0" skipped="0" time="0.01"><testcase name="testA" classname="SmTest" time="0.005"/><testcase name="testB" classname="SmTest" time="0.005"/></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $j0 -Encoding UTF8 -NoNewline
+                @'
+<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="S" tests="2" failures="1" errors="0" skipped="0" time="0.01"><testcase name="testA" classname="SmTest" time="0.005"><failure type="F">bad</failure></testcase><testcase name="testB" classname="SmTest" time="0.005"/></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $j1 -Encoding UTF8 -NoNewline
+                @'
+<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="S" tests="2" failures="2" errors="0" skipped="0" time="0.01"><testcase name="testA" classname="SmTest" time="0.005"><failure type="F">bad1</failure></testcase><testcase name="testB" classname="SmTest" time="0.005"><failure type="F">bad2</failure></testcase></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $j2 -Encoding UTF8 -NoNewline
+                Copy-Item -LiteralPath $j0 -Destination $jFix -Force
+                $p0 = Parse-QaJunitFile -JunitFile $j0
+                $p1 = Parse-QaJunitFile -JunitFile $j1
+                $p2 = Parse-QaJunitFile -JunitFile $j2
+                $pFix = Parse-QaJunitFile -JunitFile $jFix
+                return [PSCustomObject]@{
+                    ZeroCov = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @($p0.Failures) -FixedSignature $pFix.Signature
+                    OneCov  = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @($p1.Failures) -FixedSignature $pFix.Signature
+                    TwoCov  = Test-QaUnfixedFaultsCoveredByFixed -UnfixedFailures @($p2.Failures) -FixedSignature $pFix.Signature
+                }
+            }
+            if ($smEval89.ZeroCov) { $q5005Fail.Add('sm:zero-true') }
+            if (-not $smEval89.OneCov) { $q5005Fail.Add('sm:one-false') }
+            if (-not $smEval89.TwoCov) { $q5005Fail.Add('sm:two-false') }
+        }
+        $q5005Ok = ($q5005Fail.Count -eq 0)
+
+        # Q50-06: docs/QA.md documents ESPO_QA_DB_PASSWORD, ESPO_QA_ADMIN_PASSWORD, TEST_DATABASE_*, ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR, --db-host/-DbHost RFC 1123/4291/strict-IPv4 contract, and 89 checks (T1..T89)
+        $qaDoc89 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $q5006Fail = [System.Collections.Generic.List[string]]::new()
+        if ($qaDoc89 -notmatch 'ESPO_QA_DB_PASSWORD') { $q5006Fail.Add('doc:missing-db-pwd') }
+        if ($qaDoc89 -notmatch 'ESPO_QA_ADMIN_PASSWORD') { $q5006Fail.Add('doc:missing-admin-pwd') }
+        if ($qaDoc89 -notmatch 'TEST_DATABASE_') { $q5006Fail.Add('doc:missing-test-db-env') }
+        if ($qaDoc89 -notmatch 'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR') { $q5006Fail.Add('doc:missing-override-integ') }
+        if ($qaDoc89 -notmatch 'RFC 1123' -or $qaDoc89 -notmatch 'RFC 4291') { $q5006Fail.Add('doc:missing-host-guard') }
+        if ($qaDoc89 -notmatch '(?:89|9[0-9])\s*项\s*`?T1\.\.T(?:89|9[0-9])`?' -or $qaDoc89 -match '88\s*项\s*`?T1\.\.T88`?') { $q5006Fail.Add('doc:t89-count') }
+        $q5006Ok = ($q5006Fail.Count -eq 0)
+
+        $ok89 = $q5001Ok -and $q5002Ok -and $q5003Ok -and $q5004Ok -and $q5005Ok -and $q5006Ok
+        Add-HarnessTestResult `
+            -Id 'T89-AUDIT-5001' `
+            -Name 'AUDIT-5001 Q50-01..Q50-06 (escaped-JSON & backslash-boundary short-secret redaction, ProofJson nested-quote smuggling + structured testOutcomes, strict IPv4/RFC 1123/4291 host-guard parity across all 5 files, host-independent CA fixture & qaParseHashedCaFilename boundaries, QA_CHECK_ENV_LIB_ONLY php -r & verify-repro AST/StrictMode wiring, docs89 env-var/host-guard contract)' `
+            -Passed $ok89 `
+            -Detail "q5001=$q5001Ok([$($q5001Fail -join ';')]), q5002=$q5002Ok([$($q5002Fail -join ';')]), q5003=$q5003Ok([$($q5003Fail -join ';')]), q5004=$q5004Ok([$($q5004Fail -join ';')]), q5005=$q5005Ok([$($q5005Fail -join ';')]), q5006=$q5006Ok([$($q5006Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t89Dir) { Remove-QaDirectorySafe -Path $t89Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T89-AUDIT-5001' -Name 'AUDIT-5001 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

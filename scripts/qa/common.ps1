@@ -106,7 +106,13 @@ function Test-QaSafeDbHost {
         [System.Net.IPAddress]$parsedIp = $null
         return ([System.Net.IPAddress]::TryParse($DbHost, [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)
     }
-    return ($DbHost.Length -le 253 -and $DbHost -cmatch '\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z')
+    if ($DbHost.Length -gt 253 -or $DbHost -cnotmatch '\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z') {
+        return $false
+    }
+    if ($DbHost -cmatch '(?:\A|\.)[0-9]+\z') {
+        return ($DbHost -cmatch '\A(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}\z')
+    }
+    return $true
 }
 
 function Resolve-QaManagedDbHost {

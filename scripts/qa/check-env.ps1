@@ -35,7 +35,12 @@ if (-not [string]::IsNullOrWhiteSpace($DbHost) -and $DbHost -notmatch '[\r\n]') 
         }
     }
     elseif ($DbHost.Length -le 253 -and $DbHost -cmatch '\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z') {
-        $dbHostValid = $true
+        if ($DbHost -cmatch '(?:\A|\.)[0-9]+\z') {
+            $dbHostValid = ($DbHost -cmatch '\A(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}\z')
+        }
+        else {
+            $dbHostValid = $true
+        }
     }
 }
 if (-not $dbHostValid) {

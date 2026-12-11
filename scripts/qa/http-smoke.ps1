@@ -259,25 +259,31 @@ function Protect-QaSecretText {
         $esc = [regex]::Escape($shortSecret)
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|["'']?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)["'']?)(\s*[:=]\s*)(?:(["''])' + $esc + '\3|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"])))',
+            '(?i)(?<key>--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|(?:\\{0,3}["''])?(?:Espo-Authorization(?:-By-Token)?|X-Api-Key|password|adminPassword|dbPassword|apiKey|secret|token)(?:\\{0,3}["''])?)(?<sep>\s*[:=]\s*)(?:(?<q>\\{0,3}["''])(?<lead>\s*)' + $esc + '(?<trail>\s*)\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
             {
                 param($m)
-                $q = $m.Groups[3].Value
-                return $m.Groups[1].Value + $m.Groups[2].Value + $q + '[REDACTED]' + $q
+                if ($m.Groups['q'].Success) {
+                    $q = $m.Groups['q'].Value
+                    return $m.Groups['key'].Value + $m.Groups['sep'].Value + $q + $m.Groups['lead'].Value + '[REDACTED]' + $m.Groups['trail'].Value + $q
+                }
+                return $m.Groups['key'].Value + $m.Groups['sep'].Value + '[REDACTED]'
             }
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)((?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))\s+)(?:(["''])' + $esc + '\2|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"])))',
+            '(?i)(?<flag>(?:--(?:admin-password|db-password)|-(?:AdminPassword|DbPassword))\s+)(?:(?<q>\\{0,3}["''])(?<lead>\s*)' + $esc + '(?<trail>\s*)\k<q>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\])))',
             {
                 param($m)
-                $q = $m.Groups[2].Value
-                return $m.Groups[1].Value + $q + '[REDACTED]' + $q
+                if ($m.Groups['q'].Success) {
+                    $q = $m.Groups['q'].Value
+                    return $m.Groups['flag'].Value + $q + $m.Groups['lead'].Value + '[REDACTED]' + $m.Groups['trail'].Value + $q
+                }
+                return $m.Groups['flag'].Value + '[REDACTED]'
             }
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(?<prefix>(?:\\?["''])?Authorization(?:\\?["''])?\s*[:=]\s*)(?:(?<q>\\?["''])(?<schemeQ>(?:Bearer|Basic)\s+)' + $esc + '(?<trailQ>\s*)\k<q>|(?<schemeU>(?:Bearer|Basic)\s+)(?:(?<tq>\\?["''])' + $esc + '(?<trailU>\s*)\k<tq>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"]))))',
+            '(?i)(?<prefix>(?:\\{0,3}["''])?Authorization(?:\\{0,3}["''])?\s*[:=]\s*)(?:(?<q>\\{0,3}["''])(?<schemeQ>\s*(?:Bearer|Basic)\s+)' + $esc + '(?<trailQ>\s*)\k<q>|(?<schemeU>(?:Bearer|Basic)\s+)(?:(?<tq>\\{0,3}["''])(?<leadU>\s*)' + $esc + '(?<trailU>\s*)\k<tq>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?\\]|\.(?:\z|[\s,;)\]}' + "'" + '"\\]))))',
             {
                 param($m)
                 if ($m.Groups['q'].Success) {
@@ -285,8 +291,9 @@ function Protect-QaSecretText {
                     return $m.Groups['prefix'].Value + $q + $m.Groups['schemeQ'].Value + '[REDACTED]' + $m.Groups['trailQ'].Value + $q
                 }
                 $tq = $m.Groups['tq'].Value
+                $leadU = $m.Groups['leadU'].Value
                 $trailU = $m.Groups['trailU'].Value
-                return $m.Groups['prefix'].Value + $m.Groups['schemeU'].Value + $tq + '[REDACTED]' + $trailU + $tq
+                return $m.Groups['prefix'].Value + $m.Groups['schemeU'].Value + $tq + $leadU + '[REDACTED]' + $trailU + $tq
             }
         )
         $sanitized = [regex]::Replace(
