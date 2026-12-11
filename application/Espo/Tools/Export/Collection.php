@@ -63,6 +63,12 @@ class Collection implements IteratorAggregate
     public function getIterator(): Traversable
     {
         return (function () {
+            $allowedAttributeMap = array_flip($this->processorParams->getAttributeList());
+            $fieldList = $this->processorParams->getFieldList();
+            $useBatchAdditionalLoader =
+                $this->additionalFieldsLoader instanceof BatchAdditionalFieldsLoader &&
+                $fieldList;
+
             /** @var Entity[] $buffer */
             $buffer = [];
 
@@ -73,10 +79,14 @@ class Collection implements IteratorAggregate
                     continue;
                 }
 
-                $this->listLoadProcessor->processCollection($buffer, $this->loaderParams);
+                $this->prepareBuffer($buffer, $fieldList, $useBatchAdditionalLoader);
 
                 foreach ($buffer as $bufferedEntity) {
-                    $this->prepareEntity($bufferedEntity);
+                    if (!$useBatchAdditionalLoader) {
+                        $this->prepareEntityLegacy($bufferedEntity, $fieldList);
+                    }
+
+                    $this->clearDisallowedAttributes($bufferedEntity, $allowedAttributeMap);
 
                     yield $bufferedEntity;
                 }
@@ -85,10 +95,14 @@ class Collection implements IteratorAggregate
             }
 
             if ($buffer !== []) {
-                $this->listLoadProcessor->processCollection($buffer, $this->loaderParams);
+                $this->prepareBuffer($buffer, $fieldList, $useBatchAdditionalLoader);
 
                 foreach ($buffer as $bufferedEntity) {
-                    $this->prepareEntity($bufferedEntity);
+                    if (!$useBatchAdditionalLoader) {
+                        $this->prepareEntityLegacy($bufferedEntity, $fieldList);
+                    }
+
+                    $this->clearDisallowedAttributes($bufferedEntity, $allowedAttributeMap);
 
                     yield $bufferedEntity;
                 }
@@ -96,26 +110,57 @@ class Collection implements IteratorAggregate
         })();
     }
 
-    private function prepareEntity(Entity $entity): void
+    /**
+     * @param Entity[] $buffer
+     * @param ?string[] $fieldList
+     */
+    private function prepareBuffer(
+        array $buffer,
+        ?array $fieldList,
+        bool $useBatchAdditionalLoader,
+    ): void {
+        $this->listLoadProcessor->processCollection($buffer, $this->loaderParams);
+
+        if (!$useBatchAdditionalLoader) {
+            return;
+        }
+
+        /** For bc. */
+        if (method_exists($this->recordService, 'loadAdditionalFieldsForExport')) {
+            foreach ($buffer as $bufferedEntity) {
+                $this->recordService->loadAdditionalFieldsForExport($bufferedEntity);
+            }
+        }
+
+        if ($this->additionalFieldsLoader instanceof BatchAdditionalFieldsLoader && $fieldList) {
+            $this->additionalFieldsLoader->loadBatch($buffer, $fieldList);
+        }
+    }
+
+    /**
+     * @param ?string[] $fieldList
+     */
+    private function prepareEntityLegacy(Entity $entity, ?array $fieldList): void
     {
         /** For bc. */
         if (method_exists($this->recordService, 'loadAdditionalFieldsForExport')) {
             $this->recordService->loadAdditionalFieldsForExport($entity);
         }
 
-        if ($this->additionalFieldsLoader && $this->processorParams->getFieldList()) {
-            $this->additionalFieldsLoader->load($entity, $this->processorParams->getFieldList());
-        }
-
-        foreach ($entity->getAttributeList() as $attribute) {
-            $this->prepareEntityValue($entity, $attribute);
+        if ($this->additionalFieldsLoader && $fieldList) {
+            $this->additionalFieldsLoader->load($entity, $fieldList);
         }
     }
 
-    private function prepareEntityValue(Entity $entity, string $attribute): void
+    /**
+     * @param array<string, int> $allowedAttributeMap
+     */
+    private function clearDisallowedAttributes(Entity $entity, array $allowedAttributeMap): void
     {
-        if (!in_array($attribute, $this->processorParams->getAttributeList())) {
-            $entity->clear($attribute);
+        foreach ($entity->getAttributeList() as $attribute) {
+            if (!isset($allowedAttributeMap[$attribute])) {
+                $entity->clear($attribute);
+            }
         }
     }
 }

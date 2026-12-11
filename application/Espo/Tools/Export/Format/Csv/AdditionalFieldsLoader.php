@@ -29,18 +29,25 @@
 
 namespace Espo\Tools\Export\Format\Csv;
 
+use Espo\Core\FieldProcessing\LinkMultiple\ListLoader as LinkMultipleListLoader;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Metadata;
+use Espo\ORM\Defs as OrmDefs;
 use Espo\ORM\Entity;
-use Espo\Tools\Export\AdditionalFieldsLoader as AdditionalFieldsLoaderInterface;
+use Espo\Tools\Export\BatchAdditionalFieldsLoader;
 
 /**
  * @noinspection PhpUnused
  */
-class AdditionalFieldsLoader implements AdditionalFieldsLoaderInterface
+class AdditionalFieldsLoader implements BatchAdditionalFieldsLoader
 {
-    public function __construct(private Metadata $metadata) {}
+    public function __construct(
+        private Metadata $metadata,
+        private ?LinkMultipleListLoader $linkMultipleListLoader = null,
+        private ?EntityManager $entityManager = null,
+    ) {}
 
     public function load(Entity $entity, array $fieldList): void
     {
@@ -61,5 +68,94 @@ class AdditionalFieldsLoader implements AdditionalFieldsLoaderInterface
                 }
             }
         }
+    }
+
+    public function loadBatch(array $entityList, array $fieldList): void
+    {
+        if ($entityList === [] || $fieldList === []) {
+            return;
+        }
+
+        if ($this->linkMultipleListLoader === null && $this->entityManager === null) {
+            foreach ($entityList as $entity) {
+                $this->load($entity, $fieldList);
+            }
+
+            return;
+        }
+
+        /** @var array<string, CoreEntity[]> $grouped */
+        $grouped = [];
+
+        foreach ($entityList as $entity) {
+            if (!$entity instanceof CoreEntity) {
+                continue;
+            }
+
+            $grouped[$entity->getEntityType()][] = $entity;
+        }
+
+        foreach ($grouped as $entityType => $entities) {
+            foreach ($fieldList as $field) {
+                $fieldType = $this->metadata
+                    ->get(['entityDefs', $entityType, 'fields', $field, 'type']);
+
+                if (
+                    $fieldType !== FieldType::LINK_MULTIPLE &&
+                    $fieldType !== FieldType::ATTACHMENT_MULTIPLE
+                ) {
+                    continue;
+                }
+
+                /** @var CoreEntity[] $pending */
+                $pending = [];
+
+                foreach ($entities as $entity) {
+                    if (!$entity->has($field . 'Ids') && $entity->hasLinkMultipleField($field)) {
+                        $pending[] = $entity;
+                    }
+                }
+
+                if ($pending === []) {
+                    continue;
+                }
+
+                $listLoader = $this->getLinkMultipleListLoader();
+
+                if ($listLoader === null) {
+                    foreach ($pending as $entity) {
+                        $entity->loadLinkMultipleField($field);
+                    }
+
+                    continue;
+                }
+
+                $listLoader->loadFieldForEntities($entityType, $pending, $field);
+            }
+        }
+    }
+
+    private function getLinkMultipleListLoader(): ?LinkMultipleListLoader
+    {
+        if ($this->linkMultipleListLoader !== null) {
+            return $this->linkMultipleListLoader;
+        }
+
+        if ($this->entityManager === null) {
+            return null;
+        }
+
+        $ormDefs = $this->entityManager->getDefs();
+
+        if (!$ormDefs instanceof OrmDefs) {
+            return null;
+        }
+
+        $this->linkMultipleListLoader = new LinkMultipleListLoader(
+            $ormDefs,
+            $this->entityManager,
+        );
+
+        return $this->linkMultipleListLoader;
     }
 }

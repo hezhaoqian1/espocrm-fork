@@ -36,10 +36,13 @@ use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\SthCollection;
 use Espo\Tools\Export\AdditionalFieldsLoader;
+use Espo\Tools\Export\BatchAdditionalFieldsLoader;
 use Espo\Tools\Export\Collection;
 use Espo\Tools\Export\Processor\Params as ProcessorParams;
+use Closure;
 use Generator;
 use LogicException;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
 class CollectionTest extends TestCase
@@ -86,7 +89,7 @@ class CollectionTest extends TestCase
                 }
             });
 
-        /** @var SthCollection<Entity> $sthCollection */
+        /** @var SthCollection<Entity>&MockObject $sthCollection */
         return $sthCollection;
     }
 
@@ -292,13 +295,17 @@ class CollectionTest extends TestCase
                 $log[] = 'batch:' . implode(',', $ids);
             });
 
-        $recordService = new class ($log) extends RecordService {
-            /** @param string[] $log */
-            public function __construct(private array &$log) {}
+        $appendLog = static function (string $entry) use (&$log): void {
+            $log[] = $entry;
+        };
+
+        $recordService = new class ($appendLog) extends RecordService {
+            /** @param Closure(string): void $appendLog */
+            public function __construct(private Closure $appendLog) {}
 
             public function loadAdditionalFieldsForExport(Entity $entity): void
             {
-                $this->log[] = 'bc:' . $entity->getId();
+                ($this->appendLog)('bc:' . $entity->getId());
             }
         };
 
@@ -323,5 +330,213 @@ class CollectionTest extends TestCase
             ],
             $log
         );
+    }
+
+    public function testCallsBatchAdditionalFieldsLoaderOncePerChunkAndNeverCallsLoad(): void
+    {
+        $yieldedCount = 0;
+        $sthCollection = $this->createStreamingSthCollection(450, $yieldedCount);
+
+        $loaderParams = LoaderParams::create()->withSelect(['id', 'name']);
+        $processorParams = new ProcessorParams('export.csv', ['id', 'name'], ['name', 'teams']);
+
+        /** @var int[] $listBatchSizes */
+        $listBatchSizes = [];
+        /** @var int[] $additionalBatchSizes */
+        $additionalBatchSizes = [];
+        /** @var array<string, bool> $listBatchProcessed */
+        $listBatchProcessed = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor
+            ->expects($this->exactly(3))
+            ->method('processCollection')
+            ->willReturnCallback(
+                function (iterable $chunk, ?LoaderParams $params) use (
+                    $loaderParams,
+                    &$listBatchSizes,
+                    &$listBatchProcessed
+                ): void {
+                    $this->assertIsArray($chunk);
+                    $this->assertSame($loaderParams, $params);
+                    $listBatchSizes[] = count($chunk);
+
+                    foreach ($chunk as $entity) {
+                        $listBatchProcessed[$entity->getId()] = true;
+                    }
+                }
+            );
+
+        $additionalFieldsLoader = $this->createMock(BatchAdditionalFieldsLoader::class);
+        $additionalFieldsLoader->expects($this->never())->method('load');
+        $additionalFieldsLoader
+            ->expects($this->exactly(3))
+            ->method('loadBatch')
+            ->willReturnCallback(
+                function (array $entityList, array $fieldList) use (
+                    &$additionalBatchSizes,
+                    &$listBatchProcessed
+                ): void {
+                    $this->assertSame(['name', 'teams'], $fieldList);
+                    $additionalBatchSizes[] = count($entityList);
+
+                    foreach ($entityList as $entity) {
+                        $this->assertTrue(
+                            $listBatchProcessed[$entity->getId()] ?? false,
+                            'processCollection must run before BatchAdditionalFieldsLoader::loadBatch().'
+                        );
+                        $entity->set('name', $entity->get('name') . ' [batched]');
+                    }
+                }
+            );
+
+        $exportCollection = new Collection(
+            collection: $sthCollection,
+            listLoadProcessor: $listLoadProcessor,
+            loaderParams: $loaderParams,
+            additionalFieldsLoader: $additionalFieldsLoader,
+            recordService: $this->createMock(RecordService::class),
+            processorParams: $processorParams,
+        );
+
+        $results = iterator_to_array($exportCollection);
+
+        $this->assertSame([200, 200, 50], $listBatchSizes);
+        $this->assertSame([200, 200, 50], $additionalBatchSizes);
+        $this->assertSame(450, $yieldedCount);
+        $this->assertCount(450, $results);
+        $this->assertSame(range(0, 449), array_keys($results));
+
+        foreach ($results as $idx => $entity) {
+            $this->assertSame('task-' . $idx, $entity->getId());
+            $this->assertSame('Task ' . $idx . ' [batched]', $entity->get('name'));
+            $this->assertFalse($entity->has('secret'), 'Disallowed attributes must be cleared.');
+        }
+    }
+
+    public function testCallsBcLoadAdditionalFieldsForExportBeforeBatchAdditionalFieldsLoader(): void
+    {
+        $yieldedCount = 0;
+        $sthCollection = $this->createStreamingSthCollection(3, $yieldedCount);
+
+        $log = [];
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+        $listLoadProcessor
+            ->expects($this->once())
+            ->method('processCollection')
+            ->willReturnCallback(function (iterable $chunk) use (&$log): void {
+                $ids = [];
+
+                foreach ($chunk as $e) {
+                    $ids[] = $e->getId();
+                }
+
+                $log[] = 'listBatch:' . implode(',', $ids);
+            });
+
+        $appendLog = static function (string $entry) use (&$log): void {
+            $log[] = $entry;
+        };
+
+        $recordService = new class ($appendLog) extends RecordService {
+            /** @param Closure(string): void $appendLog */
+            public function __construct(private Closure $appendLog) {}
+
+            public function loadAdditionalFieldsForExport(Entity $entity): void
+            {
+                ($this->appendLog)('bc:' . $entity->getId());
+            }
+        };
+
+        $additionalFieldsLoader = $this->createMock(BatchAdditionalFieldsLoader::class);
+        $additionalFieldsLoader->expects($this->never())->method('load');
+        $additionalFieldsLoader
+            ->expects($this->once())
+            ->method('loadBatch')
+            ->willReturnCallback(function (array $entityList, array $fieldList) use (&$log): void {
+                $this->assertSame(['name'], $fieldList);
+
+                $ids = array_map(static fn (Entity $e): string => $e->getId(), $entityList);
+                $log[] = 'additionalBatch:' . implode(',', $ids);
+            });
+
+        $exportCollection = new Collection(
+            collection: $sthCollection,
+            listLoadProcessor: $listLoadProcessor,
+            loaderParams: LoaderParams::create()->withSelect(['id', 'name']),
+            additionalFieldsLoader: $additionalFieldsLoader,
+            recordService: $recordService,
+            processorParams: new ProcessorParams('export.csv', ['id', 'name'], ['name']),
+        );
+
+        $results = iterator_to_array($exportCollection);
+
+        $this->assertCount(3, $results);
+        $this->assertSame(
+            [
+                'listBatch:task-0,task-1,task-2',
+                'bc:task-0',
+                'bc:task-1',
+                'bc:task-2',
+                'additionalBatch:task-0,task-1,task-2',
+            ],
+            $log
+        );
+    }
+
+    public function testBatchAdditionalFieldsLoaderSkippedWhenFieldListIsNullOrEmpty(): void
+    {
+        foreach ([null, []] as $fieldList) {
+            $yieldedCount = 0;
+            $sthCollection = $this->createStreamingSthCollection(3, $yieldedCount);
+
+            $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+            $listLoadProcessor->expects($this->once())->method('processCollection');
+
+            $additionalFieldsLoader = $this->createMock(BatchAdditionalFieldsLoader::class);
+            $additionalFieldsLoader->expects($this->never())->method('load');
+            $additionalFieldsLoader->expects($this->never())->method('loadBatch');
+
+            $exportCollection = new Collection(
+                collection: $sthCollection,
+                listLoadProcessor: $listLoadProcessor,
+                loaderParams: LoaderParams::create(),
+                additionalFieldsLoader: $additionalFieldsLoader,
+                recordService: $this->createMock(RecordService::class),
+                processorParams: new ProcessorParams('export.csv', ['id', 'name'], $fieldList),
+            );
+
+            $results = iterator_to_array($exportCollection);
+            $this->assertCount(3, $results);
+        }
+    }
+
+    public function testEmptyAllowedAttributeListClearsAllAttributes(): void
+    {
+        $yieldedCount = 0;
+        $sthCollection = $this->createStreamingSthCollection(2, $yieldedCount);
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->once())->method('processCollection');
+
+        $exportCollection = new Collection(
+            collection: $sthCollection,
+            listLoadProcessor: $listLoadProcessor,
+            loaderParams: LoaderParams::create(),
+            additionalFieldsLoader: null,
+            recordService: $this->createMock(RecordService::class),
+            processorParams: new ProcessorParams('export.csv', [], null),
+        );
+
+        $results = iterator_to_array($exportCollection);
+        $this->assertCount(2, $results);
+
+        foreach ($results as $entity) {
+            $this->assertFalse($entity->has('name'));
+            $this->assertFalse($entity->has('secret'));
+        }
     }
 }
