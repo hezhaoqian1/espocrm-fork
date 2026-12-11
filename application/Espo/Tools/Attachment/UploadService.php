@@ -42,6 +42,7 @@ use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Entities\Attachment;
+use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Jobs\MoveToStorage;
@@ -56,6 +57,7 @@ class UploadService
     private FileManager $fileManager;
     private DetailsObtainer $detailsObtainer;
     private Checker $checker;
+    private User $user;
 
     public function __construct(
         JobSchedulerFactory $jobSchedulerFactory,
@@ -64,7 +66,8 @@ class UploadService
         EntityManager $entityManager,
         FileManager $fileManager,
         DetailsObtainer $detailsObtainer,
-        Checker $checker
+        Checker $checker,
+        User $user
     ) {
         $this->jobSchedulerFactory = $jobSchedulerFactory;
         $this->recordServiceContainer = $recordServiceContainer;
@@ -73,6 +76,7 @@ class UploadService
         $this->fileManager = $fileManager;
         $this->detailsObtainer = $detailsObtainer;
         $this->checker = $checker;
+        $this->user = $user;
     }
 
     /**
@@ -98,6 +102,20 @@ class UploadService
             throw new NotFound();
         }
 
+        if (!$this->acl->checkEntityEdit($attachment)) {
+            throw new Forbidden("No 'edit' access to attachment.");
+        }
+
+        if (
+            !$this->user->isEffectiveAdmin() &&
+            (
+                !$this->user->hasId() ||
+                $this->getCreatedById($attachment) !== $this->user->getId()
+            )
+        ) {
+            throw new Forbidden("Attachment is not owned.");
+        }
+
         if (!$attachment->isBeingUploaded()) {
             throw new Forbidden("Attachment is not being-uploaded.");
         }
@@ -112,7 +130,11 @@ class UploadService
             throw new BadRequest("Bad file data.");
         }
 
-        $contents = base64_decode($arr[1]);
+        $contents = base64_decode($arr[1], true);
+
+        if ($contents === false) {
+            throw new BadRequest("Could not decode file contents.");
+        }
 
         $filePath = $this->getAttachmentRepository()->getFilePath($attachment);
 
@@ -124,29 +146,39 @@ class UploadService
             $actualFileSize = $this->fileManager->getSize($filePath);
         }
 
+        $newSize = $actualFileSize + $chunkSize;
         $maxFileSize = $this->detailsObtainer->getUploadMaxSize($attachment);
 
-        if ($actualFileSize + $chunkSize > $maxFileSize) {
+        if ($maxFileSize > 0 && $newSize > $maxFileSize) {
+            $this->cleanupAttachment($attachment, $filePath);
+
             throw new Forbidden("Max attachment size exceeded.");
+        }
+
+        $expectedSize = $attachment->getSize();
+
+        if ($expectedSize === null || $expectedSize < 0 || $newSize > $expectedSize) {
+            $this->cleanupAttachment($attachment, $filePath);
+
+            throw new BadRequest("File size mismatch.");
         }
 
         $this->fileManager->appendContents($filePath, $contents);
 
-        if ($actualFileSize + $chunkSize > $attachment->getSize()) {
-            throw new Error("File size mismatch.");
-        }
-
-        $isLastChunk = $actualFileSize + $chunkSize === $attachment->getSize();
+        $isLastChunk = $newSize === $expectedSize;
 
         if (!$isLastChunk) {
             return;
         }
 
-        if ($this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE) {
+        if (
+            $this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE ||
+            $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
+        ) {
             try {
                 $this->checker->checkTypeImage($attachment, $filePath);
             } catch (Forbidden $e) {
-                $this->entityManager->removeEntity($attachment);
+                $this->cleanupAttachment($attachment, $filePath);
 
                 throw new ForbiddenSilent($e->getMessage());
             }
@@ -157,6 +189,39 @@ class UploadService
         $this->entityManager->saveEntity($attachment);
 
         $this->createJobMoveToStorage($attachment);
+    }
+
+    private function getCreatedById(Attachment $attachment): ?string
+    {
+        $createdById = $attachment->getCreatedBy()?->getId();
+
+        if ($createdById !== null && $createdById !== '') {
+            return $createdById;
+        }
+
+        $rawCreatedById = $attachment->get('createdById');
+
+        return is_string($rawCreatedById) && $rawCreatedById !== '' ?
+            $rawCreatedById :
+            null;
+    }
+
+    private function cleanupAttachment(Attachment $attachment, string $filePath): void
+    {
+        $this->entityManager->removeEntity($attachment);
+
+        $sourceId = $attachment->get('sourceId');
+
+        if (
+            (
+                $sourceId === null ||
+                $sourceId === '' ||
+                ($attachment->hasId() && $sourceId === $attachment->getId())
+            ) &&
+            $this->fileManager->isFile($filePath)
+        ) {
+            $this->fileManager->removeFile($filePath);
+        }
     }
 
     private function getAttachmentRepository(): AttachmentRepository
