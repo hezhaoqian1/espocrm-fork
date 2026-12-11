@@ -29,6 +29,7 @@
 
 namespace Espo\Core\MassAction\Jobs;
 
+use Espo\Core\AclManager;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\MassAction\MassActionFactory;
@@ -49,7 +50,8 @@ class Process implements Job
     public function __construct(
         private EntityManager $entityManager,
         private MassActionFactory $factory,
-        private Language $language
+        private Language $language,
+        private AclManager $aclManager
     ) {}
 
     public function run(JobData $data): void
@@ -66,11 +68,23 @@ class Process implements Job
             throw new RuntimeException("MassAction '$id' not found.");
         }
 
-        $user = $this->getUser($entity, $data);
-
-        $params = $entity->getParams();
-
         try {
+            $user = $this->getUser($entity, $data);
+
+            $params = $entity->getParams();
+
+            if ($entity->getTargetEntityType() !== $params->getEntityType()) {
+                throw new RuntimeException("MassAction '{$entity->getId()}', entity type mismatch.");
+            }
+
+            $userAcl = $this->aclManager->createUserAcl($user);
+
+            if (!$userAcl->checkScope($params->getEntityType())) {
+                throw new RuntimeException(
+                    "MassAction '{$entity->getId()}', no access to scope '{$params->getEntityType()}'."
+                );
+            }
+
             $massAction = $this->factory->createForUser($entity->getAction(), $params->getEntityType(), $user);
 
             $this->setRunning($entity);
@@ -82,7 +96,7 @@ class Process implements Job
         } catch (Throwable $e) {
             $this->setFailed($entity);
 
-            throw new RuntimeException("Mass action job error: " . $e->getMessage());
+            throw new RuntimeException("Mass action job error: " . $e->getMessage(), previous: $e);
         }
 
         $this->setSuccess($entity, $result);
@@ -96,6 +110,12 @@ class Process implements Job
 
     private function notifyFinish(MassActionEntity $entity): void
     {
+        $createdById = $entity->get('createdById');
+
+        if (!is_string($createdById) || $createdById === '') {
+            return;
+        }
+
         $notification = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
 
         $message = $this->language->translateLabel('massActionProcessed', 'messages');
@@ -103,7 +123,7 @@ class Process implements Job
         $notification
             ->setType(Notification::TYPE_MESSAGE)
             ->setMessage($message)
-            ->setUserId($entity->getCreatedBy()->getId());
+            ->setUserId($createdById);
 
         $this->entityManager->saveEntity($notification);
     }
@@ -133,16 +153,44 @@ class Process implements Job
 
     private function getUser(MassActionEntity $entity, JobData $data): User
     {
-        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($entity->getCreatedBy()->getId());
+        $createdById = $entity->get('createdById');
+
+        if (!is_string($createdById) || $createdById === '') {
+            throw new RuntimeException("MassAction '{$entity->getId()}', no 'createdById'.");
+        }
+
+        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($createdById);
 
         if (!$user) {
             throw new RuntimeException("MassAction '{$entity->getId()}', user not found.");
         }
 
+        if (!$user->isActive()) {
+            throw new RuntimeException("MassAction '{$entity->getId()}', user '{$user->getId()}' is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("MassAction '{$entity->getId()}', portal user is not allowed.");
+        }
+
         $userScopes = $data->get(self::PARAM_USER_SCOPES);
 
-        if (is_array($userScopes)) {
-            $user->setScopes($userScopes);
+        if ($userScopes !== null) {
+            if (!is_array($userScopes)) {
+                throw new RuntimeException("MassAction '{$entity->getId()}', invalid user scopes.");
+            }
+
+            $validScopes = [];
+
+            foreach ($userScopes as $scope) {
+                if (!is_string($scope) || $scope === '') {
+                    throw new RuntimeException("MassAction '{$entity->getId()}', invalid user scopes.");
+                }
+
+                $validScopes[] = $scope;
+            }
+
+            $user->setScopes($validScopes);
         }
 
         return $user;

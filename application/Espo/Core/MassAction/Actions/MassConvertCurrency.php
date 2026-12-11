@@ -49,7 +49,6 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use RuntimeException;
-use Throwable;
 
 /**
  * @noinspection PhpUnused
@@ -83,16 +82,17 @@ class MassConvertCurrency implements MassAction
 
         $dataRaw = $data->getRaw();
 
-        if (empty($dataRaw->targetCurrency)) {
+        $targetCurrency = $dataRaw->targetCurrency ?? null;
+
+        if (!is_string($targetCurrency) || $targetCurrency === '' || trim($targetCurrency) !== $targetCurrency) {
             throw new BadRequest("No target currency.");
         }
 
-        if (isset($dataRaw->rates) && !is_object($dataRaw->rates)) {
-            throw new BadRequest();
+        if (strlen($targetCurrency) !== 3 || !$this->configDataProvider->hasCurrency($targetCurrency)) {
+            throw new BadRequest("Unknown target currency '{$targetCurrency}'.");
         }
 
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
-        $targetCurrency = $dataRaw->targetCurrency;
 
         $rates = $this->getRatesFromData($data) ??
             $this->configDataProvider->getCurrencyRates();
@@ -130,6 +130,8 @@ class MassConvertCurrency implements MassAction
                     'id' => $entity->getId(),
                     'exception' => $e,
                 ]);
+
+                continue;
             }
 
             $this->entityManager->saveEntity($entity, [SaveOption::MODIFIED_BY_ID => $this->user->getId()]);
@@ -141,18 +143,56 @@ class MassConvertCurrency implements MassAction
         return new Result($count, $ids);
     }
 
+    /**
+     * @throws BadRequest
+     */
     private function getRatesFromData(Data $data): ?CurrencyRates
     {
-        if ($data->get('rates') === null) {
+        $ratesRaw = $data->get('rates');
+
+        if ($ratesRaw === null) {
             return null;
         }
 
+        if (!is_object($ratesRaw)) {
+            throw new BadRequest("Bad currency rates.");
+        }
+
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
-        $ratesArray = get_object_vars($data->get('rates'));
+        /** @var array<int|string, mixed> $ratesArray */
+        $ratesArray = get_object_vars($ratesRaw);
 
-        $ratesArray[$baseCurrency] = 1.0;
+        $validatedRates = $this->configDataProvider->getCurrencyRates()->toAssoc();
 
-        return CurrencyRates::fromAssoc($ratesArray, $baseCurrency);
+        foreach ($ratesArray as $code => $rate) {
+            if (!is_string($code) || $code === '' || trim($code) !== $code) {
+                throw new BadRequest("Invalid currency code.");
+            }
+
+            if (strlen($code) !== 3 || !$this->configDataProvider->hasCurrency($code)) {
+                throw new BadRequest("Unknown currency code '{$code}'.");
+            }
+
+            if (!is_int($rate) && !is_float($rate)) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $floatRate = (float) $rate;
+
+            if (
+                !is_finite($floatRate) ||
+                $floatRate <= 0.0 ||
+                preg_match('/^\d+(?:\.\d+)?$/', (string) $floatRate) !== 1
+            ) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $validatedRates[$code] = $floatRate;
+        }
+
+        $validatedRates[$baseCurrency] = 1.0;
+
+        return CurrencyRates::fromAssoc($validatedRates, $baseCurrency);
     }
 
     /**

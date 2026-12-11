@@ -67,16 +67,22 @@ class Service
         stdClass $data
     ): ServiceResult {
 
-        if (!$this->acl->checkScope($entityType)) {
+        if (!$this->acl->tryCheck($entityType)) {
             throw new ForbiddenSilent();
         }
 
         $params = $serviceParams->getParams();
 
+        if ($params->getEntityType() !== $entityType) {
+            throw new BadRequest("Entity type mismatch.");
+        }
+
         if ($serviceParams->isIdle()) {
             if ($this->user->isPortal()) {
                 throw new Forbidden("Idle mass actions are not allowed for portal users.");
             }
+
+            $this->factory->assertAvailable($action, $entityType);
 
             return $this->schedule($entityType, $action, $params, $data);
         }
@@ -110,7 +116,9 @@ class Service
             throw new NotFound();
         }
 
-        if ($entity->getCreatedBy()->getId() !== $this->user->getId()) {
+        $createdById = $entity->get('createdById');
+
+        if (!is_string($createdById) || $createdById === '' || $createdById !== $this->user->getId()) {
             throw new Forbidden();
         }
 
@@ -133,7 +141,9 @@ class Service
             throw new NotFound();
         }
 
-        if ($entity->getCreatedBy()->getId() !== $this->user->getId()) {
+        $createdById = $entity->get('createdById');
+
+        if (!is_string($createdById) || $createdById === '' || $createdById !== $this->user->getId()) {
             throw new Forbidden();
         }
 

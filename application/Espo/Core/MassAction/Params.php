@@ -31,7 +31,9 @@ namespace Espo\Core\MassAction;
 
 use Espo\Core\Select\SearchParams;
 
+use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 /**
  * Immutable.
@@ -90,6 +92,8 @@ class Params
 
     public static function createWithSearchParams(string $entityType, SearchParams $searchParams): self
     {
+        $entityType = self::assertValidEntityType($entityType);
+
         $obj = new self();
 
         $obj->entityType = $entityType;
@@ -108,6 +112,7 @@ class Params
      *   searchParams?: ?array<string, mixed>,
      * } $params
      * @throws RuntimeException
+     * @throws InvalidArgumentException
      */
     public static function fromRaw(array $params, ?string $entityType = null): self
     {
@@ -117,11 +122,11 @@ class Params
 
         $passedEntityType = $entityType ?? $params['entityType'] ?? null;
 
-        if (!$passedEntityType) {
+        if ($passedEntityType === null || $passedEntityType === '') {
             throw new RuntimeException("No 'entityType'.");
         }
 
-        $obj->entityType = $passedEntityType;
+        $obj->entityType = self::assertValidEntityType($passedEntityType);
 
         $where = $params['where'] ?? null;
         $ids = $params['ids'] ?? null;
@@ -151,11 +156,7 @@ class Params
                 throw new RuntimeException("Can't combine 'ids' and search params.");
             }
         } else if ($ids !== null) {
-            if (!is_array($ids)) {
-                throw new RuntimeException("Bad 'ids'.");
-            }
-
-            $obj->ids = $ids;
+            $obj->ids = self::assertValidIds($ids);
         } else {
             throw new RuntimeException("Bad mass action params.");
         }
@@ -164,6 +165,10 @@ class Params
             $actualSearchParams = $searchParams;
 
             unset($actualSearchParams['select']);
+
+            if (array_key_exists('where', $actualSearchParams) && $actualSearchParams['where'] !== null) {
+                self::assertValidWhere($actualSearchParams['where']);
+            }
 
             $obj->searchParams = SearchParams::fromRaw($actualSearchParams);
         }
@@ -198,31 +203,177 @@ class Params
     }
 
     /**
-     * @param array{
-     *   entityType: string,
-     *   ids: ?string[],
-     *   searchParams: string,
-     * } $data
+     * @param array<string, mixed> $data
      */
     public function __unserialize(array $data): void
     {
-        $this->entityType = $data['entityType'];
-        $this->ids = $data['ids'];
-        $this->searchParams = unserialize($data['searchParams'], [
-            'allowed_classes' => [SearchParams::class],
-        ]);
+        if (
+            !array_key_exists('entityType', $data) ||
+            !array_key_exists('ids', $data) ||
+            !array_key_exists('searchParams', $data)
+        ) {
+            throw new RuntimeException("Invalid serialized mass action params.");
+        }
+
+        $entityType = self::assertValidEntityType($data['entityType']);
+
+        $ids = $data['ids'];
+
+        if ($ids !== null) {
+            $ids = self::assertValidIds($ids);
+        }
+
+        $rawSearchParams = $data['searchParams'];
+
+        if (!is_string($rawSearchParams) || $rawSearchParams === '') {
+            throw new RuntimeException("Invalid serialized mass action params: bad 'searchParams'.");
+        }
+
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            $searchParams = unserialize($rawSearchParams, [
+                'allowed_classes' => [SearchParams::class],
+            ]);
+        } catch (Throwable $e) {
+            throw new RuntimeException(
+                "Invalid serialized mass action params: bad 'searchParams'.",
+                previous: $e
+            );
+        } finally {
+            restore_error_handler();
+        }
+
+        if ($searchParams !== null && !$searchParams instanceof SearchParams) {
+            throw new RuntimeException("Invalid serialized mass action params: bad 'searchParams'.");
+        }
+
+        if ($searchParams instanceof SearchParams) {
+            try {
+                $raw = $searchParams->getRaw();
+
+                unset($raw['select']);
+
+                if (array_key_exists('where', $raw) && $raw['where'] !== null) {
+                    self::assertValidWhere($raw['where']);
+                }
+
+                $searchParams = SearchParams::fromRaw($raw);
+            } catch (Throwable $e) {
+                throw new RuntimeException(
+                    "Invalid serialized mass action params: bad 'searchParams'.",
+                    previous: $e
+                );
+            }
+        }
+
+        if (($ids === null) === ($searchParams === null)) {
+            throw new RuntimeException(
+                "Invalid serialized mass action params: must have either 'ids' or 'searchParams'."
+            );
+        }
+
+        $this->entityType = $entityType;
+        $this->ids = $ids;
+        $this->searchParams = $searchParams;
     }
 
     /**
      * @internal
+     * @throws RuntimeException
      */
     public static function fromSerializedRaw(string $raw): self
     {
-        /** @var Params $params */
-        $params = unserialize(base64_decode($raw), [
-            'allowed_classes' => [Params::class],
-        ]);
+        $decoded = base64_decode($raw, true);
+
+        if ($decoded === false || $decoded === '') {
+            throw new RuntimeException("Invalid serialized mass action params.");
+        }
+
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            $params = unserialize($decoded, [
+                'allowed_classes' => [self::class],
+            ]);
+        } catch (Throwable $e) {
+            throw new RuntimeException("Invalid serialized mass action params.", previous: $e);
+        } finally {
+            restore_error_handler();
+        }
+
+        if (!$params instanceof self) {
+            throw new RuntimeException("Invalid serialized mass action params.");
+        }
 
         return $params;
+    }
+
+    private static function assertValidEntityType(mixed $entityType): string
+    {
+        if (!is_string($entityType) || $entityType === '' || trim($entityType) !== $entityType) {
+            throw new RuntimeException("Bad 'entityType'.");
+        }
+
+        return $entityType;
+    }
+
+    /**
+     * @return non-empty-list<string>
+     */
+    private static function assertValidIds(mixed $ids): array
+    {
+        if (!is_array($ids) || $ids === [] || !array_is_list($ids)) {
+            throw new RuntimeException("Bad 'ids'.");
+        }
+
+        $validated = [];
+
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '' || trim($id) !== $id) {
+                throw new RuntimeException("Bad 'ids'.");
+            }
+
+            $validated[] = $id;
+        }
+
+        return $validated;
+    }
+
+    private static function assertValidWhere(mixed $where): void
+    {
+        if (!is_array($where) || !array_is_list($where)) {
+            throw new RuntimeException("Bad 'where'.");
+        }
+
+        foreach ($where as $item) {
+            if (!is_array($item)) {
+                throw new RuntimeException("Bad 'where'.");
+            }
+
+            $type = $item['type'] ?? null;
+
+            if (!is_string($type) || $type === '') {
+                throw new RuntimeException("Bad 'where'.");
+            }
+
+            $value = $item['value'] ?? null;
+
+            if ($type === 'textFilter' || $type === 'primary') {
+                if (!is_string($value) || $value === '') {
+                    throw new RuntimeException("Bad 'where'.");
+                }
+            } else if ($type === 'bool') {
+                if (!is_array($value) || !array_is_list($value)) {
+                    throw new RuntimeException("Bad 'where'.");
+                }
+
+                foreach ($value as $boolFilter) {
+                    if (!is_string($boolFilter) || $boolFilter === '') {
+                        throw new RuntimeException("Bad 'where'.");
+                    }
+                }
+            }
+        }
     }
 }

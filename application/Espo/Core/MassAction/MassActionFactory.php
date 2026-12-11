@@ -48,31 +48,34 @@ class MassActionFactory
     ) {}
 
     /**
+     * Check that a mass action exists and is not disabled for the entity type.
+     *
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function assertAvailable(string $action, string $entityType): void
+    {
+        $this->resolveClassName($action, $entityType);
+    }
+
+    /**
      * @throws Forbidden
      * @throws NotFound
      */
     public function create(string $action, string $entityType): MassAction
     {
-        $className = $this->getClassName($action, $entityType);
-
-        if (!$className) {
-            throw new NotFound("Mass action '{$action}' not found.");
-        }
-
-        if ($this->isDisabled($action, $entityType)) {
-            throw new Forbidden("Mass action '{$action}' is disabled for '{$entityType}'.");
-        }
+        $className = $this->resolveClassName($action, $entityType);
 
         return $this->injectableFactory->create($className);
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function createForUser(string $action, string $entityType, User $user): MassAction
     {
-        $className = $this->getClassName($action, $entityType);
-
-        if (!$className) {
-            throw new NotFound("Mass action '{$action}' not found.");
-        }
+        $className = $this->resolveClassName($action, $entityType);
 
         $bindingContainer = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
@@ -84,11 +87,24 @@ class MassActionFactory
 
     /**
      * @param array<string, mixed> $with
+     * @throws Forbidden
      * @throws NotFound
      * @todo Remove.
      * @deprecated As of v7.1. Use create.
      */
     public function createWith(string $action, string $entityType, array $with): MassAction
+    {
+        $className = $this->resolveClassName($action, $entityType);
+
+        return $this->injectableFactory->createWith($className, $with);
+    }
+
+    /**
+     * @return class-string<MassAction>
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function resolveClassName(string $action, string $entityType): string
     {
         $className = $this->getClassName($action, $entityType);
 
@@ -96,7 +112,11 @@ class MassActionFactory
             throw new NotFound("Mass action '{$action}' not found.");
         }
 
-        return $this->injectableFactory->createWith($className, $with);
+        if ($this->isDisabled($action, $entityType)) {
+            throw new Forbidden("Mass action '{$action}' is disabled for '{$entityType}'.");
+        }
+
+        return $className;
     }
 
     /**

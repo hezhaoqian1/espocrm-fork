@@ -40,6 +40,8 @@ use Espo\Core\MassAction\Service;
 use Espo\Core\MassAction\ServiceParams;
 use Espo\Core\MassAction\ServiceResult;
 use Espo\Core\Utils\Json;
+use InvalidArgumentException;
+use JsonException;
 use RuntimeException;
 use stdClass;
 
@@ -65,17 +67,20 @@ class PostProcess implements Action
             !is_string($entityType) ||
             !is_string($action) ||
             !$params instanceof stdClass ||
-            !$entityType ||
-            !$action
+            !$data instanceof stdClass ||
+            !is_bool($isIdle) ||
+            $entityType === '' ||
+            $action === '' ||
+            trim($entityType) !== $entityType ||
+            trim($action) !== $action
         ) {
             throw new BadRequest();
         }
 
-        $rawParams = $this->prepareMassActionParams($params);
-
         try {
+            $rawParams = $this->prepareMassActionParams($params);
             $massActionParams = Params::fromRaw($rawParams, $entityType);
-        } catch (RuntimeException $e) {
+        } catch (RuntimeException | InvalidArgumentException | JsonException $e) {
             throw new BadRequest($e->getMessage());
         }
 
@@ -97,6 +102,7 @@ class PostProcess implements Action
     /**
      * @return array<string, mixed>
      * @throws BadRequest
+     * @throws JsonException
      */
     private function prepareMassActionParams(stdClass $data): array
     {
@@ -104,15 +110,27 @@ class PostProcess implements Action
         $searchParams = $data->searchParams ?? $data->selectData ?? null;
         $ids = $data->ids ?? null;
 
+        if ($where !== null && !is_array($where)) {
+            throw new BadRequest("Bad 'where'.");
+        }
+
+        if ($searchParams !== null && !$searchParams instanceof stdClass) {
+            throw new BadRequest("Bad 'searchParams'.");
+        }
+
         if (!is_null($where) || !is_null($searchParams)) {
+            if (!is_null($ids)) {
+                throw new BadRequest("Can't combine 'ids' and search params.");
+            }
+
             $params = [];
 
             if (!is_null($where)) {
-                $params['where'] = json_decode(Json::encode($where), true);
+                $params['where'] = Json::decode(Json::encode($where), true);
             }
 
             if (!is_null($searchParams)) {
-                $params['searchParams'] = json_decode(Json::encode($searchParams), true);
+                $params['searchParams'] = Json::decode(Json::encode($searchParams), true);
             }
 
             return $params;

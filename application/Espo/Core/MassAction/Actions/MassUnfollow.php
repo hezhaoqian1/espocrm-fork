@@ -30,7 +30,9 @@
 namespace Espo\Core\MassAction\Actions;
 
 use Espo\Tools\Stream\Service as StreamService;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\MassAction\Data;
 use Espo\Core\MassAction\MassAction;
 use Espo\Core\MassAction\Params;
@@ -54,8 +56,30 @@ class MassUnfollow implements MassAction
 
         $passedUserId = $data->get('userId');
 
-        if ($passedUserId && !$this->user->isEffectiveAdmin()) {
-            throw new Forbidden();
+        if ($passedUserId !== null) {
+            if (!is_string($passedUserId) || $passedUserId === '' || trim($passedUserId) !== $passedUserId) {
+                throw new BadRequest("Bad 'userId'.");
+            }
+
+            if (!$this->user->isEffectiveAdmin()) {
+                throw new Forbidden();
+            }
+
+            if ($passedUserId !== $this->user->getId()) {
+                $targetUser = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($passedUserId);
+
+                if (!$targetUser) {
+                    throw new NotFound("User '{$passedUserId}' not found.");
+                }
+
+                if ($targetUser->isSystem()) {
+                    throw new Forbidden("Cannot unfollow system user.");
+                }
+
+                if ($targetUser->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+                    throw new Forbidden();
+                }
+            }
         }
 
         $userId = $passedUserId ?? $this->user->getId();
@@ -73,7 +97,11 @@ class MassUnfollow implements MassAction
         $count = 0;
 
         foreach ($collection as $entity) {
-            $this->streamService->unfollowEntity($entity, $userId);
+            $unfollowResult = $this->streamService->unfollowEntity($entity, $userId);
+
+            if (!$unfollowResult) {
+                continue;
+            }
 
             $id = $entity->getId();
 
