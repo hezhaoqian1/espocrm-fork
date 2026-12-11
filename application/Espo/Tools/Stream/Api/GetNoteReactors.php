@@ -42,6 +42,7 @@ use Espo\Core\Record\EntityProvider;
 use Espo\Core\Record\SearchParamsFetcher;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
@@ -50,6 +51,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Select as SelectQuery;
 use Espo\ORM\Query\SelectBuilder;
 
 /**
@@ -63,12 +65,17 @@ class GetNoteReactors implements Action
         private SelectBuilderFactory $selectBuilderFactory,
         private EntityManager $entityManager,
         private Acl $acl,
+        private Metadata $metadata,
     ) {}
 
     public function process(Request $request): Response
     {
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
-        $type = $request->getRouteParam('type') ?? throw new BadRequest();
+        $id = $request->getRouteParam('id');
+        $type = $request->getRouteParam('type');
+
+        if ($id === null || $id === '' || $type === null || $type === '') {
+            throw new BadRequest();
+        }
 
         if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
             throw new Forbidden("No read access.");
@@ -86,6 +93,12 @@ class GetNoteReactors implements Action
         $canReadUserName =
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
             !in_array(User::FIELD_USER_NAME, $forbiddenAttributeList, true);
+
+        $textFilter = $searchParams->getTextFilter();
+
+        if ($textFilter !== null && $textFilter !== '') {
+            $this->checkTextFilterAccess($forbiddenAttributeList, $canReadName, $canReadUserName);
+        }
 
         $selectAttributeList = [Attribute::ID];
 
@@ -120,15 +133,35 @@ class GetNoteReactors implements Action
                 )
             );
 
-        if (!$canReadUserName) {
+        $allowedOrderAttributes = [Attribute::ID];
+
+        if ($canReadName) {
+            $allowedOrderAttributes[] = Field::NAME;
+
+            if (!in_array('firstName', $forbiddenAttributeList, true)) {
+                $allowedOrderAttributes[] = 'firstName';
+            }
+
+            if (!in_array('lastName', $forbiddenAttributeList, true)) {
+                $allowedOrderAttributes[] = 'lastName';
+            }
+        }
+
+        if ($canReadUserName) {
+            $allowedOrderAttributes[] = User::FIELD_USER_NAME;
+        }
+
+        $query = $queryBuilder->build();
+
+        if ($this->hasDisallowedOrder($query, $allowedOrderAttributes)) {
             $direction = $searchParams->getOrder() === SearchParams::ORDER_DESC ?
                 Order::DESC :
                 Order::ASC;
 
             $queryBuilder->order([[Attribute::ID, $direction]]);
-        }
 
-        $query = $queryBuilder->build();
+            $query = $queryBuilder->build();
+        }
 
         $repository = $this->entityManager->getRDBRepositoryByClass(User::class);
 
@@ -169,5 +202,81 @@ class GetNoteReactors implements Action
             'list' => $list,
             'total' => $count,
         ]);
+    }
+
+    /**
+     * @param string[] $allowedOrderAttributes
+     */
+    private function hasDisallowedOrder(SelectQuery $query, array $allowedOrderAttributes): bool
+    {
+        foreach ($query->getOrder() as $order) {
+            if (!in_array($order->getExpression()->getValue(), $allowedOrderAttributes, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string[] $forbiddenAttributeList
+     * @throws Forbidden
+     */
+    private function checkTextFilterAccess(
+        array $forbiddenAttributeList,
+        bool $canReadName,
+        bool $canReadUserName,
+    ): void {
+        if (!$canReadName || !$canReadUserName) {
+            throw new Forbidden("Text filter is not allowed.");
+        }
+
+        $textFilterFields = $this->metadata->get(
+            ['entityDefs', User::ENTITY_TYPE, 'collection', 'textFilterFields']
+        );
+
+        if (!is_array($textFilterFields) || $textFilterFields === []) {
+            $textFilterFields = [Field::NAME];
+        }
+
+        foreach ($textFilterFields as $field) {
+            if (!is_string($field) || $field === '') {
+                continue;
+            }
+
+            if (str_contains($field, '.')) {
+                [$link, $foreignField] = explode('.', $field, 2);
+
+                if (!$this->acl->checkLink(User::ENTITY_TYPE, $link)) {
+                    throw new Forbidden("Text filter is not allowed.");
+                }
+
+                $foreignEntityType = $this->metadata->get(
+                    ['entityDefs', User::ENTITY_TYPE, 'links', $link, 'entity']
+                );
+
+                if (
+                    !is_string($foreignEntityType) ||
+                    !$this->acl->tryCheck($foreignEntityType, Table::ACTION_READ) ||
+                    !$this->acl->checkField($foreignEntityType, $foreignField) ||
+                    in_array(
+                        $foreignField,
+                        $this->acl->getScopeForbiddenAttributeList($foreignEntityType),
+                        true
+                    )
+                ) {
+                    throw new Forbidden("Text filter is not allowed.");
+                }
+
+                continue;
+            }
+
+            if (
+                !$this->acl->checkField(User::ENTITY_TYPE, $field) ||
+                in_array($field, $forbiddenAttributeList, true)
+            ) {
+                throw new Forbidden("Text filter is not allowed.");
+            }
+        }
     }
 }

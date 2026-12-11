@@ -40,12 +40,15 @@ use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Select\SearchParams;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
+use Espo\Entities\Preferences;
 use Espo\Entities\Role;
+use Espo\Entities\Settings;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Call;
 use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Document;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Tools\Stream\Api\DeleteNotePin;
 use Espo\Tools\Stream\Api\GetNoteReactors;
@@ -65,17 +68,42 @@ class StreamApiAccessTest extends BaseTestCase
     {
         $em = $this->getEntityManager();
 
-        $reactorAlpha = $this->createUser([
-            User::FIELD_USER_NAME => 'reactor-alpha',
-            'firstName' => 'Alpha',
-            'lastName' => 'Person',
+        $reactorOne = $this->createUser([
+            User::FIELD_USER_NAME => 'reactor-placeholder-1',
+            'firstName' => 'Placeholder',
+            'lastName' => 'One',
         ]);
 
-        $reactorBeta = $this->createUser([
-            User::FIELD_USER_NAME => 'reactor-beta',
-            'firstName' => 'Beta',
-            'lastName' => 'Person',
+        $reactorTwo = $this->createUser([
+            User::FIELD_USER_NAME => 'reactor-placeholder-2',
+            'firstName' => 'Placeholder',
+            'lastName' => 'Two',
         ]);
+
+        // Force id ASC order to be strictly opposite to userName ASC and name ASC so fallback
+        // ordering by id cannot pass by coincidence.
+        if (strcmp($reactorOne->getId(), $reactorTwo->getId()) < 0) {
+            $smallerIdReactor = $reactorOne;
+            $largerIdReactor = $reactorTwo;
+        } else {
+            $smallerIdReactor = $reactorTwo;
+            $largerIdReactor = $reactorOne;
+        }
+
+        $smallerIdReactor
+            ->set(User::FIELD_USER_NAME, 'reactor-zulu')
+            ->set('firstName', 'Zulu')
+            ->set('lastName', 'Person');
+        $em->saveEntity($smallerIdReactor, [SaveOption::SILENT => true]);
+
+        $largerIdReactor
+            ->set(User::FIELD_USER_NAME, 'reactor-alpha')
+            ->set('firstName', 'Alpha')
+            ->set('lastName', 'Person');
+        $em->saveEntity($largerIdReactor, [SaveOption::SILENT => true]);
+
+        $reactorAlpha = $largerIdReactor;
+        $reactorBeta = $smallerIdReactor;
 
         $this->createUser('reactors-viewer-full', [
             Role::FIELD_DATA => [
@@ -174,11 +202,28 @@ class StreamApiAccessTest extends BaseTestCase
 
         $this->assertSame(2, $data->total);
         $this->assertCount(2, $data->list);
+        $this->assertSame([$reactorAlpha->getId(), $reactorBeta->getId()], [$data->list[0]->id, $data->list[1]->id]);
         $this->assertSame('reactor-alpha', $data->list[0]->userName);
         $this->assertSame('Alpha Person', $data->list[0]->name);
         $this->assertFalse(property_exists($data->list[0], 'password'));
 
-        // 2. User.name = no: name must be omitted while id and userName remain; where on name is Forbidden.
+        // Positive control: textFilter works when all textFilterFields are readable.
+        $filteredResponse = $this->getInjectableFactory()
+            ->create(GetNoteReactors::class)
+            ->process($this->createRequest(
+                'GET',
+                queryParams: ['textFilter' => 'reactor-alpha'],
+                routeParams: $routeParams,
+            ));
+
+        /** @var stdClass $filteredData */
+        $filteredData = json_decode((string) $filteredResponse->getBody());
+
+        $this->assertSame(1, $filteredData->total);
+        $this->assertCount(1, $filteredData->list);
+        $this->assertSame($reactorAlpha->getId(), $filteredData->list[0]->id);
+
+        // 2. User.name = no: name must be omitted while id and userName remain; where and textFilter are Forbidden.
         $this->authenticate('reactors-viewer-no-name');
 
         $response = $this->getInjectableFactory()
@@ -194,6 +239,7 @@ class StreamApiAccessTest extends BaseTestCase
 
         $this->assertSame(2, $data->total);
         $this->assertCount(2, $data->list);
+        $this->assertSame([$reactorAlpha->getId(), $reactorBeta->getId()], [$data->list[0]->id, $data->list[1]->id]);
 
         foreach ($data->list as $item) {
             $this->assertTrue(property_exists($item, 'id'));
@@ -222,8 +268,20 @@ class StreamApiAccessTest extends BaseTestCase
             'Filtering GetNoteReactors by forbidden User.name must be rejected.'
         );
 
-        // 3. User.userName = no: userName must be omitted even when frontend sends orderBy=userName;
-        //    where on userName is Forbidden.
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(GetNoteReactors::class)
+                ->process($this->createRequest(
+                    'GET',
+                    queryParams: ['textFilter' => 'Alpha'],
+                    routeParams: $routeParams,
+                )),
+            'textFilter must be rejected when User.name is forbidden.',
+            'Text filter is not allowed.'
+        );
+
+        // 3. User.userName = no: userName must be omitted even when frontend sends orderBy=userName,
+        //    and order must fall back to id (strictly opposite to userName ASC); where/textFilter are Forbidden.
         $this->authenticate('reactors-viewer-no-username');
 
         $response = $this->getInjectableFactory()
@@ -239,12 +297,34 @@ class StreamApiAccessTest extends BaseTestCase
 
         $this->assertSame(2, $data->total);
         $this->assertCount(2, $data->list);
+        $this->assertSame(
+            [$smallerIdReactor->getId(), $largerIdReactor->getId()],
+            [$data->list[0]->id, $data->list[1]->id],
+            'GetNoteReactors must order by id ASC rather than forbidden userName ASC.'
+        );
 
         foreach ($data->list as $item) {
             $this->assertTrue(property_exists($item, 'id'));
             $this->assertTrue(property_exists($item, 'name'));
             $this->assertFalse(property_exists($item, 'userName'));
         }
+
+        $descResponse = $this->getInjectableFactory()
+            ->create(GetNoteReactors::class)
+            ->process($this->createRequest(
+                'GET',
+                queryParams: ['orderBy' => User::FIELD_USER_NAME, 'order' => 'desc'],
+                routeParams: $routeParams,
+            ));
+
+        /** @var stdClass $descData */
+        $descData = json_decode((string) $descResponse->getBody());
+
+        $this->assertSame(
+            [$largerIdReactor->getId(), $smallerIdReactor->getId()],
+            [$descData->list[0]->id, $descData->list[1]->id],
+            'GetNoteReactors must order by id DESC when order=desc and userName is forbidden.'
+        );
 
         $whereUserNameJson = (string) json_encode([
             'where' => [
@@ -267,14 +347,82 @@ class StreamApiAccessTest extends BaseTestCase
             'Filtering GetNoteReactors by forbidden User.userName must be rejected.'
         );
 
-        // 4. User scope read = no: endpoint throws Forbidden.
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(GetNoteReactors::class)
+                ->process($this->createRequest(
+                    'GET',
+                    queryParams: ['textFilter' => 'reactor-alpha'],
+                    routeParams: $routeParams,
+                )),
+            'textFilter must be rejected when User.userName is forbidden.',
+            'Text filter is not allowed.'
+        );
+
+        // 4. Custom User.collection.orderBy = name + User.name = no: must fall back to id ASC,
+        //    while full-access viewer still gets name ASC order.
+        $metadata = $this->getMetadata();
+        $originalOrderBy = $metadata->get(['entityDefs', User::ENTITY_TYPE, 'collection', 'orderBy']);
+
+        $metadata->set('entityDefs', User::ENTITY_TYPE, [
+            'collection' => [
+                'orderBy' => Field::NAME,
+            ],
+        ]);
+        $metadata->save();
+
+        try {
+            $this->authenticate('reactors-viewer-full');
+
+            $fullCustomOrderResponse = $this->getInjectableFactory()
+                ->create(GetNoteReactors::class)
+                ->process($this->createRequest('GET', routeParams: $routeParams));
+
+            /** @var stdClass $fullCustomOrderData */
+            $fullCustomOrderData = json_decode((string) $fullCustomOrderResponse->getBody());
+
+            $this->assertSame(
+                [$reactorAlpha->getId(), $reactorBeta->getId()],
+                [$fullCustomOrderData->list[0]->id, $fullCustomOrderData->list[1]->id],
+                'Full-access user should receive custom User.collection.orderBy=name ASC order.'
+            );
+
+            $this->authenticate('reactors-viewer-no-name');
+
+            $restrictedCustomOrderResponse = $this->getInjectableFactory()
+                ->create(GetNoteReactors::class)
+                ->process($this->createRequest('GET', routeParams: $routeParams));
+
+            /** @var stdClass $restrictedCustomOrderData */
+            $restrictedCustomOrderData = json_decode((string) $restrictedCustomOrderResponse->getBody());
+
+            $this->assertSame(
+                [$smallerIdReactor->getId(), $largerIdReactor->getId()],
+                [$restrictedCustomOrderData->list[0]->id, $restrictedCustomOrderData->list[1]->id],
+                'User with User.name=no must fall back to id ASC when User.collection.orderBy=name.'
+            );
+
+            foreach ($restrictedCustomOrderData->list as $item) {
+                $this->assertFalse(property_exists($item, 'name'));
+            }
+        } finally {
+            $metadata->set('entityDefs', User::ENTITY_TYPE, [
+                'collection' => [
+                    'orderBy' => $originalOrderBy,
+                ],
+            ]);
+            $metadata->save();
+        }
+
+        // 5. User scope read = no: endpoint throws Forbidden.
         $this->authenticate('reactors-viewer-no-user-scope');
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(GetNoteReactors::class)
                 ->process($this->createRequest('GET', routeParams: $routeParams)),
-            'User without User read scope must not access GetNoteReactors.'
+            'User without User read scope must not access GetNoteReactors.',
+            'No read access.'
         );
     }
 
@@ -375,7 +523,7 @@ class StreamApiAccessTest extends BaseTestCase
     {
         $em = $this->getEntityManager();
 
-        $this->createUser([
+        $adminUser = $this->createUser([
             User::FIELD_USER_NAME => 'pin-admin',
             'lastName' => 'Admin',
             User::FIELD_TYPE => User::TYPE_ADMIN,
@@ -457,6 +605,51 @@ class StreamApiAccessTest extends BaseTestCase
             ->setIsPinned(true);
         $em->saveEntity($nonStreamParentPinnedNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
 
+        // Notes targeting Settings (non-getById repo), Preferences (non-RDB repo), and Document (no stream).
+        $settingsNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent(LinkParent::create(Settings::ENTITY_TYPE, '1'))
+            ->setPost('Settings parent post')
+            ->setIsPinned(false);
+        $em->saveEntity($settingsNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
+        $settingsPinnedNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent(LinkParent::create(Settings::ENTITY_TYPE, '1'))
+            ->setPost('Settings parent pinned post')
+            ->setIsPinned(true);
+        $em->saveEntity($settingsPinnedNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
+        $preferencesNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent(LinkParent::create(Preferences::ENTITY_TYPE, $adminUser->getId()))
+            ->setPost('Preferences parent post')
+            ->setIsPinned(false);
+        $em->saveEntity($preferencesNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
+        $preferencesPinnedNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent(LinkParent::create(Preferences::ENTITY_TYPE, $adminUser->getId()))
+            ->setPost('Preferences parent pinned post')
+            ->setIsPinned(true);
+        $em->saveEntity($preferencesPinnedNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
+        $document = $em->createEntity(Document::ENTITY_TYPE, [Field::NAME => 'Pin Non-Stream Document']);
+
+        $documentNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($document)
+            ->setPost('Document parent post')
+            ->setIsPinned(false);
+        $em->saveEntity($documentNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
+        $documentPinnedNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($document)
+            ->setPost('Document parent pinned post')
+            ->setIsPinned(true);
+        $em->saveEntity($documentPinnedNote, [SaveOption::SKIP_HOOKS => true, SaveOption::SILENT => true]);
+
         // 1. User with edit=all but stream=no must receive Forbidden for both pin and unpin.
         $this->authenticate('pin-no-stream');
 
@@ -464,14 +657,16 @@ class StreamApiAccessTest extends BaseTestCase
             fn () => $this->getInjectableFactory()
                 ->create(PostNotePin::class)
                 ->process($this->createRequest('POST', routeParams: ['id' => $note->getId()])),
-            'User without stream access must not pin a note.'
+            'User without stream access must not pin a note.',
+            'No read access.'
         );
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(DeleteNotePin::class)
                 ->process($this->createRequest('DELETE', routeParams: ['id' => $pinnedNote->getId()])),
-            'User without stream access must not unpin a note.'
+            'User without stream access must not unpin a note.',
+            'No read access.'
         );
 
         // 2. User with stream=all but edit=no must receive Forbidden for both pin and unpin.
@@ -481,49 +676,112 @@ class StreamApiAccessTest extends BaseTestCase
             fn () => $this->getInjectableFactory()
                 ->create(PostNotePin::class)
                 ->process($this->createRequest('POST', routeParams: ['id' => $note->getId()])),
-            'User without parent edit access must not pin a note.'
+            'User without parent edit access must not pin a note.',
+            'No parent edit access.'
         );
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(DeleteNotePin::class)
                 ->process($this->createRequest('DELETE', routeParams: ['id' => $pinnedNote->getId()])),
-            'User without parent edit access must not unpin a note.'
+            'User without parent edit access must not unpin a note.',
+            'No parent edit access.'
         );
 
-        // 3. Invalid parentType and non-stream parent scope must return Forbidden (never 500) even for Admin.
+        // 3. Invalid parentType, non-RDB (Preferences), Settings, and non-stream (Note/Document) parents
+        //    must return Forbidden (never 500 or 200) even for Admin.
         $this->authenticate('pin-admin');
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(PostNotePin::class)
                 ->process($this->createRequest('POST', routeParams: ['id' => $orphanNote->getId()])),
-            'Invalid parentType must throw Forbidden instead of 500 on pin.'
+            'Invalid parentType must throw Forbidden instead of 500 on pin.',
+            'No parent stream.'
         );
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(DeleteNotePin::class)
                 ->process($this->createRequest('DELETE', routeParams: ['id' => $orphanPinnedNote->getId()])),
-            'Invalid parentType must throw Forbidden instead of 500 on unpin.'
+            'Invalid parentType must throw Forbidden instead of 500 on unpin.',
+            'No parent stream.'
         );
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(PostNotePin::class)
                 ->process($this->createRequest('POST', routeParams: ['id' => $nonStreamParentNote->getId()])),
-            'Non-stream parent scope must throw Forbidden instead of NotImplemented on pin.'
+            'Non-stream parent scope must throw Forbidden instead of NotImplemented on pin.',
+            'No parent stream.'
         );
 
         $this->assertForbidden(
             fn () => $this->getInjectableFactory()
                 ->create(DeleteNotePin::class)
                 ->process($this->createRequest('DELETE', routeParams: ['id' => $nonStreamParentPinnedNote->getId()])),
-            'Non-stream parent scope must throw Forbidden instead of NotImplemented on unpin.'
+            'Non-stream parent scope must throw Forbidden instead of NotImplemented on unpin.',
+            'No parent stream.'
         );
 
-        // 4. Positive control: user with edit=all and stream=all can pin and unpin.
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $settingsNote->getId()])),
+            'Settings parent must throw Forbidden instead of 500 on pin.',
+            'No parent stream.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteNotePin::class)
+                ->process($this->createRequest('DELETE', routeParams: ['id' => $settingsPinnedNote->getId()])),
+            'Settings parent must throw Forbidden instead of 500 on unpin.',
+            'No parent stream.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $preferencesNote->getId()])),
+            'Preferences parent must throw Forbidden instead of 200 on pin.',
+            'No parent stream.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteNotePin::class)
+                ->process($this->createRequest('DELETE', routeParams: ['id' => $preferencesPinnedNote->getId()])),
+            'Preferences parent must throw Forbidden instead of 200 on unpin.',
+            'No parent stream.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $documentNote->getId()])),
+            'Document (no stream) parent must throw Forbidden instead of 200 on pin.',
+            'No parent stream.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteNotePin::class)
+                ->process($this->createRequest('DELETE', routeParams: ['id' => $documentPinnedNote->getId()])),
+            'Document (no stream) parent must throw Forbidden instead of 200 on unpin.',
+            'No parent stream.'
+        );
+
+        // 4. Positive control & non-Admin Settings crash guard.
         $this->authenticate('pin-allowed');
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $settingsNote->getId()])),
+            'Non-admin must get Forbidden instead of SQL error for Settings parent on pin.',
+            'No read access.'
+        );
 
         $this->getInjectableFactory()
             ->create(PostNotePin::class)
@@ -540,6 +798,149 @@ class StreamApiAccessTest extends BaseTestCase
         $reloaded = $this->getEntityManager()->getRDBRepositoryByClass(Note::class)->getById($note->getId());
         $this->assertNotNull($reloaded);
         $this->assertFalse($reloaded->isPinned());
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNotePinPortalUserAccessAndNoInternalPinnedCountLeak(): void
+    {
+        $em = $this->getEntityManager();
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [Field::NAME => 'Pin Portal']);
+        $account = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Pin Portal Account']);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'portal-pin-no-edit',
+            'lastName' => 'NoEdit',
+            'portalsIds' => [$portal->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], isPortal: true);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'portal-pin-editor',
+            'lastName' => 'Editor',
+            'portalsIds' => [$portal->getId()],
+            'accountsIds' => [$account->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_EDIT => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], isPortal: true);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Portal Pin Case',
+            'accountId' => $account->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        // Create 5 internal pinned notes (reaching default notePinnedMaxCount=5) + 1 internal unpinned note.
+        $internalPinnedNote = null;
+
+        for ($i = 0; $i < 5; $i++) {
+            $internalPinned = $em->getRDBRepositoryByClass(Note::class)->getNew()
+                ->setType(Note::TYPE_POST)
+                ->setParent($case)
+                ->setPost("Internal pinned #$i")
+                ->setIsInternal(true)
+                ->setIsPinned(true);
+            $em->saveEntity($internalPinned, [SaveOption::SILENT => true]);
+            $internalPinnedNote = $internalPinned;
+        }
+
+        $internalUnpinnedNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($case)
+            ->setPost('Internal unpinned')
+            ->setIsInternal(true)
+            ->setIsPinned(false);
+        $em->saveEntity($internalUnpinnedNote, [SaveOption::SILENT => true]);
+
+        $publicNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($case)
+            ->setPost('Public unpinned')
+            ->setIsInternal(false)
+            ->setIsPinned(false);
+        $em->saveEntity($publicNote, [SaveOption::SILENT => true]);
+
+        $publicPinnedNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($case)
+            ->setPost('Public pinned')
+            ->setIsInternal(false)
+            ->setIsPinned(true);
+        $em->saveEntity($publicPinnedNote, [SaveOption::SILENT => true]);
+
+        // 1. Portal user without Case.edit cannot pin or unpin public notes.
+        $this->authenticatePortal('portal-pin-no-edit', $portal->getId());
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $publicNote->getId()])),
+            'Portal user without Case.edit must not pin public note.',
+            'No parent edit access.'
+        );
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteNotePin::class)
+                ->process($this->createRequest('DELETE', routeParams: ['id' => $publicPinnedNote->getId()])),
+            'Portal user without Case.edit must not unpin public note.',
+            'No parent edit access.'
+        );
+
+        // 2. Portal user with Case.edit cannot pin/unpin internal notes, and pinning a public note
+        //    must NOT count internal pinned notes or leak their count via pinnedMaxCountExceeded.
+        $this->authenticatePortal('portal-pin-editor', $portal->getId());
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(PostNotePin::class)
+                ->process($this->createRequest('POST', routeParams: ['id' => $internalUnpinnedNote->getId()])),
+            'Portal user must not pin an internal note.',
+            'No read access.'
+        );
+
+        $this->assertNotNull($internalPinnedNote);
+
+        $this->assertForbidden(
+            fn () => $this->getInjectableFactory()
+                ->create(DeleteNotePin::class)
+                ->process($this->createRequest('DELETE', routeParams: ['id' => $internalPinnedNote->getId()])),
+            'Portal user must not unpin an internal note.',
+            'No read access.'
+        );
+
+        // Even though 5 internal pinned notes + 1 public pinned note exist (6 >= 5),
+        // only 1 non-internal pinned note is counted for Portal, so pinning succeeds without leaking internal count.
+        $this->getInjectableFactory()
+            ->create(PostNotePin::class)
+            ->process($this->createRequest('POST', routeParams: ['id' => $publicNote->getId()]));
+
+        $reloadedPublic = $this->getEntityManager()->getRDBRepositoryByClass(Note::class)->getById($publicNote->getId());
+        $this->assertNotNull($reloadedPublic);
+        $this->assertTrue($reloadedPublic->isPinned());
+
+        $this->getInjectableFactory()
+            ->create(DeleteNotePin::class)
+            ->process($this->createRequest('DELETE', routeParams: ['id' => $publicNote->getId()]));
+
+        $reloadedPublic = $this->getEntityManager()->getRDBRepositoryByClass(Note::class)->getById($publicNote->getId());
+        $this->assertNotNull($reloadedPublic);
+        $this->assertFalse($reloadedPublic->isPinned());
     }
 
     /**
@@ -686,11 +1087,20 @@ class StreamApiAccessTest extends BaseTestCase
         $this->setApplication($app);
     }
 
-    private function assertForbidden(callable $callback, string $message): void
-    {
+    private function assertForbidden(
+        callable $callback,
+        string $message,
+        ?string $expectedMessageContains = null,
+    ): void {
         try {
             $callback();
-        } catch (Forbidden) {
+        } catch (Forbidden $e) {
+            if ($expectedMessageContains !== null) {
+                $this->assertStringContainsString($expectedMessageContains, $e->getMessage(), $message);
+
+                return;
+            }
+
             $this->addToAssertionCount(1);
 
             return;

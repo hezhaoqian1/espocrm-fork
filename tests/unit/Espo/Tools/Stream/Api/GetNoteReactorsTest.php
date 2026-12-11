@@ -41,6 +41,7 @@ use Espo\Core\Record\SearchParamsFetcher;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\EntityCollection;
@@ -68,6 +69,8 @@ class GetNoteReactorsTest extends TestCase
     private EntityManager $entityManager;
     /** @var Acl&MockObject */
     private Acl $acl;
+    /** @var Metadata&MockObject */
+    private Metadata $metadata;
     private GetNoteReactors $action;
 
     protected function setUp(): void
@@ -77,6 +80,7 @@ class GetNoteReactorsTest extends TestCase
         $this->selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
         $this->entityManager = $this->createMock(EntityManager::class);
         $this->acl = $this->createMock(Acl::class);
+        $this->metadata = $this->createMock(Metadata::class);
 
         $this->action = new GetNoteReactors(
             $this->entityProvider,
@@ -84,6 +88,7 @@ class GetNoteReactorsTest extends TestCase
             $this->selectBuilderFactory,
             $this->entityManager,
             $this->acl,
+            $this->metadata,
         );
     }
 
@@ -96,9 +101,27 @@ class GetNoteReactorsTest extends TestCase
         $this->action->process($request);
     }
 
+    public function testThrowsBadRequestWhenIdEmptyString(): void
+    {
+        $request = $this->createRequest('', 'Like');
+
+        $this->expectException(BadRequest::class);
+
+        $this->action->process($request);
+    }
+
     public function testThrowsBadRequestWhenTypeMissing(): void
     {
         $request = $this->createRequest('note-1', null);
+
+        $this->expectException(BadRequest::class);
+
+        $this->action->process($request);
+    }
+
+    public function testThrowsBadRequestWhenTypeEmptyString(): void
+    {
+        $request = $this->createRequest('note-1', '');
 
         $this->expectException(BadRequest::class);
 
@@ -389,6 +412,279 @@ class GetNoteReactorsTest extends TestCase
         $this->assertSame('u-2', $body->list[0]->id);
         $this->assertFalse(property_exists($body->list[0], 'name'));
         $this->assertFalse(property_exists($body->list[0], 'userName'));
+    }
+
+    public function testOverridesCustomNameDefaultOrderWhenNameFieldIsForbidden(): void
+    {
+        $request = $this->createRequest('note-1', 'Like');
+        $note = $this->createNote('note-1');
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $this->acl->expects($this->once())
+            ->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn(['name', 'firstName', 'lastName']);
+
+        $this->acl->expects($this->any())
+            ->method('checkField')
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, false],
+                [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
+            ]);
+
+        $this->entityProvider->expects($this->once())
+            ->method('getByClass')
+            ->with(Note::class, 'note-1')
+            ->willReturn($note);
+
+        $this->searchParamsFetcher->expects($this->once())
+            ->method('fetch')
+            ->with($request)
+            ->willReturn(SearchParams::create()->withOrder(SearchParams::ORDER_ASC));
+
+        $capturedSearchParams = null;
+        $capturedQuery = null;
+
+        $userEntity = $this->createUserEntity([
+            'id' => 'u-1',
+            'name' => 'Secret Name',
+            'userName' => 'alice',
+        ]);
+
+        $this->setupQueryExecution(
+            $capturedSearchParams,
+            $capturedQuery,
+            [$userEntity],
+            1,
+            [[Field::NAME, Order::ASC]],
+        );
+
+        $response = $this->action->process($request);
+
+        $this->assertInstanceOf(SelectQuery::class, $capturedQuery);
+        $this->assertSame(['id', 'userName'], $this->extractSelectNames($capturedQuery));
+        $this->assertSame([[Attribute::ID, Order::ASC]], $this->extractOrderList($capturedQuery));
+
+        /** @var stdClass $body */
+        $body = json_decode((string) $response->getBody());
+
+        $this->assertSame(1, $body->total);
+        $this->assertFalse(property_exists($body->list[0], 'name'));
+    }
+
+    public function testOverridesArbitraryCustomDefaultOrderNotInAllowedSubset(): void
+    {
+        $request = $this->createRequest('note-1', 'Like');
+        $note = $this->createNote('note-1');
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $this->acl->expects($this->once())
+            ->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn([]);
+
+        $this->acl->expects($this->any())
+            ->method('checkField')
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
+            ]);
+
+        $this->entityProvider->expects($this->once())
+            ->method('getByClass')
+            ->with(Note::class, 'note-1')
+            ->willReturn($note);
+
+        $this->searchParamsFetcher->expects($this->once())
+            ->method('fetch')
+            ->with($request)
+            ->willReturn(SearchParams::create()->withOrder(SearchParams::ORDER_DESC));
+
+        $capturedSearchParams = null;
+        $capturedQuery = null;
+
+        $userEntity = $this->createUserEntity([
+            'id' => 'u-1',
+            'name' => 'Alice Smith',
+            'userName' => 'alice',
+        ]);
+
+        $this->setupQueryExecution(
+            $capturedSearchParams,
+            $capturedQuery,
+            [$userEntity],
+            1,
+            [['emailAddress', Order::DESC]],
+        );
+
+        $this->action->process($request);
+
+        $this->assertInstanceOf(SelectQuery::class, $capturedQuery);
+        $this->assertSame([[Attribute::ID, Order::DESC]], $this->extractOrderList($capturedQuery));
+    }
+
+    public function testThrowsForbiddenWhenTextFilterUsedWithForbiddenNameField(): void
+    {
+        $request = $this->createRequest('note-1', 'Like');
+        $note = $this->createNote('note-1');
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $this->acl->expects($this->once())
+            ->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn([Field::NAME, 'firstName', 'lastName']);
+
+        $this->acl->expects($this->any())
+            ->method('checkField')
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, false],
+                [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
+            ]);
+
+        $this->entityProvider->expects($this->once())
+            ->method('getByClass')
+            ->with(Note::class, 'note-1')
+            ->willReturn($note);
+
+        $this->searchParamsFetcher->expects($this->once())
+            ->method('fetch')
+            ->with($request)
+            ->willReturn(SearchParams::create()->withTextFilter('Alpha'));
+
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Text filter is not allowed.');
+
+        $this->action->process($request);
+    }
+
+    public function testThrowsForbiddenWhenTextFilterUsedWithForbiddenConfiguredTextFilterField(): void
+    {
+        $request = $this->createRequest('note-1', 'Like');
+        $note = $this->createNote('note-1');
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $this->acl->expects($this->once())
+            ->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn(['emailAddress']);
+
+        $this->acl->expects($this->any())
+            ->method('checkField')
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ, false],
+            ]);
+
+        $this->metadata->method('get')
+            ->with(['entityDefs', User::ENTITY_TYPE, 'collection', 'textFilterFields'])
+            ->willReturn([Field::NAME, User::FIELD_USER_NAME, 'emailAddress']);
+
+        $this->entityProvider->expects($this->once())
+            ->method('getByClass')
+            ->with(Note::class, 'note-1')
+            ->willReturn($note);
+
+        $this->searchParamsFetcher->expects($this->once())
+            ->method('fetch')
+            ->with($request)
+            ->willReturn(SearchParams::create()->withTextFilter('secret@example.com'));
+
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Text filter is not allowed.');
+
+        $this->action->process($request);
+    }
+
+    public function testAllowsTextFilterAndCustomNameOrderWhenAllTextFilterFieldsReadable(): void
+    {
+        $request = $this->createRequest('note-1', 'Like');
+        $note = $this->createNote('note-1');
+
+        $this->acl->expects($this->once())
+            ->method('checkScope')
+            ->with(User::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $this->acl->expects($this->once())
+            ->method('getScopeForbiddenAttributeList')
+            ->with(User::ENTITY_TYPE)
+            ->willReturn(['password']);
+
+        $this->acl->expects($this->any())
+            ->method('checkField')
+            ->willReturnMap([
+                [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
+                [User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ, true],
+            ]);
+
+        $this->metadata->method('get')
+            ->with(['entityDefs', User::ENTITY_TYPE, 'collection', 'textFilterFields'])
+            ->willReturn([Field::NAME, User::FIELD_USER_NAME, 'emailAddress']);
+
+        $this->entityProvider->expects($this->once())
+            ->method('getByClass')
+            ->with(Note::class, 'note-1')
+            ->willReturn($note);
+
+        $this->searchParamsFetcher->expects($this->once())
+            ->method('fetch')
+            ->with($request)
+            ->willReturn(SearchParams::create()->withTextFilter('Alice'));
+
+        $capturedSearchParams = null;
+        $capturedQuery = null;
+
+        $userEntity = $this->createUserEntity([
+            'id' => 'u-1',
+            'name' => 'Alice Smith',
+            'userName' => 'alice',
+        ]);
+
+        $this->setupQueryExecution(
+            $capturedSearchParams,
+            $capturedQuery,
+            [$userEntity],
+            1,
+            [[Field::NAME, Order::ASC]],
+        );
+
+        $response = $this->action->process($request);
+
+        $this->assertInstanceOf(SearchParams::class, $capturedSearchParams);
+        $this->assertSame('Alice', $capturedSearchParams->getTextFilter());
+
+        $this->assertInstanceOf(SelectQuery::class, $capturedQuery);
+        $this->assertSame([[Field::NAME, Order::ASC]], $this->extractOrderList($capturedQuery));
+
+        /** @var stdClass $body */
+        $body = json_decode((string) $response->getBody());
+
+        $this->assertSame(1, $body->total);
+        $this->assertSame('Alice Smith', $body->list[0]->name);
     }
 
     private function createRequest(?string $id, ?string $type): Request
