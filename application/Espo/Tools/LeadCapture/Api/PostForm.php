@@ -33,8 +33,12 @@ use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
+use Espo\Core\Api\Route\ContentType;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Utils\Json;
 use Espo\Tools\LeadCapture\CaptureService;
+use JsonException;
+use stdClass;
 
 /**
  * @noinspection PhpUnused
@@ -47,8 +51,33 @@ class PostForm implements Action
 
     public function process(Request $request): Response
     {
-        $data = $request->getParsedBody();
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
+        $id = $request->getRouteParam('id');
+
+        if ($id === null || $id === '' || trim($id) !== $id) {
+            throw new BadRequest("No or bad 'id'.");
+        }
+
+        $data = null;
+
+        if ($request->getContentType() === ContentType::APPLICATION_JSON) {
+            $rawBody = $request->getBodyContents();
+
+            if ($rawBody !== null && $rawBody !== '') {
+                try {
+                    $decoded = Json::decode($rawBody);
+                } catch (JsonException) {
+                    throw new BadRequest("Invalid JSON body.");
+                }
+
+                if (!$decoded instanceof stdClass) {
+                    throw new BadRequest("Body must be a JSON object.");
+                }
+
+                $data = $decoded;
+            }
+        }
+
+        $data ??= $request->getParsedBody();
         $captchaToken = $request->getHeader('X-Captcha-Token');
 
         $result = $this->service->captureForm($id, $data, $captchaToken);

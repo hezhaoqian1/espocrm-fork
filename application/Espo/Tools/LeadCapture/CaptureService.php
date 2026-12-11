@@ -101,12 +101,14 @@ class CaptureService
 
         $apiKey = $leadCapture->getApiKey();
 
-        if (!$apiKey) {
+        if (!$apiKey || trim($apiKey) !== $apiKey) {
             throw new Error("No API key.");
         }
 
         if ($leadCapture->hasFormCaptcha()) {
-            $this->captchaChecker->check($captchaToken ?? '', 'leadCaptureSubmit');
+            $token = is_string($captchaToken) ? trim($captchaToken) : '';
+
+            $this->captchaChecker->check($token, 'leadCaptureSubmit');
         }
 
         $this->capture($apiKey, $data);
@@ -137,7 +139,13 @@ class CaptureService
             return;
         }
 
-        if (empty($data->emailAddress)) {
+        $emailAddress = $data->emailAddress ?? null;
+
+        $trimmedEmailAddress = is_string($emailAddress)
+            ? preg_replace('/^[\s\x00]+|[\s\x00]+$/u', '', $emailAddress)
+            : null;
+
+        if ($trimmedEmailAddress === null || $trimmedEmailAddress === '') {
             throw new Error('LeadCapture: No emailAddress passed in the payload.');
         }
 
@@ -146,6 +154,10 @@ class CaptureService
         }
 
         $lead = $this->getLeadWithPopulatedData($leadCapture, $data);
+
+        if (!$lead->getEmailAddress()) {
+            throw new Error('LeadCapture: No emailAddress passed in the payload.');
+        }
 
         $target = $lead;
 
@@ -206,6 +218,8 @@ class CaptureService
         $uniqueId = $this->entityManager->getNewEntity(UniqueId::ENTITY_TYPE);
 
         $uniqueId->set([
+            'targetType' => LeadCapture::ENTITY_TYPE,
+            'targetId' => $leadCapture->getId(),
             'terminateAt' => $terminateAt,
             'data' => (object) [
                 'leadCaptureId' => $leadCapture->getId(),
@@ -427,6 +441,10 @@ class CaptureService
      */
     public function confirmOptIn(string $id): ConfirmResult
     {
+        if ($id === '' || trim($id) !== $id) {
+            throw new NotFound("LeadCapture Confirm: UniqueId not found.");
+        }
+
         /** @var ?UniqueId $uniqueId */
         $uniqueId = $this->entityManager
             ->getRDBRepository(UniqueId::ENTITY_TYPE)
@@ -437,24 +455,11 @@ class CaptureService
             throw new NotFound("LeadCapture Confirm: UniqueId not found.");
         }
 
-        $uniqueIdData = $uniqueId->getData();
-
-        if (empty($uniqueIdData->data)) {
-            throw new Error("LeadCapture Confirm: data not found.");
-        }
-
-        if (empty($uniqueIdData->leadCaptureId)) {
-            throw new Error("LeadCapture Confirm: leadCaptureId not found.");
-        }
-
-        $data = $uniqueIdData->data;
-        $leadCaptureId = $uniqueIdData->leadCaptureId;
-        $leadId = $uniqueIdData->leadId ?? null;
-        $isLogged = $uniqueIdData->isLogged ?? false;
+        $parsed = $this->parseConfirmUniqueIdData($uniqueId);
 
         $terminateAt = $uniqueId->getTerminateAt();
 
-        if ($terminateAt && time() > strtotime($terminateAt->toString())) {
+        if ($terminateAt && time() > $terminateAt->toTimestamp()) {
             return new ConfirmResult(
                 ConfirmResult::STATUS_EXPIRED,
                 $this->defaultLanguage
@@ -463,20 +468,77 @@ class CaptureService
         }
 
         /** @var ?LeadCapture $leadCapture */
-        $leadCapture = $this->entityManager->getEntityById(LeadCapture::ENTITY_TYPE, $leadCaptureId);
+        $leadCapture = $this->entityManager->getEntityById(LeadCapture::ENTITY_TYPE, $parsed['leadCaptureId']);
 
-        if (!$leadCapture) {
-            throw new Error("LeadCapture Confirm: LeadCapture not found.");
+        if (!$leadCapture || !$leadCapture->isActive()) {
+            throw new NotFound("LeadCapture Confirm: LeadCapture not found or inactive.");
         }
 
-        if (empty($uniqueIdData->isProcessed)) {
-            $this->proceed($leadCapture, $data, $leadId, $isLogged);
+        if (!$parsed['isProcessed']) {
+            /** @var ConfirmResult $result */
+            $result = $this->entityManager->getTransactionManager()->run(
+                function () use ($id): ConfirmResult {
+                    /** @var ?UniqueId $lockedUniqueId */
+                    $lockedUniqueId = $this->entityManager
+                        ->getRDBRepository(UniqueId::ENTITY_TYPE)
+                        ->where(['name' => $id])
+                        ->forUpdate()
+                        ->findOne();
 
-            $uniqueIdData->isProcessed = true;
+                    if (!$lockedUniqueId) {
+                        throw new NotFound("LeadCapture Confirm: UniqueId not found.");
+                    }
 
-            $uniqueId->set('data', $uniqueIdData);
+                    $lockedParsed = $this->parseConfirmUniqueIdData($lockedUniqueId);
 
-            $this->entityManager->saveEntity($uniqueId);
+                    $lockedTerminateAt = $lockedUniqueId->getTerminateAt();
+
+                    if ($lockedTerminateAt && time() > $lockedTerminateAt->toTimestamp()) {
+                        return new ConfirmResult(
+                            ConfirmResult::STATUS_EXPIRED,
+                            $this->defaultLanguage
+                                ->translateLabel('optInConfirmationExpired', 'messages', LeadCapture::ENTITY_TYPE)
+                        );
+                    }
+
+                    /** @var ?LeadCapture $lockedLeadCapture */
+                    $lockedLeadCapture = $this->entityManager->getEntityById(
+                        LeadCapture::ENTITY_TYPE,
+                        $lockedParsed['leadCaptureId']
+                    );
+
+                    if (!$lockedLeadCapture || !$lockedLeadCapture->isActive()) {
+                        throw new NotFound("LeadCapture Confirm: LeadCapture not found or inactive.");
+                    }
+
+                    if (!$lockedParsed['isProcessed']) {
+                        $this->filterData($lockedLeadCapture, $lockedParsed['data']);
+
+                        $this->proceed(
+                            $lockedLeadCapture,
+                            $lockedParsed['data'],
+                            $lockedParsed['leadId'],
+                            $lockedParsed['isLogged']
+                        );
+
+                        $lockedUniqueIdData = $lockedParsed['uniqueIdData'];
+                        $lockedUniqueIdData->isProcessed = true;
+
+                        $lockedUniqueId->set('data', $lockedUniqueIdData);
+
+                        $this->entityManager->saveEntity($lockedUniqueId);
+                    }
+
+                    return new ConfirmResult(
+                        ConfirmResult::STATUS_SUCCESS,
+                        $lockedLeadCapture->getOptInConfirmationSuccessMessage(),
+                        $lockedLeadCapture->getId(),
+                        $lockedLeadCapture->getName()
+                    );
+                }
+            );
+
+            return $result;
         }
 
         return new ConfirmResult(
@@ -485,6 +547,85 @@ class CaptureService
             $leadCapture->getId(),
             $leadCapture->getName()
         );
+    }
+
+    /**
+     * @return array{
+     *     uniqueIdData: stdClass,
+     *     data: stdClass,
+     *     leadCaptureId: string,
+     *     leadId: ?string,
+     *     isLogged: bool,
+     *     isProcessed: bool,
+     * }
+     * @throws Error
+     * @throws NotFound
+     */
+    private function parseConfirmUniqueIdData(UniqueId $uniqueId): array
+    {
+        $targetType = $uniqueId->get('targetType');
+
+        if ($targetType !== null && $targetType !== LeadCapture::ENTITY_TYPE) {
+            throw new NotFound("LeadCapture Confirm: UniqueId not found.");
+        }
+
+        $uniqueIdData = $uniqueId->has('data') ? $uniqueId->get('data') : $uniqueId->getData();
+
+        if (!$uniqueIdData instanceof stdClass) {
+            throw new Error("LeadCapture Confirm: data not found.");
+        }
+
+        if (
+            $targetType === null &&
+            (
+                property_exists($uniqueIdData, 'eventType') ||
+                (
+                    !property_exists($uniqueIdData, 'leadCaptureId') &&
+                    !property_exists($uniqueIdData, 'data')
+                )
+            )
+        ) {
+            throw new NotFound("LeadCapture Confirm: UniqueId not found.");
+        }
+
+        $data = $uniqueIdData->data ?? null;
+
+        if (!$data instanceof stdClass) {
+            throw new Error("LeadCapture Confirm: data not found.");
+        }
+
+        $leadCaptureId = $uniqueIdData->leadCaptureId ?? null;
+
+        if (!is_string($leadCaptureId) || $leadCaptureId === '' || trim($leadCaptureId) !== $leadCaptureId) {
+            throw new Error("LeadCapture Confirm: leadCaptureId not found.");
+        }
+
+        $leadId = $uniqueIdData->leadId ?? null;
+
+        if ($leadId !== null && (!is_string($leadId) || $leadId === '' || trim($leadId) !== $leadId)) {
+            throw new Error("LeadCapture Confirm: invalid leadId.");
+        }
+
+        $isLogged = $uniqueIdData->isLogged ?? false;
+
+        if (!is_bool($isLogged)) {
+            throw new Error("LeadCapture Confirm: invalid isLogged.");
+        }
+
+        $isProcessed = $uniqueIdData->isProcessed ?? false;
+
+        if (!is_bool($isProcessed)) {
+            throw new Error("LeadCapture Confirm: invalid isProcessed.");
+        }
+
+        return [
+            'uniqueIdData' => $uniqueIdData,
+            'data' => $data,
+            'leadCaptureId' => $leadCaptureId,
+            'leadId' => $leadId,
+            'isLogged' => $isLogged,
+            'isProcessed' => $isProcessed,
+        ];
     }
 
     /**
@@ -502,6 +643,7 @@ class CaptureService
         }
 
         $this->sanitizePhoneNumber($fieldList, $data, $leadCapture);
+        $this->validateSanitizableFieldTypes($fieldList, $data);
         $this->serviceContainer->getByClass(Lead::class)->sanitizeInput($data);
 
         $this->setFields($fieldList, $data, $lead);
@@ -650,7 +792,7 @@ class CaptureService
             'data' => $data,
         ]);
 
-        if (!empty($data->description)) {
+        if (isset($data->description) && is_string($data->description) && $data->description !== '') {
             $logRecord->set('description', $data->description);
         }
 
@@ -673,15 +815,18 @@ class CaptureService
 
                 if (is_string($name) && !isset($data->firstName) && !isset($data->lastName)) {
                     $name = trim($name);
-                    $parts = explode(' ', $name);
 
-                    $lastName = array_pop($parts);
-                    $firstName = implode(' ', $parts);
+                    if ($name !== '') {
+                        $parts = explode(' ', $name);
 
-                    $lead->setFirstName($firstName);
-                    $lead->setLastName($lastName);
+                        $lastName = array_pop($parts);
+                        $firstName = implode(' ', $parts);
 
-                    $isEmpty = false;
+                        $lead->setFirstName($firstName);
+                        $lead->setLastName($lastName);
+
+                        $isEmpty = false;
+                    }
 
                     continue;
                 }
@@ -694,9 +839,15 @@ class CaptureService
                     continue;
                 }
 
-                $lead->set($attribute, $data->$attribute);
+                $value = $data->$attribute;
 
-                if (!empty($data->$attribute)) {
+                if ($attribute === 'description' && $value !== null && !is_string($value)) {
+                    continue;
+                }
+
+                $lead->set($attribute, $value);
+
+                if (!empty($value)) {
                     $isEmpty = false;
                 }
             }
@@ -709,6 +860,7 @@ class CaptureService
 
     /**
      * @param string[] $fieldList
+     * @throws BadRequest
      */
     private function sanitizePhoneNumber(
         array $fieldList,
@@ -717,15 +869,52 @@ class CaptureService
     ): void {
 
         if (
-            !in_array('phoneNumber', $fieldList) ||
-            !isset($data->phoneNumber) ||
-            !is_string($data->phoneNumber)
+            !in_array('phoneNumber', $fieldList, true) ||
+            !property_exists($data, 'phoneNumber') ||
+            $data->phoneNumber === null
         ) {
             return;
         }
 
+        if (!is_string($data->phoneNumber)) {
+            throw new BadRequest('Invalid phoneNumber.');
+        }
+
         $data->phoneNumber = $this->phoneNumberSanitizer
             ->sanitize($data->phoneNumber, $leadCapture->getPhoneNumberCountry());
+    }
+
+    /**
+     * @param string[] $fieldList
+     * @throws BadRequest
+     */
+    private function validateSanitizableFieldTypes(array $fieldList, stdClass $data): void
+    {
+        foreach ($fieldList as $field) {
+            $type = $this->fieldUtil->getFieldType(Lead::ENTITY_TYPE, $field);
+
+            if (in_array($type, ['phone', 'date', 'datetime', 'datetimeOptional'], true)) {
+                if (
+                    property_exists($data, $field) &&
+                    $data->$field !== null &&
+                    !is_string($data->$field)
+                ) {
+                    throw new BadRequest("Invalid {$field}.");
+                }
+            }
+
+            if ($type === 'datetimeOptional') {
+                $dateAttribute = $field . 'Date';
+
+                if (
+                    property_exists($data, $dateAttribute) &&
+                    $data->$dateAttribute !== null &&
+                    !is_string($data->$dateAttribute)
+                ) {
+                    throw new BadRequest("Invalid {$dateAttribute}.");
+                }
+            }
+        }
     }
 
     private function unsetAttributes(stdClass $data): void
@@ -744,6 +933,10 @@ class CaptureService
      */
     private function getLeadCapture(string $apiKey): LeadCapture
     {
+        if ($apiKey === '' || trim($apiKey) !== $apiKey) {
+            throw new NotFound('API key is not valid.');
+        }
+
         $leadCapture = $this->entityManager
             ->getRDBRepositoryByClass(LeadCapture::class)
             ->where([
@@ -752,8 +945,8 @@ class CaptureService
             ])
             ->findOne();
 
-        if (!$leadCapture) {
-            throw new NotFound('Form ID is not valid.');
+        if (!$leadCapture || !$leadCapture->isActive()) {
+            throw new NotFound('API key is not valid.');
         }
 
         return $leadCapture;
@@ -764,16 +957,21 @@ class CaptureService
      */
     private function getLeadCaptureByFormId(string $id): LeadCapture
     {
+        if ($id === '' || trim($id) !== $id) {
+            throw new NotFound('Form ID is not valid.');
+        }
+
         $leadCapture = $this->entityManager
             ->getRDBRepositoryByClass(LeadCapture::class)
             ->where([
                 'formId' => $id,
                 'isActive' => true,
+                'formEnabled' => true,
             ])
             ->findOne();
 
-        if (!$leadCapture) {
-            throw new NotFound('API key is not valid.');
+        if (!$leadCapture || !$leadCapture->isActive() || !$leadCapture->hasFormEnabled()) {
+            throw new NotFound('Form ID is not valid.');
         }
 
         return $leadCapture;
@@ -805,6 +1003,8 @@ class CaptureService
 
     private function filterData(LeadCapture $leadCapture, stdClass $data): void
     {
+        $this->unsetAttributes($data);
+
         $fieldList = $leadCapture->getFieldList();
 
         $attributeList = [];
@@ -816,7 +1016,7 @@ class CaptureService
         }
 
         foreach (array_keys(get_object_vars($data)) as $k) {
-            if (!in_array($k, $attributeList)) {
+            if (!in_array($k, $attributeList, true)) {
                 unset($data->$k);
             }
         }
