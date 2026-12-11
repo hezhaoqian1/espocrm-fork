@@ -38,9 +38,12 @@ use Espo\Core\MassAction\QueryBuilder;
 use Espo\Core\MassAction\Result;
 use Espo\Core\ORM\EntityManager;
 use Espo\Entities\User;
+use Espo\ORM\Name\Attribute;
 
 class MassUnfollow implements MassAction
 {
+    private const int BATCH_SIZE = 500;
+
     public function __construct(
         private QueryBuilder $queryBuilder,
         private StreamService $streamService,
@@ -62,25 +65,52 @@ class MassUnfollow implements MassAction
 
         $query = $this->queryBuilder->build($params);
 
-        $collection = $this->entityManager
+        $selectBuilder = $this->entityManager
             ->getRDBRepository($entityType)
-            ->clone($query)
+            ->clone($query);
+
+        $hasOrder = $query->getOrder() !== [];
+        $isUnbounded = $query->getLimit() === null && $query->getOffset() === null;
+
+        if ($hasOrder && $isUnbounded) {
+            $selectBuilder->order([]);
+            $hasOrder = false;
+        }
+
+        if (!$query->isDistinct() || !$hasOrder) {
+            $selectBuilder->select([Attribute::ID]);
+        }
+
+        $collection = $selectBuilder
             ->sth()
             ->find();
 
+        /** @var list<string> $ids */
         $ids = [];
-
-        $count = 0;
+        /** @var list<string> $chunk */
+        $chunk = [];
 
         foreach ($collection as $entity) {
-            $this->streamService->unfollowEntity($entity, $userId);
+            $chunk[] = $entity->getId();
 
-            $id = $entity->getId();
+            if (count($chunk) === self::BATCH_SIZE) {
+                if (!$this->streamService->unfollowEntityIdList($entityType, $chunk, $userId)) {
+                    return new Result(count($ids), $ids);
+                }
 
-            $ids[] = $id;
-            $count++;
+                array_push($ids, ...$chunk);
+                $chunk = [];
+            }
         }
 
-        return new Result($count, $ids);
+        if ($chunk !== []) {
+            if (!$this->streamService->unfollowEntityIdList($entityType, $chunk, $userId)) {
+                return new Result(count($ids), $ids);
+            }
+
+            array_push($ids, ...$chunk);
+        }
+
+        return new Result(count($ids), $ids);
     }
 }

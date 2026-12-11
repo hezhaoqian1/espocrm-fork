@@ -39,6 +39,8 @@ use Espo\Core\MassAction\QueryBuilder;
 use Espo\Core\MassAction\Result;
 use Espo\Core\ORM\EntityManager;
 use Espo\Entities\User;
+use Espo\ORM\Entity;
+use Generator;
 
 class MassFollow implements MassAction
 {
@@ -86,31 +88,22 @@ class MassFollow implements MassAction
             ->sth()
             ->find();
 
-        $ids = [];
+        /** @var Generator<int, Entity, mixed, void> $permittedEntities */
+        $permittedEntities = (function () use ($collection): Generator {
+            foreach ($collection as $entity) {
+                if (
+                    !$this->acl->checkEntityStream($entity) ||
+                    !$this->acl->checkEntityRead($entity)
+                ) {
+                    continue;
+                }
 
-        $count = 0;
-
-        foreach ($collection as $entity) {
-            if (
-                !$this->acl->checkEntityStream($entity) ||
-                !$this->acl->checkEntityRead($entity)
-            ) {
-                continue;
+                yield $entity;
             }
+        })();
 
-            $followResult = $this->streamService->followEntity($entity, $userId);
+        $ids = $this->streamService->followEntityCollection($entityType, $permittedEntities, $userId);
 
-            if (!$followResult) {
-                continue;
-            }
-
-            /** @var string $id */
-            $id = $entity->getId();
-
-            $ids[] = $id;
-            $count++;
-        }
-
-        return new Result($count, $ids);
+        return new Result(count($ids), $ids);
     }
 }

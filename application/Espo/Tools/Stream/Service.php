@@ -81,6 +81,7 @@ use stdClass;
 class Service
 {
     private const string FIELD_ASSIGNED_USERS = Field::ASSIGNED_USERS;
+    private const int BATCH_SIZE = 500;
 
     /**
      * @var array<
@@ -141,88 +142,326 @@ class Service
      */
     public function followEntityMass(Entity $entity, array $sourceUserIdList, bool $skipAclCheck = false): void
     {
-        if (!$this->checkIsEnabled($entity->getEntityType())) {
+        $entityType = $entity->getEntityType();
+
+        if (!$this->checkIsEnabled($entityType)) {
             return;
         }
 
+        if ($sourceUserIdList === []) {
+            return;
+        }
+
+        $systemUserId = $this->systemUser->getId();
+        $seenUserIds = [];
+        /** @var list<string> $userIdList */
         $userIdList = [];
 
         foreach ($sourceUserIdList as $id) {
-            if ($id === $this->systemUser->getId()) {
+            if ($id === $systemUserId) {
                 continue;
             }
 
+            $key = "\0" . $id;
+
+            if (isset($seenUserIds[$key])) {
+                continue;
+            }
+
+            $seenUserIds[$key] = true;
             $userIdList[] = $id;
         }
 
-        $userIdList = array_unique($userIdList);
+        if ($userIdList === []) {
+            return;
+        }
 
         if (!$skipAclCheck) {
-            foreach ($userIdList as $i => $userId) {
-                $user = $this->entityManager
-                    ->getRDBRepositoryByClass(User::class)
+            $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
+            /** @var list<string> $filteredUserIdList */
+            $filteredUserIdList = [];
+
+            foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
+                $userCollection = $userRepository
                     ->select([
                         Attribute::ID,
                         User::FIELD_TYPE,
                         User::ATTR_IS_ACTIVE,
                     ])
                     ->where([
-                        Attribute::ID => $userId,
+                        Attribute::ID => $userIdChunk,
                         User::ATTR_IS_ACTIVE => true,
                     ])
-                    ->findOne();
+                    ->find();
 
-                if (!$user) {
-                    unset($userIdList[$i]);
+                $usersById = [];
 
-                    continue;
+                foreach ($userCollection as $user) {
+                    $usersById["\0" . $user->getId()] = $user;
                 }
 
-                try {
-                    $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-                } catch (AclNotImplemented) {
-                    $hasAccess = false;
-                }
+                foreach ($userIdChunk as $userId) {
+                    $user = $usersById["\0" . $userId] ?? null;
 
-                if (!$hasAccess) {
-                    unset($userIdList[$i]);
+                    if (!$user) {
+                        continue;
+                    }
+
+                    try {
+                        $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
+                    } catch (AclNotImplemented) {
+                        $hasAccess = false;
+                    }
+
+                    if ($hasAccess) {
+                        $filteredUserIdList[] = $userId;
+                    }
                 }
             }
 
-            $userIdList = array_values($userIdList);
+            $userIdList = $filteredUserIdList;
         }
 
-        if (empty($userIdList)) {
+        if ($userIdList === []) {
             return;
         }
 
-        $delete = $this->entityManager->getQueryBuilder()
-            ->delete()
-            ->from(StreamSubscription::ENTITY_TYPE)
-            ->where([
-                'userId' => $userIdList,
-                'entityId' => $entity->getId(),
-                'entityType' => $entity->getEntityType(),
-            ])
-            ->build();
+        $entityId = $entity->getId();
+        $subscriptionRepository = $this->entityManager->getRDBRepository(StreamSubscription::ENTITY_TYPE);
 
-        $this->entityManager->getQueryExecutor()->execute($delete);
+        foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
+            $existingCollection = $subscriptionRepository
+                ->select(['userId'])
+                ->where([
+                    'entityType' => $entityType,
+                    'entityId' => $entityId,
+                    'userId' => $userIdChunk,
+                ])
+                ->find();
+
+            $existingSet = [];
+
+            foreach ($existingCollection as $existing) {
+                $existingUserId = $existing->get('userId');
+
+                if (is_string($existingUserId) || is_int($existingUserId)) {
+                    $existingSet["\0" . $existingUserId] = true;
+                }
+            }
+
+            $collection = new EntityCollection();
+
+            foreach ($userIdChunk as $userId) {
+                if (isset($existingSet["\0" . $userId])) {
+                    continue;
+                }
+
+                $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
+
+                $subscription->set([
+                    'userId' => $userId,
+                    'entityId' => $entityId,
+                    'entityType' => $entityType,
+                ]);
+
+                $collection[] = $subscription;
+            }
+
+            if (count($collection) > 0) {
+                $this->entityManager->getMapper()->massInsert($collection);
+            }
+        }
+    }
+
+    /**
+     * @param iterable<Entity> $entities
+     * @return list<string>
+     */
+    public function followEntityCollection(
+        string $entityType,
+        iterable $entities,
+        string $userId,
+        bool $skipAclCheck = false
+    ): array {
+        if ($userId === $this->systemUser->getId()) {
+            return [];
+        }
+
+        if (!$this->checkIsEnabled($entityType)) {
+            return [];
+        }
+
+        $user = null;
+        $aclManager = null;
+
+        if (!$skipAclCheck) {
+            $user = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->where([
+                    Attribute::ID => $userId,
+                    User::ATTR_IS_ACTIVE => true,
+                ])
+                ->findOne();
+
+            if (!$user) {
+                return [];
+            }
+
+            $aclManager = $this->getUserAclManager($user);
+
+            if (!$aclManager) {
+                return [];
+            }
+        }
+
+        /** @var list<string> $followedIds */
+        $followedIds = [];
+        /** @var list<string> $chunk */
+        $chunk = [];
+        /** @var array<string, true> $seenIds */
+        $seenIds = [];
+
+        foreach ($entities as $entity) {
+            if (
+                !$skipAclCheck &&
+                $user !== null &&
+                $aclManager !== null &&
+                !$aclManager->check($user, $entity, Table::ACTION_STREAM)
+            ) {
+                continue;
+            }
+
+            $entityId = $entity->getId();
+            $key = "\0" . $entityId;
+
+            if (isset($seenIds[$key])) {
+                continue;
+            }
+
+            $seenIds[$key] = true;
+            $chunk[] = $entityId;
+
+            if (count($chunk) === self::BATCH_SIZE) {
+                $this->insertMissingSubscriptionsForUser($entityType, $chunk, $userId);
+
+                foreach ($chunk as $id) {
+                    $followedIds[] = $id;
+                }
+
+                $chunk = [];
+            }
+        }
+
+        if ($chunk !== []) {
+            $this->insertMissingSubscriptionsForUser($entityType, $chunk, $userId);
+
+            foreach ($chunk as $id) {
+                $followedIds[] = $id;
+            }
+        }
+
+        return $followedIds;
+    }
+
+    /**
+     * @param list<string> $entityIdChunk
+     */
+    private function insertMissingSubscriptionsForUser(
+        string $entityType,
+        array $entityIdChunk,
+        string $userId
+    ): void {
+        $existingCollection = $this->entityManager
+            ->getRDBRepository(StreamSubscription::ENTITY_TYPE)
+            ->select(['entityId'])
+            ->where([
+                'userId' => $userId,
+                'entityType' => $entityType,
+                'entityId' => $entityIdChunk,
+            ])
+            ->find();
+
+        $existingSet = [];
+
+        foreach ($existingCollection as $existing) {
+            $existingEntityId = $existing->get('entityId');
+
+            if (is_string($existingEntityId) || is_int($existingEntityId)) {
+                $existingSet["\0" . $existingEntityId] = true;
+            }
+        }
 
         $collection = new EntityCollection();
 
-        foreach ($userIdList as $userId) {
+        foreach ($entityIdChunk as $entityId) {
+            if (isset($existingSet["\0" . $entityId])) {
+                continue;
+            }
+
             $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
 
             $subscription->set([
+                'entityId' => $entityId,
+                'entityType' => $entityType,
                 'userId' => $userId,
-                'entityId' => $entity->getId(),
-                'entityType' => $entity->getEntityType(),
             ]);
 
             $collection[] = $subscription;
         }
 
-        $this->entityManager->getMapper()->massInsert($collection);
+        if (count($collection) > 0) {
+            $this->entityManager->getMapper()->massInsert($collection);
+        }
+    }
+
+    /**
+     * No stream check access intentionally.
+     *
+     * @param string[] $entityIdList
+     */
+    public function unfollowEntityIdList(string $entityType, array $entityIdList, string $userId): bool
+    {
+        if (!$this->checkIsEnabled($entityType)) {
+            return false;
+        }
+
+        if ($entityIdList === []) {
+            return true;
+        }
+
+        $seenIds = [];
+        /** @var list<string> $uniqueIdList */
+        $uniqueIdList = [];
+
+        foreach ($entityIdList as $id) {
+            $key = "\0" . $id;
+
+            if (isset($seenIds[$key])) {
+                continue;
+            }
+
+            $seenIds[$key] = true;
+            $uniqueIdList[] = $id;
+        }
+
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        foreach (array_chunk($uniqueIdList, self::BATCH_SIZE) as $idChunk) {
+            $delete = $queryBuilder
+                ->delete()
+                ->from(StreamSubscription::ENTITY_TYPE)
+                ->where([
+                    'userId' => $userId,
+                    'entityId' => $idChunk,
+                    'entityType' => $entityType,
+                ])
+                ->build();
+
+            $queryExecutor->execute($delete);
+        }
+
+        return true;
     }
 
     public function followEntity(Entity $entity, string $userId, bool $skipAclCheck = false): bool
