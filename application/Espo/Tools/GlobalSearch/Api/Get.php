@@ -51,7 +51,7 @@ class Get implements Action
     {
         $query = $request->getQueryParam('q');
 
-        if ($query === null || $query === '') {
+        if ($query === null || trim($query) === '') {
             throw new BadRequest("No `q` parameter.");
         }
 
