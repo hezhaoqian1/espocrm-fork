@@ -77,6 +77,8 @@ class Service
     private const BUSY_RANGES_MAX_RANGE_DAYS = 20;
     /** @var array<string, string[]> */
     private array $entityTypeCanceledStatusListCacheMap = [];
+    /** @var array<string, array<string, true>> */
+    private array $forbiddenReadAttributeMapCache = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -164,8 +166,26 @@ class Service
                 continue;
             }
 
+            if (!$skipAcl && !$this->acl->checkScope($scope, Table::ACTION_READ)) {
+                continue;
+            }
+
             if (!$this->metadata->get(['scopes', $scope, 'calendar'])) {
                 continue;
+            }
+
+            if (!$skipAcl) {
+                $forbiddenMap = $this->getForbiddenReadAttributeMap($scope);
+                $dateStartForbidden = isset($forbiddenMap['dateStart']);
+                $dateEndForbidden = isset($forbiddenMap['dateEnd']);
+
+                if ($dateStartForbidden && $dateEndForbidden) {
+                    continue;
+                }
+
+                if (($dateStartForbidden || $dateEndForbidden) && $this->hasLegacyCalendarQuery($scope)) {
+                    continue;
+                }
             }
 
             $subItem = [
@@ -196,9 +216,21 @@ class Service
         $eventList = [];
 
         foreach ($rowList as $row) {
+            $scope = $row['scope'] ?? null;
+
+            if (!$skipAcl && is_string($scope) && $scope !== '') {
+                foreach ($this->getForbiddenReadAttributeMap($scope) as $attribute => $isForbidden) {
+                    if ($attribute === 'scope' || $attribute === Attribute::ID) {
+                        continue;
+                    }
+
+                    unset($row[$attribute]);
+                }
+            }
+
             $eventList[] = new Event(
-                $row['dateStart'] ? DateTimeField::fromString($row['dateStart']) : null,
-                $row['dateEnd'] ? DateTimeField::fromString($row['dateEnd']) : null,
+                !empty($row['dateStart']) ? DateTimeField::fromString($row['dateStart']) : null,
+                !empty($row['dateEnd']) ? DateTimeField::fromString($row['dateEnd']) : null,
                 $row['scope'],
                 $row
             );
@@ -304,13 +336,13 @@ class Service
             Field::CREATED_AT,
         ];
 
-        $additionalAttributeList = $this->metadata->get(['app', 'calendar', 'additionalAttributeList']) ?? [];
-
-        foreach ($additionalAttributeList as $attribute) {
+        foreach ($this->getAdditionalAttributeList() as $attribute) {
             $select[] = $seed->hasAttribute($attribute) ?
                 [$attribute, $attribute] :
                 ['null', $attribute];
         }
+
+        $select = $this->applySelectFieldAcl($scope, $select, $skipAcl);
 
         $hasAssignedUsers = $seed->hasRelation(Field::ASSIGNED_USERS);
 
@@ -354,32 +386,14 @@ class Service
             ->select($select)
             ->where($orBuilder->build())
             ->where([
-                [
-                    'OR' => [
-                        [
-                            'dateEnd' => null,
-                            'dateStart>=' => $from,
-                            'dateStart<' => $to,
-                        ],
-                        [
-                            'dateStart>=' => $from,
-                            'dateStart<' => $to,
-                        ],
-                        [
-                            'dateEnd>=' => $from,
-                            'dateEnd<' => $to,
-                        ],
-                        [
-                            'dateStart<=' => $from,
-                            'dateEnd>=' => $to,
-                        ],
-                        [
-                            'dateEndDate!=' => null,
-                            'dateEndDate>=' => $from,
-                            'dateEndDate<' => $to,
-                        ],
-                    ],
-                ],
+                $this->buildDateRangeWhere(
+                    scope: $scope,
+                    from: $from,
+                    to: $to,
+                    skipAcl: $skipAcl,
+                    includeTaskBranches: true,
+                    includeSpanningBranch: true,
+                ),
             ]);
 
         return $queryBuilder->build();
@@ -411,39 +425,33 @@ class Service
 
         $seed = $this->entityManager->getNewEntity(Meeting::ENTITY_TYPE);
 
-        $additionalAttributeList = $this->metadata->get(
-            ['app', 'calendar', 'additionalAttributeList']
-        ) ?? [];
-
-        foreach ($additionalAttributeList as $attribute) {
+        foreach ($this->getAdditionalAttributeList() as $attribute) {
             $select[] = $seed->hasAttribute($attribute) ?
                 [$attribute, $attribute] :
                 ['null', $attribute];
         }
+
+        $select = $this->applySelectFieldAcl(Meeting::ENTITY_TYPE, $select, $skipAcl);
 
         try {
             return $builder
                 ->buildQueryBuilder()
                 ->select($select)
                 ->leftJoin('users')
-                ->where([
-                    'usersMiddle.userId' => $userId,
-                    'usersMiddle.status!=' => Meeting::ATTENDEE_STATUS_DECLINED,
-                    'OR' => [
-                        [
-                            'dateStart>=' => $from,
-                            'dateStart<' => $to,
-                        ],
-                        [
-                            'dateEnd>=' => $from,
-                            'dateEnd<' => $to,
-                        ],
-                        [
-                            'dateStart<=' => $from,
-                            'dateEnd>=' => $to,
-                        ],
+                ->where(array_merge(
+                    [
+                        'usersMiddle.userId' => $userId,
+                        'usersMiddle.status!=' => Meeting::ATTENDEE_STATUS_DECLINED,
                     ],
-                ])
+                    $this->buildDateRangeWhere(
+                        scope: Meeting::ENTITY_TYPE,
+                        from: $from,
+                        to: $to,
+                        skipAcl: $skipAcl,
+                        includeTaskBranches: false,
+                        includeSpanningBranch: true,
+                    ),
+                ))
                 ->build();
         } catch (BadRequest|Forbidden $e) {
             throw new RuntimeException($e->getMessage());
@@ -476,39 +484,33 @@ class Service
 
         $seed = $this->entityManager->getNewEntity(Call::ENTITY_TYPE);
 
-        $additionalAttributeList = $this->metadata->get(
-            ['app', 'calendar', 'additionalAttributeList']
-        ) ?? [];
-
-        foreach ($additionalAttributeList as $attribute) {
+        foreach ($this->getAdditionalAttributeList() as $attribute) {
             $select[] = $seed->hasAttribute($attribute) ?
                 [$attribute, $attribute] :
                 ['null', $attribute];
         }
+
+        $select = $this->applySelectFieldAcl(Call::ENTITY_TYPE, $select, $skipAcl);
 
         try {
             return $builder
                 ->buildQueryBuilder()
                 ->select($select)
                 ->leftJoin('users')
-                ->where([
-                    'usersMiddle.userId' => $userId,
-                    'usersMiddle.status!=' => Meeting::ATTENDEE_STATUS_DECLINED,
-                    'OR' => [
-                        [
-                            'dateStart>=' => $from,
-                            'dateStart<' => $to,
-                        ],
-                        [
-                            'dateEnd>=' => $from,
-                            'dateEnd<' => $to,
-                        ],
-                        [
-                            'dateStart<=' => $from,
-                            'dateEnd>=' => $to,
-                        ],
+                ->where(array_merge(
+                    [
+                        'usersMiddle.userId' => $userId,
+                        'usersMiddle.status!=' => Meeting::ATTENDEE_STATUS_DECLINED,
                     ],
-                ])
+                    $this->buildDateRangeWhere(
+                        scope: Call::ENTITY_TYPE,
+                        from: $from,
+                        to: $to,
+                        skipAcl: $skipAcl,
+                        includeTaskBranches: false,
+                        includeSpanningBranch: true,
+                    ),
+                ))
                 ->build();
         } catch (BadRequest|Forbidden $e) {
             throw new RuntimeException($e->getMessage());
@@ -541,38 +543,28 @@ class Service
 
         $seed = $this->entityManager->getNewEntity(Task::ENTITY_TYPE);
 
-        $additionalAttributeList = $this->metadata->get(
-            ['app', 'calendar', 'additionalAttributeList']
-        ) ?? [];
-
-        foreach ($additionalAttributeList as $attribute) {
+        foreach ($this->getAdditionalAttributeList() as $attribute) {
             $select[] = $seed->hasAttribute($attribute) ?
                 [$attribute, $attribute] :
                 ['null', $attribute];
         }
 
+        $select = $this->applySelectFieldAcl(Task::ENTITY_TYPE, $select, $skipAcl);
+
         try {
             $queryBuilder = $builder
                 ->buildQueryBuilder()
                 ->select($select)
-                ->where([
-                    'OR' => [
-                        [
-                            'dateEnd' => null,
-                            'dateStart>=' => $from,
-                            'dateStart<' => $to,
-                        ],
-                        [
-                            'dateEnd>=' => $from,
-                            'dateEnd<' => $to,
-                        ],
-                        [
-                            'dateEndDate!=' => null,
-                            'dateEndDate>=' => $from,
-                            'dateEndDate<' => $to,
-                        ],
-                    ],
-                ]);
+                ->where(
+                    $this->buildDateRangeWhere(
+                        scope: Task::ENTITY_TYPE,
+                        from: $from,
+                        to: $to,
+                        skipAcl: $skipAcl,
+                        includeTaskBranches: true,
+                        includeSpanningBranch: false,
+                    )
+                );
         } catch (BadRequest|Forbidden $e) {
             throw new RuntimeException($e->getMessage());
         }
@@ -658,15 +650,17 @@ class Service
      */
     public function fetchForTeams(array $teamIdList, FetchParams $fetchParams): array
     {
-        if ($this->acl->getPermissionLevel(Acl\Permission::USER_CALENDAR) === Table::LEVEL_NO) {
+        $userCalendarPermission = $this->acl->getPermissionLevel(Acl\Permission::USER_CALENDAR);
+
+        if (!in_array($userCalendarPermission, [Table::LEVEL_ALL, Table::LEVEL_TEAM], true)) {
             throw new Forbidden("User Calendar Permission not allowing to view calendars of other users.");
         }
 
-        if ($this->acl->getPermissionLevel(Acl\Permission::USER_CALENDAR) === Table::LEVEL_TEAM) {
+        if ($userCalendarPermission === Table::LEVEL_TEAM) {
             $userTeamIdList = $this->user->getLinkMultipleIdList(Field::TEAMS);
 
             foreach ($teamIdList as $teamId) {
-                if (!in_array($teamId, $userTeamIdList)) {
+                if (!in_array($teamId, $userTeamIdList, true)) {
                     throw new Forbidden("User Calendar Permission not allowing to view calendars of other teams.");
                 }
             }
@@ -695,7 +689,11 @@ class Service
         $eventList = [];
 
         foreach ($userIdList as $userId) {
-            $userEventList = $this->fetch($userId, $fetchParams);
+            try {
+                $userEventList = $this->fetch($userId, $fetchParams);
+            } catch (Forbidden) {
+                continue;
+            }
 
             foreach ($userEventList as $event) {
                 if (!$event instanceof Event) {
@@ -1139,6 +1137,211 @@ class Service
         }
 
         return $this->applicationConfig->getTimeZone();
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getAdditionalAttributeList(): array
+    {
+        $list = $this->metadata->get(['app', 'calendar', 'additionalAttributeList']) ?? [];
+
+        if (!is_array($list)) {
+            return [];
+        }
+
+        $result = [];
+
+        foreach ($list as $item) {
+            if (is_string($item) && $item !== '') {
+                $result[] = $item;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<int, string|array{string, string}> $select
+     * @return array<int, string|array{string, string}>
+     */
+    private function applySelectFieldAcl(string $scope, array $select, bool $skipAcl): array
+    {
+        if ($skipAcl) {
+            return $select;
+        }
+
+        $forbiddenMap = $this->getForbiddenReadAttributeMap($scope);
+
+        if ($forbiddenMap === []) {
+            return $select;
+        }
+
+        $result = [];
+
+        foreach ($select as $item) {
+            if (is_array($item)) {
+                $expression = $item[0];
+                $alias = $item[1];
+            } else {
+                $expression = $item;
+                $alias = $item;
+            }
+
+            if ($alias === 'scope' || $alias === Attribute::ID || $expression === 'null') {
+                $result[] = $item;
+
+                continue;
+            }
+
+            if (isset($forbiddenMap[$expression]) || isset($forbiddenMap[$alias])) {
+                $result[] = ['null', $alias];
+
+                continue;
+            }
+
+            $result[] = $item;
+        }
+
+        return $result;
+    }
+
+    private function hasLegacyCalendarQuery(string $scope): bool
+    {
+        if (!$this->serviceFactory->checkExists($scope)) {
+            return false;
+        }
+
+        return method_exists($this->serviceFactory->create($scope), 'getCalenderQuery');
+    }
+
+    /**
+     * @return array<string|int, mixed>
+     */
+    private function buildDateRangeWhere(
+        string $scope,
+        string $from,
+        string $to,
+        bool $skipAcl,
+        bool $includeTaskBranches = false,
+        bool $includeSpanningBranch = true,
+    ): array {
+        $forbiddenMap = $skipAcl ? [] : $this->getForbiddenReadAttributeMap($scope);
+        $dateStartForbidden = isset($forbiddenMap['dateStart']);
+        $dateEndForbidden = isset($forbiddenMap['dateEnd']);
+
+        if ($dateStartForbidden && $dateEndForbidden) {
+            return [Attribute::ID => null];
+        }
+
+        if (!$dateStartForbidden && !$dateEndForbidden) {
+            $or = [];
+
+            if ($includeTaskBranches) {
+                $or[] = [
+                    'dateEnd' => null,
+                    'dateStart>=' => $from,
+                    'dateStart<' => $to,
+                ];
+            }
+
+            if ($includeSpanningBranch) {
+                $or[] = [
+                    'dateStart>=' => $from,
+                    'dateStart<' => $to,
+                ];
+            }
+
+            $or[] = [
+                'dateEnd>=' => $from,
+                'dateEnd<' => $to,
+            ];
+
+            if ($includeSpanningBranch) {
+                $or[] = [
+                    'dateStart<=' => $from,
+                    'dateEnd>=' => $to,
+                ];
+            }
+
+            if ($includeTaskBranches) {
+                $or[] = [
+                    'dateEndDate!=' => null,
+                    'dateEndDate>=' => $from,
+                    'dateEndDate<' => $to,
+                ];
+            }
+
+            return ['OR' => $or];
+        }
+
+        if ($dateEndForbidden) {
+            return [
+                'OR' => [
+                    [
+                        'dateStart>=' => $from,
+                        'dateStart<' => $to,
+                    ],
+                ],
+            ];
+        }
+
+        $or = [
+            [
+                'dateEnd>=' => $from,
+                'dateEnd<' => $to,
+            ],
+        ];
+
+        if ($includeTaskBranches) {
+            $or[] = [
+                'dateEndDate!=' => null,
+                'dateEndDate>=' => $from,
+                'dateEndDate<' => $to,
+            ];
+        }
+
+        return ['OR' => $or];
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function getForbiddenReadAttributeMap(string $scope): array
+    {
+        if (array_key_exists($scope, $this->forbiddenReadAttributeMapCache)) {
+            return $this->forbiddenReadAttributeMapCache[$scope];
+        }
+
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($scope, Table::ACTION_READ);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($scope, Table::ACTION_READ);
+
+        $map = [];
+
+        foreach ($forbiddenAttributeList as $attribute) {
+            $map[$attribute] = true;
+        }
+
+        foreach ($forbiddenFieldList as $field) {
+            $map[$field] = true;
+
+            if ($field === 'parent') {
+                $map['parentType'] = true;
+                $map['parentId'] = true;
+            }
+        }
+
+        if (isset($map['dateStart'])) {
+            $map['dateStartDate'] = true;
+        }
+
+        if (isset($map['dateEnd'])) {
+            $map['dateEndDate'] = true;
+        }
+
+        $this->forbiddenReadAttributeMapCache[$scope] = $map;
+
+        return $map;
     }
 
     /**
