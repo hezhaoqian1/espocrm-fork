@@ -277,6 +277,17 @@ class UploadUrlService
             }
         }
 
+        if (!mb_check_encoding($stem, 'UTF-8')) {
+            $prevSub = mb_substitute_character();
+            mb_substitute_character('none');
+
+            try {
+                $stem = mb_scrub($stem, 'UTF-8');
+            } finally {
+                mb_substitute_character($prevSub);
+            }
+        }
+
         $sanitized = preg_replace('/[\x00-\x1F\x7F\/\\\\]+/', '', $stem);
         $stem = trim($sanitized ?? '', " \t\n\r\0\x0B.");
 

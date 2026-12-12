@@ -93,9 +93,10 @@ class InboxServiceTest extends TestCase
 
     public function testGetFoldersNotReadCountsPropagatesForbiddenInsteadOfRuntimeException500(): void
     {
-        $this->aclManager->method('checkScope')
-            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+        $this->aclManager->method('checkScope')->willReturnMap([
+            [$this->user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
+        ]);
 
         $this->user->method('isEffectiveAdmin')->willReturn(false);
         $this->user->method('getTeamIdList')->willReturn([]);
@@ -157,9 +158,10 @@ class InboxServiceTest extends TestCase
 
     public function testMoveAndTrashDenyUnreadableEmailAndMissingEmailUniformlyForRestrictedUser(): void
     {
-        $this->aclManager->method('checkScope')
-            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+        $this->aclManager->method('checkScope')->willReturnMap([
+            [$this->user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
+        ]);
         $this->aclManager->method('checkReadAll')
             ->with($this->user, Email::ENTITY_TYPE)
             ->willReturn(false);
