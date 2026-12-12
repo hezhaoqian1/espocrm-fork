@@ -35,7 +35,9 @@ use GuzzleHttp\Psr7\Utils as Psr7Utils;
 
 use Espo\Core\Record\ActionHistory\Action;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\DeleteBuilder;
+use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Type\RelationType;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\ImportEntity as ImportEntityEntity;
@@ -58,6 +60,7 @@ use RuntimeException;
 class Service
 {
     private const REVERT_PERMANENTLY_REMOVE_PERIOD_DAYS = 2;
+    private const int BATCH_SIZE = 200;
 
     public function __construct(
         private ImportFactory $factory,
@@ -224,15 +227,6 @@ class Service
             throw new Forbidden("No delete access for '$targetEntityType'.");
         }
 
-        $importEntityList = $this->entityManager
-            ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
-            ->sth()
-            ->where([
-                'importId' => $import->getId(),
-                'isImported' => true,
-            ])
-            ->find();
-
         $removeFromDb = false;
 
         $createdAt = $import->get(Field::CREATED_AT);
@@ -255,51 +249,88 @@ class Service
 
         $deletedCount = 0;
         $skippedCount = 0;
+        /** @var ?int $lastId */
+        $lastId = null;
 
-        foreach ($importEntityList as $importEntity) {
-            $entityType = $importEntity->get('entityType');
-            $entityId = $importEntity->get('entityId');
+        while (true) {
+            $where = [
+                'importId' => $import->getId(),
+                'isImported' => true,
+            ];
 
-            if (!$entityType || !$entityId) {
-                continue;
+            if ($lastId !== null) {
+                $where[Attribute::ID . '>'] = $lastId;
             }
 
-            if (!$this->entityManager->hasRepository($entityType)) {
-                continue;
+            $importEntityList = $this->entityManager
+                ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
+                ->select([Attribute::ID, 'entityType', 'entityId'])
+                ->where($where)
+                ->order(Attribute::ID, Order::ASC)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $batchCount = 0;
+            $maxIdInBatch = $lastId;
+
+            foreach ($importEntityList as $importEntity) {
+                $batchCount++;
+                $currentId = (int) $importEntity->getId();
+
+                if ($maxIdInBatch === null || $currentId > $maxIdInBatch) {
+                    $maxIdInBatch = $currentId;
+                }
+
+                $entityType = $importEntity->get('entityType');
+                $entityId = $importEntity->get('entityId');
+
+                if (!$entityType || !$entityId) {
+                    continue;
+                }
+
+                if (!$this->entityManager->hasRepository($entityType)) {
+                    continue;
+                }
+
+                $entity = $this->entityManager->getEntityById($entityType, $entityId);
+
+                if (!$entity) {
+                    continue;
+                }
+
+                if (!$this->acl->checkEntityDelete($entity)) {
+                    $skippedCount++;
+
+                    continue;
+                }
+
+                if ($removeFromDb) {
+                    $this->deleteRelations($entity);
+                }
+
+                $this->entityManager->removeEntity($entity, [
+                    SaveOption::NO_STREAM => true,
+                    SaveOption::NO_NOTIFICATIONS => true,
+                    SaveOption::SILENT => true,
+                    SaveOption::IMPORT => true,
+                ]);
+
+                if ($removeFromDb) {
+                    $this->entityManager
+                        ->getRDBRepository($entityType)
+                        ->deleteFromDb($entityId);
+                }
+
+                $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+                $deletedCount++;
             }
 
-            $entity = $this->entityManager->getEntityById($entityType, $entityId);
-
-            if (!$entity) {
-                continue;
+            if ($batchCount < self::BATCH_SIZE || $maxIdInBatch === null || ($lastId !== null && $maxIdInBatch <= $lastId)) {
+                break;
             }
 
-            if (!$this->acl->checkEntityDelete($entity)) {
-                $skippedCount++;
-
-                continue;
-            }
-
-            if ($removeFromDb) {
-                $this->deleteRelations($entity);
-            }
-
-            $this->entityManager->removeEntity($entity, [
-                SaveOption::NO_STREAM => true,
-                SaveOption::NO_NOTIFICATIONS => true,
-                SaveOption::SILENT => true,
-                SaveOption::IMPORT => true,
-            ]);
-
-            if ($removeFromDb) {
-                $this->entityManager
-                    ->getRDBRepository($entityType)
-                    ->deleteFromDb($entityId);
-            }
-
-            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
-
-            $deletedCount++;
+            $lastId = $maxIdInBatch;
         }
 
         if ($deletedCount === 0 && $skippedCount > 0) {
@@ -397,58 +428,86 @@ class Service
             throw new Forbidden("No delete access for '$targetEntityType'.");
         }
 
-        $importEntityList = $this->entityManager
-            ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
-            ->sth()
-            ->where([
-                'importId' => $import->getId(),
-                'isDuplicate' => true,
-            ])
-            ->find();
-
         $deletedCount = 0;
         $skippedCount = 0;
+        /** @var ?int $lastId */
+        $lastId = null;
 
-        foreach ($importEntityList as $importEntity) {
-            $entityType = $importEntity->get('entityType');
-            $entityId = $importEntity->get('entityId');
+        while (true) {
+            $where = [
+                'importId' => $import->getId(),
+                'isDuplicate' => true,
+            ];
 
-            if (!$entityType || !$entityId) {
-                continue;
+            if ($lastId !== null) {
+                $where[Attribute::ID . '>'] = $lastId;
             }
 
-            if (!$this->entityManager->hasRepository($entityType)) {
-                continue;
+            $importEntityList = $this->entityManager
+                ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
+                ->select([Attribute::ID, 'entityType', 'entityId'])
+                ->where($where)
+                ->order(Attribute::ID, Order::ASC)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $batchCount = 0;
+            $maxIdInBatch = $lastId;
+
+            foreach ($importEntityList as $importEntity) {
+                $batchCount++;
+                $currentId = (int) $importEntity->getId();
+
+                if ($maxIdInBatch === null || $currentId > $maxIdInBatch) {
+                    $maxIdInBatch = $currentId;
+                }
+
+                $entityType = $importEntity->get('entityType');
+                $entityId = $importEntity->get('entityId');
+
+                if (!$entityType || !$entityId) {
+                    continue;
+                }
+
+                if (!$this->entityManager->hasRepository($entityType)) {
+                    continue;
+                }
+
+                $entity = $this->entityManager->getEntityById($entityType, $entityId);
+
+                if (!$entity) {
+                    continue;
+                }
+
+                if (!$this->acl->checkEntityDelete($entity)) {
+                    $skippedCount++;
+
+                    continue;
+                }
+
+                $this->deleteRelations($entity);
+
+                $this->entityManager->removeEntity($entity, [
+                    SaveOption::NO_STREAM => true,
+                    SaveOption::NO_NOTIFICATIONS => true,
+                    SaveOption::SILENT => true,
+                    SaveOption::IMPORT => true,
+                ]);
+
+                $this->entityManager
+                    ->getRDBRepository($entityType)
+                    ->deleteFromDb($entityId);
+
+                $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+                $deletedCount++;
             }
 
-            $entity = $this->entityManager->getEntityById($entityType, $entityId);
-
-            if (!$entity) {
-                continue;
+            if ($batchCount < self::BATCH_SIZE || $maxIdInBatch === null || ($lastId !== null && $maxIdInBatch <= $lastId)) {
+                break;
             }
 
-            if (!$this->acl->checkEntityDelete($entity)) {
-                $skippedCount++;
-
-                continue;
-            }
-
-            $this->deleteRelations($entity);
-
-            $this->entityManager->removeEntity($entity, [
-                SaveOption::NO_STREAM => true,
-                SaveOption::NO_NOTIFICATIONS => true,
-                SaveOption::SILENT => true,
-                SaveOption::IMPORT => true,
-            ]);
-
-            $this->entityManager
-                ->getRDBRepository($entityType)
-                ->deleteFromDb($entityId);
-
-            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
-
-            $deletedCount++;
+            $lastId = $maxIdInBatch;
         }
 
         if ($deletedCount === 0 && $skippedCount > 0) {
@@ -482,6 +541,18 @@ class Service
             throw new Forbidden("No access to Import scope.");
         }
 
+        $import = $this->getImport($importId);
+
+        if (!$this->acl->checkEntityDelete($import)) {
+            throw new Forbidden("No access to modify the import record.");
+        }
+
+        $targetEntityType = $import->getTargetEntityType();
+
+        if ($targetEntityType && $targetEntityType !== $entityType) {
+            throw new NotFound();
+        }
+
         $entity = $this->entityManager
             ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
             ->where([
@@ -495,7 +566,13 @@ class Service
             throw new NotFound();
         }
 
-        $this->getImport($importId);
+        if ($this->entityManager->hasRepository($entityType)) {
+            $targetEntity = $this->entityManager->getEntityById($entityType, $entityId);
+
+            if ($targetEntity && !$this->acl->tryCheck($targetEntity, Table::ACTION_READ)) {
+                throw new Forbidden("No access to the target record.");
+            }
+        }
 
         $entity->set('isDuplicate', false);
 

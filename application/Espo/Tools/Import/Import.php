@@ -33,6 +33,7 @@ use Espo\Core\Acl;
 use Espo\Core\Acl\AssignmentChecker;
 use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerManager;
 use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentCheckerHelper;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\SystemRestriction;
@@ -48,10 +49,15 @@ use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Attachment;
 use Espo\Entities\ImportError;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\ORM\Type\AttributeType;
 use Espo\Tools\Import\Jobs\RunIdle;
 use Espo\ORM\Entity;
@@ -479,21 +485,36 @@ class Import
 
         $updateByAttributeList = [];
         $whereClause = [];
+        $updateByEntityDefs = null;
 
         if (in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE])) {
             $updateBy = $params->getUpdateBy();
 
             if (count($updateBy)) {
+                $updateByEntityDefs = $this->entityManager->getDefs()->getEntity($this->entityType);
+                $readForbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList(
+                    $this->user,
+                    $this->entityType,
+                    Table::ACTION_READ
+                );
+
                 foreach ($updateBy as $i) {
                     if (
-                        array_key_exists($i, $attributeList) &&
-                        $attributeList[$i] !== '' &&
-                        array_key_exists($i, $row)
+                        !is_int($i) ||
+                        !array_key_exists($i, $attributeList) ||
+                        !array_key_exists($i, $row) ||
+                        !$this->isValidUpdateByAttribute(
+                            $attributeList[$i],
+                            $updateByEntityDefs,
+                            $readForbiddenAttributeList
+                        )
                     ) {
-                        $updateByAttributeList[] = $attributeList[$i];
-
-                        $whereClause[$attributeList[$i]] = $row[$i];
+                        return null;
                     }
+
+                    $updateByAttributeList[] = $attributeList[$i];
+
+                    $whereClause[$attributeList[$i]] = $row[$i];
                 }
             }
         }
@@ -504,14 +525,85 @@ class Import
             $action === Params::ACTION_CREATE_AND_UPDATE ||
             $action === Params::ACTION_UPDATE
         ) {
-            if (!count($updateByAttributeList)) {
+            if (!count($updateByAttributeList) || !$updateByEntityDefs) {
                 return null;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($this->entityType)
+            try {
+                $baseQuery = $this->selectBuilderFactory
+                    ->create()
+                    ->forUser($this->user)
+                    ->from($this->entityType)
+                    ->withAccessControlFilter()
+                    ->build();
+
+                $selectBuilder = $this->entityManager
+                    ->getRDBRepository($this->entityType)
+                    ->clone($baseQuery)
+                    ->select([Attribute::ID]);
+
+                $addedJoins = [];
+
+                foreach ($updateByAttributeList as $updateByAttr) {
+                    $attrDefs = $updateByEntityDefs->getAttribute($updateByAttr);
+
+                    if ($attrDefs->getType() !== AttributeType::FOREIGN) {
+                        continue;
+                    }
+
+                    /** @var string $relation */
+                    $relation = $attrDefs->getParam(AttributeParam::RELATION);
+                    $foreignEntityType = $updateByEntityDefs->getRelation($relation)->getForeignEntityType();
+
+                    if (!isset($addedJoins[$relation])) {
+                        $addedJoins[$relation] = true;
+
+                        if (!$this->hasJoinAlias($baseQuery, $relation)) {
+                            $selectBuilder->leftJoin($relation);
+                        }
+
+                        if (!$this->hasAllReadLevel($foreignEntityType)) {
+                            $foreignBaseQuery = $this->selectBuilderFactory
+                                ->create()
+                                ->forUser($this->user)
+                                ->from($foreignEntityType)
+                                ->withAccessControlFilter()
+                                ->build();
+
+                            $foreignIdSubSelect = OrmSelectBuilder::create()
+                                ->clone($foreignBaseQuery)
+                                ->select([Attribute::ID])
+                                ->build();
+
+                            $selectBuilder->where(
+                                Cond::in(Expr::column($relation . '.id'), $foreignIdSubSelect)
+                            );
+                        }
+                    }
+                }
+            } catch (Forbidden) {
+                $this->createError(
+                    ImportError::TYPE_NO_ACCESS,
+                    index: $index,
+                    row: $row,
+                    import: $import,
+                    errorIndex: $errorIndex,
+                );
+
+                return ['isError' => true];
+            }
+
+            $found = $selectBuilder
                 ->where($whereClause)
                 ->findOne();
+
+            $entity = $found ?
+                $this->entityManager->getEntityById($this->entityType, $found->getId()) :
+                null;
+
+            if ($entity && !$this->aclManager->tryCheck($this->user, $entity, Table::ACTION_READ)) {
+                $entity = null;
+            }
 
             if (
                 $entity &&
@@ -2157,6 +2249,151 @@ class Import
         }
 
         return $list;
+    }
+
+    /**
+     * @param string[] $readForbiddenAttributeList
+     */
+    private function isValidUpdateByAttribute(
+        string $attribute,
+        EntityDefs $entityDefs,
+        array $readForbiddenAttributeList,
+    ): bool {
+        if (
+            $attribute === '' ||
+            preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $attribute) !== 1 ||
+            in_array(strtoupper($attribute), ['AND', 'OR', 'NOT', 'EXISTS'], true)
+        ) {
+            return false;
+        }
+
+        if (
+            in_array($attribute, $readForbiddenAttributeList, true) ||
+            in_array($attribute, self::SYSTEM_RESTRICTED_ATTRIBUTE_LIST, true)
+        ) {
+            return false;
+        }
+
+        if (
+            $this->entityType === User::ENTITY_TYPE &&
+            in_array($attribute, self::USER_RESTRICTED_ATTRIBUTE_LIST, true)
+        ) {
+            return false;
+        }
+
+        if (!$entityDefs->hasAttribute($attribute)) {
+            return false;
+        }
+
+        $attributeDefs = $entityDefs->getAttribute($attribute);
+
+        if (
+            $attributeDefs->isNotStorable() &&
+            $attributeDefs->getType() !== AttributeType::FOREIGN
+        ) {
+            $whereDef = $attributeDefs->getParam('where');
+
+            if (!is_array($whereDef) || !array_key_exists('=', $whereDef)) {
+                return false;
+            }
+        }
+
+        if (
+            $entityDefs->hasField($attribute) &&
+            $entityDefs->getField($attribute)->getType() === FieldType::PERSON_NAME
+        ) {
+            $suffix = ucfirst($attribute);
+
+            $componentAttrs = $attribute === 'name' ?
+                ['firstName', 'lastName', 'middleName'] :
+                ['first' . $suffix, 'last' . $suffix, 'middle' . $suffix];
+
+            foreach ($componentAttrs as $componentAttr) {
+                if (in_array($componentAttr, $readForbiddenAttributeList, true)) {
+                    return false;
+                }
+            }
+        }
+
+        if ($attributeDefs->getType() === AttributeType::FOREIGN) {
+            $relation = $attributeDefs->getParam(AttributeParam::RELATION);
+
+            if (!is_string($relation) || !$entityDefs->hasRelation($relation)) {
+                return false;
+            }
+
+            if (
+                !$this->aclManager->checkLink($this->user, $this->entityType ?? '', $relation, Table::ACTION_READ) ||
+                !$this->aclManager->checkField($this->user, $this->entityType ?? '', $relation, Table::ACTION_READ)
+            ) {
+                return false;
+            }
+
+            $relationDefs = $entityDefs->getRelation($relation);
+
+            if (!$relationDefs->hasForeignEntityType()) {
+                return false;
+            }
+
+            $foreignEntityType = $relationDefs->getForeignEntityType();
+
+            if (!$this->aclManager->tryCheck($this->user, $foreignEntityType, Table::ACTION_READ)) {
+                return false;
+            }
+
+            $foreignParam = $attributeDefs->getParam('foreign');
+            $foreignAttrList = [];
+
+            if (is_string($foreignParam) && $foreignParam !== '') {
+                $foreignAttrList[] = $foreignParam;
+            } else if (is_array($foreignParam)) {
+                foreach ($foreignParam as $part) {
+                    if (is_string($part) && preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $part) === 1) {
+                        $foreignAttrList[] = $part;
+                    }
+                }
+            }
+
+            if ($foreignAttrList === []) {
+                return false;
+            }
+
+            $foreignReadForbidden = $this->aclManager->getScopeForbiddenAttributeList(
+                $this->user,
+                $foreignEntityType,
+                Table::ACTION_READ
+            );
+
+            foreach ($foreignAttrList as $foreignAttr) {
+                if (in_array($foreignAttr, $foreignReadForbidden, true)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function hasJoinAlias(Select $query, string $alias): bool
+    {
+        foreach (array_merge($query->getJoins(), $query->getLeftJoins()) as $join) {
+            $joinAlias = $join->getAlias() ?? (is_string($join->getTarget()) ? $join->getTarget() : null);
+
+            if ($joinAlias === $alias) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function hasAllReadLevel(string $entityType): bool
+    {
+        try {
+            return $this->aclManager->getLevel($this->user, $entityType, Table::ACTION_READ) === Table::LEVEL_ALL;
+        } catch (NotImplemented) {
+            return false;
+        }
     }
 
     /**
