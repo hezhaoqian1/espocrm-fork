@@ -31,6 +31,8 @@ namespace Espo\Tools\ActionHistory;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\FieldProcessing\LinkParent\Loader as LinkParentLoader;
+use Espo\Core\FieldProcessing\LinkParent\TargetLoader;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
@@ -52,6 +54,7 @@ use Espo\ORM\Repository\RDBRepository;
 class Service
 {
     private const int MIN_BATCH_SIZE = 50;
+    private const int MAX_BATCH_SIZE = 1000;
     private const int ITERATION_LIMIT = 20;
     private const int TARGET_CHUNK_SIZE = 500;
 
@@ -111,15 +114,18 @@ class Service
             return RecordCollection::createNoCount($empty, $maxSize);
         }
 
-        $batchSize = max(self::MIN_BATCH_SIZE, $maxSize + 1);
         $dbOffset = 0;
         $skipped = 0;
-        /** @var list<ActionHistoryRecord> $visibleList */
-        $visibleList = [];
+        $hitIterationLimit = false;
+        /** @var list<array{ActionHistoryRecord, Entity}> $visiblePairs */
+        $visiblePairs = [];
         /** @var array<string, bool> $canReadNameCache */
         $canReadNameCache = [];
 
         for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
+            $remainingNeeded = ($offset - $skipped) + ($maxSize + 1 - count($visiblePairs));
+            $batchSize = max(self::MIN_BATCH_SIZE, min(self::MAX_BATCH_SIZE, $remainingNeeded));
+
             $batch = $this->entityManager
                 ->getRDBRepositoryByClass(ActionHistoryRecord::class)
                 ->where([
@@ -174,9 +180,9 @@ class Service
                     continue;
                 }
 
-                $visibleList[] = $entity;
+                $visiblePairs[] = [$entity, $target];
 
-                if (count($visibleList) > $maxSize) {
+                if (count($visiblePairs) > $maxSize) {
                     break 2;
                 }
             }
@@ -184,14 +190,36 @@ class Service
             if (count($rows) < $batchSize) {
                 break;
             }
+
+            if ($i === self::ITERATION_LIMIT - 1) {
+                $hitIterationLimit = true;
+            }
         }
 
-        foreach ($visibleList as $idx => $entity) {
+        $recordLoaders = $this->metadata->get(['recordDefs', ActionHistoryRecord::ENTITY_TYPE, 'listLoaderClassNameList']);
+        $builtinTargetLoaders = [
+            TargetLoader::class,
+            LinkParentLoader::class,
+        ];
+        $hasCustomLoaders = is_array($recordLoaders) &&
+            array_filter(
+                $recordLoaders,
+                static fn (mixed $loader): bool => is_string($loader) && !in_array($loader, $builtinTargetLoaders, true),
+            ) !== [];
+
+        /** @var list<ActionHistoryRecord> $visibleList */
+        $visibleList = [];
+
+        foreach ($visiblePairs as $idx => [$entity, $target]) {
+            $visibleList[] = $entity;
+
             if ($idx >= $maxSize) {
-                break;
+                continue;
             }
 
-            $this->listLoadProcessor->process($entity);
+            if ($hasCustomLoaders) {
+                $this->listLoadProcessor->process($entity);
+            }
 
             $targetType = $entity->get('targetType');
 
@@ -200,7 +228,11 @@ class Service
                     $canReadNameCache[$targetType] = $this->canReadEntityName($targetType);
                 }
 
-                if (!$canReadNameCache[$targetType]) {
+                if ($canReadNameCache[$targetType]) {
+                    if (!$hasCustomLoaders || !$entity->has('targetName')) {
+                        $entity->set('targetName', $target->get(Field::NAME));
+                    }
+                } else {
                     $entity->clear('targetName');
                 }
             }
@@ -210,6 +242,10 @@ class Service
 
         /** @var EntityCollection<ActionHistoryRecord> $resultCollection */
         $resultCollection = new EntityCollection($visibleList, ActionHistoryRecord::ENTITY_TYPE);
+
+        if ($hitIterationLimit && count($visibleList) <= $maxSize) {
+            return RecordCollection::create($resultCollection, RecordCollection::TOTAL_HAS_MORE);
+        }
 
         return RecordCollection::createNoCount($resultCollection, $maxSize);
     }

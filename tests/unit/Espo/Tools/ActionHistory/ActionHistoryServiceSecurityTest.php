@@ -31,6 +31,7 @@ namespace tests\unit\Espo\Tools\ActionHistory;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\FieldProcessing\LinkParent\TargetLoader;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
@@ -239,19 +240,27 @@ class ActionHistoryServiceSecurityTest extends TestCase
     /**
      * @param array<string, array<string, mixed>> $scopes
      * @param array<string, array<string, mixed>> $entityDefs
+     * @param array<string, array<string, mixed>> $recordDefs
      * @return Metadata&MockObject
      */
-    private function createMetadataMock(array $scopes, array $entityDefs = []): Metadata
-    {
+    private function createMetadataMock(
+        array $scopes,
+        array $entityDefs = [],
+        array $recordDefs = [
+            ActionHistoryRecord::ENTITY_TYPE => [
+                'listLoaderClassNameList' => [TargetLoader::class],
+            ],
+        ],
+    ): Metadata {
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
-            static function (mixed $key, mixed $default = null) use ($scopes, $entityDefs): mixed {
+            static function (mixed $key, mixed $default = null) use ($scopes, $entityDefs, $recordDefs): mixed {
                 if ($key === 'scopes') {
                     return $scopes;
                 }
 
-                if (is_array($key) && ($key[0] ?? null) === 'entityDefs') {
-                    $cur = $entityDefs;
+                if (is_array($key) && in_array($key[0] ?? null, ['entityDefs', 'recordDefs'], true)) {
+                    $cur = $key[0] === 'entityDefs' ? $entityDefs : $recordDefs;
 
                     for ($i = 1; $i < count($key); $i++) {
                         $seg = $key[$i];
@@ -329,15 +338,8 @@ class ActionHistoryServiceSecurityTest extends TestCase
         $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('getScopeForbiddenLinkList')->willReturn([]);
 
-        $processedTargetIds = [];
         $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
-        $listLoadProcessor->method('process')->willReturnCallback(
-            static function (Entity $entity) use (&$processedTargetIds): void {
-                $targetId = (string) $entity->get('targetId');
-                $processedTargetIds[] = $targetId;
-                $entity->set('targetName', 'Live Name ' . $targetId);
-            }
-        );
+        $listLoadProcessor->expects($this->never())->method('process');
 
         $service = new Service($metadata, $em, $user, $listLoadProcessor, $acl);
         $result = $service->getLastViewed(1, 0);
@@ -363,11 +365,8 @@ class ActionHistoryServiceSecurityTest extends TestCase
         $items = [...$result->getCollection()];
         $this->assertCount(1, $items);
         $this->assertSame('123', $items[0]->get('targetId'));
-        $this->assertSame('Live Name 123', $items[0]->get('targetName'));
+        $this->assertSame('Allowed Pure Numeric Account', $items[0]->get('targetName'));
         $this->assertNotSame('', (string) $items[0]->get('id'));
-
-        // ListLoadProcessor must NOT be called for revoked, deleted, or overflow-marker records.
-        $this->assertSame(['123'], $processedTargetIds);
 
         // Page 2 (offset=1, maxSize=1) returns '0123' with HAS_NO_MORE (proving '123' and '0123' do not collide).
         $page2 = $service->getLastViewed(1, 1);
@@ -375,14 +374,13 @@ class ActionHistoryServiceSecurityTest extends TestCase
         $page2Items = [...$page2->getCollection()];
         $this->assertCount(1, $page2Items);
         $this->assertSame('0123', $page2Items[0]->get('targetId'));
+        $this->assertSame('Allowed Leading-Zero Numeric Account', $page2Items[0]->get('targetName'));
 
         // Edge cases: null/negative/zero bounds clamp safely to 0 without invoking listLoadProcessor.
         foreach ([[0, 0], [null, null], [-5, -10]] as [$max, $off]) {
-            $processedTargetIds = [];
             $boundPage = $service->getLastViewed($max, $off);
             $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $boundPage->getTotal());
             $this->assertCount(0, [...$boundPage->getCollection()]);
-            $this->assertSame([], $processedTargetIds);
         }
     }
 
@@ -639,7 +637,7 @@ class ActionHistoryServiceSecurityTest extends TestCase
 
         // AllowedEntity has middleName denied, which is unused under personNameFormat=firstLast -> targetName preserved.
         $this->assertTrue($itemsByType['AllowedEntity']->has('targetName'));
-        $this->assertSame('Leaked AllowedEntity', $itemsByType['AllowedEntity']->get('targetName'));
+        $this->assertSame('Public Contact', $itemsByType['AllowedEntity']->get('targetName'));
 
         // Without Config (fail-closed), AllowedEntity's denied middleName MUST scrub targetName.
         $failClosedService = new Service($metadata, $em, $user, $listLoadProcessor, $acl, null);
@@ -687,5 +685,163 @@ class ActionHistoryServiceSecurityTest extends TestCase
 
         $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $result->getTotal());
         $this->assertCount(0, [...$result->getCollection()]);
+    }
+
+    public function testDeepOffsetRunsSingleAdaptiveBatchAndBudgetExhaustionSignalsHasMore(): void
+    {
+        $scopes = ['Account' => ['object' => true]];
+
+        // Part 1: offset=500, maxSize=20 with 530 visible records must complete in 1 GROUP BY query (limit 0, 521),
+        // not 11 repeated 50-row scans, and without invoking listLoadProcessor (no N+1 LinkParent queries).
+        $rows = [];
+        $targets = [];
+
+        for ($i = 1; $i <= 530; $i++) {
+            $id = 'a-' . $i;
+            $rows[] = $this->createHistoryRow('Account', $id);
+            $targets[] = $this->createTargetEntity('Account', $id, 'Account Name ' . $i);
+        }
+
+        ['em' => $em, 'state' => $state] = $this->createEntityManagerHarness(
+            $scopes,
+            $rows,
+            ['Account' => $targets]
+        );
+
+        $metadata = $this->createMetadataMock($scopes);
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->never())->method('process');
+
+        $service = new Service($metadata, $em, $user, $listLoadProcessor, $acl);
+        $result = $service->getLastViewed(20, 500);
+
+        $this->assertSame([[0, 521]], $state->capturedHistoryLimits);
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $result->getTotal());
+        $items = [...$result->getCollection()];
+        $this->assertCount(20, $items);
+        $this->assertSame('a-501', $items[0]->get('targetId'));
+        $this->assertSame('Account Name 501', $items[0]->get('targetName'));
+
+        // Part 2: When scan budget (ITERATION_LIMIT) is exhausted on full batches with <= maxSize visible rows,
+        // service MUST return TOTAL_HAS_MORE (-1) rather than falsely claiming TOTAL_HAS_NO_MORE (-2).
+        $fullBatchHistoryRepo = $this->createMock(RDBRepository::class);
+        $fullBatchHistoryRepo->method('where')->willReturnCallback(
+            function (): RDBSelectBuilder {
+                $limitSize = 50;
+                /** @var RDBSelectBuilder<ActionHistoryRecord>&MockObject $builder */
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('order')->willReturnSelf();
+                $builder->method('select')->willReturnSelf();
+                $builder->method('group')->willReturnSelf();
+                $builder->method('limit')->willReturnCallback(
+                    static function (?int $offset, ?int $maxSize) use (&$limitSize, $builder): RDBSelectBuilder {
+                        $limitSize = $maxSize ?? 50;
+
+                        return $builder;
+                    }
+                );
+                $builder->method('find')->willReturnCallback(
+                    function () use (&$limitSize): EntityCollection {
+                        $batch = [];
+
+                        for ($i = 0; $i < $limitSize; $i++) {
+                            $batch[] = $this->createHistoryRow('Account', 'revoked-' . $i);
+                        }
+
+                        return new EntityCollection($batch, ActionHistoryRecord::ENTITY_TYPE);
+                    }
+                );
+
+                return $builder;
+            }
+        );
+
+        /** @var RDBRepository<Entity>&MockObject $emptyAccountRepo */
+        $emptyAccountRepo = $this->createMock(RDBRepository::class);
+        $emptyAccountRepo->method('where')->willReturnCallback(
+            function (): RDBSelectBuilder {
+                /** @var RDBSelectBuilder<Entity>&MockObject $builder */
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('find')->willReturn(new EntityCollection([], 'Account'));
+
+                return $builder;
+            }
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturn(false);
+
+        $budgetEm = $this->createMock(EntityManager::class);
+        $budgetEm->method('getRDBRepositoryByClass')->with(ActionHistoryRecord::class)->willReturn($fullBatchHistoryRepo);
+        $budgetEm->method('hasRepository')->willReturn(true);
+        $budgetEm->method('getRepository')->willReturn($emptyAccountRepo);
+        $budgetEm->method('getRDBRepository')->willReturn($emptyAccountRepo);
+        $budgetEm->method('getDefs')->willReturn($defs);
+
+        $budgetService = new Service($metadata, $budgetEm, $user, $listLoadProcessor, $acl);
+        $budgetResult = $budgetService->getLastViewed(20, 0);
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $budgetResult->getTotal());
+        $this->assertCount(0, [...$budgetResult->getCollection()]);
+    }
+
+    public function testInvokesCustomRecordListLoaderWhileStillEnforcingTargetNameAclScrubbing(): void
+    {
+        $scopes = ['Account' => ['object' => true]];
+        $account = $this->createTargetEntity('Account', 'acc-1', 'Secret Account');
+
+        ['em' => $em] = $this->createEntityManagerHarness(
+            $scopes,
+            [$this->createHistoryRow('Account', 'acc-1')],
+            ['Account' => [$account]]
+        );
+
+        $metadata = $this->createMetadataMock(
+            $scopes,
+            recordDefs: [
+                ActionHistoryRecord::ENTITY_TYPE => [
+                    'listLoaderClassNameList' => [
+                        TargetLoader::class,
+                        'Espo\\Custom\\FieldProcessing\\ActionHistoryCustomLoader',
+                    ],
+                ],
+            ]
+        );
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(false);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $listLoadProcessor = $this->createMock(ListLoadProcessor::class);
+        $listLoadProcessor->expects($this->once())->method('process')->willReturnCallback(
+            static function (Entity $entity): void {
+                $entity->set('targetName', 'Leaked By Custom Loader');
+                $entity->set('customFlag', true);
+            }
+        );
+
+        $service = new Service($metadata, $em, $user, $listLoadProcessor, $acl);
+        $result = $service->getLastViewed(10, 0);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(1, $items);
+        $this->assertTrue($items[0]->get('customFlag'));
+        $this->assertFalse($items[0]->has('targetName'));
     }
 }
