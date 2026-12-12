@@ -113,7 +113,10 @@ $knownLiveBugIds = @(
     'BUG-55-order-applier-and-email-string-field-read-acl-bypass',
     'BUG-56-email-textfilter-and-foreign-field-read-acl-bypass',
     'BUG-57-merge-portaluser-file-optedout-and-notes-stream-residuals',
-    'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss'
+    'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss',
+    'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak',
+    'BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection',
+    'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass'
 )
 $knownLiveBugSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 foreach ($kbId in $knownLiveBugIds) { [void]$knownLiveBugSet.Add($kbId) }
@@ -1275,6 +1278,15 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match '(Repositories|Entities)/ArrayValue\.php$|Resources/metadata/entityDefs/ArrayValue\.json$|Core/FieldProcessing/MultiEnum/Saver\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss')
+        }
+        if ($norm -match 'Tools/Notification/RecordService\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak')
+        }
+        if ($norm -match 'Tools/Pipeline/MoveService\.php$|Tools/OAuth/(TokensProvider|TokenSetter)\.php$|Entities/Email\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection')
+        }
+        if ($norm -match 'Core/Record/(Service|ConcurrencyControl/OptimisticProcessor)\.php$|Tools/Import/Import\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php

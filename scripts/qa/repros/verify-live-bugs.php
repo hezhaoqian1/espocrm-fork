@@ -68,6 +68,7 @@ use Espo\Core\Currency\Rates as CurrencyRates;
 use Espo\Core\DataManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\ErrorSilent as EspoErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
@@ -108,6 +109,7 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Portal\Application as PortalApplication;
+use Espo\Core\Record\ConcurrencyControl\OptimisticProcessor;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ReadParams;
@@ -123,6 +125,7 @@ use Espo\Core\Session\Session;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Config\ConfigWriter;
+use Espo\Core\Utils\Crypt;
 use Espo\Core\Utils\Event\EventDispatcher;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
@@ -159,6 +162,8 @@ use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
+use Espo\Entities\OAuthAccount;
+use Espo\Entities\OAuthProvider;
 use Espo\Entities\PasswordChangeRequest;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\Pipeline;
@@ -255,6 +260,7 @@ use Espo\Tools\Import\Result as ImportResult;
 use Espo\Tools\Import\Service as ImportService;
 use Espo\Tools\Notification\GroupAllService as NotificationGroupAllService;
 use Espo\Tools\Notification\RecordService as NotificationRecordService;
+use Espo\Tools\OAuth\TokensProvider as OAuthTokensProvider;
 use Espo\Tools\OAuthServer\ClientType as OAuthClientType;
 use Espo\Tools\OAuthServer\Entities\AccessToken as OAuthAccessToken;
 use Espo\Tools\OAuthServer\Entities\AuthorizationCode as OAuthAuthorizationCode;
@@ -265,6 +271,7 @@ use Espo\Tools\OAuthServer\EntryPoints\Authorize as OAuthAuthorizeEntryPoint;
 use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete as OAuthAuthorizeCompleteEntryPoint;
 use Espo\Tools\OAuthServer\EntryPoints\Token as OAuthTokenEntryPoint;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider as DompdfImageSourceProvider;
+use Espo\Tools\Pipeline\MoveService as PipelineMoveService;
 use Espo\Tools\Pipeline\PipelineDataProvider;
 use Espo\Tools\Stream\GlobalRecordService as GlobalStreamRecordService;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
@@ -297,7 +304,7 @@ use Symfony\Component\Mime\Email as SymfonyMimeEmail;
 use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 58 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 61 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -367,6 +374,9 @@ const BUG_55_ID = 'BUG-55-order-applier-and-email-string-field-read-acl-bypass';
 const BUG_56_ID = 'BUG-56-email-textfilter-and-foreign-field-read-acl-bypass';
 const BUG_57_ID = 'BUG-57-merge-portaluser-file-optedout-and-notes-stream-residuals';
 const BUG_58_ID = 'BUG-58-arrayvalue-numeric-string-coercion-and-truncation-loss';
+const BUG_59_ID = 'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak';
+const BUG_60_ID = 'BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection';
+const BUG_61_ID = 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -427,6 +437,9 @@ const ALL_BUG_IDS = [
     BUG_56_ID,
     BUG_57_ID,
     BUG_58_ID,
+    BUG_59_ID,
+    BUG_60_ID,
+    BUG_61_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -591,6 +604,16 @@ const BUG_SOURCE_FILES = [
     BUG_57_ID => 'application/Espo/Core/Action/Actions/Merge/Merger.php:250-282,618-642,685-700,1181-1226; '
         . 'application/Espo/Core/Record/Access/LinkCheck.php:768-773,884-935',
     BUG_58_ID => 'application/Espo/Repositories/ArrayValue.php:49-179',
+    BUG_59_ID => 'application/Espo/Tools/Notification/RecordService.php:50-165; '
+        . 'application/Espo/Tools/Stream/RecordService.php:380-480; '
+        . 'application/Espo/Tools/Stream/NoteAccessControl.php:44-99',
+    BUG_60_ID => 'application/Espo/Tools/Pipeline/MoveService.php:88-131; '
+        . 'application/Espo/Tools/OAuth/TokensProvider.php:99-171; '
+        . 'application/Espo/Tools/OAuth/TokenSetter.php:46-61; '
+        . 'application/Espo/Entities/Email.php:91-135,228-241',
+    BUG_61_ID => 'application/Espo/Core/Record/Service.php:584-601; '
+        . 'application/Espo/Core/Record/ConcurrencyControl/OptimisticProcessor.php:50-115; '
+        . 'application/Espo/Tools/Import/Import.php:413-467,1171-1194',
 ];
 
 /**
@@ -1418,6 +1441,8 @@ function reproSweepableDomainEntityTypes(): array
         Pipeline::ENTITY_TYPE,
         CurrencyRecordRate::ENTITY_TYPE,
         CurrencyRecord::ENTITY_TYPE,
+        OAuthAccount::ENTITY_TYPE,
+        OAuthProvider::ENTITY_TYPE,
         OAuthAccessToken::ENTITY_TYPE,
         OAuthRefreshToken::ENTITY_TYPE,
         OAuthAuthorizationCode::ENTITY_TYPE,
@@ -25571,6 +25596,1032 @@ function runBug58ArrayValueNumericStringCoercionAndTruncationLoss(Application $s
     ];
 }
 
+/**
+ * BUG-59: Non-Note Notification::TYPE_ASSIGN & Stream::findAttachments() ACL oracles
+ * (fixed in Wave #166/#170) PLUS Stream\RecordService::prepareNote() unconditional
+ * loadParentNameField('related') leaking Case.name despite Case.name read=no (OPEN on both 10.1.4 & hardening).
+ *
+ * @return array<string, mixed>
+ */
+function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_59_ID];
+    $password = 'Bug59Pass!123';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $fieldData = json_decode(
+        json_encode([
+            CaseObj::ENTITY_TYPE => [
+                'name' => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR),
+        false,
+        512,
+        JSON_THROW_ON_ERROR
+    );
+
+    $user = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug59_user',
+        $password,
+        [
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+                Table::ACTION_STREAM => Table::LEVEL_OWN,
+            ],
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            CaseObj::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ],
+        [
+            Role::FIELD_FIELD_DATA => $fieldData,
+        ],
+    );
+
+    $peer = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug59_peer',
+        $password,
+        [
+            Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            Email::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+        ],
+    );
+
+    // Disable notificationGrouping (defaults to true in Preferences.json) to exercise direct non-Note notification listing.
+    $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+    if ($prefs instanceof Preferences) {
+        $prefs->set('notificationGrouping', false);
+        $em->saveEntity($prefs);
+    }
+
+    // V1 fixtures: own Account (positive control) vs reassigned Account (revoked under read=own).
+    $ownAcct = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG59 Own Account',
+        'assignedUserId' => $user->getId(),
+        'createdById' => $user->getId(),
+    ]);
+    $revokedAcct = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG59 Revoked Account Secret',
+        'assignedUserId' => $user->getId(),
+        'createdById' => $user->getId(),
+    ]);
+
+    $ownNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+        'type' => Notification::TYPE_ASSIGN,
+        'userId' => $user->getId(),
+        'relatedType' => Account::ENTITY_TYPE,
+        'relatedId' => $ownAcct->getId(),
+        'data' => (object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $ownAcct->getId(),
+            'entityName' => 'BUG59 Own Account',
+        ],
+    ]);
+    $revokedNotif = $em->createEntity(Notification::ENTITY_TYPE, [
+        'type' => Notification::TYPE_ASSIGN,
+        'userId' => $user->getId(),
+        'relatedType' => Account::ENTITY_TYPE,
+        'relatedId' => $revokedAcct->getId(),
+        'data' => (object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $revokedAcct->getId(),
+            'entityName' => 'BUG59 Revoked Account Secret',
+        ],
+    ]);
+
+    // Revoke access to $revokedAcct by reassigning to $peer.
+    $revokedAcct->set('assignedUserId', $peer->getId());
+    $revokedAcct->set('createdById', $peer->getId());
+    $em->saveEntity($revokedAcct);
+
+    // V2 fixtures: readable Account with public Post attachment vs EmailReceived note referencing unreadable Email attachment.
+    $publicAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+    $publicAtt
+        ->setName('bug59-public.txt')
+        ->setType('text/plain')
+        ->setRole(Attachment::ROLE_ATTACHMENT)
+        ->setContents('BUG59_PUBLIC_ATTACHMENT');
+    $em->saveEntity($publicAtt);
+
+    $publicPostNote = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_POST,
+        'post' => 'BUG59 Public Post',
+        'parentType' => Account::ENTITY_TYPE,
+        'parentId' => $ownAcct->getId(),
+        'attachmentsIds' => [$publicAtt->getId()],
+    ]);
+    $publicAtt->set('parentType', Note::ENTITY_TYPE);
+    $publicAtt->set('parentId', $publicPostNote->getId());
+    $em->saveEntity($publicAtt);
+
+    $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
+        'name' => 'BUG59 Secret Email Subject',
+        'status' => Email::STATUS_ARCHIVED,
+        'assignedUserId' => $peer->getId(),
+        'createdById' => $peer->getId(),
+    ]);
+    $secretAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+    $secretAtt
+        ->setName('bug59-secret-email.txt')
+        ->setType('text/plain')
+        ->setRole(Attachment::ROLE_ATTACHMENT)
+        ->setContents('BUG59_SECRET_EMAIL_ATTACHMENT');
+    $em->saveEntity($secretAtt);
+
+    $emailNote = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_POST,
+        'post' => 'BUG59 Post referencing secret Email via data.emailId',
+        'parentType' => Account::ENTITY_TYPE,
+        'parentId' => $ownAcct->getId(),
+        'data' => (object) [
+            'emailId' => $secretEmail->getId(),
+            'emailName' => 'BUG59 Secret Email Subject',
+        ],
+        'attachmentsIds' => [$secretAtt->getId()],
+    ]);
+    $secretAtt->set('parentType', Note::ENTITY_TYPE);
+    $secretAtt->set('parentId', $emailNote->getId());
+    $em->saveEntity($secretAtt);
+
+    // V3 fixtures: Case with readable scope but Case.name read=no, linked via Note.related on readable Account.
+    $secretCaseName = 'BUG59_SECRET_CASE_TITLE_999';
+    $secretCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => $secretCaseName,
+        'assignedUserId' => $user->getId(),
+        'createdById' => $user->getId(),
+    ]);
+    $relateNote = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_POST,
+        'post' => 'BUG59 Linked Case Note',
+        'parentType' => Account::ENTITY_TYPE,
+        'parentId' => $ownAcct->getId(),
+        'relatedType' => CaseObj::ENTITY_TYPE,
+        'relatedId' => $secretCase->getId(),
+    ]);
+
+    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug59_user', $password);
+
+    /** @var User $loggedInUser */
+    $loggedInUser = $userApp->getContainer()->getByClass(User::class);
+    /** @var NotificationRecordService $notifSvc */
+    $notifSvc = $userApp->getInjectableFactory()->create(NotificationRecordService::class);
+    $notifList = $notifSvc->get($loggedInUser, SearchParams::create()->withMaxSize(50));
+    $returnedNotifIds = [];
+    foreach ($notifList->getCollection() as $n) {
+        $returnedNotifIds[] = $n->getId();
+    }
+    $v1PosOk = in_array($ownNotif->getId(), $returnedNotifIds, true);
+    $v1Repro = in_array($revokedNotif->getId(), $returnedNotifIds, true);
+
+    /** @var StreamRecordService $streamSvc */
+    $streamSvc = $userApp->getInjectableFactory()->create(StreamRecordService::class);
+    $attList = $streamSvc->findAttachments($ownAcct, SearchParams::create()->withMaxSize(50));
+    $returnedAttIds = [];
+    foreach ($attList->getCollection() as $attItem) {
+        $returnedAttIds[] = $attItem->getId();
+    }
+    $v2PosOk = in_array($publicAtt->getId(), $returnedAttIds, true);
+    $v2Repro = in_array($secretAtt->getId(), $returnedAttIds, true);
+
+    /** @var ServiceContainer $svcContainer */
+    $svcContainer = $userApp->getContainer()->getByClass(ServiceContainer::class);
+    $caseSvc = $svcContainer->getByClass(CaseObj::class);
+    $directCase = $caseSvc->read($secretCase->getId(), ReadParams::create())->getEntity();
+    $directCaseName = $directCase->get('name');
+    $v3PosOk = $directCaseName === null;
+
+    $streamList = $streamSvc->find(Account::ENTITY_TYPE, $ownAcct->getId(), SearchParams::create()->withMaxSize(50));
+    $v3NoteFound = false;
+    $v3RelatedName = null;
+    foreach ($streamList->getCollection() as $noteItem) {
+        if ($noteItem->getId() === $relateNote->getId()) {
+            $v3NoteFound = true;
+            $rawRelName = $noteItem->get('relatedName');
+            $v3RelatedName = is_string($rawRelName) ? $rawRelName : null;
+            break;
+        }
+    }
+    $v3Repro = $v3NoteFound && $v3RelatedName === $secretCaseName;
+
+    $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v3NoteFound;
+    $anyBug = $v1Repro || $v2Repro || $v3Repro;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBug) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_59_ID,
+        'status' => $status,
+        'expected' => 'Notification::getList() filters revoked non-Note TYPE_ASSIGN records (V1), '
+            . 'Stream\RecordService::findAttachments() excludes unreadable Email attachments (V2), and '
+            . 'Stream\RecordService::prepareNote() enforces field-level read ACL on relatedName (V3: Case.name read=no).',
+        'actual' => sprintf(
+            'ctrls(v1Pos=%s,v2Pos=%s,v3Pos=%s,v3Note=%s); V1_assignNotif=%s; V2_streamAtt=%s; V3_prepareNoteRelatedName=%s(val=%s).',
+            $v1PosOk ? 'Y' : 'N',
+            $v2PosOk ? 'Y' : 'N',
+            $v3PosOk ? 'Y' : 'N',
+            $v3NoteFound ? 'Y' : 'N',
+            $v1Repro ? 'REPRO' : 'FIXED',
+            $v2Repro ? 'REPRO' : 'FIXED',
+            $v3Repro ? 'REPRO' : 'FIXED',
+            $v3RelatedName ?? 'null',
+        ),
+        'evidence' => [
+            'v1' => ['posOk' => $v1PosOk, 'revokedNotifReturned' => $v1Repro],
+            'v2' => ['posOk' => $v2PosOk, 'secretAttReturned' => $v2Repro],
+            'v3' => [
+                'posOk' => $v3PosOk,
+                'directCaseName' => $directCaseName,
+                'noteFound' => $v3NoteFound,
+                'relatedName' => $v3RelatedName,
+                'leaked' => $v3Repro,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-60: Pipeline\MoveService::reOrder() lazy undrained FOR UPDATE (V1),
+ * OAuth\TokensProvider::get() RFC 6749 §6 omitted refresh_token wipe (V2), and
+ * Entities\Email computed-attribute clear() ignore & partial-load bodyPlain resurrection (V3).
+ *
+ * @return array<string, mixed>
+ */
+function runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection(Application $setupApp): array
+{
+    $sourceFile = BUG_SOURCE_FILES[BUG_60_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var Crypt $crypt */
+    $crypt = $setupApp->getInjectableFactory()->create(Crypt::class);
+    /** @var PipelineMoveService $moveService */
+    $moveService = $setupApp->getInjectableFactory()->create(PipelineMoveService::class);
+    /** @var OAuthTokensProvider $tokensProvider */
+    $tokensProvider = $setupApp->getInjectableFactory()->create(OAuthTokensProvider::class);
+
+    // --- V1: Pipeline\MoveService::reOrder() lazy FOR UPDATE lock check on real MariaDB InnoDB ---
+    $pipe1 = $em->createEntity(Pipeline::ENTITY_TYPE, [
+        Pipeline::FIELD_ENTITY_TYPE => Opportunity::ENTITY_TYPE,
+        'name' => 'BUG60 Pipe One',
+        Pipeline::FIELD_STATUS => Pipeline::STATUS_ACTIVE,
+        Pipeline::FIELD_IS_AVAILABLE_FOR_ALL => true,
+        'order' => 1,
+    ]);
+    $pipe2 = $em->createEntity(Pipeline::ENTITY_TYPE, [
+        Pipeline::FIELD_ENTITY_TYPE => Opportunity::ENTITY_TYPE,
+        'name' => 'BUG60 Pipe Two',
+        Pipeline::FIELD_STATUS => Pipeline::STATUS_ACTIVE,
+        Pipeline::FIELD_IS_AVAILABLE_FOR_ALL => true,
+        'order' => 2,
+    ]);
+
+    $dbCfg = $config->get('database');
+    if (!is_array($dbCfg)) {
+        throw new RuntimeException('BUG-60 setup failed: missing database config.');
+    }
+    $dbHost = (string) ($dbCfg['host'] ?? '127.0.0.1');
+    $dbPort = (string) ($dbCfg['port'] ?? '3307');
+    $dbName = (string) ($dbCfg['dbname'] ?? '');
+    $dbUser = (string) ($dbCfg['user'] ?? 'root');
+    $dbPass = (string) ($dbCfg['password'] ?? '');
+
+    $pdoA = $em->getPDO();
+    $waitStmt = $pdoA->query('SELECT @@SESSION.innodb_lock_wait_timeout');
+    $origWaitRaw = $waitStmt instanceof \PDOStatement ? $waitStmt->fetchColumn() : false;
+    $origWait = is_numeric($origWaitRaw) ? (int) $origWaitRaw : 50;
+
+    $connB = new \PDO(
+        sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $dbHost, $dbPort, $dbName),
+        $dbUser,
+        $dbPass,
+        [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]
+    );
+
+    $v1LockTimeoutHit = false;
+    $v1ErrMsg = '';
+    try {
+        $connB->beginTransaction();
+        $lockStmt = $connB->prepare('SELECT `id` FROM `pipeline` WHERE `id` = :id FOR UPDATE');
+        $lockStmt->execute([':id' => $pipe1->getId()]);
+        $lockStmt->fetchAll(\PDO::FETCH_ASSOC);
+
+        $pdoA->exec('SET SESSION innodb_lock_wait_timeout = 1');
+        try {
+            $moveService->reOrder(Pipeline::class);
+        } catch (\PDOException $lockEx) {
+            $v1ErrMsg = $lockEx->getMessage();
+            $errCode = is_array($lockEx->errorInfo) && isset($lockEx->errorInfo[1])
+                ? (int) $lockEx->errorInfo[1]
+                : 0;
+            if ($errCode === 1205 || str_contains($v1ErrMsg, 'Lock wait timeout')) {
+                $v1LockTimeoutHit = true;
+            } else {
+                throw $lockEx;
+            }
+        }
+    } finally {
+        try {
+            if ($connB->inTransaction()) {
+                $connB->rollBack();
+            }
+        } catch (Throwable) {
+        }
+        $connB = null;
+        try {
+            $pdoA->exec('SET SESSION innodb_lock_wait_timeout = ' . $origWait);
+        } catch (Throwable) {
+        }
+    }
+
+    // Positive control: once $connB releases lock, reOrder() succeeds cleanly with orders 1 & 2.
+    $moveService->reOrder(Pipeline::class);
+    $reloadedP1 = $em->getRDBRepositoryByClass(Pipeline::class)->getById($pipe1->getId());
+    $reloadedP2 = $em->getRDBRepositoryByClass(Pipeline::class)->getById($pipe2->getId());
+    $v1PosOk = $reloadedP1 !== null && $reloadedP2 !== null
+        && $reloadedP1->get('order') === 1 && $reloadedP2->get('order') === 2;
+    // Unfixed 10.1.4 executes 0 FOR UPDATE SQL so reOrder() returns without hitting 1205 lock timeout!
+    $v1Repro = !$v1LockTimeoutHit;
+
+    // --- V2: OAuth\TokensProvider::get() against real ephemeral loopback /token omitting refresh_token (RFC 6749 §6) ---
+    $proxyEnvKeys = ['NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+    /** @var array<string, array{env: string|false, serverExisted: bool, serverVal: mixed, envArrExisted: bool, envArrVal: mixed}> $savedProxyState */
+    $savedProxyState = [];
+    foreach ($proxyEnvKeys as $pk) {
+        $savedProxyState[$pk] = [
+            'env' => getenv($pk),
+            'serverExisted' => array_key_exists($pk, $_SERVER),
+            'serverVal' => $_SERVER[$pk] ?? null,
+            'envArrExisted' => array_key_exists($pk, $_ENV),
+            'envArrVal' => $_ENV[$pk] ?? null,
+        ];
+    }
+    $loopTmpDir = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'bug60-oauth-' . bin2hex(random_bytes(4));
+    @mkdir($loopTmpDir, 0777, true);
+    $serverScript = $loopTmpDir . DIRECTORY_SEPARATOR . 'oauth-token-server.php';
+    $serverCode = <<<'PHP'
+<?php
+$sock = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+if (!is_resource($sock)) {
+    fwrite(STDERR, "BIND_ERR:$errstr\n");
+    exit(1);
+}
+$name = stream_socket_get_name($sock, false);
+$port = substr((string) $name, strrpos((string) $name, ':') + 1);
+fwrite(STDOUT, "PORT:{$port}\n");
+fflush(STDOUT);
+$deadline = microtime(true) + 15.0;
+$served = 0;
+while (microtime(true) < $deadline && $served < 2) {
+    $read = [$sock];
+    $write = null;
+    $except = null;
+    $changed = @stream_select($read, $write, $except, 1, 0);
+    if ($changed === false || $changed === 0) {
+        continue;
+    }
+    $client = @stream_socket_accept($sock, 1);
+    if (!is_resource($client)) {
+        continue;
+    }
+    stream_set_timeout($client, 2);
+    $raw = '';
+    $headerEnd = false;
+    while (!feof($client)) {
+        $chunk = fread($client, 4096);
+        if ($chunk === false || $chunk === '') {
+            break;
+        }
+        $raw .= $chunk;
+        $headerEnd = strpos($raw, "\r\n\r\n");
+        if ($headerEnd !== false) {
+            break;
+        }
+    }
+    if ($headerEnd !== false) {
+        $headersPart = substr($raw, 0, $headerEnd);
+        $bodySoFar = strlen($raw) - ($headerEnd + 4);
+        if (preg_match('/^content-length:\s*(\d+)/im', $headersPart, $clm) === 1) {
+            $expectedLen = min(1048576, (int) $clm[1]);
+            while ($bodySoFar < $expectedLen && !feof($client)) {
+                $chunk = fread($client, min(4096, $expectedLen - $bodySoFar));
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $bodySoFar += strlen($chunk);
+            }
+        }
+    }
+    $body = '{"access_token":"bug60-refreshed-access","token_type":"Bearer","expires_in":3600}';
+    $resp = "HTTP/1.1 200 OK\r\n"
+        . "Content-Type: application/json\r\n"
+        . "Content-Length: " . strlen($body) . "\r\n"
+        . "Connection: close\r\n\r\n"
+        . $body;
+    fwrite($client, $resp);
+    fclose($client);
+    $served++;
+}
+fclose($sock);
+PHP;
+    file_put_contents($serverScript, $serverCode);
+
+    $proc = null;
+    $pipes = [];
+    $v2PosOk = false;
+    $v2Repro = false;
+    $v2ReturnedRefresh = null;
+    $v2DbRefreshDecrypted = null;
+    try {
+        if (function_exists('putenv')) {
+            putenv('NO_PROXY=127.0.0.1,localhost');
+            putenv('no_proxy=127.0.0.1,localhost');
+            putenv('HTTP_PROXY');
+            putenv('http_proxy');
+            putenv('ALL_PROXY');
+            putenv('all_proxy');
+        }
+        $_SERVER['NO_PROXY'] = '127.0.0.1,localhost';
+        $_SERVER['no_proxy'] = '127.0.0.1,localhost';
+        $_ENV['NO_PROXY'] = '127.0.0.1,localhost';
+        $_ENV['no_proxy'] = '127.0.0.1,localhost';
+        unset($_SERVER['HTTP_PROXY'], $_SERVER['http_proxy'], $_SERVER['ALL_PROXY'], $_SERVER['all_proxy']);
+        unset($_ENV['HTTP_PROXY'], $_ENV['http_proxy'], $_ENV['ALL_PROXY'], $_ENV['all_proxy']);
+        $cmd = [
+            PHP_BINARY,
+            '-d', 'opcache.enable_cli=0',
+            '-d', 'opcache.restrict_api=',
+            '-d', 'date.timezone=UTC',
+            '-d', 'session.auto_start=0',
+            '-d', 'sys_temp_dir=' . $loopTmpDir,
+            '-d', 'session.save_handler=files',
+            '-d', 'session.save_path=' . $loopTmpDir,
+            $serverScript,
+        ];
+        $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (!is_resource($proc)) {
+            throw new RuntimeException('BUG-60 setup failed: could not start loopback OAuth server.');
+        }
+        fclose($pipes[0]);
+        unset($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $port = 0;
+        $portLine = '';
+        $waitDeadline = microtime(true) + 5.0;
+        while (microtime(true) < $waitDeadline) {
+            $r = [$pipes[1]];
+            $w = null;
+            $e = null;
+            if (@stream_select($r, $w, $e, 0, 200000) > 0) {
+                $chunk = fread($pipes[1], 128);
+                if (is_string($chunk) && $chunk !== '') {
+                    $portLine .= $chunk;
+                    if (preg_match('/PORT:(\d+)/', $portLine, $m) === 1) {
+                        $port = (int) $m[1];
+                        break;
+                    }
+                } elseif ($chunk === false || feof($pipes[1])) {
+                    break;
+                }
+            }
+        }
+        if ($port <= 0) {
+            $errOut = stream_get_contents($pipes[2]);
+            throw new RuntimeException('BUG-60 setup failed: loopback OAuth server did not emit PORT (' . trim((string) $errOut) . ').');
+        }
+
+        $oauthProvider = $em->createEntity(OAuthProvider::ENTITY_TYPE, [
+            'name' => 'BUG60 Loopback Provider',
+            'isActive' => true,
+            'clientId' => 'bug60-client-id',
+            'clientSecret' => $crypt->encrypt('bug60-client-secret'),
+            'tokenEndpoint' => "http://127.0.0.1:{$port}/token",
+            'authorizationEndpoint' => 'http://127.0.0.1/auth',
+            'authorizationPrompt' => 'consent',
+        ]);
+        $origRefreshPlain = 'bug60-original-refresh-token';
+        $oauthAccount = $em->createEntity(OAuthAccount::ENTITY_TYPE, [
+            'name' => 'BUG60 OAuth Account',
+            'providerId' => $oauthProvider->getId(),
+            'accessToken' => $crypt->encrypt('bug60-expired-access'),
+            'refreshToken' => $crypt->encrypt($origRefreshPlain),
+            'expiresAt' => DateTime::createNow()->modify('-60 seconds')->getString(),
+        ]);
+
+        $tokens = $tokensProvider->get($oauthAccount->getId());
+        $v2PosOk = $tokens->getAccessToken() === 'bug60-refreshed-access';
+        $v2ReturnedRefresh = $tokens->getRefreshToken();
+
+        $reloadedOAuth = $em->getRDBRepositoryByClass(OAuthAccount::class)->getById($oauthAccount->getId());
+        $dbRefreshEnc = $reloadedOAuth instanceof OAuthAccount ? $reloadedOAuth->getRefreshToken() : null;
+        $v2DbRefreshDecrypted = is_string($dbRefreshEnc) && $dbRefreshEnc !== '' ? $crypt->decrypt($dbRefreshEnc) : null;
+
+        $v2Repro = $v2ReturnedRefresh !== $origRefreshPlain || $v2DbRefreshDecrypted !== $origRefreshPlain;
+    } finally {
+        foreach ($savedProxyState as $pk => $st) {
+            if (function_exists('putenv')) {
+                if ($st['env'] === false) {
+                    putenv($pk);
+                } else {
+                    putenv($pk . '=' . $st['env']);
+                }
+            }
+            if ($st['serverExisted']) {
+                $_SERVER[$pk] = $st['serverVal'];
+            } else {
+                unset($_SERVER[$pk]);
+            }
+            if ($st['envArrExisted']) {
+                $_ENV[$pk] = $st['envArrVal'];
+            } else {
+                unset($_ENV[$pk]);
+            }
+        }
+        foreach ($pipes as $p) {
+            if (is_resource($p)) {
+                fclose($p);
+            }
+        }
+        if (is_resource($proc)) {
+            @proc_terminate($proc);
+            @proc_close($proc);
+        }
+        @unlink($serverScript);
+        @rmdir($loopTmpDir);
+    }
+
+    // --- V3: Entities\Email computed-attribute clear() ignore & partial-load bodyPlain resurrection ---
+    $email = $em->createEntity(Email::ENTITY_TYPE, [
+        'name' => 'BUG60_SECRET_SUBJ',
+        'isHtml' => true,
+        'body' => '<p>BUG60_SECRET_HTML</p>',
+        'bodyPlain' => 'BUG60_SECRET_PLAIN',
+        'status' => Email::STATUS_ARCHIVED,
+    ]);
+
+    $freshPartial = $em->getRDBRepositoryByClass(Email::class)
+        ->select(['id', 'name', 'body'])
+        ->where(['id' => $email->getId()])
+        ->findOne();
+    $v3PosOk = $freshPartial instanceof Email
+        && $freshPartial->get('subject') === 'BUG60_SECRET_SUBJ'
+        && is_string($freshPartial->get('bodyPlain'))
+        && $freshPartial->get('bodyPlain') !== '';
+
+    $v3aSubjectAfterClear = null;
+    $v3aLeaked = false;
+    if ($freshPartial instanceof Email) {
+        $freshPartial->clear('subject');
+        $rawSubj = $freshPartial->get('subject');
+        $v3aSubjectAfterClear = is_string($rawSubj) ? $rawSubj : null;
+        $v3aLeaked = $v3aSubjectAfterClear !== null;
+    }
+
+    $partial2 = $em->getRDBRepositoryByClass(Email::class)
+        ->select(['id', 'name', 'body'])
+        ->where(['id' => $email->getId()])
+        ->findOne();
+    $v3bBodyPlainAfterClear = null;
+    $v3bLeaked = false;
+    if ($partial2 instanceof Email) {
+        $partial2->clear('bodyPlain');
+        // Unfixed 10.1.4 ignores clear('bodyPlain') in Email::getBodyPlain() and still computes plain text from body.
+        $rawBp = $partial2->get('bodyPlain');
+        $v3bBodyPlainAfterClear = is_string($rawBp) ? $rawBp : null;
+        $v3bLeaked = $v3bBodyPlainAfterClear !== null;
+    }
+
+    $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk;
+    $anyBug = $v1Repro || $v2Repro || $v3aLeaked || $v3bLeaked;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBug) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_60_ID,
+        'status' => $status,
+        'expected' => 'Pipeline\MoveService::reOrder() drains FOR UPDATE on MariaDB (V1 hits 1205 under competing X lock), '
+            . 'OAuth\TokensProvider::get() preserves refreshToken when omitted per RFC 6749 §6 (V2), and '
+            . 'Entities\Email honors clear() on subject and cleared partial-load bodyPlain (V3).',
+        'actual' => sprintf(
+            'ctrls(v1Pos=%s,v2Pos=%s,v3Pos=%s); V1_lazyForUpdate=%s(timeout1205=%s); '
+            . 'V2_oauthRefreshWipe=%s(ret=%s,db=%s); V3a_clearSubj=%s(val=%s); V3b_partialBodyPlain=%s(val=%s).',
+            $v1PosOk ? 'Y' : 'N',
+            $v2PosOk ? 'Y' : 'N',
+            $v3PosOk ? 'Y' : 'N',
+            $v1Repro ? 'REPRO' : 'FIXED',
+            $v1LockTimeoutHit ? 'Y' : 'N',
+            $v2Repro ? 'REPRO' : 'FIXED',
+            $v2ReturnedRefresh ?? 'null',
+            $v2DbRefreshDecrypted ?? 'null',
+            $v3aLeaked ? 'REPRO' : 'FIXED',
+            $v3aSubjectAfterClear ?? 'null',
+            $v3bLeaked ? 'REPRO' : 'FIXED',
+            $v3bBodyPlainAfterClear ?? 'null',
+        ),
+        'evidence' => [
+            'v1' => ['posOk' => $v1PosOk, 'lockTimeoutHit' => $v1LockTimeoutHit, 'err' => $v1ErrMsg],
+            'v2' => [
+                'posOk' => $v2PosOk,
+                'returnedRefresh' => $v2ReturnedRefresh,
+                'dbRefresh' => $v2DbRefreshDecrypted,
+                'wiped' => $v2Repro,
+            ],
+            'v3' => [
+                'posOk' => $v3PosOk,
+                'v3aSubjectAfterClear' => $v3aSubjectAfterClear,
+                'v3aLeaked' => $v3aLeaked,
+                'v3bBodyPlainAfterClear' => $v3bBodyPlainAfterClear,
+                'v3bLeaked' => $v3bLeaked,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-61: Optimistic concurrency 409 ConflictSilent field-READ ACL leak (V1) & User.password hash leak (V2),
+ * plus Import::transformFloatString() comma-decimal silent corruption (V3) and Import updateBy description*
+ * SQL LIKE blind exfil oracle bypassing Account read=own and description read=no (V4) — ALL 4 OPEN!
+ *
+ * @return array<string, mixed>
+ */
+function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_61_ID];
+    $password = 'Bug61Pass!123';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var ServiceContainer $adminSvcContainer */
+    $adminSvcContainer = $setupApp->getContainer()->getByClass(ServiceContainer::class);
+    $adminAcctSvc = $adminSvcContainer->getByClass(Account::class);
+
+    // --- V1: Account optimistic concurrency 409 ConflictSilent leaks description (read=no, edit=yes) ---
+    $v1FieldData = json_decode(
+        json_encode([
+            Account::ENTITY_TYPE => [
+                'description' => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_YES,
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR),
+        false,
+        512,
+        JSON_THROW_ON_ERROR
+    );
+
+    $v1User = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug61_occ_user',
+        $password,
+        [
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ],
+        [
+            Role::FIELD_FIELD_DATA => $v1FieldData,
+        ],
+    );
+
+    $createdAcct = $adminAcctSvc->create(
+        (object) [
+            'name' => 'BUG61 Conflict Account',
+            'description' => 'BUG61_DESC_INITIAL',
+        ],
+        CreateParams::create()
+    );
+    $vOldRaw = $createdAcct->get('versionNumber');
+    $vOld = is_int($vOldRaw) ? $vOldRaw : (is_numeric($vOldRaw) ? (int) $vOldRaw : 1);
+
+    $secretDescV2 = 'BUG61_DESC_SECRET_V2_LEAK';
+    $updatedAcct = $adminAcctSvc->update(
+        $createdAcct->getId(),
+        (object) ['description' => $secretDescV2],
+        UpdateParams::create()
+    );
+    $vNewRaw = $updatedAcct->get('versionNumber');
+    $vNew = is_int($vNewRaw) ? $vNewRaw : (is_numeric($vNewRaw) ? (int) $vNewRaw : 0);
+
+    $v1App = reproBootAuthenticatedApp($applicationParams, 'repro_bug61_occ_user', $password);
+    /** @var ServiceContainer $v1SvcContainer */
+    $v1SvcContainer = $v1App->getContainer()->getByClass(ServiceContainer::class);
+    $v1AcctSvc = $v1SvcContainer->getByClass(Account::class);
+
+    $createdAcctId = $createdAcct->getId();
+    if ($createdAcctId === '') {
+        throw new RuntimeException('BUG-61 setup failed: created Account has empty ID.');
+    }
+    $directRead = $v1AcctSvc->read($createdAcctId, ReadParams::create())->getEntity();
+    $v1PosOk = ($vNew > $vOld) && ($directRead->get('description') === null);
+
+    $v1ConflictThrown = false;
+    $v1LeakedDesc = null;
+    try {
+        $v1AcctSvc->update(
+            $createdAcctId,
+            (object) ['description' => 'BUG61_USER_CONFLICT_ATTEMPT'],
+            UpdateParams::create()->withVersionNumber($vOld)
+        );
+    } catch (Conflict $conflictEx) {
+        $v1ConflictThrown = true;
+        $body = $conflictEx->getBody();
+        if (is_string($body) && $body !== '') {
+            $decoded = json_decode($body, false);
+            if (is_object($decoded) && isset($decoded->values) && is_object($decoded->values) && property_exists($decoded->values, 'description')) {
+                $rawDesc = $decoded->values->description;
+                $v1LeakedDesc = is_string($rawDesc) ? $rawDesc : null;
+            }
+        }
+    }
+    $v1Repro = $v1ConflictThrown && $v1LeakedDesc === $secretDescV2;
+
+    // --- V2: OptimisticProcessor::process() leaks raw bcrypt User.password hash ---
+    $loadedUser = $em->getRDBRepositoryByClass(User::class)->getById($v1User->getId());
+    $origHashRaw = $loadedUser instanceof User ? $loadedUser->get('password') : null;
+    $origHash = is_string($origHashRaw) ? $origHashRaw : '';
+    $v2PosOk = $loadedUser instanceof User && str_starts_with($origHash, '$');
+
+    $v2LeakedHash = false;
+    if ($loadedUser instanceof User) {
+        $loadedUser->setFetched('versionNumber', 2);
+        $loadedUser->set('password', 'bug61-new-password-attempt');
+        /** @var OptimisticProcessor $optProcessor */
+        $optProcessor = $setupApp->getInjectableFactory()->create(OptimisticProcessor::class);
+        $optResult = $optProcessor->process($loadedUser, 1);
+        if (
+            $optResult !== null
+            && property_exists($optResult->values, 'password')
+            && $optResult->values->password === $origHash
+        ) {
+            $v2LeakedHash = true;
+        }
+    }
+
+    // --- V3 & V4: Import float decimalMark=',' silent corruption + updateBy description* SQL LIKE blind oracle ---
+    $impFieldData = json_decode(
+        json_encode([
+            Account::ENTITY_TYPE => [
+                'description' => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR),
+        false,
+        512,
+        JSON_THROW_ON_ERROR
+    );
+
+    $impUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug61_importer',
+        $password,
+        [
+            ImportEntity::ENTITY_TYPE => true,
+            Opportunity::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ],
+        [
+            Role::FIELD_FIELD_DATA => $impFieldData,
+        ],
+    );
+
+    $impApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug61_importer', $password);
+    /** @var EntityManager $impEm */
+    $impEm = $impApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $impLoggedUser */
+    $impLoggedUser = $impApp->getContainer()->getByClass(User::class);
+
+    // V3: decimalMark=',' silent float corruption on Opportunity.amount
+    $v3Csv = "name,amount,closeDate\n"
+        . "BUG61_VALID_COMMA,\"1 234,56\",2026-12-31\n"
+        . "BUG61_MULTI_COMMA,\"1,234,567\",2026-12-31\n"
+        . "BUG61_TRAIL_ALPHA,\"12,34abc\",2026-12-31\n"
+        . "BUG61_SPACE_AFTER,\"1 234, 56\",2026-12-31\n";
+    $v3Att = reproCreateCsvAttachment($impEm, 'bug61-float.csv', $v3Csv);
+    /** @var ImportTool $v3Import */
+    $v3Import = $impApp->getInjectableFactory()->create(ImportTool::class);
+    $v3Import
+        ->setUser($impLoggedUser)
+        ->setEntityType(Opportunity::ENTITY_TYPE)
+        ->setAttributeList(['name', 'amount', 'closeDate'])
+        ->setAttachmentId($v3Att->getId())
+        ->setParams(
+            ImportParams::create()
+                ->withAction(ImportParams::ACTION_CREATE)
+                ->withHeaderRow(true)
+                ->withSkipDuplicateChecking(true)
+                ->withDecimalMark(',')
+        );
+    $v3Import->run();
+
+    $getOppAmount = static function (string $oppName) use ($em): ?float {
+        $opp = $em->getRDBRepositoryByClass(Opportunity::class)
+            ->where(['name' => $oppName])
+            ->findOne();
+        if (!$opp instanceof Opportunity) {
+            return null;
+        }
+        $val = $opp->get('amount');
+
+        return is_numeric($val) ? (float) $val : null;
+    };
+
+    $v3ValidAmt = $getOppAmount('BUG61_VALID_COMMA');
+    $v3MultiAmt = $getOppAmount('BUG61_MULTI_COMMA');
+    $v3AlphaAmt = $getOppAmount('BUG61_TRAIL_ALPHA');
+    $v3SpaceAmt = $getOppAmount('BUG61_SPACE_AFTER');
+
+    $v3PosOk = $v3ValidAmt !== null && abs($v3ValidAmt - 1234.56) < 0.001;
+    $v3Repro = ($v3MultiAmt !== null) || ($v3AlphaAmt !== null) || ($v3SpaceAmt !== null);
+
+    // V4: updateBy description* blind SQL LIKE exfil oracle bypassing Account read=own & description read=no
+    $victimAcct = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG61 Victim Account',
+        'description' => 'BUG61_SECRET_ORACLE_TOKEN_XYZ',
+    ]);
+
+    /** @var ServiceContainer $impSvcContainer */
+    $impSvcContainer = $impApp->getContainer()->getByClass(ServiceContainer::class);
+    $impAcctSvc = $impSvcContainer->getByClass(Account::class);
+    $victimAcctId = $victimAcct->getId();
+    if ($victimAcctId === '') {
+        throw new RuntimeException('BUG-61 setup failed: victim Account has empty ID.');
+    }
+    $v4PosOk = false;
+    try {
+        $impAcctSvc->read($victimAcctId, ReadParams::create());
+    } catch (Forbidden) {
+        $v4PosOk = true;
+    }
+
+    $v4Csv = "description\n"
+        . "%BUG61_SECRET_ORACLE_TOKEN%\n"
+        . "%BUG61_NO_SUCH_TOKEN_999%\n";
+    $v4Att = reproCreateCsvAttachment($impEm, 'bug61-oracle.csv', $v4Csv);
+    /** @var ImportTool $v4Import */
+    $v4Import = $impApp->getInjectableFactory()->create(ImportTool::class);
+    $v4BlockedBy = null;
+    $v4ErrorTypes = [];
+    try {
+        $v4Result = $v4Import
+            ->setUser($impLoggedUser)
+            ->setEntityType(Account::ENTITY_TYPE)
+            ->setAttributeList(['description*'])
+            ->setAttachmentId($v4Att->getId())
+            ->setParams(
+                ImportParams::create()
+                    ->withAction(ImportParams::ACTION_UPDATE)
+                    ->withHeaderRow(true)
+                    ->withUpdateBy([0])
+            )
+            ->run();
+
+        $v4ImportId = $v4Result->getId();
+        if (is_string($v4ImportId) && $v4ImportId !== '') {
+            $errRows = $em->getRDBRepositoryByClass(ImportError::class)
+                ->where(['importId' => $v4ImportId])
+                ->order('rowIndex')
+                ->find();
+            foreach ($errRows as $errRow) {
+                $rIdx = $errRow->get('rowIndex');
+                $rType = $errRow->get('type');
+                if (is_int($rIdx) && is_string($rType)) {
+                    $v4ErrorTypes[$rIdx] = $rType;
+                }
+            }
+        }
+    } catch (BadRequest|Forbidden $v4BlockedEx) {
+        $v4BlockedBy = $v4BlockedEx::class;
+    }
+    // With withHeaderRow(true), Import indexes data rows strictly 1-based (rowIndex=1 matching token, rowIndex=2 non-matching).
+    if ($v4BlockedBy !== null) {
+        $v4Row0Type = 'BLOCKED';
+        $v4Row1Type = 'BLOCKED';
+        $v4Repro = false;
+    } else {
+        $v4Row0Type = $v4ErrorTypes[1] ?? 'NONE';
+        $v4Row1Type = $v4ErrorTypes[2] ?? 'NONE';
+        $v4Repro = $v4Row0Type === ImportError::TYPE_NO_ACCESS && $v4Row1Type === ImportError::TYPE_NOT_FOUND;
+    }
+
+    $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk;
+    $anyBug = $v1Repro || $v2LeakedHash || $v3Repro || $v4Repro;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBug) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_61_ID,
+        'status' => $status,
+        'expected' => 'Optimistic 409 ConflictSilent strips read=no fields (V1), OptimisticProcessor never exposes '
+            . 'User.password bcrypt hash (V2), Import rejects malformed comma-decimal floats (V3), and Import updateBy '
+            . 'cannot distinguish forbidden records via description* LIKE oracle (V4).',
+        'actual' => sprintf(
+            'ctrls(v1Pos=%s,v2Pos=%s,v3Pos=%s,v4Pos=%s); V1_occDescLeak=%s(409=%s); V2_occPwdHashLeak=%s; '
+            . 'V3_floatCorrupt=%s(multi=%s,alpha=%s,space=%s); V4_likeOracle=%s(row0=%s,row1=%s).',
+            $v1PosOk ? 'Y' : 'N',
+            $v2PosOk ? 'Y' : 'N',
+            $v3PosOk ? 'Y' : 'N',
+            $v4PosOk ? 'Y' : 'N',
+            $v1Repro ? 'REPRO' : 'FIXED',
+            $v1ConflictThrown ? 'Y' : 'N',
+            $v2LeakedHash ? 'REPRO' : 'FIXED',
+            $v3Repro ? 'REPRO' : 'FIXED',
+            $v3MultiAmt !== null ? (string) $v3MultiAmt : 'null',
+            $v3AlphaAmt !== null ? (string) $v3AlphaAmt : 'null',
+            $v3SpaceAmt !== null ? (string) $v3SpaceAmt : 'null',
+            $v4Repro ? 'REPRO' : 'FIXED',
+            $v4Row0Type,
+            $v4Row1Type,
+        ),
+        'evidence' => [
+            'v1' => [
+                'posOk' => $v1PosOk,
+                'vOld' => $vOld,
+                'vNew' => $vNew,
+                'conflictThrown' => $v1ConflictThrown,
+                'leakedDescription' => $v1LeakedDesc,
+                'reproduced' => $v1Repro,
+            ],
+            'v2' => ['posOk' => $v2PosOk, 'leakedHash' => $v2LeakedHash],
+            'v3' => [
+                'posOk' => $v3PosOk,
+                'validAmt' => $v3ValidAmt,
+                'multiAmt' => $v3MultiAmt,
+                'alphaAmt' => $v3AlphaAmt,
+                'spaceAmt' => $v3SpaceAmt,
+                'reproduced' => $v3Repro,
+            ],
+            'v4' => [
+                'posOk' => $v4PosOk,
+                'blockedBy' => $v4BlockedBy,
+                'row0ErrorType' => $v4Row0Type,
+                'row1ErrorType' => $v4Row1Type,
+                'reproduced' => $v4Repro,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -26162,6 +27213,17 @@ try {
             $adminPassword,
         ),
         BUG_58_ID => static fn (): array => runBug58ArrayValueNumericStringCoercionAndTruncationLoss($setupApp),
+        BUG_59_ID => static fn (): array => runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_60_ID => static fn (): array => runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection(
+            $setupApp,
+        ),
+        BUG_61_ID => static fn (): array => runBug61OptimisticConflictAndImportFloatLikeAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
     ];
 
     $results = [];

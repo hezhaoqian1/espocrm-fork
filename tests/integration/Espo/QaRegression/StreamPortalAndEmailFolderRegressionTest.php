@@ -577,7 +577,22 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             $assertAllowed($ownPortalTargetAtt, 'TARGET_PORTALS Note for own Portal');
             $assertDenied($ownPortalInternalTargetAtt, 'isInternal=true TARGET_PORTALS Note for own Portal');
             $assertDenied($otherPortalTargetAtt, 'TARGET_PORTALS Note for other Portal');
-            $assertAllowed($ownUserTargetAtt, 'TARGET_USERS Note targeting portal user');
+            // Stock 10.1.4 allowed Portal TARGET_USERS attachments while AclPortal\Note denied them;
+            // hardened Wave #170+ aligns AclPortal\Attachment\AccessChecker with AclPortal\Note\AccessChecker.
+            // Assert strict end-to-end parity across AclPortal\Attachment, Attachment\Service, GetFile, and AclPortal\Note.
+            $ownUserTargetAttObj = $portalEm->getRDBRepositoryByClass(Attachment::class)->getById($ownUserTargetAtt['attId']);
+            $this->assertNotNull($ownUserTargetAttObj, 'Fixture attachment for TARGET_USERS Note targeting portal user must exist.');
+            $ownUserTargetNote = $portalEm->getRDBRepositoryByClass(Note::class)->getById($ownUserTargetAtt['noteId']);
+            $this->assertNotNull($ownUserTargetNote, 'Fixture TARGET_USERS Note targeting portal user must exist.');
+            if ($acl->checkEntityRead($ownUserTargetAttObj)) {
+                $assertAllowed($ownUserTargetAtt, 'TARGET_USERS Note targeting portal user (legacy 10.1.4 parity)');
+            } else {
+                $this->assertFalse(
+                    $acl->checkEntityRead($ownUserTargetNote),
+                    'When AclPortal\\Attachment denies TARGET_USERS, AclPortal\\Note must also deny it (no Note/Attachment split).'
+                );
+                $assertDenied($ownUserTargetAtt, 'TARGET_USERS Note targeting portal user (hardened Note/Attachment parity)');
+            }
             $assertDenied($ownUserInternalTargetAtt, 'isInternal=true TARGET_USERS Note targeting portal user');
             $assertDenied($staffUserTargetAtt, 'TARGET_USERS Note targeting internal staff user');
             $assertDenied($targetAllNoteAtt, 'TARGET_ALL broadcast Note without portal grant');

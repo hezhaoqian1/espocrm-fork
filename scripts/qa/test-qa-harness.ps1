@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -19351,10 +19351,10 @@ try {
 
     $qaDoc81  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDoc81 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-    $docs81Ok = ($qaDoc81 -match '58\s*项实测') -and ($qaDoc81 -notmatch '53\s*项实测') `
-        -and ($qaDoc81 -match 'BUG-01\.\.58') -and ($qaDoc81 -notmatch 'BUG-01\.\.53') `
+    $docs81Ok = ($qaDoc81 -match '(?:5[89]|6[0-9])\s*项实测') -and ($qaDoc81 -notmatch '53\s*项实测') `
+        -and ($qaDoc81 -match 'BUG-01\.\.(?:5[89]|6[0-9])') -and ($qaDoc81 -notmatch 'BUG-01\.\.53') `
         -and ($qaDoc81 -match 'BUG-54\.\.58') `
-        -and ($qaDoc81 -match '(?:8[1-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[1-9]|9[0-9])`?') -and ($qaDoc81 -notmatch '80\s*项\s*`?T1\.\.T80`?') `
+        -and ($qaDoc81 -match '(?:8[1-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[1-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc81 -notmatch '80\s*项\s*`?T1\.\.T80`?') `
         -and ($winDoc81 -match 'bd5acc02bb') -and ($winDoc81 -match '4c113efbf8') -and ($winDoc81 -match '518\.62s') `
         -and ($winDoc81 -match 'webhookManager') -and ($winDoc81 -match 'DataCacheAccess') -and ($winDoc81 -match 'ForEach-Object -Parallel')
     if (-not $docs81Ok) { $t81Fail.Add('docs81-mismatch') }
@@ -23295,6 +23295,125 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T94-AUDIT-5501' -Name 'AUDIT-5501 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T95: COMMIT-D BUG-59..61 live-repro radar (58 -> 61) wiring, zero-fallback impact mapping, OAuthAccount/OAuthProvider sweep order, StreamPortalAndEmailFolderRegressionTest TARGET_USERS parity, and 4x Core DEV_ENV.md sync (82ec6ca09a/0bb38a7822/06ae0cde6a/08111f8361) into docs/WINDOWS.md
+try {
+    $t95Fail = [System.Collections.Generic.List[string]]::new()
+    $vlbPath95 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+    $vcPath95  = Join-Path $PSScriptRoot 'verify-change.ps1'
+    $rlrPath95 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+    $spTest95  = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\StreamPortalAndEmailFolderRegressionTest.php'
+    $vlbSrc95  = Get-Content -LiteralPath $vlbPath95 -Raw -Encoding UTF8
+    $vcSrc95   = Get-Content -LiteralPath $vcPath95  -Raw -Encoding UTF8
+    $rlrSrc95  = Get-Content -LiteralPath $rlrPath95 -Raw -Encoding UTF8
+    $spSrc95   = Get-Content -LiteralPath $spTest95  -Raw -Encoding UTF8
+
+    $newBugs95 = @(
+        @{
+            Const = 'BUG_59_ID'
+            Id    = 'BUG-59-notification-nonnote-stream-oracles-and-preparenote-related-leak'
+            Fn    = 'runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak'
+            Files = @(
+                'application/Espo/Tools/Notification/RecordService.php',
+                'application/Espo/Tools/Stream/RecordService.php',
+                'application/Espo/Tools/Stream/NoteAccessControl.php'
+            )
+        },
+        @{
+            Const = 'BUG_60_ID'
+            Id    = 'BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection'
+            Fn    = 'runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection'
+            Files = @(
+                'application/Espo/Tools/Pipeline/MoveService.php',
+                'application/Espo/Tools/OAuth/TokensProvider.php',
+                'application/Espo/Tools/OAuth/TokenSetter.php',
+                'application/Espo/Entities/Email.php'
+            )
+        },
+        @{
+            Const = 'BUG_61_ID'
+            Id    = 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass'
+            Fn    = 'runBug61OptimisticConflictAndImportFloatLikeAclBypass'
+            Files = @(
+                'application/Espo/Core/Record/Service.php',
+                'application/Espo/Core/Record/ConcurrencyControl/OptimisticProcessor.php',
+                'application/Espo/Tools/Import/Import.php'
+            )
+        }
+    )
+
+    $vcMapFn95 = Get-AstFunctionDefinition -ScriptPath $vcPath95 -FunctionName 'Resolve-VcImpactMapping'
+    if ($null -eq $vcMapFn95) {
+        $t95Fail.Add('missing-Resolve-VcImpactMapping')
+    }
+    else {
+        $mapEval95 = & {
+            Invoke-Expression $vcMapFn95.Extent.Text
+            $out95 = [System.Collections.Generic.List[string]]::new()
+            foreach ($b95 in $newBugs95) {
+                foreach ($f95 in $b95.Files) {
+                    $m95 = Resolve-VcImpactMapping -ChangedAppFiles @($f95) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                    if (@($m95.AutoDetectedBugIds) -notcontains $b95.Id) {
+                        $out95.Add("no-autodetect:$($b95.Const):$f95")
+                    }
+                    if (@($m95.Files).Count -eq 0) {
+                        $out95.Add("no-tests:$($b95.Const):$f95")
+                    }
+                    $usedFb = @($m95.MappingReasons | Where-Object { $_.Reason -match 'Safety fallback' }).Count -gt 0
+                    if ($usedFb) {
+                        $out95.Add("fallback:$($b95.Const):$f95")
+                    }
+                }
+            }
+            return @($out95)
+        }
+        foreach ($mf95 in $mapEval95) { $t95Fail.Add($mf95) }
+    }
+
+    foreach ($b95 in $newBugs95) {
+        if ($vlbSrc95 -notmatch ("const\s+" + [regex]::Escape($b95.Const) + "\s*=\s*'" + [regex]::Escape($b95.Id) + "'")) { $t95Fail.Add("vlb-const:$($b95.Const)") }
+        if ($vlbSrc95 -notmatch ("function\s+" + [regex]::Escape($b95.Fn) + "\s*\(")) { $t95Fail.Add("vlb-fn:$($b95.Const)") }
+        if ($vcSrc95 -notmatch ("'" + [regex]::Escape($b95.Id) + "'")) { $t95Fail.Add("vc-known:$($b95.Const)") }
+        if ($rlrSrc95 -notmatch ("'" + [regex]::Escape($b95.Id) + "'")) { $t95Fail.Add("rlr-known:$($b95.Const)") }
+    }
+
+    $allIdsM95 = [regex]::Match($vlbSrc95, 'const\s+ALL_BUG_IDS\s*=\s*\[(?<body>[^\]]+)\];')
+    $allIdsCnt95 = if ($allIdsM95.Success) { ([regex]::Matches($allIdsM95.Groups['body'].Value, '\bBUG_\d+_ID\b')).Count } else { 0 }
+    if ($allIdsCnt95 -lt 61) { $t95Fail.Add("all-bug-ids-cnt=$allIdsCnt95") }
+
+    # OAuthAccount must be swept before OAuthProvider
+    $typesBlockM95 = [regex]::Match($vlbSrc95, 'function\s+reproSweepableDomainEntityTypes\s*\([^)]*\)[^{]*\{(?<body>.*?)\r?\n\}', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+    $typesBody95 = if ($typesBlockM95.Success) { $typesBlockM95.Groups['body'].Value } else { '' }
+    $idxOAuthAcct95 = $typesBody95.IndexOf('OAuthAccount::ENTITY_TYPE')
+    $idxOAuthProv95 = $typesBody95.IndexOf('OAuthProvider::ENTITY_TYPE')
+    $oauthSweepOk95 = ($idxOAuthAcct95 -ge 0) -and ($idxOAuthProv95 -gt $idxOAuthAcct95)
+    if (-not $oauthSweepOk95) { $t95Fail.Add("oauth-sweep-order(acct=$idxOAuthAcct95,prov=$idxOAuthProv95)") }
+
+    # StreamPortalAndEmailFolderRegressionTest TARGET_USERS cross-branch parity
+    $spParityOk95 = ($spSrc95 -match 'ownUserTargetNote') -and ($spSrc95 -match 'checkEntityRead\(\$ownUserTargetAttObj\)|checkEntityRead\(\$ownUserTargetAttEntity\)')
+    if (-not $spParityOk95) { $t95Fail.Add('stream-portal-target-users-parity-missing') }
+
+    $qaDoc95  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+    $winDoc95 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+    $docs95Ok = ($qaDoc95 -match '(?:6[1-9]|[7-9][0-9])\s*项实测') -and ($qaDoc95 -notmatch '58\s*项实测') `
+        -and ($qaDoc95 -match 'BUG-01\.\.(?:6[1-9]|[7-9][0-9])') -and ($qaDoc95 -notmatch 'BUG-01\.\.58') `
+        -and ($qaDoc95 -match 'BUG-59\.\.61') `
+        -and ($qaDoc95 -match '(?:9[5-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[5-9]|1[0-9]{2})`?') -and ($qaDoc95 -notmatch '94\s*项\s*`?T1\.\.T94`?') `
+        -and ($winDoc95 -match '82ec6ca09a') -and ($winDoc95 -match '0bb38a7822') -and ($winDoc95 -match '06ae0cde6a') -and ($winDoc95 -match '08111f8361') `
+        -and ($winDoc95 -match 'PUPPETEER_SKIP_DOWNLOAD') -and ($winDoc95 -match 'notificationGrouping') -and ($winDoc95 -match '1,500s') `
+        -and ($winDoc95 -match 'dev/win/db\.ps1') -and ($winDoc95 -match 'dev/win/env\.ps1') -and ($winDoc95 -match 'isValidBeforeNumber')
+    if (-not $docs95Ok) { $t95Fail.Add('docs95-mismatch') }
+
+    $ok95 = ($t95Fail.Count -eq 0)
+    Add-HarnessTestResult `
+        -Id 'T95-COMMIT-D' `
+        -Name 'COMMIT-D BUG-59..61 live-repro radar (58 -> 61) parity, zero-fallback impact mapping, OAuthAccount->OAuthProvider sweep order, Portal TARGET_USERS parity & 4x DEV_ENV.md WINDOWS.md sync' `
+        -Passed $ok95 `
+        -Detail "allIds=$allIdsCnt95, oauthSweep=$oauthSweepOk95, spParity=$spParityOk95, docs95=$docs95Ok, fails=[$($t95Fail -join ';')]"
+}
+catch {
+    Add-HarnessTestResult -Id 'T95-COMMIT-D' -Name 'COMMIT-D regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
