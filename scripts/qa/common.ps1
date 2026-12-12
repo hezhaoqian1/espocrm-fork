@@ -2188,19 +2188,6 @@ function Get-QaRepoBuildFingerprint {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
 
-    $dirtyAppInstall = ($dirtyLines.Count -gt 0)
-    $dirtySig = ''
-    if ($dirtyAppInstall) {
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes(($dirtyLines -join "`n"))
-            $dirtySig = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
-        }
-        finally {
-            $sha.Dispose()
-        }
-    }
-
     $getFileSha256 = {
         param([string]$FilePath)
         if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
@@ -2214,6 +2201,41 @@ function Get-QaRepoBuildFingerprint {
         finally {
             $fs.Dispose()
             $hasher.Dispose()
+        }
+    }
+
+    $dirtyAppInstall = ($dirtyLines.Count -gt 0)
+    $dirtySig = ''
+    if ($dirtyAppInstall) {
+        $dirtyDigestEntries = [System.Collections.Generic.List[string]]::new()
+        foreach ($dl in $dirtyLines) {
+            $relEntry = if ($dl.Length -ge 4) { $dl.Substring(3) } else { '' }
+            if ($relEntry -match ' -> ') {
+                $relEntry = ($relEntry -split ' -> ', 2)[1]
+            }
+            $relClean = $relEntry.Trim().Trim('"').Replace('/', '\')
+            $contentTag = '<missing-path>'
+            if (-not [string]::IsNullOrWhiteSpace($relClean)) {
+                $absDirty = Join-Path $RepoRoot $relClean
+                if (Test-Path -LiteralPath $absDirty -PathType Leaf) {
+                    $contentTag = & $getFileSha256 $absDirty
+                }
+                elseif (Test-Path -LiteralPath $absDirty -PathType Container) {
+                    $contentTag = '<dir>'
+                }
+                else {
+                    $contentTag = '<deleted>'
+                }
+            }
+            $dirtyDigestEntries.Add("${dl}|${contentTag}")
+        }
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes(($dirtyDigestEntries -join "`n"))
+            $dirtySig = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $sha.Dispose()
         }
     }
 
@@ -3599,6 +3621,18 @@ function Test-QaLiveReproGate {
         return ($null -ne $v) -and (($v -is [int]) -or ($v -is [long]))
     }
 
+    if ($ExpectAllReproduced -and $ExpectAllFixed) {
+        $reasons.Add('mutually exclusive flags: cannot specify both -ExpectAllReproduced and -ExpectAllFixed')
+        return [PSCustomObject]@{
+            RunnerClean    = $false
+            GatePassed     = $false
+            Total          = 0
+            Reproduced     = 0
+            Fixed          = 0
+            Errors         = 1
+            FailureReasons = @($reasons)
+        }
+    }
     if ($PhpExitCode -ne 0) {
         $reasons.Add("verify-live-bugs.php exited with code $PhpExitCode")
     }

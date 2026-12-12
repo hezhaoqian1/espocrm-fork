@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -10295,8 +10295,17 @@ use Espo\Core\Utils\Security\UrlCheck;
 use GuzzleHttp\Psr7\Request as GuzzlePsr7Request;
 use Symfony\Component\Process\Process;
 
-$prevNoProxy = getenv('NO_PROXY');
-$prevNoProxyLower = getenv('no_proxy');
+$proxyKeys53 = ['NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+$savedProxy53 = [];
+foreach ($proxyKeys53 as $pk53) {
+    $savedProxy53[$pk53] = [
+        'env' => getenv($pk53),
+        'serverExisted' => array_key_exists($pk53, $_SERVER),
+        'serverVal' => $_SERVER[$pk53] ?? null,
+        'envArrExisted' => array_key_exists($pk53, $_ENV),
+        'envArrVal' => $_ENV[$pk53] ?? null,
+    ];
+}
 $routerFile = null;
 $server = null;
 
@@ -10309,8 +10318,20 @@ $rtTimeout = false;
 $rtDirectSsrf = false;
 
 try {
-    putenv('NO_PROXY=127.0.0.1,localhost');
-    putenv('no_proxy=127.0.0.1,localhost');
+    if (function_exists('putenv')) {
+        putenv('NO_PROXY=127.0.0.1,localhost');
+        putenv('no_proxy=127.0.0.1,localhost');
+        putenv('HTTP_PROXY');
+        putenv('http_proxy');
+        putenv('ALL_PROXY');
+        putenv('all_proxy');
+    }
+    $_SERVER['NO_PROXY'] = '127.0.0.1,localhost';
+    $_SERVER['no_proxy'] = '127.0.0.1,localhost';
+    $_ENV['NO_PROXY'] = '127.0.0.1,localhost';
+    $_ENV['no_proxy'] = '127.0.0.1,localhost';
+    unset($_SERVER['HTTP_PROXY'], $_SERVER['http_proxy'], $_SERVER['ALL_PROXY'], $_SERVER['all_proxy']);
+    unset($_ENV['HTTP_PROXY'], $_ENV['http_proxy'], $_ENV['ALL_PROXY'], $_ENV['all_proxy']);
 
     $reservePort = static function (): int {
         $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
@@ -10518,9 +10539,24 @@ PHP);
     if ($routerFile !== null && is_file($routerFile)) {
         @unlink($routerFile);
     }
-    if (function_exists('putenv')) {
-        putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
-        putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+    foreach ($savedProxy53 as $pk53 => $st53) {
+        if (function_exists('putenv')) {
+            if ($st53['env'] === false) {
+                putenv($pk53);
+            } else {
+                putenv($pk53 . '=' . $st53['env']);
+            }
+        }
+        if ($st53['serverExisted']) {
+            $_SERVER[$pk53] = $st53['serverVal'];
+        } else {
+            unset($_SERVER[$pk53]);
+        }
+        if ($st53['envArrExisted']) {
+            $_ENV[$pk53] = $st53['envArrVal'];
+        } else {
+            unset($_ENV[$pk53]);
+        }
     }
 }
 
@@ -24059,6 +24095,169 @@ exit ([int]$sc.exitCode)
 }
 catch {
     Add-HarnessTestResult -Id 'T97-AUDIT-5701' -Name 'AUDIT-5701 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T98: AUDIT-5801 Q58-01..Q58-05 (BUG-61 V1 forced-409 readable+secret conflict, V3 entity-existence & ImportError check, V4 update-count/victim-reload/TYPE_NOT_FOUND oracle guard & unused ConflictSilent removal; BUG-60 V2 single-serve exit + TEMP/TMP/TMPDIR env + graceful wait & recursive cleanup; Get-QaRepoBuildFingerprint dirty file-content SHA-256 hashing; Get-VcLiveReproRunnerState strict _exitCode & Test-QaLiveReproGate mutually-exclusive flags; verify-change User.json BUG-61 auto-detect, T53 3-layer proxy isolation & docs98)
+try {
+    $t98Dir = Join-Path $tmpRoot ("qa-harness-t98-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t98Dir -Force | Out-Null
+    try {
+        $vlbPath98 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $vlbSrc98 = Get-Content -LiteralPath $vlbPath98 -Raw -Encoding UTF8
+        $vcPath98 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $qaDoc98 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+
+        # Q58-01: BUG-61 V1/V3/V4 strict anti-false-FIXED assertions + no unused ConflictSilent import
+        $q5801Fail = [System.Collections.Generic.List[string]]::new()
+        if ($vlbSrc98 -match '(?m)^\s*use\s+Espo\\Core\\Exceptions\\ConflictSilent\s*;') { $q5801Fail.Add('unused-ConflictSilent-import') }
+        $bug61M98 = [regex]::Match($vlbSrc98, '(?s)function\s+runBug61OptimisticConflictAndImportFloatLikeAclBypass\b.*?(?=\r?\nfunction\s+|\r?\n/\*\*|\z)')
+        if (-not $bug61M98.Success) {
+            $q5801Fail.Add('missing-runBug61-fn')
+        }
+        else {
+            $b61 = $bug61M98.Value
+            # V1: admin concurrent update & caller conflict attempt must modify BOTH readable 'name' AND read=no 'description', and $v1PosOk must require $v1ConflictThrown + readable name in conflict values
+            if ($b61 -notmatch "'name'\s*=>\s*'BUG61 Conflict Account V2'") { $q5801Fail.Add('v1-admin-missing-readable-name-update') }
+            if ($b61 -notmatch "'name'\s*=>\s*'BUG61_USER_NAME_ATTEMPT'") { $q5801Fail.Add('v1-caller-missing-readable-name-conflict') }
+            if ($b61 -notmatch '\$v1PosOk\s*=[^\r\n;]*\$v1ConflictThrown') { $q5801Fail.Add('v1-posOk-missing-v1ConflictThrown') }
+            if ($b61 -notmatch '\$v1HasReadableNameInConflict') { $q5801Fail.Add('v1-missing-readable-name-in-conflict-check') }
+            # V3: must inspect entity existence (not only numeric amount) AND ImportError rows for malformed comma-float rows
+            if ($b61 -notmatch '\$v3MultiExists' -or $b61 -notmatch '\$v3AlphaExists' -or $b61 -notmatch '\$v3SpaceExists') { $q5801Fail.Add('v3-missing-entity-existence-checks') }
+            if ($b61 -notmatch '\$v3ErrorCount') { $q5801Fail.Add('v3-missing-import-error-count-check') }
+            # V4: must check getCountUpdated(), reload victimAcct untouched, flag any row0!=row1 divergence, and validate TYPE_NOT_FOUND parity when not blocked
+            if ($b61 -notmatch 'getCountUpdated\(\)') { $q5801Fail.Add('v4-missing-getCountUpdated') }
+            if ($b61 -notmatch '\$v4VictimUntouched') { $q5801Fail.Add('v4-missing-victim-reload-untouched') }
+            if ($b61 -notmatch '\$v4Row0Type\s*!==\s*\$v4Row1Type') { $q5801Fail.Add('v4-missing-any-divergence-check') }
+            if ($b61 -notmatch '\$v4OutcomeOk') { $q5801Fail.Add('v4-missing-outcome-validity-guard') }
+        }
+        $q5801Ok = ($q5801Fail.Count -eq 0)
+
+        # Q58-02: BUG-60 V2 single-serve exit ($served < 1), explicit TEMP/TMP/TMPDIR child env, graceful wait before terminate & recursive temp dir cleanup
+        $q5802Fail = [System.Collections.Generic.List[string]]::new()
+        $bug60M98 = [regex]::Match($vlbSrc98, '(?s)function\s+runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection\b.*?(?=\r?\nfunction\s+|\r?\n/\*\*|\z)')
+        if (-not $bug60M98.Success) {
+            $q5802Fail.Add('missing-runBug60-fn')
+        }
+        else {
+            $b60 = $bug60M98.Value
+            if ($b60 -match '\$served\s*<\s*2' -or $b60 -notmatch '\$served\s*<\s*1') { $q5802Fail.Add('v2-server-not-single-serve') }
+            if ($b60 -notmatch '\$loopChildEnv\[''TEMP''\]' -or $b60 -notmatch '\$loopChildEnv\[''TMP''\]' -or $b60 -notmatch '\$loopChildEnv\[''TMPDIR''\]' -or $b60 -notmatch 'proc_open\(\$cmd\s*,[^\r\n;]*,\s*\$pipes\s*,\s*null\s*,\s*\$loopChildEnv\)') { $q5802Fail.Add('v2-missing-explicit-temp-child-env') }
+            if ($b60 -notmatch 'proc_get_status\(\$proc\)') { $q5802Fail.Add('v2-missing-graceful-exit-wait') }
+            if ($b60 -notmatch 'RecursiveDirectoryIterator' -and $b60 -notmatch 'reproRemoveDirRecursive') { $q5802Fail.Add('v2-missing-recursive-tmp-cleanup') }
+        }
+        $q5802Ok = ($q5802Fail.Count -eq 0)
+
+        # Q58-03: Get-QaRepoBuildFingerprint hashes dirty working-tree file bytes even when LastWriteTimeUtc is unchanged
+        $q5803Fail = [System.Collections.Generic.List[string]]::new()
+        $repo98 = Join-Path $t98Dir 'git-dirty-hash-repo'
+        $probeFile98 = Join-Path $repo98 'application\Espo\Probe98.php'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $probeFile98) -Force | Out-Null
+        $prevNative98a = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git init -q $repo98 2>&1
+            $null = & git -C $repo98 config user.email 'qa@example.test' 2>&1
+            $null = & git -C $repo98 config user.name 'QA Harness' 2>&1
+            [System.IO.File]::WriteAllText($probeFile98, "<?php`nreturn 'v0';`n", [System.Text.UTF8Encoding]::new($false))
+            $null = & git -C $repo98 add -A 2>&1
+            $null = & git -C $repo98 commit -q -m 'init' 2>&1
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative98a }
+        $fixedMtime98 = [DateTime]::SpecifyKind([DateTime]::Parse('2026-01-01T00:00:00Z'), [System.DateTimeKind]::Utc)
+        [System.IO.File]::WriteAllText($probeFile98, "<?php`nreturn 'v1';`n", [System.Text.UTF8Encoding]::new($false))
+        (Get-Item -LiteralPath $probeFile98).LastWriteTimeUtc = $fixedMtime98
+        $fp98a = Get-QaRepoBuildFingerprint -RepoRoot $repo98
+        [System.IO.File]::WriteAllText($probeFile98, "<?php`nreturn 'v2';`n", [System.Text.UTF8Encoding]::new($false))
+        (Get-Item -LiteralPath $probeFile98).LastWriteTimeUtc = $fixedMtime98
+        $fp98b = Get-QaRepoBuildFingerprint -RepoRoot $repo98
+        if (-not $fp98a.DirtyAppInstall -or -not $fp98b.DirtyAppInstall) { $q5803Fail.Add('dirty-flag-not-true') }
+        if ([string]::Equals([string]$fp98a.DirtySignature, [string]$fp98b.DirtySignature, [System.StringComparison]::Ordinal)) {
+            $q5803Fail.Add("same-mtime-dirty-content-collision($($fp98a.DirtySignature))")
+        }
+        # Also verify deleted dirty file produces distinct non-crashing signature
+        Remove-Item -LiteralPath $probeFile98 -Force
+        $fp98c = Get-QaRepoBuildFingerprint -RepoRoot $repo98
+        if (-not $fp98c.DirtyAppInstall -or [string]::Equals([string]$fp98b.DirtySignature, [string]$fp98c.DirtySignature, [System.StringComparison]::Ordinal)) {
+            $q5803Fail.Add('deleted-dirty-file-sig-collision')
+        }
+        $q5803Ok = ($q5803Fail.Count -eq 0)
+
+        # Q58-04: Get-VcLiveReproRunnerState fails closed on missing/null/non-integer _exitCode; Test-QaLiveReproGate rejects mutually exclusive ExpectAllReproduced + ExpectAllFixed
+        $q5804Fail = [System.Collections.Generic.List[string]]::new()
+        $vcTok98 = $null; $vcErr98 = $null
+        $vcAst98 = [System.Management.Automation.Language.Parser]::ParseFile($vcPath98, [ref]$vcTok98, [ref]$vcErr98)
+        $vcRunnerFn98 = $vcAst98.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-VcLiveReproRunnerState' }, $true) | Select-Object -First 1
+        if ($null -eq $vcRunnerFn98) {
+            $q5804Fail.Add('missing-Get-VcLiveReproRunnerState')
+        }
+        else {
+            . ([scriptblock]::Create($vcRunnerFn98.Extent.Text))
+            $cleanBody98 = @{
+                ok      = $true
+                summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                results = @([PSCustomObject]@{ bugId = 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass'; status = 'FIXED'; elapsedMs = 10 })
+            }
+            $repMissingEc98 = [PSCustomObject]$cleanBody98
+            $stMiss98 = Get-VcLiveReproRunnerState -Report $repMissingEc98 -RefDescription 'TargetRef' -ExpectedBugIds @('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
+            if (-not $stMiss98.HasFailureSignal -or [string]::IsNullOrWhiteSpace($stMiss98.RunnerError)) { $q5804Fail.Add('missing-exitCode-accepted') }
+            $repNullEc98 = [PSCustomObject]($cleanBody98 + @{ _exitCode = $null })
+            $stNull98 = Get-VcLiveReproRunnerState -Report $repNullEc98 -RefDescription 'TargetRef' -ExpectedBugIds @('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
+            if (-not $stNull98.HasFailureSignal -or [string]::IsNullOrWhiteSpace($stNull98.RunnerError)) { $q5804Fail.Add('null-exitCode-accepted') }
+            $repStrEc98 = [PSCustomObject]($cleanBody98 + @{ _exitCode = '0' })
+            $stStr98 = Get-VcLiveReproRunnerState -Report $repStrEc98 -RefDescription 'TargetRef' -ExpectedBugIds @('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
+            if (-not $stStr98.HasFailureSignal -or [string]::IsNullOrWhiteSpace($stStr98.RunnerError)) { $q5804Fail.Add('string-exitCode-accepted') }
+            $repGoodEc98 = [PSCustomObject]($cleanBody98 + @{ _exitCode = 0 })
+            $stGood98 = Get-VcLiveReproRunnerState -Report $repGoodEc98 -RefDescription 'TargetRef' -ExpectedBugIds @('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
+            if ($stGood98.HasFailureSignal -or -not [string]::IsNullOrWhiteSpace($stGood98.RunnerError)) { $q5804Fail.Add("valid-exitCode-rejected($($stGood98.RunnerError))") }
+        }
+        $repMutEx98 = [PSCustomObject]@{
+            ok      = $true
+            summary = [PSCustomObject]@{ total = 1; reproduced = 1; fixed = 0; errors = 0 }
+            results = @([PSCustomObject]@{ bugId = 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass'; status = 'REPRODUCED'; elapsedMs = 5 })
+        }
+        $gMutEx98 = Test-QaLiveReproGate -Report $repMutEx98 -PhpExitCode 0 -ExpectedBugIds @('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass') -ExpectAllReproduced -ExpectAllFixed
+        if ($gMutEx98.GatePassed -or $gMutEx98.RunnerClean -or (($gMutEx98.FailureReasons -join ';') -notmatch 'mutually exclusive|both -ExpectAllReproduced and -ExpectAllFixed')) {
+            $q5804Fail.Add("mutually-exclusive-flags-not-rejected(clean=$($gMutEx98.RunnerClean),pass=$($gMutEx98.GatePassed))")
+        }
+        $q5804Ok = ($q5804Fail.Count -eq 0)
+
+        # Q58-05: verify-change.ps1 maps Resources/metadata/entityDefs/User.json -> BUG-61, BUG_SOURCE_FILES lists User.json, T53 isolates 3 proxy layers, docs/QA.md has 98 count
+        $q5805Fail = [System.Collections.Generic.List[string]]::new()
+        $vcMapFn98 = $vcAst98.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Resolve-VcImpactMapping' }, $true) | Select-Object -First 1
+        if ($null -eq $vcMapFn98) {
+            $q5805Fail.Add('missing-Resolve-VcImpactMapping')
+        }
+        else {
+            . ([scriptblock]::Create($vcMapFn98.Extent.Text))
+            $mapRes98 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Resources/metadata/entityDefs/User.json') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            if ($mapRes98.AutoDetectedBugIds -notcontains 'BUG-61-optimistic-conflict-and-import-float-like-acl-bypass') {
+                $q5805Fail.Add('user-json-not-auto-detecting-BUG-61')
+            }
+        }
+        if ($vlbSrc98 -notmatch "(?s)BUG_61_ID\s*=>[^,\]]*Resources/metadata/entityDefs/User\.json") { $q5805Fail.Add('BUG_SOURCE_FILES-missing-User.json') }
+        $selfSrc98 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $t53SecM98 = [regex]::Match($selfSrc98, '(?s)# T53\b.*?# T54\b')
+        if (-not $t53SecM98.Success -or ($t53SecM98.Value -notmatch '\$_SERVER\[''NO_PROXY''\]') -or ($t53SecM98.Value -notmatch '\$_ENV\[''NO_PROXY''\]') -or ($t53SecM98.Value -notmatch 'ALL_PROXY')) {
+            $q5805Fail.Add('t53-missing-3-layer-proxy-isolation')
+        }
+        if ($qaDoc98 -notmatch '(?:9[8-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[8-9]|1[0-9]{2})`?') { $q5805Fail.Add('qa-doc-missing-98-count') }
+        $winDoc98 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($winDoc98 -notmatch '532a6b862f' -or $winDoc98 -notmatch 'mb_scrub' -or $winDoc98 -notmatch 'mb_substitute_character') { $q5805Fail.Add('win-doc-missing-532a6b862f-pitfalls') }
+        $q5805Ok = ($q5805Fail.Count -eq 0)
+
+        $ok98 = $q5801Ok -and $q5802Ok -and $q5803Ok -and $q5804Ok -and $q5805Ok
+        Add-HarnessTestResult `
+            -Id 'T98-AUDIT-5801' `
+            -Name 'AUDIT-5801 Q58-01..Q58-05 (BUG-61 V1 forced-409/V3 existence+ImportError/V4 reload+divergence & unused import removal; BUG-60 V2 single-serve/TEMP env/graceful wait/recursive cleanup; Get-QaRepoBuildFingerprint dirty file-content SHA-256; strict _exitCode & mutually-exclusive live-repro gate flags; User.json BUG-61 auto-detect, T53 3-layer proxy & docs98)' `
+            -Passed $ok98 `
+            -Detail "q5801=$q5801Ok([$($q5801Fail -join ';')]), q5802=$q5802Ok([$($q5802Fail -join ';')]), q5803=$q5803Ok([$($q5803Fail -join ';')]), q5804=$q5804Ok([$($q5804Fail -join ';')]), q5805=$q5805Ok([$($q5805Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t98Dir) { Remove-Item -LiteralPath $t98Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T98-AUDIT-5801' -Name 'AUDIT-5801 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

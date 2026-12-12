@@ -1285,7 +1285,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Tools/Pipeline/MoveService\.php$|Tools/OAuth/(TokensProvider|TokenSetter)\.php$|Entities/Email\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-60-pipeline-oauth-forupdate-drain-and-email-bodyplain-resurrection')
         }
-        if ($norm -match 'Core/Record/(Service|ConcurrencyControl/OptimisticProcessor)\.php$|Tools/Import/Import\.php$') {
+        if ($norm -match 'Core/Record/(Service|ConcurrencyControl/OptimisticProcessor)\.php$|Resources/metadata/entityDefs/User\.json$|Tools/Import/Import\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-61-optimistic-conflict-and-import-float-like-acl-bypass')
         }
 
@@ -3316,7 +3316,16 @@ function Get-VcLiveReproRunnerState {
         }
     }
 
-    $exitCode = if ($Report.PSObject.Properties['_exitCode']) { [int]$Report._exitCode } else { 0 }
+    $hasStrictExitCode = $Report.PSObject.Properties['_exitCode'] -and ($null -ne $Report._exitCode) -and (($Report._exitCode -is [int]) -or ($Report._exitCode -is [long]))
+    if (-not $hasStrictExitCode) {
+        return [PSCustomObject]@{
+            RunnerError      = "$RefDescription runner error: missing or non-integer _exitCode in verify-live-bugs.php report."
+            HasFailureSignal = $true
+            BugErrorCount    = 0
+            ResultCount      = 0
+        }
+    }
+    $exitCode = [int]$Report._exitCode
     $topErr = if ($Report.PSObject.Properties['error'] -and -not [string]::IsNullOrWhiteSpace([string]$Report.error)) {
         [string]$Report.error
     }

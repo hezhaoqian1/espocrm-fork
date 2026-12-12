@@ -68,7 +68,6 @@ use Espo\Core\Currency\Rates as CurrencyRates;
 use Espo\Core\DataManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
-use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\ErrorSilent as EspoErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
@@ -613,6 +612,7 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Entities/Email.php:91-135,228-241',
     BUG_61_ID => 'application/Espo/Core/Record/Service.php:584-601; '
         . 'application/Espo/Core/Record/ConcurrencyControl/OptimisticProcessor.php:50-115; '
+        . 'application/Espo/Resources/metadata/entityDefs/User.json; '
         . 'application/Espo/Tools/Import/Import.php:413-467,1171-1194',
 ];
 
@@ -26000,7 +26000,7 @@ fwrite(STDOUT, "PORT:{$port}\n");
 fflush(STDOUT);
 $deadline = microtime(true) + 15.0;
 $served = 0;
-while (microtime(true) < $deadline && $served < 2) {
+while (microtime(true) < $deadline && $served < 1) {
     $read = [$sock];
     $write = null;
     $except = null;
@@ -26086,7 +26086,14 @@ PHP;
             '-d', 'session.save_path=' . $loopTmpDir,
             $serverScript,
         ];
-        $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $loopChildEnv = getenv();
+        if (!is_array($loopChildEnv)) {
+            $loopChildEnv = [];
+        }
+        $loopChildEnv['TEMP'] = $loopTmpDir;
+        $loopChildEnv['TMP'] = $loopTmpDir;
+        $loopChildEnv['TMPDIR'] = $loopTmpDir;
+        $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $loopChildEnv);
         if (!is_resource($proc)) {
             throw new RuntimeException('BUG-60 setup failed: could not start loopback OAuth server.');
         }
@@ -26172,11 +26179,44 @@ PHP;
             }
         }
         if (is_resource($proc)) {
-            @proc_terminate($proc);
+            $exitWaitDeadline = microtime(true) + 1.5;
+            $stillRunning = true;
+            while (microtime(true) < $exitWaitDeadline) {
+                $pStatus = @proc_get_status($proc);
+                if (!$pStatus['running']) {
+                    $stillRunning = false;
+                    break;
+                }
+                usleep(50000);
+            }
+            if ($stillRunning) {
+                @proc_terminate($proc);
+            }
             @proc_close($proc);
         }
         @unlink($serverScript);
-        @rmdir($loopTmpDir);
+        if (is_dir($loopTmpDir)) {
+            try {
+                $it = new RecursiveIteratorIterator(
+                    new RecursiveDirectoryIterator($loopTmpDir, FilesystemIterator::SKIP_DOTS),
+                    RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($it as $entry) {
+                    if (!$entry instanceof SplFileInfo) {
+                        continue;
+                    }
+                    $entryPath = $entry->getPathname();
+                    if ($entry->isDir()) {
+                        @rmdir($entryPath);
+                    } else {
+                        @unlink($entryPath);
+                    }
+                }
+            } catch (Throwable) {
+                // Best-effort recursive cleanup; final rmdir below handles empty dir.
+            }
+            @rmdir($loopTmpDir);
+        }
     }
 
     // --- V3: Entities\Email computed-attribute clear() ignore & partial-load bodyPlain resurrection ---
@@ -26338,7 +26378,10 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     $secretDescV2 = 'BUG61_DESC_SECRET_V2_LEAK';
     $updatedAcct = $adminAcctSvc->update(
         $createdAcct->getId(),
-        (object) ['description' => $secretDescV2],
+        (object) [
+            'name' => 'BUG61 Conflict Account V2',
+            'description' => $secretDescV2,
+        ],
         UpdateParams::create()
     );
     $vNewRaw = $updatedAcct->get('versionNumber');
@@ -26354,14 +26397,17 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         throw new RuntimeException('BUG-61 setup failed: created Account has empty ID.');
     }
     $directRead = $v1AcctSvc->read($createdAcctId, ReadParams::create())->getEntity();
-    $v1PosOk = ($vNew > $vOld) && ($directRead->get('description') === null);
 
     $v1ConflictThrown = false;
+    $v1HasReadableNameInConflict = false;
     $v1LeakedDesc = null;
     try {
         $v1AcctSvc->update(
             $createdAcctId,
-            (object) ['description' => 'BUG61_USER_CONFLICT_ATTEMPT'],
+            (object) [
+                'name' => 'BUG61_USER_NAME_ATTEMPT',
+                'description' => 'BUG61_USER_CONFLICT_ATTEMPT',
+            ],
             UpdateParams::create()->withVersionNumber($vOld)
         );
     } catch (Conflict $conflictEx) {
@@ -26369,12 +26415,18 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         $body = $conflictEx->getBody();
         if (is_string($body) && $body !== '') {
             $decoded = json_decode($body, false);
-            if (is_object($decoded) && isset($decoded->values) && is_object($decoded->values) && property_exists($decoded->values, 'description')) {
-                $rawDesc = $decoded->values->description;
-                $v1LeakedDesc = is_string($rawDesc) ? $rawDesc : null;
+            if (is_object($decoded) && isset($decoded->values) && is_object($decoded->values)) {
+                if (property_exists($decoded->values, 'name') && $decoded->values->name === 'BUG61 Conflict Account V2') {
+                    $v1HasReadableNameInConflict = true;
+                }
+                if (property_exists($decoded->values, 'description')) {
+                    $rawDesc = $decoded->values->description;
+                    $v1LeakedDesc = is_string($rawDesc) ? $rawDesc : null;
+                }
             }
         }
     }
+    $v1PosOk = ($vNew > $vOld) && ($directRead->get('description') === null) && $v1ConflictThrown && $v1HasReadableNameInConflict;
     $v1Repro = $v1ConflictThrown && $v1LeakedDesc === $secretDescV2;
 
     // --- V2: OptimisticProcessor::process() leaks raw bcrypt User.password hash ---
@@ -26465,27 +26517,47 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
                 ->withSkipDuplicateChecking(true)
                 ->withDecimalMark(',')
         );
-    $v3Import->run();
+    $v3Result = $v3Import->run();
+    $v3ImportId = $v3Result->getId();
+    $v3ErrorCount = 0;
+    if (is_string($v3ImportId) && $v3ImportId !== '') {
+        $v3ErrorCount = $em->getRDBRepositoryByClass(ImportError::class)
+            ->where(['importId' => $v3ImportId])
+            ->count();
+    }
 
-    $getOppAmount = static function (string $oppName) use ($em): ?float {
+    /** @return array{exists: bool, amount: ?float} */
+    $inspectOpp = static function (string $oppName) use ($em): array {
         $opp = $em->getRDBRepositoryByClass(Opportunity::class)
             ->where(['name' => $oppName])
             ->findOne();
         if (!$opp instanceof Opportunity) {
-            return null;
+            return ['exists' => false, 'amount' => null];
         }
         $val = $opp->get('amount');
 
-        return is_numeric($val) ? (float) $val : null;
+        return [
+            'exists' => true,
+            'amount' => is_numeric($val) ? (float) $val : null,
+        ];
     };
 
-    $v3ValidAmt = $getOppAmount('BUG61_VALID_COMMA');
-    $v3MultiAmt = $getOppAmount('BUG61_MULTI_COMMA');
-    $v3AlphaAmt = $getOppAmount('BUG61_TRAIL_ALPHA');
-    $v3SpaceAmt = $getOppAmount('BUG61_SPACE_AFTER');
+    $v3ValidRow = $inspectOpp('BUG61_VALID_COMMA');
+    $v3MultiRow = $inspectOpp('BUG61_MULTI_COMMA');
+    $v3AlphaRow = $inspectOpp('BUG61_TRAIL_ALPHA');
+    $v3SpaceRow = $inspectOpp('BUG61_SPACE_AFTER');
 
-    $v3PosOk = $v3ValidAmt !== null && abs($v3ValidAmt - 1234.56) < 0.001;
-    $v3Repro = ($v3MultiAmt !== null) || ($v3AlphaAmt !== null) || ($v3SpaceAmt !== null);
+    $v3ValidAmt = $v3ValidRow['amount'];
+    $v3MultiExists = $v3MultiRow['exists'];
+    $v3AlphaExists = $v3AlphaRow['exists'];
+    $v3SpaceExists = $v3SpaceRow['exists'];
+    $v3MultiAmt = $v3MultiRow['amount'];
+    $v3AlphaAmt = $v3AlphaRow['amount'];
+    $v3SpaceAmt = $v3SpaceRow['amount'];
+
+    $v3PosOk = $v3ValidRow['exists'] && $v3ValidAmt !== null && abs($v3ValidAmt - 1234.56) < 0.001;
+    $v3Repro = $v3MultiExists || $v3AlphaExists || $v3SpaceExists;
+    $v3OutcomeOk = $v3Repro || ($v3ErrorCount >= 3);
 
     // V4: updateBy description* blind SQL LIKE exfil oracle bypassing Account read=own & description read=no
     $victimAcct = $em->createEntity(Account::ENTITY_TYPE, [
@@ -26515,6 +26587,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     $v4Import = $impApp->getInjectableFactory()->create(ImportTool::class);
     $v4BlockedBy = null;
     $v4ErrorTypes = [];
+    $v4UpdatedCount = 0;
     try {
         $v4Result = $v4Import
             ->setUser($impLoggedUser)
@@ -26529,6 +26602,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             )
             ->run();
 
+        $v4UpdatedCount = $v4Result->getCountUpdated();
         $v4ImportId = $v4Result->getId();
         if (is_string($v4ImportId) && $v4ImportId !== '') {
             $errRows = $em->getRDBRepositoryByClass(ImportError::class)
@@ -26546,18 +26620,24 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     } catch (BadRequest|Forbidden $v4BlockedEx) {
         $v4BlockedBy = $v4BlockedEx::class;
     }
+    $reloadedVictim = $em->getRDBRepositoryByClass(Account::class)->getById($victimAcctId);
+    $v4VictimUntouched = $reloadedVictim instanceof Account
+        && $reloadedVictim->get('description') === 'BUG61_SECRET_ORACLE_TOKEN_XYZ';
     // With withHeaderRow(true), Import indexes data rows strictly 1-based (rowIndex=1 matching token, rowIndex=2 non-matching).
     if ($v4BlockedBy !== null) {
         $v4Row0Type = 'BLOCKED';
         $v4Row1Type = 'BLOCKED';
-        $v4Repro = false;
+        $v4Repro = !$v4VictimUntouched;
+        $v4OutcomeOk = true;
     } else {
         $v4Row0Type = $v4ErrorTypes[1] ?? 'NONE';
         $v4Row1Type = $v4ErrorTypes[2] ?? 'NONE';
-        $v4Repro = $v4Row0Type === ImportError::TYPE_NO_ACCESS && $v4Row1Type === ImportError::TYPE_NOT_FOUND;
+        $v4Repro = ($v4Row0Type !== $v4Row1Type) || ($v4UpdatedCount > 0) || !$v4VictimUntouched;
+        $v4OutcomeOk = $v4Repro
+            || ($v4Row0Type === ImportError::TYPE_NOT_FOUND && $v4Row1Type === ImportError::TYPE_NOT_FOUND);
     }
 
-    $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk;
+    $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk && $v3OutcomeOk && $v4OutcomeOk;
     $anyBug = $v1Repro || $v2LeakedHash || $v3Repro || $v4Repro;
 
     if (!$controlsOk) {
@@ -26575,22 +26655,31 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             . 'User.password bcrypt hash (V2), Import rejects malformed comma-decimal floats (V3), and Import updateBy '
             . 'cannot distinguish forbidden records via description* LIKE oracle (V4).',
         'actual' => sprintf(
-            'ctrls(v1Pos=%s,v2Pos=%s,v3Pos=%s,v4Pos=%s); V1_occDescLeak=%s(409=%s); V2_occPwdHashLeak=%s; '
-            . 'V3_floatCorrupt=%s(multi=%s,alpha=%s,space=%s); V4_likeOracle=%s(row0=%s,row1=%s).',
+            'ctrls(v1Pos=%s,v2Pos=%s,v3Pos=%s,v4Pos=%s,v3Out=%s,v4Out=%s); V1_occDescLeak=%s(409=%s,nameOk=%s); V2_occPwdHashLeak=%s; '
+            . 'V3_floatCorrupt=%s(multi=%s/%s,alpha=%s/%s,space=%s/%s,errs=%d); V4_likeOracle=%s(row0=%s,row1=%s,upd=%d,untouched=%s).',
             $v1PosOk ? 'Y' : 'N',
             $v2PosOk ? 'Y' : 'N',
             $v3PosOk ? 'Y' : 'N',
             $v4PosOk ? 'Y' : 'N',
+            $v3OutcomeOk ? 'Y' : 'N',
+            $v4OutcomeOk ? 'Y' : 'N',
             $v1Repro ? 'REPRO' : 'FIXED',
             $v1ConflictThrown ? 'Y' : 'N',
+            $v1HasReadableNameInConflict ? 'Y' : 'N',
             $v2LeakedHash ? 'REPRO' : 'FIXED',
             $v3Repro ? 'REPRO' : 'FIXED',
+            $v3MultiExists ? 'Y' : 'N',
             $v3MultiAmt !== null ? (string) $v3MultiAmt : 'null',
+            $v3AlphaExists ? 'Y' : 'N',
             $v3AlphaAmt !== null ? (string) $v3AlphaAmt : 'null',
+            $v3SpaceExists ? 'Y' : 'N',
             $v3SpaceAmt !== null ? (string) $v3SpaceAmt : 'null',
+            $v3ErrorCount,
             $v4Repro ? 'REPRO' : 'FIXED',
             $v4Row0Type,
             $v4Row1Type,
+            $v4UpdatedCount,
+            $v4VictimUntouched ? 'Y' : 'N',
         ),
         'evidence' => [
             'v1' => [
