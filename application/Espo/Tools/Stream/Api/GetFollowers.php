@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -37,6 +38,7 @@ use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\SearchParamsFetcher;
+use Espo\Entities\User;
 use Espo\Tools\Stream\FollowerRecordService;
 
 /**
@@ -47,11 +49,16 @@ class GetFollowers implements Action
     public function __construct(
         private FollowerRecordService $service,
         private SearchParamsFetcher $searchParamsFetcher,
-        private Acl $acl
+        private Acl $acl,
+        private User $user,
     ) {}
 
     public function process(Request $request): Response
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         $entityType = $request->getRouteParam('entityType');
         $id = $request->getRouteParam('id');
 
@@ -59,7 +66,10 @@ class GetFollowers implements Action
             throw new BadRequest();
         }
 
-        if (!$this->acl->check($entityType)) {
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_STREAM)
+        ) {
             throw new Forbidden();
         }
 

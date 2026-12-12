@@ -108,7 +108,7 @@ export default class ListTreeDraggableHelper {
             mirror.removeAttribute('href');
             mirror.style.textDecoration = 'none';
 
-            mirror.innerText = mirror.dataset.title;
+            mirror.innerText = mirror.dataset.title ?? '';
         });
 
         draggable.on('mirror:move', event => {

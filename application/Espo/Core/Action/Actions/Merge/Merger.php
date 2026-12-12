@@ -113,6 +113,16 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         'UserData' => ['user'],
     ];
 
+    /**
+     * Explicit allowlist of built-in local entityDefs/entityAcl readOnly linkOne HAS_ONE mirror fields
+     * whose actual foreign key lives on the foreign table (strictly gated by foreign link/field ACL).
+     *
+     * @var array<string, list<string>>
+     */
+    private const array READONLY_LINK_ONE_HAS_ONE_ALLOWLIST = [
+        'Contact' => ['portalUser'],
+    ];
+
     public function __construct(
         private Acl $acl,
         private Metadata $metadata,
@@ -255,6 +265,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         $service = $this->serviceContainer->get($entityType);
 
         $service->filterUpdateInput($clonedData);
+        $service->filterInputReadOnlySaved($entity, $clonedData);
 
         $stagedEntity = clone $entity;
         $stagedEntity->setMultiple($clonedData);
@@ -320,14 +331,32 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         // Pre-flight all note, file, link, foreign-entity, lock, merged-assignment, and email/phone ACL checks before any DB mutation.
         $authorizedNoteIdList = $this->collectAuthorizedNoteIds($sourceEntityList, $entity);
 
-        $plannedFileTransfers = $this->prepareSingleFileTransfers($entity, $sourceEntityList, $clonedData);
+        $singleFileRequests = $this->collectSingleFileTransferRequests($entity, $sourceEntityList, $clonedData);
+        $singleFileAttachmentIds = array_values(array_unique(array_map(
+            static fn (array $req): string => $req['attachmentId'],
+            $singleFileRequests
+        )));
+        sort($singleFileAttachmentIds, SORT_STRING);
 
         [
             $plannedRelations,
             $mergedAssignmentLinkIds,
             $preservedSharedLinks,
             $plannedColumnUpdates,
-        ] = $this->prepareLinkMergePlan($entity, $sourceEntityList);
+        ] = $this->prepareLinkMergePlan($entity, $sourceEntityList, $singleFileAttachmentIds);
+
+        $plannedFileTransfers = $this->finalizeSingleFileTransfers($entity, $singleFileRequests);
+
+        $accountLink = $this->resolveAccountLink($entityType);
+        $targetAccountIdBefore = $accountLink !== null
+            ? $this->resolveEntityAccountId($entity, $accountLink)
+            : null;
+        $targetTeamsBefore = $accountLink !== null
+            ? $this->extractTargetTeamIdsForNoteAcl($entity)
+            : [];
+        $targetUsersBefore = $accountLink !== null
+            ? $this->extractTargetUserIdsForNoteAcl($entity)
+            : [];
 
         $this->assertMergedAssignmentAllowed($service, $entity, $stagedEntity, $mergedAssignmentLinkIds);
 
@@ -398,6 +427,17 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                 is_string($relatedEntity->get('relatedId')) &&
                 isset($sourceIdSet["\0" . $relatedEntity->get('relatedId')])
             ) {
+                if (
+                    $relatedEntity->get('parentType') === $entityType &&
+                    is_string($relatedEntity->get('parentId')) &&
+                    isset($sourceIdSet["\0" . $relatedEntity->get('parentId')])
+                ) {
+                    $relatedEntity->setFetched('parentType', $entityType);
+                    $relatedEntity->set('parentType', $entityType);
+                    $relatedEntity->setFetched('parentId', $entity->getId());
+                    $relatedEntity->set('parentId', $entity->getId());
+                }
+
                 $relatedEntity->set('relatedId', $entity->getId());
                 $this->entityManager->saveEntity($relatedEntity);
             }
@@ -429,8 +469,27 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
         $service->update($entity->getId(), $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
 
-        if ($authorizedNoteIdList !== []) {
-            $this->resyncMigratedNotesSuperParentAndAcl($authorizedNoteIdList, $entity);
+        if ($accountLink !== null) {
+            $finalTarget = $this->entityManager->getEntityById($entityType, $entity->getId()) ?? $entity;
+            $targetAccountIdAfter = $this->resolveEntityAccountId($finalTarget, $accountLink);
+            $targetTeamsAfter = $this->extractTargetTeamIdsForNoteAcl($finalTarget);
+            $targetUsersAfter = $this->extractTargetUserIdsForNoteAcl($finalTarget);
+
+            sort($targetTeamsBefore, SORT_STRING);
+            sort($targetTeamsAfter, SORT_STRING);
+            sort($targetUsersBefore, SORT_STRING);
+            sort($targetUsersAfter, SORT_STRING);
+
+            $targetNoteAclChanged =
+                $targetAccountIdAfter !== $targetAccountIdBefore ||
+                $targetTeamsAfter !== $targetTeamsBefore ||
+                $targetUsersAfter !== $targetUsersBefore;
+
+            if ($targetNoteAclChanged) {
+                $this->resyncMigratedNotesSuperParentAndAcl(null, $finalTarget);
+            } elseif ($authorizedNoteIdList !== []) {
+                $this->resyncMigratedNotesSuperParentAndAcl($authorizedNoteIdList, $finalTarget);
+            }
         }
 
         return null;
@@ -467,6 +526,19 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
             $fieldType = $fieldDefs->getType();
 
+            if ($fieldType === FieldType::LINK_ONE) {
+                $idAttr = $link . 'Id';
+
+                if (
+                    property_exists($clonedData, $idAttr) &&
+                    ($clonedData->$idAttr === null || $clonedData->$idAttr === '')
+                ) {
+                    $clonedData->$idAttr = $relatedEntity->getId();
+                }
+
+                continue;
+            }
+
             if (!in_array($fieldType, [FieldType::LINK_MULTIPLE, FieldType::ATTACHMENT_MULTIPLE], true)) {
                 continue;
             }
@@ -496,29 +568,59 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             if ($map !== null && $fieldType === FieldType::LINK_MULTIPLE) {
                 $colsAttr = $link . 'Columns';
 
-                if (
-                    property_exists($clonedData, $colsAttr) &&
-                    is_object($clonedData->$colsAttr)
-                ) {
-                    if (!property_exists($clonedData->$colsAttr, $relId)) {
-                        if (!isset($clonedColsAttrs[$colsAttr])) {
-                            $clonedData->$colsAttr = clone $clonedData->$colsAttr;
-                            $clonedColsAttrs[$colsAttr] = true;
-                        }
+                if (property_exists($clonedData, $colsAttr)) {
+                    $colsVal = $clonedData->$colsAttr;
 
-                        $clonedData->$colsAttr->$relId = (object) $map;
-                    } elseif (!empty($map['optedOut'])) {
-                        $existingEntry = $clonedData->$colsAttr->$relId;
-
-                        if ($existingEntry instanceof stdClass && empty($existingEntry->optedOut)) {
+                    if (is_object($colsVal)) {
+                        if (!property_exists($colsVal, $relId)) {
                             if (!isset($clonedColsAttrs[$colsAttr])) {
-                                $clonedData->$colsAttr = clone $clonedData->$colsAttr;
+                                $clonedData->$colsAttr = clone $colsVal;
+                                $colsVal = $clonedData->$colsAttr;
                                 $clonedColsAttrs[$colsAttr] = true;
                             }
 
-                            $clonedEntry = clone $existingEntry;
-                            $clonedEntry->optedOut = true;
-                            $clonedData->$colsAttr->$relId = $clonedEntry;
+                            $colsVal->$relId = (object) $map;
+                        } elseif (!empty($map['optedOut'])) {
+                            $existingEntry = $colsVal->$relId;
+
+                            if ($existingEntry instanceof stdClass && empty($existingEntry->optedOut)) {
+                                if (!isset($clonedColsAttrs[$colsAttr])) {
+                                    $clonedData->$colsAttr = clone $colsVal;
+                                    $colsVal = $clonedData->$colsAttr;
+                                    $clonedColsAttrs[$colsAttr] = true;
+                                }
+
+                                $clonedEntry = clone $existingEntry;
+                                $clonedEntry->optedOut = true;
+                                $colsVal->$relId = $clonedEntry;
+                            } elseif (is_array($existingEntry) && empty($existingEntry['optedOut'])) {
+                                if (!isset($clonedColsAttrs[$colsAttr])) {
+                                    $clonedData->$colsAttr = clone $colsVal;
+                                    $colsVal = $clonedData->$colsAttr;
+                                    $clonedColsAttrs[$colsAttr] = true;
+                                }
+
+                                $existingEntry['optedOut'] = true;
+                                $colsVal->$relId = $existingEntry;
+                            }
+                        }
+                    } elseif (is_array($colsVal)) {
+                        if (!array_key_exists($relId, $colsVal)) {
+                            $colsVal[$relId] = (object) $map;
+                            $clonedData->$colsAttr = $colsVal;
+                        } elseif (!empty($map['optedOut'])) {
+                            $existingEntry = $colsVal[$relId];
+
+                            if ($existingEntry instanceof stdClass && empty($existingEntry->optedOut)) {
+                                $clonedEntry = clone $existingEntry;
+                                $clonedEntry->optedOut = true;
+                                $colsVal[$relId] = $clonedEntry;
+                                $clonedData->$colsAttr = $colsVal;
+                            } elseif (is_array($existingEntry) && empty($existingEntry['optedOut'])) {
+                                $existingEntry['optedOut'] = true;
+                                $colsVal[$relId] = $existingEntry;
+                                $clonedData->$colsAttr = $colsVal;
+                            }
                         }
                     }
                 }
@@ -897,12 +999,17 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
     /**
      * Recompute superParentType/superParentId and resync note_team/note_user ACL for migrated notes
-     * after target update (e.g. Case merged across Accounts, without NoteAcl\Processor's 3-day/50-note cap).
+     * (or all non-deleted notes of $targetEntity when $noteIdList is null) after target update
+     * (e.g. Case merged across Accounts, without NoteAcl\Processor's 3-day/50-note cap).
      *
-     * @param string[] $noteIdList
+     * @param ?string[] $noteIdList Null means resync all non-deleted notes parented to $targetEntity.
      */
-    private function resyncMigratedNotesSuperParentAndAcl(array $noteIdList, Entity $targetEntity): void
+    private function resyncMigratedNotesSuperParentAndAcl(?array $noteIdList, Entity $targetEntity): void
     {
+        if ($noteIdList === []) {
+            return;
+        }
+
         $entityType = $targetEntity->getEntityType();
         $accountLink = $this->resolveAccountLink($entityType);
 
@@ -911,11 +1018,21 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         }
 
         $finalTarget = $this->entityManager->getEntityById($entityType, $targetEntity->getId()) ?? $targetEntity;
-        $rawAccountId = $finalTarget->get($accountLink . 'Id');
+        $rawAccountId = $this->resolveEntityAccountId($finalTarget, $accountLink);
         $hasAccount = is_string($rawAccountId) && $rawAccountId !== '';
 
         $superParentType = $hasAccount ? 'Account' : null;
         $superParentId = $hasAccount ? $rawAccountId : null;
+
+        $updateWhere = [
+            'parentId' => $targetEntity->getId(),
+            'parentType' => $entityType,
+            'deleted' => false,
+        ];
+
+        if ($noteIdList !== null) {
+            $updateWhere['id'] = $noteIdList;
+        }
 
         $updateQuery = $this->entityManager
             ->getQueryBuilder()
@@ -925,12 +1042,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                 'superParentType' => $superParentType,
                 'superParentId' => $superParentId,
             ])
-            ->where([
-                'id' => $noteIdList,
-                'parentId' => $targetEntity->getId(),
-                'parentType' => $entityType,
-                'deleted' => false,
-            ])
+            ->where($updateWhere)
             ->build();
 
         $this->entityManager
@@ -945,15 +1057,20 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             $targetUserIds = $this->extractTargetUserIdsForNoteAcl($finalTarget);
         }
 
+        $aclWhere = [
+            'parentId' => $targetEntity->getId(),
+            'parentType' => $entityType,
+            'relatedId' => null,
+            'deleted' => false,
+        ];
+
+        if ($noteIdList !== null) {
+            $aclWhere['id'] = $noteIdList;
+        }
+
         $migratedNotes = $this->entityManager
             ->getRDBRepository(Note::ENTITY_TYPE)
-            ->where([
-                'id' => $noteIdList,
-                'parentId' => $targetEntity->getId(),
-                'parentType' => $entityType,
-                'relatedId' => null,
-                'deleted' => false,
-            ])
+            ->where($aclWhere)
             ->find();
 
         foreach ($migratedNotes as $note) {
@@ -974,16 +1091,11 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
     private function resolveAccountLink(string $entityType): ?string
     {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
         $configured = $this->metadata->get(['scopes', $entityType, 'accountLink']);
 
-        if (is_string($configured) && $configured !== '') {
-            return $configured;
-        }
-
-        $relationDefs = $this->entityManager
-            ->getDefs()
-            ->getEntity($entityType)
-            ->tryGetRelation(Field::ACCOUNT);
+        $candidate = is_string($configured) && $configured !== '' ? $configured : Field::ACCOUNT;
+        $relationDefs = $entityDefs->tryGetRelation($candidate);
 
         if (!$relationDefs) {
             return null;
@@ -997,7 +1109,41 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             return null;
         }
 
-        return Field::ACCOUNT;
+        return $candidate;
+    }
+
+    private function resolveEntityAccountId(Entity $entity, string $accountLink): ?string
+    {
+        $relationDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity($entity->getEntityType())
+            ->tryGetRelation($accountLink);
+
+        if (!$relationDefs) {
+            return null;
+        }
+
+        if ($relationDefs->getType() === RelationType::BELONGS_TO) {
+            $rawId = $entity->get($accountLink . 'Id');
+
+            return is_string($rawId) && $rawId !== '' ? $rawId : null;
+        }
+
+        if ($relationDefs->getType() === RelationType::HAS_ONE) {
+            $rawId = $entity->get($accountLink . 'Id');
+
+            if (is_string($rawId) && $rawId !== '') {
+                return $rawId;
+            }
+
+            $relatedAccount = $this->entityManager
+                ->getRelation($entity, $accountLink)
+                ->findOne();
+
+            return $relatedAccount !== null ? $relatedAccount->getId() : null;
+        }
+
+        return null;
     }
 
     /**
@@ -1053,7 +1199,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
         $ownerUserField = $this->aclManager !== null
             ? $this->aclManager->getReadOwnerUserField($entityType)
-            : ($entityDefs->hasField(Field::ASSIGNED_USER) ? Field::ASSIGNED_USER : null);
+            : $this->resolveReadOwnerUserFieldFallback($entityType);
 
         if (is_string($ownerUserField) && $ownerUserField !== '' && $entityDefs->hasField($ownerUserField)) {
             $fieldType = $entityDefs->getField($ownerUserField)->getType();
@@ -1077,14 +1223,54 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
     }
 
     /**
-     * Pre-flight and lock single-file/image attachments chosen from a source record in $clonedData
-     * (e.g. Document.file), verifying strict source ownership and ACL before any mutation.
+     * Fallback matching OwnerUserFieldProvider::get() when 4-arg BC Merger is instantiated without setAclManager().
+     */
+    private function resolveReadOwnerUserFieldFallback(string $entityType): ?string
+    {
+        $configured = $this->metadata->get(['aclDefs', $entityType, 'readOwnerUserField']);
+
+        if (is_string($configured) && $configured !== '') {
+            return $configured;
+        }
+
+        $defs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (
+            $defs->hasField(Field::ASSIGNED_USERS) &&
+            $defs->getField(Field::ASSIGNED_USERS)->getType() === FieldType::LINK_MULTIPLE &&
+            $defs->tryGetRelation(Field::ASSIGNED_USERS)?->tryGetForeignEntityType() === 'User'
+        ) {
+            return Field::ASSIGNED_USERS;
+        }
+
+        if (
+            $defs->hasField(Field::ASSIGNED_USER) &&
+            $defs->getField(Field::ASSIGNED_USER)->getType() === FieldType::LINK &&
+            $defs->tryGetRelation(Field::ASSIGNED_USER)?->tryGetForeignEntityType() === 'User'
+        ) {
+            return Field::ASSIGNED_USER;
+        }
+
+        if (
+            $defs->hasField(Field::CREATED_BY) &&
+            $defs->getField(Field::CREATED_BY)->getType() === FieldType::LINK &&
+            $defs->tryGetRelation(Field::CREATED_BY)?->tryGetForeignEntityType() === 'User'
+        ) {
+            return Field::CREATED_BY;
+        }
+
+        return null;
+    }
+
+    /**
+     * Collect single-file/image transfer requests from $clonedData WITHOUT querying the DB,
+     * checking field READ ACL before comparing against target/sources (no hidden-field equality oracle).
      *
      * @param Entity[] $sourceEntityList
-     * @return list<array{0: Attachment, 1: string}>
+     * @return list<array{field: string, attachmentId: string, matchingSourceIds: list<string>}>
      * @throws Forbidden
      */
-    private function prepareSingleFileTransfers(
+    private function collectSingleFileTransferRequests(
         Entity $targetEntity,
         array $sourceEntityList,
         stdClass $clonedData,
@@ -1092,10 +1278,8 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         $entityType = $targetEntity->getEntityType();
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
-        /** @var list<array{field: string, attachmentId: string, ownerSourceId: string}> $requests */
+        /** @var list<array{field: string, attachmentId: string, matchingSourceIds: list<string>}> $requests */
         $requests = [];
-        /** @var array<string, true> $attIdSet */
-        $attIdSet = [];
 
         foreach ($entityDefs->getFieldList() as $fieldDefs) {
             $fieldType = $fieldDefs->getType();
@@ -1111,43 +1295,66 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                 continue;
             }
 
+            // Fail closed on hidden File/Image fields BEFORE comparing $chosenAttId against target/sources
+            // to eliminate a hidden-field equality/existence oracle.
+            if (!$this->acl->checkField($entityType, $fieldName, Table::ACTION_READ)) {
+                throw new Forbidden("No field access to merge '$fieldName'.");
+            }
+
             $chosenAttId = $clonedData->$idAttr;
 
             if ($chosenAttId === $targetEntity->get($idAttr)) {
                 continue;
             }
 
-            $ownerSourceId = null;
+            /** @var list<string> $matchingSourceIds */
+            $matchingSourceIds = [];
 
             foreach ($sourceEntityList as $sourceEntity) {
                 if ($sourceEntity->get($idAttr) === $chosenAttId) {
-                    $ownerSourceId = $sourceEntity->getId();
-
-                    break;
+                    $matchingSourceIds[] = $sourceEntity->getId();
                 }
             }
 
-            if ($ownerSourceId === null) {
+            if ($matchingSourceIds === []) {
                 continue;
             }
 
-            if (
-                !$this->acl->checkField($entityType, $fieldName, Table::ACTION_READ) ||
-                !$this->acl->checkField($entityType, $fieldName, Table::ACTION_EDIT)
-            ) {
+            if (!$this->acl->checkField($entityType, $fieldName, Table::ACTION_EDIT)) {
                 throw new Forbidden("No field access to merge '$fieldName'.");
             }
 
             $requests[] = [
                 'field' => $fieldName,
                 'attachmentId' => $chosenAttId,
-                'ownerSourceId' => $ownerSourceId,
+                'matchingSourceIds' => $matchingSourceIds,
             ];
-            $attIdSet[$chosenAttId] = true;
         }
 
+        return $requests;
+    }
+
+    /**
+     * Hydrate and validate pre-locked single-file/image attachments chosen from source records.
+     *
+     * @param list<array{field: string, attachmentId: string, matchingSourceIds: list<string>}> $requests
+     * @return list<array{0: Attachment, 1: string}>
+     * @throws Forbidden
+     */
+    private function finalizeSingleFileTransfers(
+        Entity $targetEntity,
+        array $requests,
+    ): array {
         if ($requests === []) {
             return [];
+        }
+
+        $entityType = $targetEntity->getEntityType();
+        /** @var array<string, true> $attIdSet */
+        $attIdSet = [];
+
+        foreach ($requests as $req) {
+            $attIdSet[$req['attachmentId']] = true;
         }
 
         $sortedAttIds = array_map('strval', array_keys($attIdSet));
@@ -1188,7 +1395,11 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         foreach ($requests as $req) {
             $attId = $req['attachmentId'];
             $fieldName = $req['field'];
-            $ownerSourceId = $req['ownerSourceId'];
+            $matchingSourceIdSet = [];
+
+            foreach ($req['matchingSourceIds'] as $srcId) {
+                $matchingSourceIdSet["\0" . $srcId] = true;
+            }
 
             $attachment = $lockedAttachments["\0" . $attId] ?? null;
 
@@ -1224,13 +1435,19 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                 throw new Forbidden("Attachment '$attId' is not owned by the source record.");
             }
 
-            if ($hasRel && ($attRelType !== $entityType || $attRelId !== $ownerSourceId)) {
+            if ($hasRel && ($attRelType !== $entityType || !isset($matchingSourceIdSet["\0" . $attRelId]))) {
                 throw new Forbidden("Attachment '$attId' belongs to another record.");
             }
 
-            if ($hasParent && ($attParentType !== $entityType || $attParentId !== $ownerSourceId)) {
+            if ($hasParent && ($attParentType !== $entityType || !isset($matchingSourceIdSet["\0" . $attParentId]))) {
                 throw new Forbidden("Attachment '$attId' belongs to another parent record.");
             }
+
+            if ($hasRel && $hasParent && $attRelId !== $attParentId) {
+                throw new Forbidden("Attachment '$attId' has inconsistent source ownership.");
+            }
+
+            $verifiedOwnerSourceId = $hasRel ? $attRelId : (string) $attParentId;
 
             if (!$this->acl->tryCheck($attachment, Table::ACTION_READ)) {
                 throw new Forbidden("No read access to source attachment '$attId'.");
@@ -1238,7 +1455,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
             if (!isset($seenAttIds["\0" . $attId])) {
                 $seenAttIds["\0" . $attId] = true;
-                $planned[] = [$attachment, $ownerSourceId];
+                $planned[] = [$attachment, $verifiedOwnerSourceId];
             }
         }
 
@@ -1509,6 +1726,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
     /**
      * @param Entity[] $sourceEntityList
+     * @param list<string> $extraAttachmentIds Single-file Attachment IDs to pre-lock in canonical table/ID order.
      * @return array{
      *     0: list<array{0: string, 1: Entity, 2: ?array<string, mixed>}>,
      *     1: array<string, list<string>>,
@@ -1518,15 +1736,24 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
      * @throws Conflict
      * @throws Forbidden
      */
-    private function prepareLinkMergePlan(Entity $targetEntity, array $sourceEntityList): array
-    {
+    private function prepareLinkMergePlan(
+        Entity $targetEntity,
+        array $sourceEntityList,
+        array $extraAttachmentIds = [],
+    ): array {
         $entityType = $targetEntity->getEntityType();
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
         $mergeLinkList = $this->getMergeLinkList($entityType);
 
-        // Batch-lock all candidate HAS_MANY / HAS_CHILDREN / HAS_ONE rows once per foreign table in deterministic
-        // alphabetical table + ORDER BY id order (selecting only [id] to avoid MariaDB LEFT JOIN lock amplification).
-        $this->preLockHasManyForeignRows($entityType, $targetEntity, $sourceEntityList, $mergeLinkList);
+        // Batch-lock all candidate HAS_MANY / HAS_CHILDREN / HAS_ONE rows (plus single-file Attachment IDs)
+        // once per foreign table in deterministic alphabetical table + ORDER BY id order.
+        $this->preLockHasManyForeignRows(
+            $entityType,
+            $targetEntity,
+            $sourceEntityList,
+            $mergeLinkList,
+            $extraAttachmentIds
+        );
 
         /** @var list<array{0: string, 1: Entity, 2: ?array<string, mixed>}> $planned */
         $planned = [];
@@ -1547,6 +1774,41 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
         foreach ($sourceEntityList as $sourceEntity) {
             $mergedEntityIdSet["\0" . $sourceEntity->getId()] = true;
+        }
+
+        // Preserve target's existing non-inline ATTACHMENT_MULTIPLE HAS_CHILDREN attachments so that
+        // Service::update() cannot silently unrelate & orphan-delete them when $data->{$link.'Ids'}
+        // carries only source attachments or [].
+        foreach ($mergeLinkList as $link) {
+            $relationDefs = $entityDefs->tryGetRelation($link);
+
+            if (
+                !$relationDefs ||
+                $relationDefs->getType() !== RelationType::HAS_CHILDREN ||
+                $entityDefs->tryGetField($link)?->getType() !== FieldType::ATTACHMENT_MULTIPLE
+            ) {
+                continue;
+            }
+
+            foreach ($this->fetchSourceRelatedForMerge($targetEntity, $entityType, $link, $relationDefs) as $targetAtt) {
+                if (!$targetAtt instanceof Attachment) {
+                    continue;
+                }
+
+                $attRole = $targetAtt->get('role');
+
+                if (!in_array($attRole, [null, '', Attachment::ROLE_ATTACHMENT], true)) {
+                    continue;
+                }
+
+                $attField = $targetAtt->get('field');
+
+                if (is_string($attField) && $attField !== '' && $attField !== $link) {
+                    continue;
+                }
+
+                $preservedSharedLinks[] = [$link, $targetAtt, null];
+            }
         }
 
         foreach ($sourceEntityList as $sourceEntity) {
@@ -1585,6 +1847,17 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                         if (is_string($attField) && $attField !== '' && $attField !== $link) {
                             continue;
                         }
+
+                        $attRelType = $relatedEntity->get('relatedType');
+                        $attRelId = $relatedEntity->get('relatedId');
+
+                        if (
+                            is_string($attRelId) &&
+                            $attRelId !== '' &&
+                            ($attRelType !== $entityType || $attRelId !== $sourceEntity->getId())
+                        ) {
+                            throw new Forbidden("Attachment '{$relatedEntity->getId()}' belongs to another related record.");
+                        }
                     }
 
                     if ($type === RelationType::HAS_ONE) {
@@ -1611,7 +1884,13 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                         }
 
                         if ($targetHasOneCache[$link] !== []) {
-                            if ($targetHasOneCache[$link][0]->getId() !== $relatedEntity->getId()) {
+                            $targetHasOneEntity = $targetHasOneCache[$link][0];
+
+                            if (!$this->acl->tryCheck($targetHasOneEntity, Table::ACTION_READ)) {
+                                throw new Forbidden("No read access to target '$link' relation.");
+                            }
+
+                            if ($targetHasOneEntity->getId() !== $relatedEntity->getId()) {
                                 throw new Conflict("Conflicting '$link' relation between target and source records.");
                             }
 
@@ -1638,6 +1917,9 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                             $plannedItem = $planned[$plannedIdx];
 
                             if ($sourceOptedOut && empty($plannedItem[2]['optedOut'])) {
+                                $this->assertLinkMergeAllowed($targetEntity, $sourceEntity, $link);
+                                $this->assertForeignEntityMergeAllowed($targetEntity, $link, $type, $relatedEntity);
+
                                 $existingMap = $plannedItem[2] ?? [];
                                 $existingMap['optedOut'] = true;
                                 $planned[$plannedIdx] = [$plannedItem[0], $plannedItem[1], $existingMap];
@@ -1666,10 +1948,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                         if ($this->entityManager->getRelation($targetEntity, $link)->isRelated($relatedEntity)) {
                             $targetMap = null;
 
-                            if (
-                                $columnAttributeMap &&
-                                $entityDefs->tryGetField($link)?->getType() === FieldType::LINK_MULTIPLE
-                            ) {
+                            if ($columnAttributeMap) {
                                 $existingTargetRel = $this->entityManager
                                     ->getRelation($targetEntity, $link)
                                     ->where([Attribute::ID => $relatedEntity->getId()])
@@ -1718,6 +1997,8 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                             $plannedItem = $planned[$plannedIdx];
 
                             if ($sourceOptedOut && empty($plannedItem[2]['optedOut'])) {
+                                $this->assertForeignEntityMergeAllowed($targetEntity, $link, $type, $relatedEntity);
+
                                 $existingMap = $plannedItem[2] ?? [];
                                 $existingMap['optedOut'] = true;
                                 $planned[$plannedIdx] = [$plannedItem[0], $plannedItem[1], $existingMap];
@@ -1797,10 +2078,6 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             $foreignType => $entityType,
         ];
 
-        if ($relationDefs->tryGetForeignEntityType() === Attachment::ENTITY_TYPE) {
-            $where['field'] = $relationDefs->getName();
-        }
-
         return $where;
     }
 
@@ -1827,15 +2104,25 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             $relationDefs->getType() === RelationType::HAS_CHILDREN &&
             $relationDefs->tryGetForeignEntityType() === Attachment::ENTITY_TYPE
         ) {
-            $roleGuard = [
-                'OR' => [
-                    ['role' => [Attachment::ROLE_ATTACHMENT, '']],
-                    ['role' => null],
+            $attachmentGuard = [
+                'AND' => [
+                    [
+                        'OR' => [
+                            ['role' => [Attachment::ROLE_ATTACHMENT, '']],
+                            ['role' => null],
+                        ],
+                    ],
+                    [
+                        'OR' => [
+                            ['field' => [$relationDefs->getName(), '']],
+                            ['field' => null],
+                        ],
+                    ],
                 ],
             ];
             $conditions = $conditions !== null
-                ? ['AND' => [$conditions, $roleGuard]]
-                : $roleGuard;
+                ? ['AND' => [$conditions, $attachmentGuard]]
+                : $attachmentGuard;
         }
 
         return [
@@ -1846,21 +2133,35 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
 
     /**
      * Acquire ONE SELECT id ... ORDER BY id FOR UPDATE lock per foreign entity type (sorted alphabetically)
-     * across all sources (and target for HAS_ONE) and HAS_MANY / HAS_CHILDREN / HAS_ONE links,
-     * preventing multi-source/multi-link AB-BA deadlocks and eliminating MariaDB foreign LEFT JOIN lock amplification.
+     * across all sources (and target for HAS_ONE / ATTACHMENT_MULTIPLE HAS_CHILDREN) plus any single-file
+     * Attachment IDs, preventing cross-table and intra-table AB-BA deadlocks and MariaDB LEFT JOIN lock amplification.
      *
      * @param Entity[] $sourceEntityList
      * @param string[] $mergeLinkList
+     * @param list<string> $extraAttachmentIds
      */
     private function preLockHasManyForeignRows(
         string $entityType,
         Entity $targetEntity,
         array $sourceEntityList,
         array $mergeLinkList,
+        array $extraAttachmentIds = [],
     ): void {
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
         /** @var array<string, list<array{where: array<string, mixed>, conditions: ?array<string|int, mixed>}>> $clausesByForeignEntity */
         $clausesByForeignEntity = [];
+
+        if (
+            $extraAttachmentIds !== [] &&
+            $entityType !== Attachment::ENTITY_TYPE &&
+            $this->entityManager->hasRepository(Attachment::ENTITY_TYPE) &&
+            $this->entityManager->getRepository(Attachment::ENTITY_TYPE) instanceof RDBRepository
+        ) {
+            $clausesByForeignEntity[Attachment::ENTITY_TYPE][] = [
+                'where' => [Attribute::ID => $extraAttachmentIds],
+                'conditions' => null,
+            ];
+        }
 
         foreach ($mergeLinkList as $link) {
             $relationDefs = $entityDefs->tryGetRelation($link);
@@ -1894,7 +2195,14 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
                 continue;
             }
 
-            $owners = $type === RelationType::HAS_ONE
+            $includeTarget =
+                $type === RelationType::HAS_ONE ||
+                (
+                    $type === RelationType::HAS_CHILDREN &&
+                    $entityDefs->tryGetField($link)?->getType() === FieldType::ATTACHMENT_MULTIPLE
+                );
+
+            $owners = $includeTarget
                 ? array_merge([$targetEntity], $sourceEntityList)
                 : $sourceEntityList;
 
@@ -2023,6 +2331,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         $isReadOnlyHasOneLinkOne =
             $type === RelationType::HAS_ONE &&
             $fieldType === FieldType::LINK_ONE &&
+            in_array($link, self::READONLY_LINK_ONE_HAS_ONE_ALLOWLIST[$entityType] ?? [], true) &&
             (bool) $this->metadata->get(['entityDefs', $entityType, 'fields', $link, 'readOnly']);
 
         if ($entityDefs->hasField($link)) {
@@ -2109,6 +2418,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             if (is_array($entityAclLink)) {
                 if (
                     !empty($entityAclLink['forbidden']) ||
+                    !empty($entityAclLink['internal']) ||
                     (!$isReadOnlyHasOneLinkOne && !empty($entityAclLink['readOnly']))
                 ) {
                     throw new Forbidden("Link '$link' is read-only or forbidden.");
@@ -2217,7 +2527,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         $entityAclField = $this->metadata->get(['entityAcl', $entityType, 'fields', $field]);
 
         if (is_array($entityAclField)) {
-            if (!empty($entityAclField['forbidden'])) {
+            if (!empty($entityAclField['forbidden']) || !empty($entityAclField['internal'])) {
                 throw new Forbidden("Field '$entityType.$field' is forbidden.");
             }
 
@@ -2232,7 +2542,7 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         $entityAclLink = $this->metadata->get(['entityAcl', $entityType, 'links', $field]);
 
         if (is_array($entityAclLink)) {
-            if (!empty($entityAclLink['forbidden'])) {
+            if (!empty($entityAclLink['forbidden']) || !empty($entityAclLink['internal'])) {
                 throw new Forbidden("Link '$entityType.$field' is forbidden.");
             }
 
@@ -2265,14 +2575,6 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
         Entity $relatedEntity,
     ): void {
         $entityType = $targetEntity->getEntityType();
-
-        if (
-            ($relationType === RelationType::HAS_MANY || $relationType === RelationType::HAS_CHILDREN || $relationType === RelationType::HAS_ONE) &&
-            $relatedEntity->hasAttribute(Field::IS_LOCKED) &&
-            $relatedEntity->get(Field::IS_LOCKED)
-        ) {
-            throw new Conflict("Related record is locked.");
-        }
 
         if ($relatedEntity instanceof Attachment && $relatedEntity->get('isBeingUploaded')) {
             throw new Forbidden("Cannot merge an attachment that is still being uploaded.");
@@ -2328,6 +2630,14 @@ class Merger implements Di\AclManagerAware, Di\InjectableFactoryAware, Di\UserAw
             if (!$checker->check($this->user, $targetEntity, $relatedEntity)) {
                 throw new Forbidden("Link checker denied '$entityType.$link'.");
             }
+        }
+
+        if (
+            ($relationType === RelationType::HAS_MANY || $relationType === RelationType::HAS_CHILDREN || $relationType === RelationType::HAS_ONE) &&
+            $relatedEntity->hasAttribute(Field::IS_LOCKED) &&
+            $relatedEntity->get(Field::IS_LOCKED)
+        ) {
+            throw new Conflict("Related record is locked.");
         }
     }
 

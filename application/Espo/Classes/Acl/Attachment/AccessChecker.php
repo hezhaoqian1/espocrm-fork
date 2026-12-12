@@ -363,8 +363,15 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return true;
         }
 
-        return $user->isEffectiveAdmin() &&
-            $this->aclManager->tryCheck($user, Scope::ADMIN);
+        if (!$user->isEffectiveAdmin()) {
+            return false;
+        }
+
+        try {
+            return $this->aclManager->checkScope($user, Scope::ADMIN);
+        } catch (NotImplemented) {
+            return false;
+        }
     }
 
     /**

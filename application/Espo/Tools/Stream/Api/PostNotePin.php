@@ -30,7 +30,6 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
-use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
@@ -41,9 +40,11 @@ use Espo\Core\Exceptions\Error\Body;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 
 /**
  * @noinspection PhpUnused
@@ -56,6 +57,7 @@ class PostNotePin implements Action
         private Config $config,
         private EntityManager $entityManager,
         private Acl $acl,
+        private Metadata $metadata,
         private User $user,
     ) {}
 
@@ -64,35 +66,20 @@ class PostNotePin implements Action
      */
     public function process(Request $request): Response
     {
-        if ($this->user->isPortal()) {
-            throw new Forbidden("Portal users cannot pin notes.");
-        }
-
         $id = $request->getRouteParam('id');
 
-        if ($id === null || trim($id) === '') {
+        if (!$id) {
             throw new BadRequest();
-        }
-
-        try {
-            if (!$this->acl->checkScope(Note::ENTITY_TYPE, Table::ACTION_READ)) {
-                throw new Forbidden("No read access.");
-            }
-        } catch (NotImplemented) {
-            throw new Forbidden("No read access.");
         }
 
         $note = $this->getNote($id);
 
         $this->checkCanBePinned($note);
         $this->checkParent($note);
+        $this->checkPinnedCount($note);
 
-        if (!$note->isPinned()) {
-            $this->checkPinnedCount($note);
-
-            $note->setIsPinned(true);
-            $this->entityManager->saveEntity($note);
-        }
+        $note->setIsPinned(true);
+        $this->entityManager->saveEntity($note);
 
         return ResponseComposer::json(true);
     }
@@ -109,11 +96,17 @@ class PostNotePin implements Action
             throw new NotFound();
         }
 
-        try {
-            if (!$this->acl->checkEntityRead($note)) {
-                throw new Forbidden("No read access.");
-            }
-        } catch (NotImplemented) {
+        $parentType = $note->getParentType();
+
+        if (
+            $parentType &&
+            !$this->user->isEffectiveAdmin() &&
+            !$this->isValidParentType($parentType)
+        ) {
+            throw new Forbidden("No read access.");
+        }
+
+        if (!$this->acl->checkEntityRead($note)) {
             throw new Forbidden("No read access.");
         }
 
@@ -127,13 +120,19 @@ class PostNotePin implements Action
     {
         $maxCount = $this->config->get('notePinnedMaxCount') ?? self::PINNED_MAX_COUNT;
 
+        $where = [
+            'parentId' => $entity->getParentId(),
+            'parentType' => $entity->getParentType(),
+            'isPinned' => true,
+        ];
+
+        if ($this->user->isPortal()) {
+            $where[Note::FIELD_IS_INTERNAL] = false;
+        }
+
         $count = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
-            ->where([
-                'parentId' => $entity->getParentId(),
-                'parentType' => $entity->getParentType(),
-                'isPinned' => true,
-            ])
+            ->where($where)
             ->count();
 
         if ($count < $maxCount) {
@@ -154,40 +153,41 @@ class PostNotePin implements Action
         $parentType = $note->getParentType();
         $parentId = $note->getParentId();
 
-        if (
-            $parentType === null ||
-            $parentType === '' ||
-            $parentId === null ||
-            $parentId === ''
-        ) {
+        if (!$parentType || !$parentId) {
             throw new Forbidden("No parent.");
         }
 
-        if ($parentType === User::ENTITY_TYPE) {
-            throw new Forbidden("Cannot pin user stream note.");
+        if (!$this->metadata->get(['scopes', $parentType, 'stream'])) {
+            throw new Forbidden("No parent stream.");
         }
 
-        if (!$this->entityManager->hasRepository($parentType)) {
-            throw new Forbidden("Parent repository not found.");
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->entityManager->getRepository($parentType) instanceof RDBRepository
+        ) {
+            throw new Forbidden("Parent not found.");
         }
 
-        $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        $parent = $note->getParent() ?? $this->entityManager->getEntityById($parentType, $parentId);
 
         if (!$parent) {
             throw new Forbidden("Parent not found.");
         }
 
-        try {
-            if (
-                !$this->acl->checkEntityRead($parent) ||
-                !$this->acl->checkEntityStream($parent) ||
-                !$this->acl->checkEntityEdit($parent)
-            ) {
-                throw new Forbidden("No parent edit access.");
-            }
-        } catch (NotImplemented) {
+        if (!$this->acl->tryCheck($parent, Table::ACTION_EDIT)) {
             throw new Forbidden("No parent edit access.");
         }
+
+        if (!$this->acl->tryCheck($parent, Table::ACTION_STREAM)) {
+            throw new Forbidden("No parent stream access.");
+        }
+    }
+
+    private function isValidParentType(string $parentType): bool
+    {
+        return (bool) $this->metadata->get(['scopes', $parentType, 'stream']) &&
+            $this->entityManager->hasRepository($parentType) &&
+            $this->entityManager->getRepository($parentType) instanceof RDBRepository;
     }
 
     /**
@@ -206,6 +206,6 @@ class PostNotePin implements Action
             Note::TYPE_POST,
             Note::TYPE_EMAIL_RECEIVED,
             Note::TYPE_EMAIL_SENT,
-        ], true);
+        ]);
     }
 }

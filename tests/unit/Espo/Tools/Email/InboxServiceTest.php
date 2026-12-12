@@ -93,9 +93,10 @@ class InboxServiceTest extends TestCase
 
     public function testGetFoldersNotReadCountsPropagatesForbiddenInsteadOfRuntimeException500(): void
     {
-        $this->aclManager->method('checkScope')
-            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+        $this->aclManager->method('checkScope')->willReturnMap([
+            [$this->user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
+        ]);
 
         $this->user->method('isEffectiveAdmin')->willReturn(false);
         $this->user->method('getTeamIdList')->willReturn([]);
@@ -157,9 +158,10 @@ class InboxServiceTest extends TestCase
 
     public function testMoveAndTrashDenyUnreadableEmailAndMissingEmailUniformlyForRestrictedUser(): void
     {
-        $this->aclManager->method('checkScope')
-            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
+        $this->aclManager->method('checkScope')->willReturnMap([
+            [$this->user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ, false],
+        ]);
         $this->aclManager->method('checkReadAll')
             ->with($this->user, Email::ENTITY_TYPE)
             ->willReturn(false);
@@ -194,5 +196,35 @@ class InboxServiceTest extends TestCase
                 }
             }
         }
+    }
+
+    public function testMoveToGroupFolderHidesMissingFolderBehindForbiddenWhenNotReadAll(): void
+    {
+        $this->aclManager->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $scope, string $action): bool => $scope === Email::ENTITY_TYPE || $scope === GroupEmailFolder::ENTITY_TYPE
+        );
+        $this->aclManager->method('checkReadAll')->willReturnCallback(
+            static fn (User $u, string $scope): bool => $scope === Email::ENTITY_TYPE
+        );
+
+        $email = $this->createMock(Email::class);
+        $email->method('getGroupFolder')->willReturn(null);
+        $this->aclManager->method('checkEntityRead')->willReturnCallback(
+            static fn (User $u, $e): bool => $e === $email
+        );
+
+        $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('getById')->with('email-own')->willReturn($email);
+
+        $folderRepo = $this->createMock(RDBRepository::class);
+        $folderRepo->method('getById')->with('gf-nonexistent')->willReturn(null);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [Email::class, $emailRepo],
+            [GroupEmailFolder::class, $folderRepo],
+        ]);
+
+        $this->expectException(Forbidden::class);
+        $this->service->moveToFolder('email-own', 'group:gf-nonexistent');
     }
 }

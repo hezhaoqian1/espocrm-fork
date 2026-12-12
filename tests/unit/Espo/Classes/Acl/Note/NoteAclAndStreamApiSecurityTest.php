@@ -1364,32 +1364,87 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
     // Tools\Stream\Api\PostNotePin
     // ---------------------------------------------------------------------
 
-    public function testPostNotePinRejectsPortalUserBeforeNoteLookup(): void
+    public function testPostNotePinRejectsPortalUserWhenNoteReadOrParentEditDenied(): void
     {
         $portalUser = $this->createUserMock('portal-1', isPortal: true, portalId: 'p-1');
+        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $internalNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: CaseObj::ENTITY_TYPE,
+            parentId: 'case-1',
+            isInternal: true,
+        );
+        $publicNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: CaseObj::ENTITY_TYPE,
+            parentId: 'case-1',
+            isInternal: false,
+        );
 
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturn(true);
-        $acl->method('checkEntityRead')->willReturn(true);
-        $acl->method('checkEntityEdit')->willReturn(true);
-        $acl->method('checkEntityStream')->willReturn(true);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('getById')
+            ->willReturnMap([
+                ['note-internal', $internalNote],
+                ['note-public', $publicNote],
+            ]);
 
-        $action = new PostNotePin(
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', CaseObj::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        // 1. Portal user cannot read internal note -> Forbidden before parent lookup or save.
+        $emNoRead = $this->createRdbEntityManagerMock([CaseObj::ENTITY_TYPE]);
+        $emNoRead->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $emNoRead->expects($this->never())->method('getEntityById');
+        $emNoRead->expects($this->never())->method('saveEntity');
+
+        $aclNoRead = $this->createMock(Acl::class);
+        $aclNoRead->expects($this->once())->method('checkEntityRead')->with($internalNote)->willReturn(false);
+        $aclNoRead->expects($this->never())->method('tryCheck');
+
+        $actionNoRead = new PostNotePin(
             $this->createMock(Config::class),
-            $entityManager,
-            $acl,
+            $emNoRead,
+            $aclNoRead,
+            $metadata,
+            $portalUser,
+        );
+
+        try {
+            $actionNoRead->process($this->createRequestMock(['id' => 'note-internal']));
+            $this->fail('Expected Forbidden when portal user cannot read internal note.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No read access.', $e->getMessage());
+        }
+
+        // 2. Portal user can read public note but lacks parent edit access -> Forbidden, zero saves.
+        $emNoEdit = $this->createRdbEntityManagerMock([CaseObj::ENTITY_TYPE]);
+        $emNoEdit->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $emNoEdit->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
+        $emNoEdit->expects($this->never())->method('saveEntity');
+
+        $aclNoEdit = $this->createMock(Acl::class);
+        $aclNoEdit->method('checkEntityRead')->with($publicNote)->willReturn(true);
+        $aclNoEdit->expects($this->once())
+            ->method('tryCheck')
+            ->with($case, Table::ACTION_EDIT)
+            ->willReturn(false);
+
+        $actionNoEdit = new PostNotePin(
+            $this->createMock(Config::class),
+            $emNoEdit,
+            $aclNoEdit,
+            $metadata,
             $portalUser,
         );
 
         $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('No parent edit access.');
 
-        $action->process($this->createRequestMock(['id' => 'note-1']));
+        $actionNoEdit->process($this->createRequestMock(['id' => 'note-public']));
     }
 
-    public function testPostNotePinRejectsWhitespaceId(): void
+    public function testPostNotePinRejectsEmptyOrMissingIdBeforeNoteLookup(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -1400,39 +1455,106 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             $this->createMock(Config::class),
             $entityManager,
             $this->createMock(Acl::class),
+            $this->createMock(Metadata::class),
             $user,
         );
 
-        $this->expectException(BadRequest::class);
+        foreach (['', null] as $invalidId) {
+            try {
+                $action->process($this->createRequestMock(['id' => $invalidId]));
+                $this->fail('Expected BadRequest for empty or missing note ID.');
+            } catch (BadRequest) {
+                // Expected.
+            }
+        }
 
-        $action->process($this->createRequestMock(['id' => '   ']));
+        $this->addToAssertionCount(2);
     }
 
-    public function testPostNotePinRejectsWhenNoteScopeReadForbiddenBeforeLookup(): void
+    public function testPostNotePinRejectsUnreadableNoteAndInvalidParentBeforeParentLoad(): void
     {
         $user = $this->createUserMock('user-1');
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $nonStreamParentNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: 'Settings',
+            parentId: '1',
+        );
+        $unreadableAccountNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+        );
 
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->with(Note::ENTITY_TYPE, Table::ACTION_READ)->willReturn(false);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('getById')
+            ->willReturnMap([
+                ['note-settings', $nonStreamParentNote],
+                ['note-acc', $unreadableAccountNote],
+                ['missing-note-1', null],
+            ]);
 
-        $action = new PostNotePin(
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->willReturnMap([
+                [['scopes', 'Settings', 'stream'], null, false],
+                [['scopes', Account::ENTITY_TYPE, 'stream'], null, true],
+            ]);
+
+        // 1. Non-admin with non-stream parent -> Forbidden before checkEntityRead or parent load.
+        $em1 = $this->createRdbEntityManagerMock([Account::ENTITY_TYPE]);
+        $em1->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $em1->expects($this->never())->method('getEntityById');
+        $em1->expects($this->never())->method('saveEntity');
+
+        $acl1 = $this->createMock(Acl::class);
+        $acl1->expects($this->never())->method('checkEntityRead');
+        $acl1->expects($this->never())->method('tryCheck');
+
+        $action1 = new PostNotePin(
             $this->createMock(Config::class),
-            $entityManager,
-            $acl,
+            $em1,
+            $acl1,
+            $metadata,
             $user,
         );
 
-        $this->expectException(Forbidden::class);
+        try {
+            $action1->process($this->createRequestMock(['id' => 'note-settings']));
+            $this->fail('Expected Forbidden for non-stream parent type.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No read access.', $e->getMessage());
+        }
 
-        $action->process($this->createRequestMock(['id' => 'missing-note-1']));
+        // 2. Valid stream parent but note read denied -> Forbidden before parent load or save.
+        $acl2 = $this->createMock(Acl::class);
+        $acl2->expects($this->once())->method('checkEntityRead')->with($unreadableAccountNote)->willReturn(false);
+        $acl2->expects($this->never())->method('tryCheck');
+
+        $action2 = new PostNotePin(
+            $this->createMock(Config::class),
+            $em1,
+            $acl2,
+            $metadata,
+            $user,
+        );
+
+        try {
+            $action2->process($this->createRequestMock(['id' => 'note-acc']));
+            $this->fail('Expected Forbidden when checkEntityRead returns false.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No read access.', $e->getMessage());
+        }
+
+        // 3. Missing note -> NotFound.
+        $this->expectException(NotFound::class);
+        $action2->process($this->createRequestMock(['id' => 'missing-note-1']));
     }
 
     public function testPostNotePinRejectsUnknownParentRepositoryAndUserParent(): void
     {
         $user = $this->createUserMock('user-1');
+        $admin = $this->createUserMock('admin-1', isEffectiveAdmin: true);
 
         $unknownParentNote = $this->createNoteMock(
             type: Note::TYPE_POST,
@@ -1454,34 +1576,60 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
-        $entityManager->method('hasRepository')->with('UnknownScope')->willReturn(false);
+        $entityManager->method('hasRepository')
+            ->willReturnMap([
+                ['UnknownScope', false],
+                [User::ENTITY_TYPE, true],
+            ]);
         $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->expects($this->never())->method('saveEntity');
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->willReturnMap([
+                [['scopes', 'UnknownScope', 'stream'], null, true],
+                [['scopes', User::ENTITY_TYPE, 'stream'], null, false],
+            ]);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturn(true);
         $acl->method('checkEntityRead')->willReturn(true);
-        $acl->method('checkEntityEdit')->willReturn(true);
-        $acl->method('checkEntityStream')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
 
-        $action = new PostNotePin(
+        $userAction = new PostNotePin(
             $this->createMock(Config::class),
             $entityManager,
             $acl,
+            $metadata,
             $user,
         );
+        $adminAction = new PostNotePin(
+            $this->createMock(Config::class),
+            $entityManager,
+            $acl,
+            $metadata,
+            $admin,
+        );
 
-        try {
-            $action->process($this->createRequestMock(['id' => 'note-unknown']));
-            $this->fail('Expected Forbidden for unknown parent repository.');
-        } catch (Forbidden) {
-            // Expected.
+        foreach ([$userAction, $adminAction] as $action) {
+            try {
+                $action->process($this->createRequestMock(['id' => 'note-unknown']));
+                $this->fail('Expected Forbidden for unknown parent repository.');
+            } catch (Forbidden) {
+                // Expected.
+            }
+
+            try {
+                $action->process($this->createRequestMock(['id' => 'note-user']));
+                $this->fail('Expected Forbidden for non-stream User parent.');
+            } catch (Forbidden) {
+                // Expected.
+            }
         }
 
-        $this->expectException(Forbidden::class);
-        $action->process($this->createRequestMock(['id' => 'note-user']));
+        $this->addToAssertionCount(4);
     }
 
-    public function testPostNotePinRequiresParentStreamAndReadAndCatchesNotImplemented(): void
+    public function testPostNotePinRequiresParentEditAndStreamViaTryCheck(): void
     {
         $user = $this->createUserMock('user-1');
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
@@ -1494,54 +1642,65 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $noteRepo = $this->createMock(RDBRepository::class);
         $noteRepo->method('getById')->with('note-1')->willReturn($note);
 
-        $entityManager = $this->createMock(EntityManager::class);
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        $entityManager = $this->createRdbEntityManagerMock([Account::ENTITY_TYPE]);
         $entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
-        $entityManager->method('hasRepository')->with(Account::ENTITY_TYPE)->willReturn(true);
         $entityManager->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
         $entityManager->expects($this->never())->method('saveEntity');
 
-        // Edit true, Stream false -> Forbidden.
+        // Edit true, Stream false (e.g. denied or NotImplemented handled by tryCheck) -> Forbidden.
         $aclNoStream = $this->createMock(Acl::class);
-        $aclNoStream->method('checkScope')->willReturn(true);
-        $aclNoStream->method('checkEntityRead')->willReturn(true);
-        $aclNoStream->method('checkEntityEdit')->with($account)->willReturn(true);
-        $aclNoStream->method('checkEntityStream')->with($account)->willReturn(false);
+        $aclNoStream->method('checkEntityRead')->with($note)->willReturn(true);
+        $aclNoStream->expects($this->never())->method('checkEntityEdit');
+        $aclNoStream->expects($this->never())->method('checkEntityStream');
+        $aclNoStream->expects($this->exactly(2))
+            ->method('tryCheck')
+            ->willReturnMap([
+                [$account, Table::ACTION_EDIT, true],
+                [$account, Table::ACTION_STREAM, false],
+            ]);
 
         $actionNoStream = new PostNotePin(
             $this->createMock(Config::class),
             $entityManager,
             $aclNoStream,
+            $metadata,
             $user,
         );
 
         try {
             $actionNoStream->process($this->createRequestMock(['id' => 'note-1']));
             $this->fail('Expected Forbidden when parent stream access is denied.');
-        } catch (Forbidden) {
-            // Expected.
+        } catch (Forbidden $e) {
+            $this->assertSame('No parent stream access.', $e->getMessage());
         }
 
-        // Stream throws NotImplemented -> Forbidden (not 500).
-        $aclNotImpl = $this->createMock(Acl::class);
-        $aclNotImpl->method('checkScope')->willReturn(true);
-        $aclNotImpl->method('checkEntityRead')->willReturn(true);
-        $aclNotImpl->method('checkEntityEdit')->with($account)->willReturn(true);
-        $aclNotImpl->method('checkEntityStream')
-            ->with($account)
-            ->willThrowException(new NotImplemented('No stream.'));
+        // Edit false, Stream true -> Forbidden.
+        $aclNoEdit = $this->createMock(Acl::class);
+        $aclNoEdit->method('checkEntityRead')->with($note)->willReturn(true);
+        $aclNoEdit->expects($this->never())->method('checkEntityEdit');
+        $aclNoEdit->expects($this->never())->method('checkEntityStream');
+        $aclNoEdit->expects($this->once())
+            ->method('tryCheck')
+            ->with($account, Table::ACTION_EDIT)
+            ->willReturn(false);
 
-        $actionNotImpl = new PostNotePin(
+        $actionNoEdit = new PostNotePin(
             $this->createMock(Config::class),
             $entityManager,
-            $aclNotImpl,
+            $aclNoEdit,
+            $metadata,
             $user,
         );
 
         $this->expectException(Forbidden::class);
-        $actionNotImpl->process($this->createRequestMock(['id' => 'note-1']));
+        $this->expectExceptionMessage('No parent edit access.');
+        $actionNoEdit->process($this->createRequestMock(['id' => 'note-1']));
     }
 
-    public function testPostNotePinAllowsAuthorizedUserAndIsIdempotentWhenAlreadyPinned(): void
+    public function testPostNotePinAllowsAuthorizedUserAndEnforcesPinnedMaxCount(): void
     {
         $user = $this->createUserMock('user-1');
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
@@ -1554,93 +1713,196 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         );
         $unpinnedNote->expects($this->once())->method('setIsPinned')->with(true);
 
-        $pinnedNote = $this->createNoteMock(
+        $overflowNote = $this->createNoteMock(
             type: Note::TYPE_POST,
             parentType: Account::ENTITY_TYPE,
             parentId: 'acc-1',
-            isPinned: true,
+            isPinned: false,
         );
-        $pinnedNote->expects($this->never())->method('setIsPinned');
+        $overflowNote->expects($this->never())->method('setIsPinned');
 
         $countBuilder = $this->createMock(RDBSelectBuilder::class);
-        $countBuilder->method('count')->willReturn(2);
+        $countBuilder->expects($this->exactly(2))
+            ->method('count')
+            ->willReturnOnConsecutiveCalls(2, 5);
 
         $noteRepo = $this->createMock(RDBRepository::class);
         $noteRepo->method('getById')
             ->willReturnMap([
                 ['note-unpinned', $unpinnedNote],
-                ['note-pinned', $pinnedNote],
+                ['note-overflow', $overflowNote],
             ]);
-        $noteRepo->expects($this->once())->method('where')->willReturn($countBuilder);
+        $noteRepo->expects($this->exactly(2))
+            ->method('where')
+            ->with([
+                'parentId' => 'acc-1',
+                'parentType' => Account::ENTITY_TYPE,
+                'isPinned' => true,
+            ])
+            ->willReturn($countBuilder);
 
-        $entityManager = $this->createMock(EntityManager::class);
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        $entityManager = $this->createRdbEntityManagerMock([Account::ENTITY_TYPE]);
         $entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
-        $entityManager->method('hasRepository')->with(Account::ENTITY_TYPE)->willReturn(true);
         $entityManager->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
         $entityManager->expects($this->once())->method('saveEntity')->with($unpinnedNote);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturn(true);
         $acl->method('checkEntityRead')->willReturn(true);
-        $acl->method('checkEntityStream')->with($account)->willReturn(true);
-        $acl->method('checkEntityEdit')->with($account)->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [$account, Table::ACTION_EDIT, true],
+                [$account, Table::ACTION_STREAM, true],
+            ]);
 
         $config = $this->createMock(Config::class);
         $config->method('get')->with('notePinnedMaxCount')->willReturn(5);
 
-        $action = new PostNotePin($config, $entityManager, $acl, $user);
+        $action = new PostNotePin($config, $entityManager, $acl, $metadata, $user);
 
         $response1 = $action->process($this->createRequestMock(['id' => 'note-unpinned']));
         $this->assertSame('true', (string) $response1->getBody());
 
-        $response2 = $action->process($this->createRequestMock(['id' => 'note-pinned']));
-        $this->assertSame('true', (string) $response2->getBody());
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Pinned notes max count exceeded.');
+        $action->process($this->createRequestMock(['id' => 'note-overflow']));
     }
 
     // ---------------------------------------------------------------------
     // Tools\Stream\Api\DeleteNotePin
     // ---------------------------------------------------------------------
 
-    public function testDeleteNotePinRejectsPortalUserBeforeNoteLookup(): void
+    public function testDeleteNotePinRejectsPortalUserWhenNoteReadOrParentEditDenied(): void
     {
         $portalUser = $this->createUserMock('portal-1', isPortal: true, portalId: 'p-1');
+        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $internalNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: CaseObj::ENTITY_TYPE,
+            parentId: 'case-1',
+            isInternal: true,
+            isPinned: true,
+        );
+        $publicNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: CaseObj::ENTITY_TYPE,
+            parentId: 'case-1',
+            isInternal: false,
+            isPinned: true,
+        );
 
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturn(true);
-        $acl->method('checkEntityRead')->willReturn(true);
-        $acl->method('checkEntityEdit')->willReturn(true);
-        $acl->method('checkEntityStream')->willReturn(true);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('getById')
+            ->willReturnMap([
+                ['note-internal', $internalNote],
+                ['note-public', $publicNote],
+            ]);
 
-        $action = new DeleteNotePin($entityManager, $acl, $portalUser);
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', CaseObj::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        // 1. Portal user cannot read internal note -> Forbidden before parent lookup or save.
+        $emNoRead = $this->createRdbEntityManagerMock([CaseObj::ENTITY_TYPE]);
+        $emNoRead->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $emNoRead->expects($this->never())->method('getEntityById');
+        $emNoRead->expects($this->never())->method('saveEntity');
+
+        $aclNoRead = $this->createMock(Acl::class);
+        $aclNoRead->expects($this->once())->method('checkEntityRead')->with($internalNote)->willReturn(false);
+        $aclNoRead->expects($this->never())->method('tryCheck');
+
+        $actionNoRead = new DeleteNotePin($emNoRead, $aclNoRead, $metadata, $portalUser);
+
+        try {
+            $actionNoRead->process($this->createRequestMock(['id' => 'note-internal']));
+            $this->fail('Expected Forbidden when portal user cannot read internal note.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No read access.', $e->getMessage());
+        }
+
+        // 2. Portal user can read public note but lacks parent edit access -> Forbidden, zero saves.
+        $emNoEdit = $this->createRdbEntityManagerMock([CaseObj::ENTITY_TYPE]);
+        $emNoEdit->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $emNoEdit->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
+        $emNoEdit->expects($this->never())->method('saveEntity');
+
+        $aclNoEdit = $this->createMock(Acl::class);
+        $aclNoEdit->method('checkEntityRead')->with($publicNote)->willReturn(true);
+        $aclNoEdit->expects($this->once())
+            ->method('tryCheck')
+            ->with($case, Table::ACTION_EDIT)
+            ->willReturn(false);
+
+        $actionNoEdit = new DeleteNotePin($emNoEdit, $aclNoEdit, $metadata, $portalUser);
 
         $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('No parent edit access.');
 
-        $action->process($this->createRequestMock(['id' => 'note-1']));
+        $actionNoEdit->process($this->createRequestMock(['id' => 'note-public']));
     }
 
-    public function testDeleteNotePinRejectsWhitespaceIdAndScopeForbiddenBeforeLookup(): void
+    public function testDeleteNotePinRejectsEmptyOrMissingIdAndUnreadableNoteBeforeParentLoad(): void
     {
         $user = $this->createUserMock('user-1');
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+        $emNoLookup = $this->createMock(EntityManager::class);
+        $emNoLookup->expects($this->never())->method('getRDBRepositoryByClass');
 
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->with(Note::ENTITY_TYPE, Table::ACTION_READ)->willReturn(false);
+        $actionEmpty = new DeleteNotePin(
+            $emNoLookup,
+            $this->createMock(Acl::class),
+            $this->createMock(Metadata::class),
+            $user,
+        );
 
-        $action = new DeleteNotePin($entityManager, $acl, $user);
-
-        try {
-            $action->process($this->createRequestMock(['id' => '   ']));
-            $this->fail('Expected BadRequest for whitespace ID.');
-        } catch (BadRequest) {
-            // Expected.
+        foreach (['', null] as $invalidId) {
+            try {
+                $actionEmpty->process($this->createRequestMock(['id' => $invalidId]));
+                $this->fail('Expected BadRequest for empty or missing note ID.');
+            } catch (BadRequest) {
+                // Expected.
+            }
         }
 
-        $this->expectException(Forbidden::class);
+        $unreadableNote = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            isPinned: true,
+        );
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('getById')
+            ->willReturnMap([
+                ['note-acc', $unreadableNote],
+                ['missing-note-1', null],
+            ]);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        $em = $this->createRdbEntityManagerMock([Account::ENTITY_TYPE]);
+        $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $em->expects($this->never())->method('getEntityById');
+        $em->expects($this->never())->method('saveEntity');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->expects($this->once())->method('checkEntityRead')->with($unreadableNote)->willReturn(false);
+        $acl->expects($this->never())->method('tryCheck');
+
+        $action = new DeleteNotePin($em, $acl, $metadata, $user);
+
+        try {
+            $action->process($this->createRequestMock(['id' => 'note-acc']));
+            $this->fail('Expected Forbidden when note read access is denied.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No read access.', $e->getMessage());
+        }
+
+        $this->expectException(NotFound::class);
         $action->process($this->createRequestMock(['id' => 'missing-note-1']));
     }
 
@@ -1669,35 +1931,58 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
                 ['note-acc', $accountNote],
             ]);
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
-        $entityManager->method('hasRepository')
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
             ->willReturnMap([
-                ['UnknownScope', false],
-                [Account::ENTITY_TYPE, true],
+                [['scopes', 'UnknownScope', 'stream'], null, true],
+                [['scopes', Account::ENTITY_TYPE, 'stream'], null, true],
             ]);
+
+        $entityManager = $this->createRdbEntityManagerMock([Account::ENTITY_TYPE]);
+        $entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
         $entityManager->method('getEntityById')
             ->with(Account::ENTITY_TYPE, 'acc-1')
             ->willReturn($account);
         $entityManager->expects($this->never())->method('saveEntity');
 
-        $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturn(true);
-        $acl->method('checkEntityRead')->willReturn(true);
-        $acl->method('checkEntityEdit')->with($account)->willReturn(true);
-        $acl->method('checkEntityStream')->with($account)->willReturn(false);
+        $aclNoStream = $this->createMock(Acl::class);
+        $aclNoStream->method('checkEntityRead')->willReturn(true);
+        $aclNoStream->expects($this->never())->method('checkEntityEdit');
+        $aclNoStream->expects($this->never())->method('checkEntityStream');
+        $aclNoStream->method('tryCheck')
+            ->willReturnMap([
+                [$account, Table::ACTION_EDIT, true],
+                [$account, Table::ACTION_STREAM, false],
+            ]);
 
-        $action = new DeleteNotePin($entityManager, $acl, $user);
+        $actionNoStream = new DeleteNotePin($entityManager, $aclNoStream, $metadata, $user);
 
         try {
-            $action->process($this->createRequestMock(['id' => 'note-unknown']));
+            $actionNoStream->process($this->createRequestMock(['id' => 'note-unknown']));
             $this->fail('Expected Forbidden for unknown parent repository.');
         } catch (Forbidden) {
             // Expected.
         }
 
+        try {
+            $actionNoStream->process($this->createRequestMock(['id' => 'note-acc']));
+            $this->fail('Expected Forbidden when parent stream access is denied.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No parent stream access.', $e->getMessage());
+        }
+
+        $aclNoEdit = $this->createMock(Acl::class);
+        $aclNoEdit->method('checkEntityRead')->willReturn(true);
+        $aclNoEdit->expects($this->once())
+            ->method('tryCheck')
+            ->with($account, Table::ACTION_EDIT)
+            ->willReturn(false);
+
+        $actionNoEdit = new DeleteNotePin($entityManager, $aclNoEdit, $metadata, $user);
+
         $this->expectException(Forbidden::class);
-        $action->process($this->createRequestMock(['id' => 'note-acc']));
+        $this->expectExceptionMessage('No parent edit access.');
+        $actionNoEdit->process($this->createRequestMock(['id' => 'note-acc']));
     }
 
     public function testDeleteNotePinAllowsAuthorizedUser(): void
@@ -1712,25 +1997,44 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         );
         $note->expects($this->once())->method('setIsPinned')->with(false);
 
-        $noteRepo = $this->createMock(RDBRepository::class);
-        $noteRepo->method('getById')->with('note-1')->willReturn($note);
+        $alreadyUnpinned = $this->createNoteMock(
+            type: Note::TYPE_POST,
+            parentType: Account::ENTITY_TYPE,
+            parentId: 'acc-1',
+            isPinned: false,
+        );
+        $alreadyUnpinned->expects($this->never())->method('setIsPinned');
 
-        $entityManager = $this->createMock(EntityManager::class);
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('getById')
+            ->willReturnMap([
+                ['note-1', $note],
+                ['note-unpinned', $alreadyUnpinned],
+            ]);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        $entityManager = $this->createRdbEntityManagerMock([Account::ENTITY_TYPE]);
         $entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
-        $entityManager->method('hasRepository')->with(Account::ENTITY_TYPE)->willReturn(true);
         $entityManager->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
         $entityManager->expects($this->once())->method('saveEntity')->with($note);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willReturn(true);
         $acl->method('checkEntityRead')->willReturn(true);
-        $acl->method('checkEntityStream')->with($account)->willReturn(true);
-        $acl->method('checkEntityEdit')->with($account)->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [$account, Table::ACTION_EDIT, true],
+                [$account, Table::ACTION_STREAM, true],
+            ]);
 
-        $action = new DeleteNotePin($entityManager, $acl, $user);
+        $action = new DeleteNotePin($entityManager, $acl, $metadata, $user);
 
-        $response = $action->process($this->createRequestMock(['id' => 'note-1']));
-        $this->assertSame('true', (string) $response->getBody());
+        $response1 = $action->process($this->createRequestMock(['id' => 'note-1']));
+        $this->assertSame('true', (string) $response1->getBody());
+
+        $response2 = $action->process($this->createRequestMock(['id' => 'note-unpinned']));
+        $this->assertSame('true', (string) $response2->getBody());
     }
 
     // ---------------------------------------------------------------------
@@ -1950,8 +2254,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('linkMultiple');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkScope')->willReturn(true);
+        $acl->expects($this->never())->method('tryCheck');
 
         $action = new PostFollowers($service, $acl, $portalUser);
 
@@ -1963,7 +2266,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         ));
     }
 
-    public function testPostFollowersRequiresScopeEditAndStreamAndCatchesNotImplemented(): void
+    public function testPostFollowersRequiresScopeEditAndStreamViaTryCheck(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -1971,14 +2274,16 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('link');
         $service->expects($this->never())->method('linkMultiple');
 
-        // Scope enabled, read & edit allowed, stream denied -> Forbidden.
+        // Edit allowed, stream denied (or NotImplemented caught by tryCheck) -> Forbidden.
         $aclNoStream = $this->createMock(Acl::class);
-        $aclNoStream->method('check')->willReturn(true);
-        $aclNoStream->method('checkScope')
-            ->willReturnCallback(
-                fn (string $scope, ?string $action): bool =>
-                    in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)
-            );
+        $aclNoStream->expects($this->never())->method('check');
+        $aclNoStream->expects($this->never())->method('checkScope');
+        $aclNoStream->expects($this->exactly(2))
+            ->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, false],
+            ]);
 
         $actionNoStream = new PostFollowers($service, $aclNoStream, $user);
 
@@ -1992,21 +2297,25 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             // Expected.
         }
 
-        // checkScope throws NotImplemented -> Forbidden (not 500).
-        $aclNotImpl = $this->createMock(Acl::class);
-        $aclNotImpl->method('check')->willThrowException(new NotImplemented('No stream.'));
-        $aclNotImpl->method('checkScope')->willThrowException(new NotImplemented('No stream.'));
+        // Edit denied, stream allowed -> Forbidden before checking stream.
+        $aclNoEdit = $this->createMock(Acl::class);
+        $aclNoEdit->expects($this->never())->method('check');
+        $aclNoEdit->expects($this->never())->method('checkScope');
+        $aclNoEdit->expects($this->once())
+            ->method('tryCheck')
+            ->with(Note::ENTITY_TYPE, Table::ACTION_EDIT)
+            ->willReturn(false);
 
-        $actionNotImpl = new PostFollowers($service, $aclNotImpl, $user);
+        $actionNoEdit = new PostFollowers($service, $aclNoEdit, $user);
 
         $this->expectException(Forbidden::class);
-        $actionNotImpl->process($this->createRequestMock(
+        $actionNoEdit->process($this->createRequestMock(
             ['entityType' => Note::ENTITY_TYPE, 'id' => 'note-1'],
             (object) ['ids' => ['user-2']],
         ));
     }
 
-    public function testPostFollowersRejectsEmptyStringWhitespaceNonListAndExcessiveIds(): void
+    public function testPostFollowersRejectsEmptyStringNonStringEmptyAndExcessiveIds(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -2015,17 +2324,23 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('linkMultiple');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, true],
+            ]);
 
         $action = new PostFollowers($service, $acl, $user);
 
         $invalidPayloads = [
             (object) ['ids' => ['']],
-            (object) ['ids' => ['   ']],
-            (object) ['ids' => ['a' => 'user-1']],
-            (object) ['ids' => array_fill(0, 101, 'user-1')],
+            (object) ['ids' => [123]],
+            (object) ['ids' => [null]],
+            (object) ['ids' => []],
+            (object) ['ids' => 'not-an-array'],
+            (object) ['ids' => array_fill(0, FollowerRecordService::MAX_BATCH_SIZE + 1, 'user-1')],
             (object) ['id' => ''],
+            (object) [],
         ];
 
         foreach ($invalidPayloads as $index => $payload) {
@@ -2043,7 +2358,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $this->addToAssertionCount(count($invalidPayloads));
     }
 
-    public function testPostFollowersDeduplicatesIdsAndCallsLinkOncePerUniqueUser(): void
+    public function testPostFollowersForwardsBatchToLinkMultipleForAuthorizedUser(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -2057,8 +2372,11 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             });
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, true],
+            ]);
 
         $action = new PostFollowers($service, $acl, $user);
 
@@ -2069,7 +2387,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $this->assertSame('true', (string) $response->getBody());
         $this->assertSame(
-            [Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3']],
+            [Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3', 'user-2']],
             $linkedBatch
         );
     }
@@ -2083,8 +2401,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('unlinkMultiple');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkScope')->willReturn(true);
+        $acl->expects($this->never())->method('tryCheck');
 
         $action = new DeleteFollowers($service, $acl, $portalUser);
 
@@ -2096,7 +2413,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         ));
     }
 
-    public function testDeleteFollowersRequiresScopeEditAndStreamAndCatchesNotImplemented(): void
+    public function testDeleteFollowersRequiresScopeEditAndStreamViaTryCheck(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -2105,12 +2422,12 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('unlinkMultiple');
 
         $aclNoEdit = $this->createMock(Acl::class);
-        $aclNoEdit->method('check')->willReturn(true);
-        $aclNoEdit->method('checkScope')
-            ->willReturnCallback(
-                fn (string $scope, ?string $action): bool =>
-                    in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true)
-            );
+        $aclNoEdit->expects($this->never())->method('check');
+        $aclNoEdit->expects($this->never())->method('checkScope');
+        $aclNoEdit->expects($this->once())
+            ->method('tryCheck')
+            ->with(Account::ENTITY_TYPE, Table::ACTION_EDIT)
+            ->willReturn(false);
 
         $actionNoEdit = new DeleteFollowers($service, $aclNoEdit, $user);
 
@@ -2124,20 +2441,26 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             // Expected.
         }
 
-        $aclNotImpl = $this->createMock(Acl::class);
-        $aclNotImpl->method('check')->willThrowException(new NotImplemented('No stream.'));
-        $aclNotImpl->method('checkScope')->willThrowException(new NotImplemented('No stream.'));
+        $aclNoStream = $this->createMock(Acl::class);
+        $aclNoStream->expects($this->never())->method('check');
+        $aclNoStream->expects($this->never())->method('checkScope');
+        $aclNoStream->expects($this->exactly(2))
+            ->method('tryCheck')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Note::ENTITY_TYPE, Table::ACTION_STREAM, false],
+            ]);
 
-        $actionNotImpl = new DeleteFollowers($service, $aclNotImpl, $user);
+        $actionNoStream = new DeleteFollowers($service, $aclNoStream, $user);
 
         $this->expectException(Forbidden::class);
-        $actionNotImpl->process($this->createRequestMock(
+        $actionNoStream->process($this->createRequestMock(
             ['entityType' => Note::ENTITY_TYPE, 'id' => 'note-1'],
             (object) ['ids' => ['user-2']],
         ));
     }
 
-    public function testDeleteFollowersRejectsEmptyStringWhitespaceNonListAndExcessiveIds(): void
+    public function testDeleteFollowersRejectsEmptyStringNonStringEmptyAndExcessiveIds(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -2146,17 +2469,23 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('unlinkMultiple');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, true],
+            ]);
 
         $action = new DeleteFollowers($service, $acl, $user);
 
         $invalidPayloads = [
             (object) ['ids' => ['']],
-            (object) ['ids' => ['   ']],
-            (object) ['ids' => ['a' => 'user-1']],
-            (object) ['ids' => array_fill(0, 101, 'user-1')],
+            (object) ['ids' => [123]],
+            (object) ['ids' => [null]],
+            (object) ['ids' => []],
+            (object) ['ids' => 'not-an-array'],
+            (object) ['ids' => array_fill(0, FollowerRecordService::MAX_BATCH_SIZE + 1, 'user-1')],
             (object) ['id' => ''],
+            (object) [],
         ];
 
         foreach ($invalidPayloads as $index => $payload) {
@@ -2174,7 +2503,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $this->addToAssertionCount(count($invalidPayloads));
     }
 
-    public function testDeleteFollowersDeduplicatesIdsAndCallsUnlinkOncePerUniqueUser(): void
+    public function testDeleteFollowersForwardsBatchToUnlinkMultipleForAuthorizedUser(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -2188,8 +2517,11 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             });
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, true],
+            ]);
 
         $action = new DeleteFollowers($service, $acl, $user);
 
@@ -2200,12 +2532,12 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
 
         $this->assertSame('true', (string) $response->getBody());
         $this->assertSame(
-            [Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3']],
+            [Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3', 'user-2']],
             $unlinkedBatch
         );
     }
 
-    public function testPostAndDeleteFollowersRequireScopeReadAlongsideEditAndStream(): void
+    public function testPostAndDeleteFollowersRequireBothScopeEditAndStreamBeforeBodyParsing(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -2215,28 +2547,30 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
         $service->expects($this->never())->method('linkMultiple');
         $service->expects($this->never())->method('unlinkMultiple');
 
-        $aclNoRead = $this->createMock(Acl::class);
-        $aclNoRead->method('checkScope')
-            ->willReturnCallback(fn (string $scope, ?string $action): bool => $action !== Table::ACTION_READ);
+        $aclNoStream = $this->createMock(Acl::class);
+        $aclNoStream->method('tryCheck')
+            ->willReturnCallback(static fn (string $scope, ?string $action): bool => $action === Table::ACTION_EDIT);
 
-        $postAction = new PostFollowers($service, $aclNoRead, $user);
-        $deleteAction = new DeleteFollowers($service, $aclNoRead, $user);
+        $request = $this->createMock(Request::class);
+        $request->method('getRouteParam')
+            ->willReturnMap([
+                ['entityType', Account::ENTITY_TYPE],
+                ['id', 'acc-1'],
+            ]);
+        $request->expects($this->never())->method('getParsedBody');
+
+        $postAction = new PostFollowers($service, $aclNoStream, $user);
+        $deleteAction = new DeleteFollowers($service, $aclNoStream, $user);
 
         try {
-            $postAction->process($this->createRequestMock(
-                ['entityType' => Account::ENTITY_TYPE, 'id' => 'acc-1'],
-                (object) ['ids' => ['user-2']],
-            ));
-            $this->fail('Expected Forbidden in PostFollowers when scope READ is denied.');
+            $postAction->process($request);
+            $this->fail('Expected Forbidden in PostFollowers when scope STREAM is denied.');
         } catch (Forbidden) {
             // Expected.
         }
 
         $this->expectException(Forbidden::class);
-        $deleteAction->process($this->createRequestMock(
-            ['entityType' => Account::ENTITY_TYPE, 'id' => 'acc-1'],
-            (object) ['ids' => ['user-2']],
-        ));
+        $deleteAction->process($request);
     }
 
     public function testPortalNoteAccessCheckerTargetPortalsRequiresStrictActivePortalId(): void

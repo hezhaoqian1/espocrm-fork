@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\MassAction\Jobs\Process;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Job\Job\Data as JobData;
@@ -67,7 +68,13 @@ class Service
         stdClass $data
     ): ServiceResult {
 
-        if (!$this->acl->tryCheck($entityType)) {
+        try {
+            $hasScopeAccess = $this->acl->checkScope($entityType);
+        } catch (NotImplemented) {
+            $hasScopeAccess = false;
+        }
+
+        if (!$hasScopeAccess) {
             throw new ForbiddenSilent();
         }
 

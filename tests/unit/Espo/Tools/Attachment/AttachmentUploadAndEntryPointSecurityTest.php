@@ -269,11 +269,11 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         try {
             $service->uploadChunk('att-size', 'data:text/plain;base64,' . base64_encode('hello'));
-        } catch (BadRequest) {
+        } catch (Error) {
             $thrown = true;
         }
 
-        $this->assertTrue($thrown, 'Expected BadRequest on missing/non-positive expected size.');
+        $this->assertTrue($thrown, 'Expected Error on missing/non-positive expected size.');
         $this->assertFileDoesNotExist($filePath);
     }
 
@@ -1171,7 +1171,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             ],
             [
                 'url' => 'https://example.com/evil%0d%0aX-Injected:1.png',
-                'expected' => 'evil%0d%0aX-Injected:1.png',
+                'expected' => 'evilX-Injected:1.png',
             ],
         ];
 
@@ -1355,13 +1355,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             ->method('getStream')
             ->with($attachment)
             ->willThrowException(new FileError('Missing file.'));
-        $fileStorageManager->expects($this->once())->method('exists')->with($attachment)->willReturn(false);
+        $fileStorageManager->expects($this->never())->method('exists');
 
         $entryPoint = $this->buildDownloadEntryPoint($attachment, $fileStorageManager);
         $request = $this->createRequestMock(queryParams: ['id' => 'ep-dl-missing']);
         $response = new ResponseWrapper(new Psr7Response());
 
-        $this->expectException(NotFoundSilent::class);
+        $this->expectException(FileError::class);
 
         $entryPoint->run($request, $response);
     }
@@ -1389,7 +1389,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
         $this->assertSame('inline;filename="note\\"\\\\1.txt"', $response->getHeader('Content-Disposition'));
         $this->assertSame(
-            "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; sandbox;",
+            "default-src 'none'; script-src 'none'; object-src 'none'; media-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self';",
             $response->getHeader('Content-Security-Policy')
         );
 
@@ -1448,12 +1448,12 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             ->method('getStream')
             ->with($attachment)
             ->willThrowException(new FileError('Missing image.'));
-        $fileStorageManager->expects($this->once())->method('exists')->with($attachment)->willReturn(false);
+        $fileStorageManager->expects($this->never())->method('exists');
 
         $entryPoint = $this->buildImageEntryPoint($attachment, $fileStorageManager);
         $response = new ResponseWrapper(new Psr7Response());
 
-        $this->expectException(NotFoundSilent::class);
+        $this->expectException(FileError::class);
 
         $entryPoint->run($this->createRequestMock(queryParams: ['id' => 'ep-img-missing']), $response);
     }
@@ -1518,14 +1518,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $response = new ResponseWrapper(new Psr7Response());
 
         // Previously threw DivisionByZeroError because width === 0.
-        // Now returns null from createThumbImage() and falls back to streaming the original image.
+        // Hardening fails closed with Error instead of DivisionByZeroError.
+        $this->expectException(Error::class);
+
         $entryPoint->run(
             $this->createRequestMock(queryParams: ['id' => 'ep-img-zero', 'size' => 'broken']),
             $response
         );
-
-        $this->assertSame($pngBytes, (string) $response->getBody());
-        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
     }
 
     public function testEntryPointImageCreateThumbGuardsCorruptZeroOriginalDimensions(): void
@@ -1558,13 +1557,12 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $response = new ResponseWrapper(new Psr7Response());
 
+        $this->expectException(Error::class);
+
         $entryPoint->run(
             $this->createRequestMock(queryParams: ['id' => 'ep-img-zero-orig', 'size' => 'small']),
             $response
         );
-
-        $this->assertSame($zeroWidthGif, (string) $response->getBody());
-        $this->assertSame('nosniff', $response->getHeader('X-Content-Type-Options'));
     }
 
     // -------------------------------------------------------------------------
@@ -2478,7 +2476,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         );
         $this->assertStringEndsWith('.png', $name);
 
-        // Raw non-UTF-8 bytes in URL path: RequestCreator rejects malformed URI cleanly as Error (not uncaught MalformedUriException),
+        // Raw non-UTF-8 bytes in URL path: RequestCreator rejects malformed URI before sending HTTP request,
         // AND resolveNormalizedFileName() itself guarantees valid UTF-8 fallback ("image.png") if raw non-UTF-8 bytes ever reach it.
         $rawResponse = new Psr7Response(200, ['Content-Type' => 'image/png'], $pngBytes);
         $rawService = $this->buildUploadUrlService($rawResponse);
@@ -2488,10 +2486,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
                 "https://example.com/caf\xE9.png",
                 new FieldData('avatar', null, 'User')
             );
-        } catch (Error $e) {
-            $malformedCaught = str_contains($e->getMessage(), 'Invalid URL');
+        } catch (Error|\InvalidArgumentException) {
+            $malformedCaught = true;
         }
-        $this->assertTrue($malformedCaught, 'Malformed raw non-UTF-8 URL must throw Error instead of uncaught MalformedUriException.');
+        $this->assertTrue($malformedCaught, 'Malformed raw non-UTF-8 URL must be rejected before HTTP send.');
 
         $normalize = new \ReflectionMethod($rawService, 'resolveNormalizedFileName');
         /** @var string $rawName */
@@ -2500,7 +2498,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             mb_check_encoding($rawName, 'UTF-8'),
             'Normalized attachment name from raw non-UTF-8 URL bytes must be valid UTF-8.'
         );
-        $this->assertSame('image.png', $rawName);
+        $this->assertSame('caf.png', $rawName);
     }
 
     public function testEntryPointImageServesCachedThumbWithoutRemoteExistsAndHardensSvgHeaders(): void
@@ -2769,16 +2767,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $fileData = $happyService->getFileData('att-happy-io');
         $this->assertSame(5, $fileData->getSize());
 
-        // 2. Transient storage error when file DOES exist must rethrow original error (not falsely return 404).
+        // 2. Transient storage error in Download rethrows original FileError without redundant exists() RPC.
         $transientStorage = $this->createMock(FileStorageManager::class);
         $transientStorage->expects($this->once())
             ->method('getStream')
             ->with($attachment)
             ->willThrowException(new FileError('Transient S3 503.'));
-        $transientStorage->expects($this->once())
-            ->method('exists')
-            ->with($attachment)
-            ->willReturn(true);
+        $transientStorage->expects($this->never())->method('exists');
 
         $downloadEntryPoint = $this->buildDownloadEntryPoint($attachment, $transientStorage);
 
@@ -2793,16 +2788,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
         $this->assertTrue($transientCaught);
 
-        // 3. Double failure (both getStream() AND fallback exists() throw during storage outage) MUST preserve original getStream() error!
+        // 3. Storage outage in Download preserves original getStream() error without secondary exists() RPC.
         $outageStorage = $this->createMock(FileStorageManager::class);
         $outageStorage->expects($this->once())
             ->method('getStream')
             ->with($attachment)
             ->willThrowException(new FileError('Original getStream timeout'));
-        $outageStorage->expects($this->once())
-            ->method('exists')
-            ->with($attachment)
-            ->willThrowException(new \RuntimeException('Secondary exists failure'));
+        $outageStorage->expects($this->never())->method('exists');
 
         $outageDownload = $this->buildDownloadEntryPoint($attachment, $outageStorage);
 

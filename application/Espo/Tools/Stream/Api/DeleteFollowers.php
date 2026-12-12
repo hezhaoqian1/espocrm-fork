@@ -30,7 +30,6 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
-use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
@@ -46,8 +45,6 @@ use Espo\Tools\Stream\FollowerRecordService;
  */
 class DeleteFollowers implements Action
 {
-    private const int MAX_BATCH_SIZE = 100;
-
     public function __construct(
         private FollowerRecordService $service,
         private Acl $acl,
@@ -57,56 +54,43 @@ class DeleteFollowers implements Action
     public function process(Request $request): Response
     {
         if ($this->user->isPortal()) {
-            throw new Forbidden("Portal users cannot manage followers.");
+            throw new Forbidden();
         }
 
         $entityType = $request->getRouteParam('entityType');
         $id = $request->getRouteParam('id');
 
-        $data = $request->getParsedBody();
-
-        if (
-            $entityType === null ||
-            trim($entityType) === '' ||
-            $id === null ||
-            trim($id) === ''
-        ) {
+        if (!$entityType || !$id) {
             throw new BadRequest();
         }
 
-        try {
-            if (
-                !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
-                !$this->acl->checkScope($entityType, Table::ACTION_EDIT) ||
-                !$this->acl->checkScope($entityType, Table::ACTION_STREAM)
-            ) {
-                throw new Forbidden();
-            }
-        } catch (NotImplemented) {
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_STREAM)
+        ) {
             throw new Forbidden();
         }
 
+        $data = $request->getParsedBody();
+
         $ids = $data->ids ?? (isset($data->id) ? [$data->id] : []);
 
-        if ($ids === [] || !is_array($ids) || !array_is_list($ids)) {
+        if ($ids === [] || !is_array($ids)) {
             throw new BadRequest("No ids.");
         }
 
-        if (count($ids) > self::MAX_BATCH_SIZE) {
+        if (count($ids) > FollowerRecordService::MAX_BATCH_SIZE) {
             throw new BadRequest("Too many ids.");
         }
 
-        $uniqueIdList = [];
-
         foreach ($ids as $userId) {
-            if (!is_string($userId) || trim($userId) === '') {
+            if (!is_string($userId) || $userId === '') {
                 throw new BadRequest("Bad id item.");
             }
-
-            $uniqueIdList[$userId] = $userId;
         }
 
-        $this->service->unlinkMultiple($entityType, $id, array_values($uniqueIdList));
+        /** @var string[] $ids */
+        $this->service->unlinkMultiple($entityType, $id, $ids);
 
         return ResponseComposer::json(true);
     }

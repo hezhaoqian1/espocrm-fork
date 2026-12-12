@@ -647,13 +647,13 @@ class ArrayFieldView<
         const list = this.selected.map(item => {
             let label = null;
 
-            if (this.translatedOptions !== null) {
-                if (item in this.translatedOptions) {
+            if (item != null && this.translatedOptions != null) {
+                if (Object.prototype.hasOwnProperty.call(this.translatedOptions, item)) {
                     label = this.translatedOptions[item];
                 }
             }
 
-            if (label === null) {
+            if (label == null) {
                 label = item;
             }
 
@@ -661,7 +661,11 @@ class ArrayFieldView<
                 label = this.translate('None');
             }
 
-            const style = this.styleMap[item] || 'default';
+            const style = (
+                this.styleMap != null &&
+                Object.prototype.hasOwnProperty.call(this.styleMap, item) &&
+                this.styleMap[item]
+            ) || 'default';
 
             if (this.displayAsLabel) {
                 let className = 'label label-md label-' + style;
@@ -672,19 +676,19 @@ class ArrayFieldView<
 
                 return $('<span>')
                     .addClass(className)
-                    .text(label)
+                    .text(label ?? '')
                     .get(0)?.outerHTML;
             }
 
             if (style && style !== 'default') {
                 return $('<span>')
                     .addClass('text-' + style)
-                    .text(label)
+                    .text(label ?? '')
                     .get(0)?.outerHTML;
             }
 
             return $('<span>')
-                .text(label)
+                .text(label ?? '')
                 .get(0)?.outerHTML;
         });
 
@@ -719,9 +723,12 @@ class ArrayFieldView<
     protected getItemHtml(value: string): string {
         // Do not use the `html` method to avoid XSS.
 
-        if (this.translatedOptions !== null) {
+        if (value != null && this.translatedOptions != null) {
             for (const item in this.translatedOptions) {
-                if (this.translatedOptions[item] === value) {
+                if (
+                    Object.prototype.hasOwnProperty.call(this.translatedOptions, item) &&
+                    this.translatedOptions[item] === value
+                ) {
                     value = item;
 
                     break;
@@ -729,9 +736,11 @@ class ArrayFieldView<
             }
         }
 
-        value = value.toString();
+        value = value != null ? value.toString() : '';
 
-        const text = this.translatedOptions && value in this.translatedOptions ?
+        const text = this.translatedOptions &&
+            Object.prototype.hasOwnProperty.call(this.translatedOptions, value) &&
+            this.translatedOptions[value] != null ?
             this.translatedOptions[value].toString() :
             value;
 

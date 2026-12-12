@@ -456,8 +456,8 @@ class AttachmentMultipleFieldView<
         // noinspection HtmlRequiredAltAttribute,RequiredAttributes
         return $('<img>')
             .attr('src', this.getImageUrl(id, size))
-            .attr('title', name)
-            .attr('alt', name)
+            .attr('title', name ?? '')
+            .attr('alt', name ?? '')
             .attr('draggable', 'false')
             .css({
                 maxWidth: (this.imageSizes['small'] || {})[0],
@@ -468,7 +468,7 @@ class AttachmentMultipleFieldView<
     }
 
     private getBoxPreviewHtml(name: string, type: string, id?: string | undefined): string {
-        const $text = $('<span>').text(name);
+        const $text = $('<span>').text(name ?? '');
 
         if (!id) {
             return $text.get(0)?.outerHTML as string;
@@ -487,7 +487,7 @@ class AttachmentMultipleFieldView<
         return $('<a>')
             .attr('href', url)
             .attr('target', '_BLANK')
-            .text(name)
+            .text(name ?? '')
             .get(0)?.outerHTML as string;
     }
 
@@ -790,7 +790,7 @@ class AttachmentMultipleFieldView<
     protected getDetailPreview(name: string, type: string, id: string): string {
         if (!this.isTypeIsImage(type)) {
             return $('<span>')
-                .text(name)
+                .text(name ?? '')
                 .get(0)
                 ?.outerHTML as string;
         }
@@ -799,13 +799,13 @@ class AttachmentMultipleFieldView<
         return $('<a>')
             .attr('data-action', 'showImagePreview')
             .attr('data-id', id)
-            .attr('title', name)
+            .attr('title', name ?? '')
             .attr('href', this.getImageUrl(id))
             .append(
                 $('<img>')
                     .attr('src', this.getImageUrl(id, this.previewSize))
                     .addClass('image-preview')
-                    .attr('alt', name)
+                    .attr('alt', name ?? '')
                     .css({
                         maxWidth: (this.imageSizes[this.previewSize] ?? [])[0],
                         maxHeight: (this.imageSizes[this.previewSize] ?? [])[1],
@@ -854,7 +854,7 @@ class AttachmentMultipleFieldView<
                             $('<a>')
                                 .attr('href', this.getDownloadUrl(id))
                                 .attr('target', '_blank')
-                                .text(name)
+                                .text(name ?? '')
                         )
                 );
             }

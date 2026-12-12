@@ -70,20 +70,27 @@ class AssignmentCheck implements SaveHook
 
         /** @var iterable<User> $targetUserList */
         $targetUserList = [];
+        $uniqueUserIdList = array_values(array_unique(array_filter(
+            $userIdList,
+            static fn (string $id): bool => $id !== ''
+        )));
 
-        if ($targetType === Note::TARGET_USERS) {
+        if ($targetType === Note::TARGET_USERS && $uniqueUserIdList !== []) {
             /** @var iterable<User> $targetUserList */
             $targetUserList = $this->entityManager
                 ->getRDBRepository(User::ENTITY_TYPE)
                 ->select([Attribute::ID, 'type'])
-                ->where([Attribute::ID => $userIdList])
+                ->where([Attribute::ID => $uniqueUserIdList])
                 ->find();
         }
 
         $hasPortalTargetUser = false;
         $allTargetUsersArePortal = true;
+        $foundTargetUserCount = 0;
 
         foreach ($targetUserList as $user) {
+            $foundTargetUserCount++;
+
             if (!$user->isPortal()) {
                 $allTargetUsersArePortal = false;
             }
@@ -93,7 +100,10 @@ class AssignmentCheck implements SaveHook
             }
         }
 
+        $allTargetUsersFound = $uniqueUserIdList !== [] && $foundTargetUserCount === count($uniqueUserIdList);
+
         $messagePermission = $this->acl->getPermissionLevel(Permission::MESSAGE);
+        $portalPermission = $this->acl->getPermissionLevel(Permission::PORTAL);
 
         if ($messagePermission === AclTable::LEVEL_NO) {
             if (
@@ -101,11 +111,14 @@ class AssignmentCheck implements SaveHook
                 $targetType !== Note::TARGET_PORTALS &&
                 !(
                     $targetType === Note::TARGET_USERS &&
-                    count($userIdList) === 1 &&
-                    $userIdList[0] === $this->user->getId()
+                    count($uniqueUserIdList) === 1 &&
+                    $uniqueUserIdList[0] === $this->user->getId()
                 ) &&
                 !(
-                    $targetType === Note::TARGET_USERS && $allTargetUsersArePortal
+                    $targetType === Note::TARGET_USERS &&
+                    $portalPermission === AclTable::LEVEL_YES &&
+                    $allTargetUsersFound &&
+                    $allTargetUsersArePortal
                 )
             ) {
                 throw new Forbidden('Not permitted to post to anybody except self.');
@@ -119,7 +132,7 @@ class AssignmentCheck implements SaveHook
         }
 
         if ($targetType === Note::TARGET_USERS) {
-            if (empty($userIdList)) {
+            if (empty($uniqueUserIdList)) {
                 throw new BadRequest("No user IDs.");
             }
         }
@@ -129,16 +142,7 @@ class AssignmentCheck implements SaveHook
                 throw new BadRequest("No portal IDs.");
             }
 
-            if ($this->acl->getPermissionLevel(Permission::PORTAL) !== AclTable::LEVEL_YES) {
-                throw new Forbidden('Not permitted to post to portal users.');
-            }
-        }
-
-        if (
-            $targetType === Note::TARGET_USERS &&
-            $this->acl->getPermissionLevel(Permission::PORTAL) !== AclTable::LEVEL_YES
-        ) {
-            if ($hasPortalTargetUser) {
+            if ($portalPermission !== AclTable::LEVEL_YES) {
                 throw new Forbidden('Not permitted to post to portal users.');
             }
         }
@@ -168,7 +172,7 @@ class AssignmentCheck implements SaveHook
             $messagePermission === AclTable::LEVEL_TEAM &&
             $targetType === Note::TARGET_USERS
         ) {
-            if (empty($userTeamIdList)) {
+            if (!$allTargetUsersFound) {
                 throw new Forbidden('Not permitted to post to users from foreign teams.');
             }
 
@@ -178,7 +182,15 @@ class AssignmentCheck implements SaveHook
                 }
 
                 if ($user->isPortal()) {
+                    if ($portalPermission !== AclTable::LEVEL_YES) {
+                        throw new Forbidden('Not permitted to post to users from foreign teams.');
+                    }
+
                     continue;
+                }
+
+                if (empty($userTeamIdList)) {
+                    throw new Forbidden('Not permitted to post to users from foreign teams.');
                 }
 
                 $inTeam = $this->getUserRepository()->checkBelongsToAnyOfTeams($user->getId(), $userTeamIdList);
@@ -186,6 +198,15 @@ class AssignmentCheck implements SaveHook
                 if (!$inTeam) {
                     throw new Forbidden('Not permitted to post to users from foreign teams.');
                 }
+            }
+        }
+
+        if (
+            $targetType === Note::TARGET_USERS &&
+            $portalPermission !== AclTable::LEVEL_YES
+        ) {
+            if ($hasPortalTargetUser) {
+                throw new Forbidden('Not permitted to post to portal users.');
             }
         }
     }

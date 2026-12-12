@@ -1126,7 +1126,9 @@ class ActionSecurityTest extends TestCase
                 static fn (string $f): ?FieldDefs => ($fieldDefs !== null && $f === $linkName) ? $fieldDefs : null
             );
             $entityDefs->method('getRelationList')->willReturn([$relDefs]);
-            $entityDefs->method('tryGetRelation')->with($linkName)->willReturn($relDefs);
+            $entityDefs->method('tryGetRelation')->willReturnCallback(
+                static fn (string $name): ?RelationDefs => $name === $linkName ? $relDefs : null
+            );
 
             $defs = $this->createMock(Defs::class);
             $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
@@ -1557,7 +1559,9 @@ class ActionSecurityTest extends TestCase
             $entityDefs->method('getAttributeNameList')->willReturn([]);
             $entityDefs->method('hasField')->willReturn(false);
             $entityDefs->method('getRelationList')->willReturn([$rel]);
-            $entityDefs->method('tryGetRelation')->with($linkName)->willReturn($rel);
+            $entityDefs->method('tryGetRelation')->willReturnCallback(
+                static fn (string $name): ?RelationDefs => $name === $linkName ? $rel : null
+            );
 
             $foreignDefs = $this->createMock(EntityDefs::class);
             $foreignDefs->method('hasField')->with(Field::PARENT)->willReturn(true);
@@ -1692,7 +1696,9 @@ class ActionSecurityTest extends TestCase
             $entityDefs->method('getAttributeNameList')->willReturn([]);
             $entityDefs->method('hasField')->willReturn(false);
             $entityDefs->method('getRelationList')->willReturn([$articlesRel]);
-            $entityDefs->method('tryGetRelation')->with('articles')->willReturn($articlesRel);
+            $entityDefs->method('tryGetRelation')->willReturnCallback(
+                static fn (string $name): ?RelationDefs => $name === 'articles' ? $articlesRel : null
+            );
 
             $defs = $this->createMock(Defs::class);
             $defs->method('getEntity')->with('Case')->willReturn($entityDefs);

@@ -101,11 +101,46 @@ class Image implements EntryPoint
         bool $disableAccessCheck = false,
         bool $noCacheHeaders = false,
     ): void {
-
         $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
         if (!$attachment) {
             throw new NotFoundSilent("Attachment not found.");
+        }
+
+        $this->showAttachment(
+            request: $request,
+            response: $response,
+            attachment: $attachment,
+            size: $size,
+            disableAccessCheck: $disableAccessCheck,
+            noCacheHeaders: $noCacheHeaders,
+        );
+    }
+
+    /**
+     * @throws Error
+     * @throws NotFoundSilent
+     * @throws NotFound
+     * @throws ForbiddenSilent
+     */
+    protected function showAttachment(
+        Request $request,
+        Response $response,
+        Attachment $attachment,
+        ?string $size,
+        bool $disableAccessCheck = false,
+        bool $noCacheHeaders = false,
+    ): void {
+        if ($this->allowedRelatedTypeList) {
+            if (!in_array($attachment->getRelatedType(), $this->allowedRelatedTypeList, true)) {
+                throw new NotFoundSilent("Not allowed related type.");
+            }
+        }
+
+        if ($this->allowedFieldList) {
+            if (!in_array($attachment->getTargetField(), $this->allowedFieldList, true)) {
+                throw new NotFoundSilent("Not allowed field.");
+            }
         }
 
         if (!$disableAccessCheck && !$this->acl->checkEntity($attachment)) {
@@ -118,26 +153,24 @@ class Image implements EntryPoint
 
         $fileType = $attachment->getType();
 
-        if (!in_array($fileType, $this->getAllowedFileTypeList())) {
+        if (!$this->isAllowedAttachmentType($fileType)) {
+            if (!is_string($fileType) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $fileType) === 1) {
+                throw new ForbiddenSilent("Not allowed file type.");
+            }
+
             throw new ForbiddenSilent("Not allowed file type '$fileType'.");
         }
 
-        if ($this->allowedRelatedTypeList) {
-            if (!in_array($attachment->getRelatedType(), $this->allowedRelatedTypeList)) {
-                throw new NotFoundSilent("Not allowed related type.");
-            }
-        }
-
-        if ($this->allowedFieldList) {
-            if (!in_array($attachment->getTargetField(), $this->allowedFieldList)) {
-                throw new NotFoundSilent("Not allowed field.");
-            }
-        }
+        $normalizedFileType = self::normalizeMimeType($fileType);
 
         $fileSize = 0;
         $fileName = $attachment->getName();
 
-        $toResize = $size && in_array($fileType, $this->getResizableFileTypeList());
+        $resizableFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getResizableFileTypeList(),
+        );
+        $toResize = $size && in_array($normalizedFileType, $resizableFileTypeList, true);
 
         if ($toResize) {
             $contents = $this->getThumbContents($attachment, $size);
@@ -153,30 +186,13 @@ class Image implements EntryPoint
         }
 
         if (!$toResize) {
-            try {
-                $stream = $this->fileStorageManager->getStream($attachment);
-            } catch (Throwable $e) {
-                try {
-                    $exists = $this->fileStorageManager->exists($attachment);
-                } catch (Throwable) {
-                    throw $e;
-                }
-
-                if (!$exists) {
-                    throw new NotFoundSilent("File not found.");
-                }
-
-                throw $e;
-            }
-
+            $stream = $this->fileStorageManager->getStream($attachment);
             $fileSize = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 
             $response->setBody($stream);
         }
 
-        if ($fileType) {
-            $response->setHeader('Content-Type', $fileType);
-        }
+        $response->setHeader('Content-Type', $normalizedFileType);
 
         $fileName = self::sanitizeFileName($fileName);
 
@@ -184,17 +200,18 @@ class Image implements EntryPoint
             "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; " .
             "style-src 'unsafe-inline'; sandbox;";
 
-        $disposition = $this->chooseDisposition($fileType, $request);
-
-        if (in_array($fileType, $this->noInlineTypeList, true)) {
-            $response->setHeader('Vary', 'Sec-Fetch-Dest');
-        }
+        $isNoInline = $this->isNoInlineMimeType($normalizedFileType);
+        $disposition = $this->chooseDisposition($isNoInline, $request);
 
         $response
             ->setHeader('Content-Disposition', "$disposition;filename=\"$fileName\"")
             ->setHeader('Content-Length', (string) $fileSize)
             ->setHeader('Content-Security-Policy', $csp)
             ->setHeader('X-Content-Type-Options', 'nosniff');
+
+        if ($isNoInline) {
+            $response->setHeader('Vary', 'Sec-Fetch-Dest');
+        }
 
         if (!$noCacheHeaders) {
             $response->setHeader('Cache-Control', 'private, max-age=864000, immutable');
@@ -226,10 +243,10 @@ class Image implements EntryPoint
         $filePath = $this->getAttachmentRepository()->getFilePath($attachment);
 
         if (!$this->fileManager->isFile($filePath)) {
-            throw new NotFoundSilent("File not found.");
+            throw new NotFound("File not found.");
         }
 
-        $fileType = $attachment->getType() ?? '';
+        $fileType = self::normalizeMimeType($attachment->getType());
 
         $targetImage = $this->createThumbImage($filePath, $fileType, $size);
 
@@ -239,33 +256,34 @@ class Image implements EntryPoint
 
         ob_start();
 
-        switch ($fileType) {
-            case 'image/jpeg':
-                imagejpeg($targetImage);
+        try {
+            switch ($fileType) {
+                case 'image/jpeg':
+                    imagejpeg($targetImage);
 
-                break;
+                    break;
 
-            case 'image/png':
-                imagepng($targetImage);
+                case 'image/png':
+                    imagepng($targetImage);
 
-                break;
+                    break;
 
-            case 'image/gif':
-                imagegif($targetImage);
+                case 'image/gif':
+                    imagegif($targetImage);
 
-                break;
+                    break;
 
-            case 'image/webp':
-                imagewebp($targetImage);
+                case 'image/webp':
+                    imagewebp($targetImage);
 
-                break;
+                    break;
+            }
+
+            $contents = ob_get_contents() ?: '';
+        } finally {
+            ob_end_clean();
+            imagedestroy($targetImage);
         }
-
-        $contents = ob_get_contents() ?: '';
-
-        ob_end_clean();
-
-        imagedestroy($targetImage);
 
         if ($useCache) {
             $this->fileManager->putContents($cacheFilePath, $contents);
@@ -287,10 +305,14 @@ class Image implements EntryPoint
 
         [$originalWidth, $originalHeight] = $imageSize;
 
+        if ($originalWidth <= 0 || $originalHeight <= 0) {
+            throw new Error();
+        }
+
         [$width, $height] = $this->getSizes()[$size];
 
-        if ($originalWidth <= 0 || $originalHeight <= 0 || $width <= 0 || $height <= 0) {
-            return null;
+        if ($width <= 0 || $height <= 0) {
+            throw new Error();
         }
 
         if ($originalWidth <= $width && $originalHeight <= $height) {
@@ -332,9 +354,17 @@ class Image implements EntryPoint
 
         switch ($fileType) {
             case 'image/jpeg':
-                $sourceImage = imagecreatefromjpeg($filePath);
+                try {
+                    $sourceImage = @imagecreatefromjpeg($filePath);
+                } catch (Throwable) {
+                    imagedestroy($targetImage);
+
+                    return null;
+                }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -350,9 +380,17 @@ class Image implements EntryPoint
                 break;
 
             case 'image/png':
-                $sourceImage = imagecreatefrompng($filePath);
+                try {
+                    $sourceImage = @imagecreatefrompng($filePath);
+                } catch (Throwable) {
+                    imagedestroy($targetImage);
+
+                    return null;
+                }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -377,9 +415,17 @@ class Image implements EntryPoint
                 break;
 
             case 'image/gif':
-                $sourceImage = imagecreatefromgif($filePath);
+                try {
+                    $sourceImage = @imagecreatefromgif($filePath);
+                } catch (Throwable) {
+                    imagedestroy($targetImage);
+
+                    return null;
+                }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -396,12 +442,16 @@ class Image implements EntryPoint
 
             case 'image/webp':
                 try {
-                    $sourceImage = imagecreatefromwebp($filePath);
+                    $sourceImage = @imagecreatefromwebp($filePath);
                 } catch (Throwable) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
                 if ($sourceImage === false) {
+                    imagedestroy($targetImage);
+
                     return null;
                 }
 
@@ -417,7 +467,12 @@ class Image implements EntryPoint
                 break;
         }
 
-        if (in_array($fileType, $this->getFixOrientationFileTypeList())) {
+        $fixOrientationFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getFixOrientationFileTypeList(),
+        );
+
+        if (in_array($fileType, $fixOrientationFileTypeList, true)) {
             $targetImage = $this->fixOrientation($targetImage, $filePath);
         }
 
@@ -507,24 +562,48 @@ class Image implements EntryPoint
         );
     }
 
-    private function chooseDisposition(?string $fileType, Request $request): string
+    protected function isAllowedAttachmentType(?string $fileType): bool
     {
-        $disposition = 'inline';
-
-        if (
-            in_array($fileType, $this->noInlineTypeList, true) &&
-            $request->getHeader('Sec-Fetch-Dest') !== 'image'
-        ) {
-            $disposition = 'attachment';
+        if (!is_string($fileType) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $fileType) === 1) {
+            return false;
         }
 
-        return $disposition;
+        $normalizedFileType = self::normalizeMimeType($fileType);
+        $allowedFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getAllowedFileTypeList(),
+        );
+
+        return $normalizedFileType !== '' && in_array($normalizedFileType, $allowedFileTypeList, true);
+    }
+
+    protected function isNoInlineMimeType(string $normalizedFileType): bool
+    {
+        return in_array($normalizedFileType, $this->noInlineTypeList, true);
+    }
+
+    protected function chooseDisposition(bool $isNoInline, Request $request): string
+    {
+        if ($isNoInline) {
+            $secFetchDest = strtolower(trim($request->getHeader('Sec-Fetch-Dest') ?? ''));
+
+            return $secFetchDest === 'image' ? 'inline' : 'attachment';
+        }
+
+        return 'inline';
+    }
+
+    protected static function normalizeMimeType(?string $fileType): string
+    {
+        return strtolower(trim(explode(';', $fileType ?? '')[0]));
     }
 
     private static function sanitizeFileName(?string $fileName): string
     {
-        $sanitized = preg_replace('/[\x00-\x1F\x7F]+/', '', $fileName ?? '') ?? '';
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]/', '', $fileName ?? '') ?? '';
+        $sanitized = str_replace('\\', '\\\\', $sanitized);
+        $sanitized = str_replace('"', '\\"', $sanitized);
 
-        return str_replace(['\\', '"'], ['\\\\', '\\"'], $sanitized);
+        return $sanitized;
     }
 }

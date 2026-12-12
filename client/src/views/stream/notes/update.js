@@ -83,7 +83,7 @@ class UpdateNoteStreamView extends NoteStreamView {
         this.createMessage();
 
         /** @type {Record} */
-        const data = this.model.attributes.data;
+        const data = this.model.attributes.data || {};
 
         const parentType = this.model.attributes.parentType;
 
@@ -105,14 +105,27 @@ class UpdateNoteStreamView extends NoteStreamView {
             const modelWas = model;
             const modelBecame = model.clone();
 
-            data.attributes = data.attributes || {};
+            const attributes = data.attributes && typeof data.attributes === 'object' && !Array.isArray(data.attributes) ?
+                data.attributes :
+                {};
+            const was = attributes.was && typeof attributes.was === 'object' && !Array.isArray(attributes.was) ?
+                attributes.was :
+                null;
+            const became = attributes.became && typeof attributes.became === 'object' && !Array.isArray(attributes.became) ?
+                attributes.became :
+                null;
 
-            modelWas.set(data.attributes.was);
-            modelBecame.set(data.attributes.became);
+            if (was) {
+                modelWas.set(was);
+            }
+
+            if (became) {
+                modelBecame.set(became);
+            }
 
             this.fieldDataList = [];
 
-            const fields = this.fieldList = data.fields ?? [];
+            const fields = this.fieldList = Array.isArray(data.fields) ? data.fields : [];
 
             fields.forEach(field => {
                 const type = model.getFieldType(field) || 'base';
@@ -126,7 +139,7 @@ class UpdateNoteStreamView extends NoteStreamView {
                 let hasValue = false;
 
                 for (const attribute of attributeList) {
-                    if (attribute in data.attributes.was) {
+                    if (was && Object.prototype.hasOwnProperty.call(was, attribute)) {
                         hasValue = true;
 
                         break;

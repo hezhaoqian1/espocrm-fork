@@ -218,7 +218,7 @@ class LayoutGridView extends LayoutBaseView {
                 view.render();
 
                 this.listenTo(view, 'after:save', attributes => {
-                    $label.text(attributes.panelName);
+                    $label.text(attributes.panelName ?? '');
                     $label.attr('data-is-custom', 'true');
 
                     this.panelDataAttributeList.forEach(item => {

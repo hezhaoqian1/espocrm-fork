@@ -216,7 +216,7 @@ class UploadService
             $expectedSize = $attachment->getSize();
 
             if ($expectedSize === null || $expectedSize <= 0) {
-                throw new BadRequest("Bad attachment size.");
+                throw new Error("File size mismatch.");
             }
 
             $filePath = $this->getAttachmentRepository()->getFilePath($attachment);

@@ -38,6 +38,7 @@ use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\ApplicationState;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\InjectableFactory;
@@ -2201,10 +2202,12 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testFollowerRecordServiceFindRejectsWhenScopeStreamForbiddenBeforeEntityLoad(): void
     {
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('hasRepository');
+        $entityManager->expects($this->never())->method('getRepository');
         $entityManager->expects($this->never())->method('getEntityById');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action): bool {
                 if ($subject === Account::ENTITY_TYPE && $action === Table::ACTION_READ) {
                     return true;
@@ -2225,7 +2228,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('findEntityFollowers');
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2243,12 +2246,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action) use ($account): bool {
                 if ($subject === Account::ENTITY_TYPE) {
                     return true;
@@ -2273,7 +2274,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('findEntityFollowers');
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2291,12 +2292,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action) use ($account): bool {
                 if ($subject === Account::ENTITY_TYPE) {
                     return true;
@@ -2317,7 +2316,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('findEntityFollowers');
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2337,12 +2336,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $expected = new RecordCollection(new EntityCollection([], User::ENTITY_TYPE), 0);
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_READ, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, true],
+                [$account, Table::ACTION_READ, true],
+                [$account, Table::ACTION_STREAM, true],
+            ]);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')
@@ -2355,7 +2358,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->with($account, $params)
             ->willReturn($expected);
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2369,12 +2372,14 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testFollowerRecordServiceLinkRejectsWhenScopeStreamForbiddenBeforeEntityLoad(): void
     {
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->expects($this->never())->method('hasRepository');
+        $entityManager->expects($this->never())->method('getRepository');
+        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action): bool {
-                if ($subject === Account::ENTITY_TYPE && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
+                if ($subject === Account::ENTITY_TYPE && $action === Table::ACTION_EDIT) {
                     return true;
                 }
 
@@ -2390,12 +2395,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
             ->willReturn(true);
 
-        $service = new FollowerRecordService(
+        $streamService = $this->createMock(Service::class);
+        $streamService->expects($this->never())->method('followEntity');
+        $streamService->expects($this->never())->method('followEntityMass');
+
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
             $metadata,
-            $this->createMock(Service::class),
+            $streamService,
         );
 
         $this->expectException(Forbidden::class);
@@ -2408,18 +2417,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action) use ($account): bool {
                 if ($subject === Account::ENTITY_TYPE) {
                     return true;
                 }
 
-                if ($subject === $account && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
+                if ($subject === $account && $action === Table::ACTION_EDIT) {
                     return true;
                 }
 
@@ -2437,8 +2444,9 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('followEntity');
+        $streamService->expects($this->never())->method('followEntityMass');
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2454,12 +2462,14 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testFollowerRecordServiceUnlinkRejectsWhenScopeStreamForbiddenBeforeEntityLoad(): void
     {
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->expects($this->never())->method('hasRepository');
+        $entityManager->expects($this->never())->method('getRepository');
+        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action): bool {
-                if ($subject === Account::ENTITY_TYPE && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
+                if ($subject === Account::ENTITY_TYPE && $action === Table::ACTION_EDIT) {
                     return true;
                 }
 
@@ -2478,7 +2488,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('unfollowEntity');
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2496,18 +2506,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject, ?string $action) use ($account): bool {
                 if ($subject === Account::ENTITY_TYPE) {
                     return true;
                 }
 
-                if ($subject === $account && in_array($action, [Table::ACTION_READ, Table::ACTION_EDIT], true)) {
+                if ($subject === $account && $action === Table::ACTION_EDIT) {
                     return true;
                 }
 
@@ -2526,7 +2534,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('unfollowEntity');
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2544,32 +2552,32 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
         $targetUser = $this->createUserMock('user-2', isPortal: false, isActive: true);
 
-        $userSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userSelectBuilder->method('find')
-            ->willReturn(new EntityCollection([$targetUser], User::ENTITY_TYPE));
-
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('where')
-            ->with([Attribute::ID => ['user-2']])
-            ->willReturn($userSelectBuilder);
-
-        $transactionManager = $this->createMock(TransactionManager::class);
-        $transactionManager->expects($this->once())
-            ->method('run')
-            ->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+        $userRepo->expects($this->once())
+            ->method('getById')
+            ->with('user-2')
+            ->willReturn($targetUser);
 
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account, expectedCalls: 1);
         $entityManager->method('getRDBRepositoryByClass')
             ->with(User::class)
             ->willReturn($userRepo);
-        $entityManager->method('getTransactionManager')
-            ->willReturn($transactionManager);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')
+            ->willReturnMap([
+                [Account::ENTITY_TYPE, Table::ACTION_EDIT, true],
+                [Account::ENTITY_TYPE, Table::ACTION_STREAM, true],
+                [$account, Table::ACTION_EDIT, true],
+                [$account, Table::ACTION_STREAM, true],
+                [$targetUser, Table::ACTION_READ, true],
+            ]);
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
         $acl->method('checkUserPermission')
             ->with($targetUser, Permission::FOLLOWER_MANAGEMENT)
             ->willReturn(true);
@@ -2580,12 +2588,12 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturn(true);
 
         $streamService = $this->createMock(Service::class);
-        $streamService->expects($this->never())->method('unfollowEntity');
         $streamService->expects($this->once())
-            ->method('unfollowEntityMass')
-            ->with($account, ['user-2']);
+            ->method('unfollowEntity')
+            ->with($account, 'user-2')
+            ->willReturn(true);
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2596,9 +2604,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $service->unlink(Account::ENTITY_TYPE, 'acc-1', 'user-2');
     }
 
-    public function testFollowerRecordServiceLinkAndUnlinkRejectWhenReadForbiddenEvenIfEditAndStreamAllowed(): void
+    public function testFollowerRecordServiceLinkAndUnlinkRejectWhenEditOrTargetReadForbidden(): void
     {
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
+        $targetUser = $this->createUserMock('user-2', isPortal: false, isActive: true);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')
@@ -2607,65 +2616,142 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('followEntity');
+        $streamService->expects($this->never())->method('followEntityMass');
         $streamService->expects($this->never())->method('unfollowEntity');
 
-        // 1. Scope READ=false, EDIT=true, STREAM=true -> Forbidden before getEntityById.
+        // 1. Scope EDIT=false, READ=true, STREAM=true -> Forbidden before repository lookup.
         $emNoLookup = $this->createMock(EntityManager::class);
-        $emNoLookup->expects($this->never())->method('getEntityById');
+        $emNoLookup->expects($this->never())->method('hasRepository');
+        $emNoLookup->expects($this->never())->method('getRepository');
 
-        $aclScopeNoRead = $this->createMock(Acl::class);
-        $aclScopeNoRead->method('check')
-            ->willReturnCallback(fn (string|Entity $subject, ?string $action): bool => $action !== Table::ACTION_READ);
+        $aclScopeNoEdit = $this->createMock(Acl::class);
+        $aclScopeNoEdit->method('tryCheck')
+            ->willReturnCallback(static fn (string|Entity $subject, ?string $action): bool => $action !== Table::ACTION_EDIT);
 
-        $serviceScopeNoRead = new FollowerRecordService(
+        $serviceScopeNoEdit = $this->createFollowerRecordService(
             $emNoLookup,
             $this->createUserMock('user-1'),
-            $aclScopeNoRead,
+            $aclScopeNoEdit,
             $metadata,
             $streamService,
         );
 
         foreach (['link', 'unlink'] as $method) {
             try {
-                $serviceScopeNoRead->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
-                $this->fail("Expected Forbidden when scope READ denied in $method().");
+                $serviceScopeNoEdit->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+                $this->fail("Expected Forbidden when scope EDIT denied in $method().");
             } catch (Forbidden) {
                 // Expected.
             }
         }
 
-        // 2. Scope all true, entity READ=false, EDIT=true, STREAM=true -> Forbidden.
+        // 2. Scope all true, entity EDIT=false, READ=true, STREAM=true -> Forbidden.
         $emWithAccount = $this->createMock(EntityManager::class);
-        $emWithAccount->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($emWithAccount, Account::ENTITY_TYPE, 'acc-1', $account);
 
-        $aclEntityNoRead = $this->createMock(Acl::class);
-        $aclEntityNoRead->method('check')
+        $aclEntityNoEdit = $this->createMock(Acl::class);
+        $aclEntityNoEdit->method('tryCheck')
             ->willReturnCallback(
-                fn (string|Entity $subject, ?string $action): bool =>
-                    !($subject === $account && $action === Table::ACTION_READ)
+                static fn (string|Entity $subject, ?string $action): bool =>
+                    !($subject === $account && $action === Table::ACTION_EDIT)
             );
 
-        $serviceEntityNoRead = new FollowerRecordService(
+        $serviceEntityNoEdit = $this->createFollowerRecordService(
             $emWithAccount,
             $this->createUserMock('user-1'),
-            $aclEntityNoRead,
+            $aclEntityNoEdit,
             $metadata,
             $streamService,
         );
 
         foreach (['link', 'unlink'] as $method) {
             try {
-                $serviceEntityNoRead->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
-                $this->fail("Expected Forbidden when entity READ denied in $method().");
+                $serviceEntityNoEdit->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+                $this->fail("Expected Forbidden when entity EDIT denied in $method().");
             } catch (Forbidden) {
                 // Expected.
             }
         }
 
-        $this->addToAssertionCount(4);
+        // 3. Target User READ=false even if caller has EDIT+STREAM on Account -> Forbidden("No access to user.").
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->with('user-2')->willReturn($targetUser);
+
+        $emWithUser = $this->createMock(EntityManager::class);
+        $this->mockEntityManagerRdbLookup($emWithUser, Account::ENTITY_TYPE, 'acc-1', $account);
+        $emWithUser->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $aclNoTargetUserRead = $this->createMock(Acl::class);
+        $aclNoTargetUserRead->method('tryCheck')
+            ->willReturnCallback(
+                static fn (string|Entity $subject, ?string $action): bool =>
+                    !($subject === $targetUser && $action === Table::ACTION_READ)
+            );
+        $aclNoTargetUserRead->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+
+        $serviceNoTargetUserRead = $this->createFollowerRecordService(
+            $emWithUser,
+            $this->createUserMock('user-1'),
+            $aclNoTargetUserRead,
+            $metadata,
+            $streamService,
+        );
+
+        foreach (['link', 'unlink'] as $method) {
+            try {
+                $serviceNoTargetUserRead->$method(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+                $this->fail("Expected Forbidden when target User READ denied in $method().");
+            } catch (Forbidden $e) {
+                $this->assertSame('No access to user.', $e->getMessage());
+            }
+        }
+
+        // 4. Target user has STREAM=true on Account, but READ=false on Account -> link rejects with Forbidden.
+        $aclAllowAllCaller = $this->createMock(Acl::class);
+        $aclAllowAllCaller->method('tryCheck')->willReturn(true);
+        $aclAllowAllCaller->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $aclAllowAllCaller->method('checkUserPermission')->willReturn(true);
+        $aclAllowAllCaller->method('checkField')->willReturn(true);
+        $aclAllowAllCaller->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $targetAclStreamOnly = $this->createMock(AclManager::class);
+        $targetAclStreamOnly->method('tryCheck')
+            ->willReturnCallback(
+                static fn (User $u, string|Entity $s, ?string $action): bool =>
+                    $s === $account && $action === Table::ACTION_STREAM
+            );
+
+        $providerStreamOnly = $this->createMock(UserAclManagerProvider::class);
+        $providerStreamOnly->method('get')->with($targetUser)->willReturn($targetAclStreamOnly);
+
+        $serviceTargetNoRead = $this->createFollowerRecordService(
+            $emWithUser,
+            $this->createUserMock('user-1'),
+            $aclAllowAllCaller,
+            $metadata,
+            $streamService,
+            $providerStreamOnly,
+        );
+
+        try {
+            $serviceTargetNoRead->link(Account::ENTITY_TYPE, 'acc-1', 'user-2');
+            $this->fail('Expected Forbidden when target user lacks entity READ access.');
+        } catch (Forbidden) {
+            // Expected.
+        }
+
+        $this->addToAssertionCount(5);
     }
 
-    public function testFollowerRecordServiceConvertsNotImplementedToForbiddenAcrossFindLinkAndUnlink(): void
+    public function testFollowerRecordServiceUsesTryCheckAcrossFindLinkAndUnlink(): void
     {
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
 
@@ -2677,19 +2763,22 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('findEntityFollowers');
         $streamService->expects($this->never())->method('followEntity');
+        $streamService->expects($this->never())->method('followEntityMass');
         $streamService->expects($this->never())->method('unfollowEntity');
 
-        // 1. Scope check throws NotImplemented -> Forbidden before getEntityById.
+        // 1. Scope tryCheck returns false (e.g. NotImplemented caught by tryCheck) -> Forbidden before DB lookup.
         $emScope = $this->createMock(EntityManager::class);
-        $emScope->expects($this->never())->method('getEntityById');
+        $emScope->expects($this->never())->method('hasRepository');
+        $emScope->expects($this->never())->method('getRepository');
 
-        $aclScopeThrows = $this->createMock(Acl::class);
-        $aclScopeThrows->method('check')->willThrowException(new NotImplemented('Unsupported scope.'));
+        $aclScopeFalse = $this->createMock(Acl::class);
+        $aclScopeFalse->expects($this->never())->method('check');
+        $aclScopeFalse->method('tryCheck')->willReturn(false);
 
-        $serviceScope = new FollowerRecordService(
+        $serviceScope = $this->createFollowerRecordService(
             $emScope,
             $this->createUserMock('user-1'),
-            $aclScopeThrows,
+            $aclScopeFalse,
             $metadata,
             $streamService,
         );
@@ -2701,30 +2790,25 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         ] as $idx => $call) {
             try {
                 $call();
-                $this->fail("Expected Forbidden on scope NotImplemented case #$idx.");
+                $this->fail("Expected Forbidden on scope tryCheck=false case #$idx.");
             } catch (Forbidden) {
                 // Expected.
             }
         }
 
-        // 2. Entity check throws NotImplemented -> Forbidden.
+        // 2. Entity tryCheck returns false -> Forbidden, never calling throwing check().
         $emEntity = $this->createMock(EntityManager::class);
-        $emEntity->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($emEntity, Account::ENTITY_TYPE, 'acc-1', $account);
 
-        $aclEntityThrows = $this->createMock(Acl::class);
-        $aclEntityThrows->method('check')
-            ->willReturnCallback(function (string|Entity $subject): bool {
-                if ($subject instanceof Entity) {
-                    throw new NotImplemented('Unsupported entity check.');
-                }
+        $aclEntityFalse = $this->createMock(Acl::class);
+        $aclEntityFalse->expects($this->never())->method('check');
+        $aclEntityFalse->method('tryCheck')
+            ->willReturnCallback(static fn (string|Entity $subject): bool => !$subject instanceof Entity);
 
-                return true;
-            });
-
-        $serviceEntity = new FollowerRecordService(
+        $serviceEntity = $this->createFollowerRecordService(
             $emEntity,
             $this->createUserMock('user-1'),
-            $aclEntityThrows,
+            $aclEntityFalse,
             $metadata,
             $streamService,
         );
@@ -2736,7 +2820,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         ] as $idx => $call) {
             try {
                 $call();
-                $this->fail("Expected Forbidden on entity NotImplemented case #$idx.");
+                $this->fail("Expected Forbidden on entity tryCheck=false case #$idx.");
             } catch (Forbidden) {
                 // Expected.
             }
@@ -2768,21 +2852,31 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->method('run')
             ->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
+        $capturedDelete = null;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedDelete): PDOStatement {
+                $capturedDelete = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
         $entityManager = $this->createMock(EntityManager::class);
         // Must load Account/acc-1 ONCE for linkMultiple and ONCE for unlinkMultiple (total 2, not 6!).
-        $entityManager->expects($this->exactly(2))
-            ->method('getEntityById')
-            ->with(Account::ENTITY_TYPE, 'acc-1')
-            ->willReturn($account);
+        $this->mockEntityManagerRdbLookup($entityManager, Account::ENTITY_TYPE, 'acc-1', $account, expectedCalls: 2);
         $entityManager->method('getRDBRepositoryByClass')
             ->with(User::class)
             ->willReturn($userRepo);
         $entityManager->method('getTransactionManager')
             ->willReturn($transactionManager);
+        $entityManager->expects($this->once())
+            ->method('getQueryExecutor')
+            ->willReturn($queryExecutor);
 
         $entityAclChecks = 0;
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')
+        $acl->method('tryCheck')
             ->willReturnCallback(function (string|Entity $subject) use ($account, &$entityAclChecks): bool {
                 if ($subject === $account) {
                     $entityAclChecks++;
@@ -2790,6 +2884,11 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
                 return true;
             });
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
         $acl->method('checkUserPermission')->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
@@ -2798,12 +2897,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturn(true);
 
         $followed = [];
-        $unfollowed = [];
         $streamService = $this->createMock(Service::class);
-        $streamService->expects($this->once())
-            ->method('checkUsersCanFollowEntity')
-            ->with($account, [$user2, $user3])
-            ->willReturn(['user-2' => true, 'user-3' => true]);
         $streamService->expects($this->never())->method('followEntity');
         $streamService->expects($this->once())
             ->method('followEntityMass')
@@ -2813,14 +2907,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 $followed = $userIds;
             });
         $streamService->expects($this->never())->method('unfollowEntity');
-        $streamService->expects($this->once())
-            ->method('unfollowEntityMass')
-            ->willReturnCallback(function (Entity $e, array $userIds) use ($account, &$unfollowed): void {
-                $this->assertSame($account, $e);
-                $unfollowed = $userIds;
-            });
 
-        $service = new FollowerRecordService(
+        $service = $this->createFollowerRecordService(
             $entityManager,
             $this->createUserMock('user-1'),
             $acl,
@@ -2832,12 +2920,18 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-2', 'user-3', 'user-2']);
 
         $this->assertSame(['user-2', 'user-3'], $followed);
-        $this->assertSame(['user-2', 'user-3'], $unfollowed);
-        // 3 entity ACL checks (READ, EDIT, STREAM) x 2 batch calls = 6 (NOT 3 x 6 = 18!).
-        $this->assertSame(6, $entityAclChecks);
+        $this->assertInstanceOf(Delete::class, $capturedDelete);
+        $this->assertSame(StreamSubscription::ENTITY_TYPE, $capturedDelete->getFrom());
+        $where = $capturedDelete->getWhere()?->getRaw();
+        $this->assertIsArray($where);
+        $this->assertSame(['user-2', 'user-3'], $where['userId'] ?? null);
+        $this->assertSame('acc-1', $where['entityId'] ?? null);
+        $this->assertSame(Account::ENTITY_TYPE, $where['entityType'] ?? null);
+        // 2 entity ACL checks (EDIT, STREAM) x 2 batch calls = 4 (NOT 3 x 4 = 12!).
+        $this->assertSame(4, $entityAclChecks);
     }
 
-    public function testFollowerRecordServiceBatchLoadsUsersOnceAndMakesZeroMutationsWhenLastUserFailsAclOrNotFound(): void
+    public function testFollowerRecordServiceBatchLoadsUsersOnceAndMakesZeroMutationsWhenLastUserFailsAclOrMissing(): void
     {
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
         $user1 = $this->createUserMock('user-ok-1', isPortal: false, isActive: true);
@@ -2849,7 +2943,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->with(['scopes', Account::ENTITY_TYPE, 'stream'])
             ->willReturn(true);
 
-        // Case 1: Last user fails ACL (followerManagement) -> 1 batched User query, 0 followEntity/unfollowEntity calls!
+        // Case 1: Last user fails ACL (followerManagement) -> 1 batched User query, 0 mutations!
         $userSelect1 = $this->createMock(RDBSelectBuilder::class);
         $userSelect1->expects($this->exactly(2))
             ->method('find')
@@ -2863,19 +2957,27 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturn($userSelect1);
 
         $em1 = $this->createMock(EntityManager::class);
-        $em1->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em1, Account::ENTITY_TYPE, 'acc-1', $account);
         $em1->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo1);
+        $em1->expects($this->never())->method('getTransactionManager');
+        $em1->expects($this->never())->method('getQueryExecutor');
 
         $acl1 = $this->createMock(Acl::class);
-        $acl1->method('check')->willReturn(true);
+        $acl1->method('tryCheck')->willReturn(true);
+        $acl1->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_TEAM],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
         $acl1->method('checkUserPermission')
             ->willReturnCallback(fn (User $u): bool => $u !== $userDenied);
 
         $streamService1 = $this->createMock(Service::class);
         $streamService1->expects($this->never())->method('followEntity');
+        $streamService1->expects($this->never())->method('followEntityMass');
         $streamService1->expects($this->never())->method('unfollowEntity');
 
-        $service1 = new FollowerRecordService(
+        $service1 = $this->createFollowerRecordService(
             $em1,
             $this->createUserMock('caller-1'),
             $acl1,
@@ -2886,18 +2988,18 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         try {
             $service1->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-ok-1', 'user-denied']);
             $this->fail('Expected Forbidden when last user fails followerManagement ACL.');
-        } catch (Forbidden) {
-            // Expected.
+        } catch (Forbidden $e) {
+            $this->assertSame('No access to user.', $e->getMessage());
         }
 
         try {
             $service1->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-denied']);
             $this->fail('Expected Forbidden when last user fails followerManagement ACL in unlinkMultiple.');
-        } catch (Forbidden) {
-            // Expected.
+        } catch (Forbidden $e) {
+            $this->assertSame('No access to user.', $e->getMessage());
         }
 
-        // Case 2: Last user is missing (404) -> 1 batched User query, NotFound("User user-missing not found."), 0 mutations!
+        // Case 2: Last user is missing -> 1 batched User query, uniform Forbidden("No access to user.") (no existence oracle), 0 mutations!
         $userSelect2 = $this->createMock(RDBSelectBuilder::class);
         $userSelect2->expects($this->exactly(2))
             ->method('find')
@@ -2911,18 +3013,26 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturn($userSelect2);
 
         $em2 = $this->createMock(EntityManager::class);
-        $em2->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em2, Account::ENTITY_TYPE, 'acc-1', $account);
         $em2->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo2);
+        $em2->expects($this->never())->method('getTransactionManager');
+        $em2->expects($this->never())->method('getQueryExecutor');
 
         $acl2 = $this->createMock(Acl::class);
-        $acl2->method('check')->willReturn(true);
+        $acl2->method('tryCheck')->willReturn(true);
+        $acl2->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
         $acl2->method('checkUserPermission')->willReturn(true);
 
         $streamService2 = $this->createMock(Service::class);
         $streamService2->expects($this->never())->method('followEntity');
+        $streamService2->expects($this->never())->method('followEntityMass');
         $streamService2->expects($this->never())->method('unfollowEntity');
 
-        $service2 = new FollowerRecordService(
+        $service2 = $this->createFollowerRecordService(
             $em2,
             $this->createUserMock('caller-1'),
             $acl2,
@@ -2932,16 +3042,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         try {
             $service2->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-missing']);
-            $this->fail('Expected NotFound when last user is missing.');
-        } catch (NotFound $e) {
-            $this->assertSame('User user-missing not found.', $e->getMessage());
+            $this->fail('Expected Forbidden when last user is missing.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No access to user.', $e->getMessage());
         }
 
         try {
             $service2->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok-1', 'user-ok-2', 'user-missing']);
-            $this->fail('Expected NotFound when last user is missing in unlinkMultiple.');
-        } catch (NotFound $e) {
-            $this->assertSame('User user-missing not found.', $e->getMessage());
+            $this->fail('Expected Forbidden when last user is missing in unlinkMultiple.');
+        } catch (Forbidden $e) {
+            $this->assertSame('No access to user.', $e->getMessage());
         }
 
         // Case 3: Empty userIdList returns early without querying User repo or mutating.
@@ -2950,10 +3060,12 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $userRepo3->expects($this->never())->method('getById');
 
         $em3 = $this->createMock(EntityManager::class);
-        $em3->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em3, Account::ENTITY_TYPE, 'acc-1', $account);
         $em3->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo3);
+        $em3->expects($this->never())->method('getTransactionManager');
+        $em3->expects($this->never())->method('getQueryExecutor');
 
-        $service3 = new FollowerRecordService(
+        $service3 = $this->createFollowerRecordService(
             $em3,
             $this->createUserMock('caller-1'),
             $acl2,
@@ -2963,14 +3075,13 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $service3->linkMultiple(Account::ENTITY_TYPE, 'acc-1', []);
         $service3->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', []);
-
-        $this->addToAssertionCount(2);
     }
 
     public function testFollowerRecordServiceLinkMultipleRunsInTransactionRollingBackOnMidBatchFailureAndFastFailsInactiveOrSystemUsers(): void
     {
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
         $userOk = $this->createUserMock('user-ok', isPortal: false, isActive: true);
+        $userOk2 = $this->createUserMock('user-ok-2', isPortal: false, isActive: true);
         $userNoStream = $this->createUserMock('user-no-stream', isPortal: false, isActive: true);
         $userInactive = $this->createUserMock('user-inactive', isPortal: false, isActive: false);
         $userSystem = $this->createUserMock('user-system', isPortal: false, isActive: true, isSystem: true);
@@ -2981,8 +3092,15 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->willReturn(true);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
         $acl->method('checkUserPermission')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
 
         // Case 1: Unauthorized user fails BEFORE TransactionManager::run(), AND a DB write failure inside TransactionManager::run() rolls back atomically.
         $txRollbacks = 0;
@@ -3012,38 +3130,50 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $userSelect1->method('find')
             ->willReturnOnConsecutiveCalls(
                 new EntityCollection([$userOk, $userNoStream], User::ENTITY_TYPE),
-                new EntityCollection([$userOk], User::ENTITY_TYPE),
+                new EntityCollection([$userOk, $userOk2], User::ENTITY_TYPE),
             );
         $userRepo1 = $this->createMock(RDBRepository::class);
         $userRepo1->method('where')->willReturn($userSelect1);
 
         $em1 = $this->createMock(EntityManager::class);
-        $em1->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em1, Account::ENTITY_TYPE, 'acc-1', $account);
         $em1->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo1);
         $em1->method('getTransactionManager')->willReturn($txManager1);
 
-        $streamService1 = $this->createMock(Service::class);
-        $streamService1->expects($this->exactly(2))
-            ->method('checkUsersCanFollowEntity')
-            ->willReturnOnConsecutiveCalls(
-                ['user-ok' => true, 'user-no-stream' => false],
-                ['user-ok' => true],
+        $targetAcl1 = $this->createMock(AclManager::class);
+        $targetAcl1->method('tryCheck')
+            ->willReturnCallback(
+                static fn (User $u, string|Entity $s, ?string $action): bool =>
+                    $u !== $userNoStream || $action === Table::ACTION_READ
             );
+
+        $provider1 = $this->createMock(UserAclManagerProvider::class);
+        $provider1->method('get')->willReturn($targetAcl1);
+
+        $streamService1 = $this->createMock(Service::class);
+        $streamService1->expects($this->never())->method('followEntity');
         $streamService1->expects($this->once())
             ->method('followEntityMass')
-            ->with($account, ['user-ok'], true)
+            ->with($account, ['user-ok', 'user-ok-2'], true)
             ->willReturnCallback(function () use (&$pendingFollowers): void {
                 $pendingFollowers[] = 'user-ok';
 
                 throw new RuntimeException('Simulated mid-transaction write failure.');
             });
 
-        $service1 = new FollowerRecordService($em1, $this->createUserMock('admin-1'), $acl, $metadata, $streamService1);
+        $service1 = $this->createFollowerRecordService(
+            $em1,
+            $this->createUserMock('admin-1', isEffectiveAdmin: true),
+            $acl,
+            $metadata,
+            $streamService1,
+            $provider1,
+        );
 
         // 1a: Denied target fails BEFORE TransactionManager::run() is even opened!
         try {
             $service1->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-no-stream']);
-            $this->fail('Expected Forbidden when second user fails checkUsersCanFollowEntity.');
+            $this->fail('Expected Forbidden when second user lacks stream access.');
         } catch (Forbidden) {
             // Expected.
         }
@@ -3051,7 +3181,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         // 1b: Write error inside TransactionManager::run() rolls back atomically.
         try {
-            $service1->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok']);
+            $service1->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-ok-2']);
             $this->fail('Expected RuntimeException on simulated write failure.');
         } catch (RuntimeException) {
             // Expected.
@@ -3060,14 +3190,14 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertSame(1, $txRollbacks, 'Transaction must roll back on mid-transaction write failure.');
         $this->assertSame([], $committedFollowers, 'No followers must be committed after rollback.');
 
-        // Case 2: Inactive and system users fast-fail BEFORE checkUsersCanFollowEntity() and TransactionManager::run(),
+        // Case 2: Inactive and system users fast-fail BEFORE UserAclManagerProvider::get() and TransactionManager::run(),
         // while unlinkMultiple() still permits unlinking inactive followers inside TransactionManager::run().
         $userSelect2 = $this->createMock(RDBSelectBuilder::class);
         $userSelect2->method('find')
             ->willReturnOnConsecutiveCalls(
                 new EntityCollection([$userOk, $userInactive], User::ENTITY_TYPE),
                 new EntityCollection([$userOk, $userSystem], User::ENTITY_TYPE),
-                new EntityCollection([$userInactive], User::ENTITY_TYPE),
+                new EntityCollection([$userInactive, $userOk], User::ENTITY_TYPE),
             );
         $userRepo2 = $this->createMock(RDBRepository::class);
         $userRepo2->method('where')->willReturn($userSelect2);
@@ -3077,21 +3207,47 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->method('run')
             ->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
+        $capturedDelete = null;
+        $queryExecutor2 = $this->createMock(QueryExecutor::class);
+        $queryExecutor2->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedDelete): PDOStatement {
+                $capturedDelete = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
         $em2 = $this->createMock(EntityManager::class);
-        $em2->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em2, Account::ENTITY_TYPE, 'acc-1', $account);
         $em2->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo2);
         $em2->method('getTransactionManager')->willReturn($txManager2);
+        $em2->expects($this->once())->method('getQueryExecutor')->willReturn($queryExecutor2);
+
+        $targetAcl2 = $this->createMock(AclManager::class);
+        $targetAcl2->method('tryCheck')->willReturn(true);
+
+        $provider2 = $this->createMock(UserAclManagerProvider::class);
+        $provider2->method('get')
+            ->willReturnCallback(function (User $u) use ($userInactive, $userSystem, $targetAcl2): AclManager {
+                $this->assertNotSame($userInactive, $u, 'Inactive user must fast-fail before ACL manager lookup.');
+                $this->assertNotSame($userSystem, $u, 'System user must fast-fail before ACL manager lookup.');
+
+                return $targetAcl2;
+            });
 
         $streamService2 = $this->createMock(Service::class);
-        $streamService2->expects($this->never())->method('checkUsersCanFollowEntity');
         $streamService2->expects($this->never())->method('followEntity');
         $streamService2->expects($this->never())->method('followEntityMass');
         $streamService2->expects($this->never())->method('unfollowEntity');
-        $streamService2->expects($this->once())
-            ->method('unfollowEntityMass')
-            ->with($account, ['user-inactive']);
 
-        $service2 = new FollowerRecordService($em2, $this->createUserMock('admin-1'), $acl, $metadata, $streamService2);
+        $service2 = $this->createFollowerRecordService(
+            $em2,
+            $this->createUserMock('admin-1', isEffectiveAdmin: true),
+            $acl,
+            $metadata,
+            $streamService2,
+            $provider2,
+        );
 
         try {
             $service2->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-inactive']);
@@ -3107,31 +3263,79 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             // Expected.
         }
 
-        $service2->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-inactive']);
+        $service2->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-inactive', 'user-ok']);
+
+        $this->assertInstanceOf(Delete::class, $capturedDelete);
+        $where = $capturedDelete->getWhere()?->getRaw();
+        $this->assertIsArray($where);
+        $this->assertSame(['user-inactive', 'user-ok'], $where['userId'] ?? null);
     }
 
-    public function testFollowerRecordServiceChunksUserLookupBy200Ids(): void
+    public function testFollowerRecordServiceEnforcesMaxBatchSizeAndBatches200UserLookup(): void
     {
         $account = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-1');
-        $allIds = [];
-        $allUsers = [];
-        for ($i = 1; $i <= 205; $i++) {
+        $maxIds = [];
+        $maxUsers = [];
+        for ($i = 1; $i <= FollowerRecordService::MAX_BATCH_SIZE; $i++) {
             $uid = sprintf('u-%03d', $i);
-            $allIds[] = $uid;
-            $allUsers[$uid] = $this->createUserMock($uid, isPortal: false, isActive: true);
+            $maxIds[] = $uid;
+            $maxUsers[$uid] = $this->createUserMock($uid, isPortal: false, isActive: true);
+        }
+        $oversizedIds = array_merge($maxIds, ['u-201', 'u-202', 'u-203', 'u-204', 'u-205']);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
+        $acl->method('checkUserPermission')->willReturn(true);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+
+        // 1. Oversized batch (205 > MAX_BATCH_SIZE) is rejected with BadRequest BEFORE any DB lookup or transaction.
+        $emReject = $this->createMock(EntityManager::class);
+        $emReject->expects($this->never())->method('hasRepository');
+        $emReject->expects($this->never())->method('getRepository');
+        $emReject->expects($this->never())->method('getRDBRepositoryByClass');
+        $emReject->expects($this->never())->method('getTransactionManager');
+
+        $streamServiceReject = $this->createMock(Service::class);
+        $streamServiceReject->expects($this->never())->method('followEntity');
+        $streamServiceReject->expects($this->never())->method('followEntityMass');
+        $streamServiceReject->expects($this->never())->method('unfollowEntity');
+
+        $rejectService = $this->createFollowerRecordService(
+            $emReject,
+            $this->createUserMock('caller-1'),
+            $acl,
+            $metadata,
+            $streamServiceReject,
+        );
+
+        foreach (['linkMultiple', 'unlinkMultiple'] as $method) {
+            try {
+                $rejectService->$method(Account::ENTITY_TYPE, 'acc-1', $oversizedIds);
+                $this->fail("Expected BadRequest for oversized batch in $method().");
+            } catch (BadRequest $e) {
+                $this->assertSame('Too many ids.', $e->getMessage());
+            }
         }
 
-        $chunkSizes = [];
+        // 2. Boundary batch (exactly 200 IDs) executes a single batched User lookup and single transactional Delete.
+        $lookupSizes = [];
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->exactly(2))
+        $userRepo->expects($this->once())
             ->method('where')
-            ->willReturnCallback(function (array $where) use (&$chunkSizes, $allUsers): RDBSelectBuilder {
+            ->willReturnCallback(function (array $where) use (&$lookupSizes, $maxUsers): RDBSelectBuilder {
                 /** @var string[] $ids */
                 $ids = $where[Attribute::ID];
-                $chunkSizes[] = count($ids);
-                $chunkUsers = array_map(static fn (string $id): User => $allUsers[$id], $ids);
+                $lookupSizes[] = count($ids);
+                $batchUsers = array_map(static fn (string $id): User => $maxUsers[$id], $ids);
                 $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection($chunkUsers, User::ENTITY_TYPE));
+                $builder->method('find')->willReturn(new EntityCollection($batchUsers, User::ENTITY_TYPE));
 
                 return $builder;
             });
@@ -3141,39 +3345,41 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->method('run')
             ->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
+        $capturedDelete = null;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedDelete): PDOStatement {
+                $capturedDelete = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
         $em = $this->createMock(EntityManager::class);
-        $em->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em, Account::ENTITY_TYPE, 'acc-1', $account, expectedCalls: 1);
         $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
         $em->method('getTransactionManager')->willReturn($txManager);
-
-        $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
-        $acl->method('checkUserPermission')->willReturn(true);
-
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
+        $em->expects($this->once())->method('getQueryExecutor')->willReturn($queryExecutor);
 
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('unfollowEntity');
-        $streamService->expects($this->once())
-            ->method('unfollowEntityMass')
-            ->with($account, $allIds);
 
-        $service = new FollowerRecordService($em, $this->createUserMock('caller-1'), $acl, $metadata, $streamService);
-        $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', $allIds);
+        $service = $this->createFollowerRecordService($em, $this->createUserMock('caller-1'), $acl, $metadata, $streamService);
+        $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', $maxIds);
 
-        $this->assertSame([200, 5], $chunkSizes);
+        $this->assertSame([FollowerRecordService::MAX_BATCH_SIZE], $lookupSizes);
+        $this->assertInstanceOf(Delete::class, $capturedDelete);
+        $where = $capturedDelete->getWhere()?->getRaw();
+        $this->assertIsArray($where);
+        $this->assertSame($maxIds, $where['userId'] ?? null);
     }
 
-    public function testFollowerRecordServiceWithRealStreamServiceRunsAllAclBeforeTransactionWithMultiPortalParityAndChunksUnlink(): void
+    public function testFollowerRecordServiceWithRealStreamServiceRunsAllAclBeforeTransactionAndBatchesUnlink(): void
     {
         $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
         $internalOk = $this->createUserMock('internal-ok', isPortal: false, isActive: true);
         $portalSecondActiveOk = $this->createUserMock('portal-second-ok', isPortal: true, isActive: true);
         $portalInactiveOnly = $this->createUserMock('portal-inactive-only', isPortal: true, isActive: true);
-
-        $portalA = $this->createPortalMock('portal-a', isActive: true);
-        $portalB = $this->createPortalMock('portal-b', isActive: true);
 
         $timeline = [];
 
@@ -3199,16 +3405,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 return $builder;
             });
 
-        $portalRepo = $this->createMock(RDBRepository::class);
-        $portalRepo->method('where')
-            ->willReturnCallback(function (array $where) use ($portalA, $portalB, &$timeline): RDBSelectBuilder {
-                $timeline[] = 'portal-load';
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
-
-                return $builder;
-            });
-
         $caseLockSelect = $this->createMock(RDBSelectBuilder::class);
         $caseLockSelect->method('where')->willReturnSelf();
         $caseLockSelect->method('forUpdate')->willReturnCallback(function () use ($caseLockSelect, &$timeline): RDBSelectBuilder {
@@ -3218,6 +3414,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         });
         $caseLockSelect->method('findOne')->willReturn($case);
         $caseRepo = $this->createMock(RDBRepository::class);
+        $caseRepo->method('getById')->with('case-1')->willReturn($case);
         $caseRepo->method('select')->willReturn($caseLockSelect);
 
         $txDepth = 0;
@@ -3241,36 +3438,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')
             ->willReturnCallback(function (Query $query) use (&$timeline): PDOStatement {
-                if ($query instanceof Select) {
-                    $from = $query->getRaw()['from'] ?? null;
-
-                    if ($from === StreamSubscription::ENTITY_TYPE) {
-                        $timeline[] = 'sub-select';
-                        $sth = $this->createMock(PDOStatement::class);
-                        $sth->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([]);
-                        $sth->method('closeCursor')->willReturn(true);
-
-                        return $sth;
-                    }
-
-                    $timeline[] = 'portal-link-query';
-                    $userIds = $query->getRaw()['whereClause']['portalUser.userId'] ?? [];
-                    $rows = [];
-                    if (in_array('portal-second-ok', is_array($userIds) ? $userIds : [], true)) {
-                        $rows[] = ['userId' => 'portal-second-ok', 'portalId' => 'portal-a'];
-                        $rows[] = ['userId' => 'portal-second-ok', 'portalId' => 'portal-b'];
-                    }
-                    if (in_array('portal-inactive-only', is_array($userIds) ? $userIds : [], true)) {
-                        $rows[] = ['userId' => 'portal-inactive-only', 'portalId' => 'portal-a'];
-                    }
-
-                    $sth = $this->createMock(PDOStatement::class);
-                    $sth->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn($rows);
-                    $sth->method('closeCursor')->willReturn(true);
-
-                    return $sth;
-                }
-
                 $this->assertInstanceOf(Delete::class, $query);
                 $timeline[] = 'sub-delete';
 
@@ -3284,13 +3451,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             });
 
         $em = $this->createMock(EntityManager::class);
-        $em->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
+        $em->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
+        $em->method('getRepository')->with(CaseObj::ENTITY_TYPE)->willReturn($caseRepo);
         $em->method('getRDBRepository')->with(CaseObj::ENTITY_TYPE)->willReturn($caseRepo);
-        $em->method('getRDBRepositoryByClass')
-            ->willReturnMap([
-                [User::class, $userRepo],
-                [Portal::class, $portalRepo],
-            ]);
+        $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
         $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -3305,46 +3469,30 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             });
 
         $internalAcl = $this->createMock(AclManager::class);
-        $internalAcl->method('checkEntityStream')
-            ->willReturnCallback(function (User $u) use ($internalOk, &$timeline): bool {
+        $internalAcl->method('tryCheck')
+            ->willReturnCallback(function (User $u, string|Entity $s, ?string $action) use ($internalOk, $case, &$timeline): bool {
                 $timeline[] = 'internal-acl-check';
 
-                return $u === $internalOk;
+                return $u === $internalOk && $s === $case && in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true);
             });
-        $internalAcl->method('checkEntityRead')->willReturn(true);
+
+        $aclPortalB = $this->createMock(PortalAclManager::class);
+        $aclPortalB->method('tryCheck')
+            ->willReturnCallback(function (User $u, string|Entity $s, ?string $action) use ($portalSecondActiveOk, $case, &$timeline): bool {
+                $timeline[] = 'portal-acl-check';
+
+                return $u === $portalSecondActiveOk && $s === $case && in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true);
+            });
 
         $userAclProvider = $this->createMock(UserAclManagerProvider::class);
         $userAclProvider->method('get')
-            ->willReturnCallback(function (User $u) use ($internalAcl): AclManager {
-                $this->assertFalse($u->isPortal(), 'Portal users must be evaluated via PortalAclManagerContainer.');
+            ->willReturnCallback(function (User $u) use ($internalAcl, $aclPortalB, $portalInactiveOnly): AclManager {
+                if ($u === $portalInactiveOnly) {
+                    throw new NotAvailable('No active portal.');
+                }
 
-                return $internalAcl;
+                return $u->isPortal() ? $aclPortalB : $internalAcl;
             });
-
-        $aclPortalA = $this->createMock(PortalAclManager::class);
-        $aclPortalA->method('checkEntityStream')
-            ->willReturnCallback(function () use (&$timeline): bool {
-                $timeline[] = 'portal-acl-check';
-
-                return false;
-            });
-        $aclPortalA->method('checkEntityRead')->willReturn(false);
-
-        $aclPortalB = $this->createMock(PortalAclManager::class);
-        $aclPortalB->method('checkEntityStream')
-            ->willReturnCallback(function (User $u) use (&$timeline): bool {
-                $timeline[] = 'portal-acl-check';
-
-                return $u->getId() === 'portal-second-ok';
-            });
-        $aclPortalB->method('checkEntityRead')->willReturn(true);
-
-        $portalAclContainer = $this->createMock(PortalAclManagerContainer::class);
-        $portalAclContainer->method('get')
-            ->willReturnMap([
-                [$portalA, $aclPortalA],
-                [$portalB, $aclPortalB],
-            ]);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturn(true);
@@ -3353,23 +3501,29 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             entityManager: $em,
             metadata: $metadata,
             userAclManagerProvider: $userAclProvider,
-            portalAclManagerContainer: $portalAclContainer,
         );
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
         $acl->method('checkUserPermission')->willReturn(true);
-        $acl->method('getPermissionLevel')->with(Permission::PORTAL)->willReturn(Table::LEVEL_YES);
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_YES],
+            ]);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
 
-        $followerService = new FollowerRecordService(
+        $followerService = $this->createFollowerRecordService(
             $em,
-            $this->createUserMock('admin-1'),
+            $this->createUserMock('admin-1', isEffectiveAdmin: true),
             $acl,
             $metadata,
             $realStreamService,
+            $userAclProvider,
         );
 
-        // 1. Failure case: portal-inactive-only has no allowing active portal -> Forbidden BEFORE any tx-start!
+        // 1. Failure case: portal-inactive-only has no active portal (NotAvailable) -> Forbidden BEFORE any tx-start!
         try {
             $followerService->linkMultiple(
                 CaseObj::ENTITY_TYPE,
@@ -3397,12 +3551,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $this->assertContains('user-load', $beforeTx);
         $this->assertContains('internal-acl-check', $beforeTx);
-        $this->assertContains('portal-link-query', $beforeTx);
-        $this->assertContains('portal-load', $beforeTx);
         $this->assertContains('portal-acl-check', $beforeTx);
         $this->assertSame(['entity-lock', 'sub-delete', 'sub-mass-insert:2'], $insideTx);
 
-        // 3. Unlink case: user-load happens BEFORE tx-start; ONLY chunked sub-delete happens inside tx!
+        // 3. Unlink case: user-load happens BEFORE tx-start; ONLY batched sub-delete happens inside tx!
         $timeline = [];
         $followerService->unlinkMultiple(CaseObj::ENTITY_TYPE, 'case-1', ['internal-ok', 'portal-second-ok']);
         $this->assertSame(['user-load', 'tx-start', 'sub-delete', 'tx-end'], $timeline);
@@ -4350,30 +4502,50 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $txManager->expects($this->never())->method('run');
 
         $em = $this->createMock(EntityManager::class);
-        $em->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em, Account::ENTITY_TYPE, 'acc-1', $account);
         $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
         $em->method('getTransactionManager')->willReturn($txManager);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
         $acl->method('checkUserPermission')->willReturn(true);
+        $acl->method('checkField')->with(User::ENTITY_TYPE, User::FIELD_USER_NAME)->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->with(User::ENTITY_TYPE)->willReturn([]);
+
+        $targetAcl = $this->createMock(AclManager::class);
+        $targetAcl->method('tryCheck')
+            ->willReturnCallback(
+                static fn (User $u, string|Entity $s, ?string $action): bool =>
+                    $u === $userOk || $action === Table::ACTION_READ
+            );
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->method('get')->willReturn($targetAcl);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with(['scopes', Account::ENTITY_TYPE, 'stream'])->willReturn(true);
 
         $streamService = $this->createMock(Service::class);
-        $streamService->expects($this->once())
-            ->method('checkUsersCanFollowEntity')
-            ->with($account, [$userOk, $userDenied])
-            ->willReturn(['user-ok' => true, 'user-denied' => false]);
         $streamService->expects($this->never())->method('followEntity');
         $streamService->expects($this->never())->method('followEntityMass');
 
-        $service = new FollowerRecordService($em, $this->createUserMock('caller-1'), $acl, $metadata, $streamService);
+        $service = $this->createFollowerRecordService(
+            $em,
+            $this->createUserMock('caller-1'),
+            $acl,
+            $metadata,
+            $streamService,
+            $provider,
+        );
 
         try {
             $service->linkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-ok', 'user-denied']);
-            $this->fail('Expected Forbidden when user-denied fails checkUsersCanFollowEntity.');
+            $this->fail('Expected Forbidden when user-denied fails target stream ACL pre-check.');
         } catch (Forbidden $e) {
             $body = $e->getBody();
             $this->assertIsString($body);
@@ -4398,13 +4570,29 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->method('run')
             ->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
+        $capturedDelete = null;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$capturedDelete): PDOStatement {
+                $capturedDelete = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
         $em = $this->createMock(EntityManager::class);
-        $em->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
+        $this->mockEntityManagerRdbLookup($em, Account::ENTITY_TYPE, 'acc-1', $account);
         $em->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
         $em->method('getTransactionManager')->willReturn($txManager);
+        $em->expects($this->once())->method('getQueryExecutor')->willReturn($queryExecutor);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getPermissionLevel')
+            ->willReturnMap([
+                [Permission::FOLLOWER_MANAGEMENT, Table::LEVEL_ALL],
+                [Permission::PORTAL, Table::LEVEL_NO],
+            ]);
         $acl->method('checkUserPermission')->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
@@ -4412,17 +4600,88 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $streamService = $this->createMock(Service::class);
         $streamService->expects($this->never())->method('unfollowEntity');
-        $streamService->expects($this->once())
-            ->method('unfollowEntityMass')
-            ->with($account, ['user-1', 'user-2']);
 
-        $service = new FollowerRecordService($em, $this->createUserMock('caller-1'), $acl, $metadata, $streamService);
+        $service = $this->createFollowerRecordService(
+            $em,
+            $this->createUserMock('caller-1'),
+            $acl,
+            $metadata,
+            $streamService,
+        );
         $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-1', 'user-2']);
+
+        $this->assertInstanceOf(Delete::class, $capturedDelete);
+        $this->assertSame(StreamSubscription::ENTITY_TYPE, $capturedDelete->getFrom());
+        $where = $capturedDelete->getWhere()?->getRaw();
+        $this->assertIsArray($where);
+        $this->assertSame(['user-1', 'user-2'], $where['userId'] ?? null);
+        $this->assertSame('acc-1', $where['entityId'] ?? null);
+        $this->assertSame(Account::ENTITY_TYPE, $where['entityType'] ?? null);
     }
 
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
+
+    private function createFollowerRecordService(
+        EntityManager $entityManager,
+        User $user,
+        Acl $acl,
+        Metadata $metadata,
+        Service $streamService,
+        ?UserAclManagerProvider $userAclManagerProvider = null,
+        ?SystemUser $systemUser = null,
+    ): FollowerRecordService {
+        if ($userAclManagerProvider === null) {
+            $defaultTargetAcl = $this->createMock(AclManager::class);
+            $defaultTargetAcl->method('tryCheck')->willReturn(true);
+
+            $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+            $userAclManagerProvider->method('get')->willReturn($defaultTargetAcl);
+        }
+
+        if ($systemUser === null) {
+            $systemUser = $this->createMock(SystemUser::class);
+            $systemUser->method('getId')->willReturn('system');
+        }
+
+        return new FollowerRecordService(
+            $entityManager,
+            $user,
+            $acl,
+            $metadata,
+            $streamService,
+            $userAclManagerProvider,
+            $systemUser,
+        );
+    }
+
+    /**
+     * @param EntityManager&\PHPUnit\Framework\MockObject\MockObject $entityManager
+     */
+    private function mockEntityManagerRdbLookup(
+        EntityManager $entityManager,
+        string $entityType,
+        string $id,
+        ?Entity $entity,
+        ?int $expectedCalls = null,
+    ): void {
+        $repo = $this->createMock(RDBRepository::class);
+
+        if ($expectedCalls !== null) {
+            $repo->expects($this->exactly($expectedCalls))
+                ->method('getById')
+                ->with($id)
+                ->willReturn($entity);
+        } else {
+            $repo->method('getById')
+                ->with($id)
+                ->willReturn($entity);
+        }
+
+        $entityManager->method('hasRepository')->with($entityType)->willReturn(true);
+        $entityManager->method('getRepository')->with($entityType)->willReturn($repo);
+    }
 
     private function createNoteAccessControl(
         UserAclManagerProvider $provider,

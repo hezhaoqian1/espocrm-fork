@@ -428,4 +428,80 @@ class BaseLockerTest extends TestCase
             $this->assertTrue($inTx2);
         }
     }
+
+    public function testBaseLockerResyncsAfterTransactionManagerRunDeadlockRetryAndExternalRollback(): void
+    {
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn([]);
+
+        // Case 1: TransactionManager::run() retries after nested lockExclusive() hits PG deadlock 40P01.
+        // Without resync, BaseLocker carries stale lockDepth=1 into retry, increments to 2, and prematurely
+        // commits the outer TransactionManager::run() transaction!
+        $inTx = false;
+        $attempt = 0;
+        $deadlock = new PDOException('SQLSTATE[40P01]: deadlock detected');
+        $deadlock->errorInfo = ['40P01', 7, 'deadlock detected'];
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('beginTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = true;
+
+            return true;
+        });
+        $pdo->method('commit')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('rollBack')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('inTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            return $inTx;
+        });
+        $pdo->method('exec')->willReturnCallback(static function (string $sql) use (&$attempt, $deadlock): int {
+            if ($attempt === 1 && str_contains($sql, '"contact"')) {
+                throw $deadlock;
+            }
+
+            return 0;
+        });
+
+        $composer = new PostgresqlQueryComposer($pdo, $entityFactory, $metadata);
+        $tx = new TransactionManager($pdo, $composer);
+        $locker = new BaseLocker($pdo, $composer, $tx);
+
+        $completedAttempts = 0;
+        $tx->run(function () use ($locker, $tx, &$attempt, &$completedAttempts): void {
+            $attempt++;
+            $locker->lockExclusive('Account');
+            $locker->lockExclusive('Contact');
+            $locker->commit();
+
+            // Outer tx from TransactionManager::run() MUST still be open (level === 1)!
+            $this->assertSame(1, $tx->getLevel(), 'BaseLocker::commit() must never prematurely commit enclosing TransactionManager::run() tx.');
+            $completedAttempts++;
+        });
+
+        $this->assertSame(2, $attempt);
+        $this->assertSame(1, $completedAttempts);
+        $this->assertFalse($locker->isLocked());
+        $this->assertFalse($tx->isStarted());
+
+        // Case 2: External rollback without calling $locker->rollback() must NOT poison singleton state!
+        $tx->start();
+        $locker->lockExclusive('Account');
+        $this->assertTrue($locker->isLocked());
+        $tx->rollback(); // unwinds savepoint
+        $tx->rollback(); // unwinds outer tx
+
+        $this->assertFalse($locker->isLocked(), 'BaseLocker must resync isLocked()=false after external transaction rollback.');
+        $locker->lockExclusive('Account');
+        $locker->commit();
+        $this->assertFalse($locker->isLocked());
+        $this->assertSame(0, $tx->getLevel());
+    }
 }
