@@ -31,6 +31,7 @@ namespace Espo\Classes\Acl\Attachment;
 
 use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Permission;
+use Espo\Core\Acl\Scope;
 use Espo\Core\Acl\Table;
 use Espo\Core\Name\Field;
 use Espo\Entities\Attachment;
@@ -77,11 +78,8 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
-        if (
-            !$user->isPortal() &&
-            ($this->aclManager->checkAdmin($user) || $user->isEffectiveAdmin())
-        ) {
-            return true;
+        if ($this->isEffectiveCrmAdmin($user)) {
+            return $this->checkAdminAccess($user, $entity, Table::ACTION_READ);
         }
 
         if (
@@ -239,8 +237,10 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         ScopeData $data,
         bool $isDelete,
     ): bool {
-        if ($this->aclManager->checkAdmin($user)) {
-            return true;
+        $action = $isDelete ? Table::ACTION_DELETE : Table::ACTION_EDIT;
+
+        if ($this->isEffectiveCrmAdmin($user)) {
+            return $this->checkAdminAccess($user, $entity, $action);
         }
 
         $defaultAllowed = $isDelete
@@ -296,6 +296,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 $this->aclManager->tryCheck($user, $relatedTarget, Table::ACTION_STREAM);
         }
 
+        if (
+            ($hasParentId && $hasRelatedType && !$hasRelatedId) ||
+            ($hasRelatedId && $hasParentType && !$hasParentId)
+        ) {
+            return false;
+        }
+
         $parent = null;
         $related = null;
 
@@ -332,42 +339,211 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return false;
             }
         } else {
-            return true;
-        }
-
-        if ($related !== null) {
-            if ($related instanceof Note) {
-                if (
-                    !$this->checkEntityReadNoteParent($user, $related, $entity) ||
-                    !$this->aclManager->tryCheck($user, $related, Table::ACTION_EDIT)
-                ) {
-                    return false;
-                }
-            } elseif (!$this->aclManager->tryCheck($user, $related, Table::ACTION_EDIT)) {
-                return false;
-            }
-        }
-
-        if ($parent instanceof Note) {
-            return $this->checkEntityReadNoteParent($user, $parent, $entity) &&
-                $this->aclManager->tryCheck($user, $parent, Table::ACTION_EDIT);
-        }
-
-        if (!$this->aclManager->tryCheck($user, $parent, Table::ACTION_EDIT)) {
-            return false;
+            return $this->isCreatedByUser($user, $entity);
         }
 
         $targetField = $entity->getTargetField();
 
+        if ($related !== null) {
+            if (!$this->checkLinkedEntityEdit($user, $related, $entity, $targetField)) {
+                return false;
+            }
+        }
+
+        return $this->checkLinkedEntityEdit($user, $parent, $entity, $targetField);
+    }
+
+    private function isEffectiveCrmAdmin(User $user): bool
+    {
+        if ($user->isPortal()) {
+            return false;
+        }
+
+        if ($this->aclManager->checkAdmin($user)) {
+            return true;
+        }
+
+        return $user->isEffectiveAdmin() &&
+            $this->aclManager->tryCheck($user, Scope::ADMIN);
+    }
+
+    /**
+     * @param Table::ACTION_* $action
+     */
+    private function checkAdminAccess(User $user, Attachment $entity, string $action): bool
+    {
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        if ($entity->isBeingUploaded() && !$this->isCreatedByUser($user, $entity)) {
+            $creatorId = $entity->get('createdById') ?? $entity->getCreatedBy()?->getId();
+
+            if (
+                is_string($creatorId) &&
+                $creatorId !== '' &&
+                !$this->checkAdminTargetUserAccess($user, $creatorId, $action)
+            ) {
+                return false;
+            }
+        }
+
+        $refs = [
+            [$entity->getParentType(), $entity->getParentId() ?? $entity->getParent()?->getId()],
+            [$entity->getRelatedType(), $entity->getRelatedId() ?? $entity->getRelated()?->getId()],
+        ];
+
+        foreach ($refs as [$refType, $refId]) {
+            if (!is_string($refType) || $refType === '' || !is_string($refId) || $refId === '') {
+                continue;
+            }
+
+            if ($refType === User::ENTITY_TYPE) {
+                if (!$this->checkAdminTargetUserAccess($user, $refId, $action)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($refType === Note::ENTITY_TYPE) {
+                $note = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $refId);
+
+                if (!$note instanceof Note) {
+                    continue;
+                }
+
+                $noteRefs = [
+                    [$note->getParentType(), $note->getParentId()],
+                    [$note->getRelatedType(), $note->getRelatedId()],
+                ];
+
+                foreach ($noteRefs as [$noteRefType, $noteRefId]) {
+                    if (
+                        $noteRefType === User::ENTITY_TYPE &&
+                        is_string($noteRefId) &&
+                        $noteRefId !== '' &&
+                        !$this->checkAdminTargetUserAccess($user, $noteRefId, $action)
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param Table::ACTION_* $action
+     */
+    private function checkAdminTargetUserAccess(User $user, string $targetUserId, string $action): bool
+    {
+        $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+
+        if (!$targetUser instanceof User) {
+            return true;
+        }
+
+        if ($targetUser->isSuperAdmin() || $targetUser->isSystem()) {
+            return $this->aclManager->tryCheck($user, $targetUser, $action);
+        }
+
+        return true;
+    }
+
+    private function checkLinkedEntityEdit(
+        User $user,
+        Entity $linked,
+        Attachment $entity,
+        ?string $targetField,
+    ): bool {
+        if ($linked instanceof Note) {
+            if (
+                !$this->checkEntityReadNoteParent($user, $linked, $entity) ||
+                !$this->aclManager->tryCheck($user, $linked, Table::ACTION_EDIT) ||
+                !$this->canEditNoteAttachmentsField($user)
+            ) {
+                return false;
+            }
+
+            if (
+                is_string($targetField) &&
+                $targetField !== '' &&
+                $targetField !== Note::FIELD_ATTACHMENTS &&
+                !$this->aclManager->checkField($user, Note::ENTITY_TYPE, $targetField, Table::ACTION_EDIT)
+            ) {
+                return false;
+            }
+
+            return true;
+        }
+
+        if (!$this->aclManager->tryCheck($user, $linked, Table::ACTION_EDIT)) {
+            return false;
+        }
+
         if (
             is_string($targetField) &&
             $targetField !== '' &&
-            !$this->aclManager->checkField($user, $parent->getEntityType(), $targetField, Table::ACTION_EDIT)
+            !$this->aclManager->checkField($user, $linked->getEntityType(), $targetField, Table::ACTION_EDIT)
         ) {
             return false;
         }
 
+        if ($linked instanceof Email && !$this->canEditEmailAttachmentByRole($user, $entity)) {
+            return false;
+        }
+
         return true;
+    }
+
+    private function canEditNoteAttachmentsField(User $user): bool
+    {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Note::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Note::ENTITY_TYPE, Table::ACTION_EDIT);
+
+        if (in_array(Note::FIELD_ATTACHMENTS, $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_EDIT);
+    }
+
+    private function canEditEmailAttachmentByRole(User $user, Attachment $entity): bool
+    {
+        if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
+            return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT);
+        }
+
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Email::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Email::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Email::ENTITY_TYPE, Table::ACTION_EDIT);
+
+        if (in_array('attachments', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT);
     }
 
     private function isCreatedByUser(User $user, Attachment $entity): bool

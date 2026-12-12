@@ -288,6 +288,13 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 $this->aclManager->tryCheck($user, $relatedTarget, Table::ACTION_STREAM);
         }
 
+        if (
+            ($hasParentId && $hasRelatedType && !$hasRelatedId) ||
+            ($hasRelatedId && $hasParentType && !$hasParentId)
+        ) {
+            return false;
+        }
+
         $parent = null;
         $related = null;
 
@@ -327,39 +334,109 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return $this->isCreatedByUser($user, $entity);
         }
 
+        $targetField = $entity->getTargetField();
+
         if ($related !== null) {
-            if ($related instanceof Note) {
-                if (
-                    !$this->checkEntityReadNoteParent($user, $related, $entity) ||
-                    !$this->aclManager->tryCheck($user, $related, Table::ACTION_EDIT)
-                ) {
-                    return false;
-                }
-            } elseif (!$this->aclManager->tryCheck($user, $related, Table::ACTION_EDIT)) {
+            if (!$this->checkLinkedEntityEdit($user, $related, $entity, $targetField)) {
                 return false;
             }
         }
 
-        if ($parent instanceof Note) {
-            return $this->checkEntityReadNoteParent($user, $parent, $entity) &&
-                $this->aclManager->tryCheck($user, $parent, Table::ACTION_EDIT);
+        return $this->checkLinkedEntityEdit($user, $parent, $entity, $targetField);
+    }
+
+    private function checkLinkedEntityEdit(
+        User $user,
+        Entity $linked,
+        Attachment $entity,
+        ?string $targetField,
+    ): bool {
+        if ($linked instanceof Note) {
+            if (
+                !$this->checkEntityReadNoteParent($user, $linked, $entity) ||
+                !$this->aclManager->tryCheck($user, $linked, Table::ACTION_EDIT) ||
+                !$this->canEditNoteAttachmentsField($user)
+            ) {
+                return false;
+            }
+
+            if (
+                is_string($targetField) &&
+                $targetField !== '' &&
+                $targetField !== Note::FIELD_ATTACHMENTS &&
+                !$this->aclManager->checkField($user, Note::ENTITY_TYPE, $targetField, Table::ACTION_EDIT)
+            ) {
+                return false;
+            }
+
+            return true;
         }
 
-        if (!$this->aclManager->tryCheck($user, $parent, Table::ACTION_EDIT)) {
+        if (!$this->aclManager->tryCheck($user, $linked, Table::ACTION_EDIT)) {
             return false;
         }
-
-        $targetField = $entity->getTargetField();
 
         if (
             is_string($targetField) &&
             $targetField !== '' &&
-            !$this->aclManager->checkField($user, $parent->getEntityType(), $targetField, Table::ACTION_EDIT)
+            !$this->aclManager->checkField($user, $linked->getEntityType(), $targetField, Table::ACTION_EDIT)
         ) {
             return false;
         }
 
+        if ($linked instanceof Email && !$this->canEditEmailAttachmentByRole($user, $entity)) {
+            return false;
+        }
+
         return true;
+    }
+
+    private function canEditNoteAttachmentsField(User $user): bool
+    {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Note::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Note::ENTITY_TYPE, Table::ACTION_EDIT);
+
+        if (in_array(Note::FIELD_ATTACHMENTS, $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_EDIT);
+    }
+
+    private function canEditEmailAttachmentByRole(User $user, Attachment $entity): bool
+    {
+        if ($entity->getRole() === Attachment::ROLE_INLINE_ATTACHMENT) {
+            return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'body', Table::ACTION_EDIT);
+        }
+
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, Email::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, Email::ENTITY_TYPE, Table::ACTION_EDIT);
+        $forbiddenLinks = $this->aclManager->getScopeForbiddenLinkList($user, Email::ENTITY_TYPE, Table::ACTION_EDIT);
+
+        if (in_array('attachments', $forbiddenLinks, true)) {
+            return false;
+        }
+
+        foreach (['attachments', 'attachmentsIds', 'attachmentsNames', 'attachmentsTypes'] as $field) {
+            if (
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return $this->aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT);
     }
 
     private function isCreatedByUser(User $user, Attachment $entity): bool

@@ -58,6 +58,7 @@ use Espo\Core\Record\Input\Data as InputData;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Settings;
 use Espo\Entities\User;
@@ -233,7 +234,12 @@ class AccessCheckerTest extends TestCase
     public function testInternalTrulyUnlinkedDelegatesToDefaultAccessChecker(): void
     {
         $user = $this->createUserMock('user-1');
-        $unlinked = $this->createAttachmentMock(parentType: 'Account', parentId: null, field: 'attachments');
+        $unlinked = $this->createAttachmentMock(
+            parentType: 'Account',
+            parentId: null,
+            field: 'attachments',
+            createdById: 'user-1',
+        );
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->defaultAccessChecker->expects($this->once())
@@ -1705,5 +1711,198 @@ class AccessCheckerTest extends TestCase
         $entity->method('getFetched')->willReturn(null);
 
         $linkCheck->processFields($entity);
+    }
+
+    // -------------------------------------------------------------------------
+    // Audit F1 & F2: Admin/SuperAdmin Isolation, Half-Pair Edit/Delete, Unlinked Creator, Related/Email/Note Field EDIT ACL
+    // -------------------------------------------------------------------------
+
+    public function testF1RegularAdminCannotBypassSuperAdminOrSystemUserIsolationOrUploadingGuardOrDisabledAdminScope(): void
+    {
+        $regularAdmin = $this->createUserMock('admin-reg');
+        $regularAdmin->method('isSuperAdmin')->willReturn(false);
+        $regularAdmin->method('isEffectiveAdmin')->willReturn(true);
+
+        $superAdminTarget = $this->createUserMock('admin-super');
+        $superAdminTarget->method('isSuperAdmin')->willReturn(true);
+        $superAdminTarget->method('isSystem')->willReturn(false);
+
+        $systemTarget = $this->createUserMock('system');
+        $systemTarget->method('isSuperAdmin')->willReturn(false);
+        $systemTarget->method('isSystem')->willReturn(true);
+
+        $noteOnSuper = $this->createNoteMock(parentType: User::ENTITY_TYPE, parentId: 'admin-super');
+
+        $attOnSuper = $this->createAttachmentMock(relatedType: User::ENTITY_TYPE, relatedId: 'admin-super', field: 'avatar');
+        $attOnSystem = $this->createAttachmentMock(parentType: User::ENTITY_TYPE, parentId: 'system', field: 'file');
+        $attOnSuperNote = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-super');
+        $uploadingOther = $this->createAttachmentMock(
+            relatedType: 'Account',
+            relatedId: 'acc-1',
+            isBeingUploaded: true,
+            createdById: 'admin-super',
+        );
+
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            [User::ENTITY_TYPE, 'admin-super', $superAdminTarget],
+            [User::ENTITY_TYPE, 'system', $systemTarget],
+            [Note::ENTITY_TYPE, 'note-super', $noteOnSuper],
+        ]);
+        $this->aclManager->method('checkAdmin')->with($regularAdmin)->willReturn(true);
+        $this->aclManager->method('tryCheck')->willReturn(false);
+
+        foreach ([$attOnSuper, $attOnSystem, $attOnSuperNote, $uploadingOther] as $idx => $att) {
+            $this->assertFalse(
+                $this->checker->checkEntityRead($regularAdmin, $att, $this->scopeData),
+                "F1: regular admin must be denied READ on isolated attachment #{$idx}."
+            );
+            $this->assertFalse(
+                $this->checker->checkEntityEdit($regularAdmin, $att, $this->scopeData),
+                "F1: regular admin must be denied EDIT on isolated attachment #{$idx}."
+            );
+            $this->assertFalse(
+                $this->checker->checkEntityDelete($regularAdmin, $att, $this->scopeData),
+                "F1: regular admin must be denied DELETE on isolated attachment #{$idx}."
+            );
+        }
+
+        // Super-admin retains full access.
+        $superAdminActor = $this->createUserMock('admin-super-actor');
+        $superAdminActor->method('isSuperAdmin')->willReturn(true);
+        $superAdminActor->method('isEffectiveAdmin')->willReturn(true);
+
+        $superAcl = $this->createMock(AclManager::class);
+        $superAcl->method('checkAdmin')->with($superAdminActor)->willReturn(true);
+        $superChecker = new AccessChecker($this->defaultAccessChecker, $superAcl, $this->entityManager, $this->streamService);
+
+        $this->assertTrue($superChecker->checkEntityRead($superAdminActor, $attOnSuper, $this->scopeData));
+        $this->assertTrue($superChecker->checkEntityEdit($superAdminActor, $attOnSuper, $this->scopeData));
+        $this->assertTrue($superChecker->checkEntityDelete($superAdminActor, $attOnSuper, $this->scopeData));
+
+        // Scope::ADMIN denied (isEffectiveAdmin=true, checkAdmin=false) must NOT short-circuit READ.
+        $disabledAdmin = $this->createUserMock('admin-disabled');
+        $disabledAdmin->method('isEffectiveAdmin')->willReturn(true);
+        $disabledAdmin->method('isPortal')->willReturn(false);
+
+        $disabledAcl = $this->createMock(AclManager::class);
+        $disabledAcl->method('checkAdmin')->with($disabledAdmin)->willReturn(false);
+        $disabledAcl->method('tryCheck')->willReturn(false);
+
+        $disabledChecker = new AccessChecker($this->defaultAccessChecker, $disabledAcl, $this->entityManager, $this->streamService);
+        $settingsAtt = $this->createAttachmentMock(relatedType: Settings::ENTITY_TYPE, relatedId: '1', field: 'secretKey');
+
+        $this->assertFalse(
+            $disabledChecker->checkEntityRead($disabledAdmin, $settingsAtt, $this->scopeData),
+            'F1: disabled Scope::ADMIN must not short-circuit checkEntityRead via isEffectiveAdmin().'
+        );
+    }
+
+    public function testF2EditAndDeleteEnforceHalfPairGuardInternalUnlinkedCreatorAndRelatedEmailNoteFieldEditAcls(): void
+    {
+        $user = $this->createUserMock('user-1');
+        $portalUser = $this->createUserMock('portal-1', portalId: 'p-1');
+        $account = $this->createEntityMock('Account', 'acc-1');
+        $case = $this->createEntityMock('Case', 'case-1');
+
+        $email = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+            ],
+        ]);
+        $email->set('id', 'email-1');
+
+        $note = $this->createNoteMock(parentType: 'Account', parentId: 'acc-1');
+
+        $this->entityManager->method('getEntityById')->willReturnMap([
+            ['Account', 'acc-1', $account],
+            ['Case', 'case-1', $case],
+            [Email::ENTITY_TYPE, 'email-1', $email],
+            [Note::ENTITY_TYPE, 'note-1', $note],
+        ]);
+
+        $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
+
+        $this->aclManager->method('tryCheck')->willReturn(true);
+        $this->portalAclManager->method('tryCheck')->willReturn(true);
+
+        $fieldCheck = static fn (User $u, string $scope, string $field, string $action): bool => match (true) {
+            $action === Table::ACTION_READ => true,
+            $scope === 'Case' && $field === 'secretDoc' && $action === Table::ACTION_EDIT => false,
+            $scope === Email::ENTITY_TYPE && $field === 'attachments' && $action === Table::ACTION_EDIT => false,
+            $scope === Email::ENTITY_TYPE && $field === 'body' && $action === Table::ACTION_EDIT => false,
+            $scope === Note::ENTITY_TYPE && $field === Note::FIELD_ATTACHMENTS && $action === Table::ACTION_EDIT => false,
+            default => true,
+        };
+        $this->aclManager->method('checkField')->willReturnCallback($fieldCheck);
+        $this->portalAclManager->method('checkField')->willReturnCallback($fieldCheck);
+
+        // 1. Cross-side half-pairs denied for EDIT & DELETE in both Internal and Portal.
+        $halfPairA = $this->createAttachmentMock(parentType: 'Account', parentId: 'acc-1', relatedType: 'Case', relatedId: null);
+        $halfPairB = $this->createAttachmentMock(parentType: 'Case', parentId: null, relatedType: 'Account', relatedId: 'acc-1');
+
+        foreach ([$halfPairA, $halfPairB] as $idx => $hp) {
+            $this->assertFalse($this->checker->checkEntityEdit($user, $hp, $this->scopeData), "F2: Internal half-pair #{$idx} edit must be denied.");
+            $this->assertFalse($this->checker->checkEntityDelete($user, $hp, $this->scopeData), "F2: Internal half-pair #{$idx} delete must be denied.");
+            $this->assertFalse($this->portalChecker->checkEntityEdit($portalUser, $hp, $this->scopeData), "F2: Portal half-pair #{$idx} edit must be denied.");
+            $this->assertFalse($this->portalChecker->checkEntityDelete($portalUser, $hp, $this->scopeData), "F2: Portal half-pair #{$idx} delete must be denied.");
+        }
+
+        // 2. Internal unlinked attachment denies non-creator and null-creator even when defaultAccessChecker returns true.
+        $foreignUnlinked = $this->createAttachmentMock(parentType: 'Account', parentId: null, createdById: 'other-user');
+        $nullUnlinked = $this->createAttachmentMock(parentType: 'Account', parentId: null, createdById: null);
+        $ownUnlinked = $this->createAttachmentMock(parentType: 'Account', parentId: null, createdById: 'user-1');
+
+        $this->assertFalse($this->checker->checkEntityEdit($user, $foreignUnlinked, $this->scopeData), 'F2: Internal non-creator unlinked edit must be denied.');
+        $this->assertFalse($this->checker->checkEntityDelete($user, $foreignUnlinked, $this->scopeData), 'F2: Internal non-creator unlinked delete must be denied.');
+        $this->assertFalse($this->checker->checkEntityEdit($user, $nullUnlinked, $this->scopeData), 'F2: Internal null-creator unlinked edit must be denied.');
+        $this->assertFalse($this->checker->checkEntityDelete($user, $nullUnlinked, $this->scopeData), 'F2: Internal null-creator unlinked delete must be denied.');
+        $this->assertTrue($this->checker->checkEntityEdit($user, $ownUnlinked, $this->scopeData));
+        $this->assertTrue($this->checker->checkEntityDelete($user, $ownUnlinked, $this->scopeData));
+
+        // 3. Dual-linked attachment: $related's targetField edit=no denies edit/delete in Internal & Portal.
+        $dualFieldDenied = $this->createAttachmentMock(
+            parentType: 'Account',
+            parentId: 'acc-1',
+            relatedType: 'Case',
+            relatedId: 'case-1',
+            field: 'secretDoc',
+        );
+        $this->assertFalse($this->checker->checkEntityEdit($user, $dualFieldDenied, $this->scopeData), 'F2: Internal dual-linked related field edit=no must be denied.');
+        $this->assertFalse($this->checker->checkEntityDelete($user, $dualFieldDenied, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityEdit($portalUser, $dualFieldDenied, $this->scopeData), 'F2: Portal dual-linked related field edit=no must be denied.');
+        $this->assertFalse($this->portalChecker->checkEntityDelete($portalUser, $dualFieldDenied, $this->scopeData));
+
+        // 4. Email attachments with empty field / Inline role respect Email.attachments & Email.body EDIT ACL.
+        $emailAtt = $this->createAttachmentMock(parentType: Email::ENTITY_TYPE, parentId: 'email-1', field: null);
+        $emailInlineAtt = $this->createAttachmentMock(
+            parentType: Email::ENTITY_TYPE,
+            parentId: 'email-1',
+            field: null,
+            role: Attachment::ROLE_INLINE_ATTACHMENT,
+        );
+        $dualEmailRelated = $this->createAttachmentMock(
+            parentType: 'Account',
+            parentId: 'acc-1',
+            relatedType: Email::ENTITY_TYPE,
+            relatedId: 'email-1',
+            field: null,
+        );
+        foreach ([$emailAtt, $emailInlineAtt, $dualEmailRelated] as $idx => $ea) {
+            $this->assertFalse($this->checker->checkEntityEdit($user, $ea, $this->scopeData), "F2: Internal Email attachment #{$idx} edit must respect role/field EDIT ACL.");
+            $this->assertFalse($this->checker->checkEntityDelete($user, $ea, $this->scopeData));
+            $this->assertFalse($this->portalChecker->checkEntityEdit($portalUser, $ea, $this->scopeData), "F2: Portal Email attachment #{$idx} edit must respect role/field EDIT ACL.");
+            $this->assertFalse($this->portalChecker->checkEntityDelete($portalUser, $ea, $this->scopeData));
+        }
+
+        // 5. Note attachment respects Note.attachments EDIT ACL.
+        $noteAtt = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
+        $this->assertFalse($this->checker->checkEntityEdit($user, $noteAtt, $this->scopeData), 'F2: Internal Note attachment edit must respect Note.attachments EDIT ACL.');
+        $this->assertFalse($this->checker->checkEntityDelete($user, $noteAtt, $this->scopeData));
+        $this->assertFalse($this->portalChecker->checkEntityEdit($portalUser, $noteAtt, $this->scopeData), 'F2: Portal Note attachment edit must respect Note.attachments EDIT ACL.');
+        $this->assertFalse($this->portalChecker->checkEntityDelete($portalUser, $noteAtt, $this->scopeData));
     }
 }
