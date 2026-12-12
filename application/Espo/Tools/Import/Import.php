@@ -48,6 +48,7 @@ use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Attachment;
 use Espo\Entities\ImportError;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Defs\Params\RelationParam;
@@ -115,6 +116,10 @@ class Import
     private ?FieldValidationManager $userFieldValidationManager = null;
     /** @var array<string, AssignmentChecker<Entity>> */
     private array $customAssignmentCheckerCache = [];
+    /** @var array<int, true> */
+    private array $updateByOnlyIndices = [];
+    /** @var array<string, true> */
+    private array $updateByOnlyAttributeMap = [];
 
     public function __construct(
         private AclManager $aclManager,
@@ -146,6 +151,8 @@ class Import
         $this->linkCheck = null;
         $this->userFieldValidationManager = null;
         $this->customAssignmentCheckerCache = [];
+        $this->updateByOnlyIndices = [];
+        $this->updateByOnlyAttributeMap = [];
 
         return $this;
     }
@@ -480,8 +487,9 @@ class Import
         $updateByAttributeList = [];
         $whereClause = [];
 
-        if (in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE])) {
+        if (in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE], true)) {
             $updateBy = $params->getUpdateBy();
+            $entityDefs = $this->entityManager->getDefs()->getEntity($this->entityType);
 
             if (count($updateBy)) {
                 foreach ($updateBy as $i) {
@@ -490,9 +498,18 @@ class Import
                         $attributeList[$i] !== '' &&
                         array_key_exists($i, $row)
                     ) {
-                        $updateByAttributeList[] = $attributeList[$i];
+                        $attr = $attributeList[$i];
 
-                        $whereClause[$attributeList[$i]] = $row[$i];
+                        if (
+                            preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*\z/', $attr) !== 1 ||
+                            !$entityDefs->hasAttribute($attr)
+                        ) {
+                            continue;
+                        }
+
+                        $updateByAttributeList[] = $attr;
+
+                        $whereClause[$attr] = $row[$i];
                     }
                 }
             }
@@ -508,10 +525,32 @@ class Import
                 return null;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($this->entityType)
-                ->where($whereClause)
-                ->findOne();
+            $entity = null;
+
+            try {
+                $selectQuery = $this->selectBuilderFactory
+                    ->create()
+                    ->forUser($this->user)
+                    ->from($this->entityType)
+                    ->withAccessControlFilter()
+                    ->build();
+
+                $entity = $this->entityManager
+                    ->getRDBRepository($this->entityType)
+                    ->clone($selectQuery)
+                    ->where($whereClause)
+                    ->findOne();
+            } catch (Forbidden) {
+                $entity = null;
+            }
+
+            if ($entity && !$this->aclManager->tryCheck($this->user, $entity, Table::ACTION_READ)) {
+                $entity = null;
+            }
+
+            if ($entity && !$this->checkUpdateByForeignEntityAccess($entity, $updateByAttributeList)) {
+                $entity = null;
+            }
 
             if (
                 $entity &&
@@ -543,7 +582,7 @@ class Import
             if (!$entity) {
                 $entity = $this->entityManager->getNewEntity($this->entityType);
 
-                if (array_key_exists(Attribute::ID, $whereClause)) {
+                if (array_key_exists(Attribute::ID, $whereClause) && $whereClause[Attribute::ID] !== '') {
                     $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
                 }
             }
@@ -561,8 +600,16 @@ class Import
 
         $defaultValues = $this->filterValuesMap($params->getDefaultValues());
 
+        $writableAttributeList = [];
+
+        foreach ($attributeList as $i => $attribute) {
+            if ($attribute !== '' && !isset($this->updateByOnlyIndices[$i])) {
+                $writableAttributeList[$i] = $attribute;
+            }
+        }
+
         if (!$isNew) {
-            $this->loadUpdatedLinkMultipleFields($entity, $attributeList, $defaultValues);
+            $this->loadUpdatedLinkMultipleFields($entity, $writableAttributeList, $defaultValues);
         }
 
         $this->sanitizeDefaultValues($entity, $defaultValues, $failureList);
@@ -570,9 +617,9 @@ class Import
         $entity->setMultiple($defaultValues);
 
         // Values are not supposed to be sanitized with the field Sanitizer.
-        $valueMap = $this->prepareRowValueMap($attributeList, $row);
+        $valueMap = $this->prepareRowValueMap($writableAttributeList, $row);
 
-        foreach ($attributeList as $i => $attribute) {
+        foreach ($writableAttributeList as $i => $attribute) {
             if (
                 empty($attribute) ||
                 !array_key_exists($i, $row)
@@ -615,8 +662,8 @@ class Import
             }
         }
 
-        $this->processForeignNames($attributeList, $entity);
-        $this->processForeignFields($attributeList, $entity);
+        $this->processForeignNames($writableAttributeList, $entity);
+        $this->processForeignFields($writableAttributeList, $entity);
         $this->syncLinkMultipleIdsFromColumns($entity);
 
         if ($isNew) {
@@ -895,6 +942,10 @@ class Import
 
         $action = $params->getAction() ?? self::DEFAULT_ACTION;
 
+        if (isset($this->updateByOnlyAttributeMap[$attribute])) {
+            return;
+        }
+
         if ($attribute === Attribute::ID) {
             if ($action === Params::ACTION_CREATE && $value !== '') {
                 $entity->set(Attribute::ID, $value);
@@ -961,8 +1012,11 @@ class Import
     {
         $params = $this->params;
 
+        $rawDecimalMark = $params->getDecimalMark();
         /** @var non-empty-string $decimalMark */
-        $decimalMark = $params->getDecimalMark() ?? self::DEFAULT_DECIMAL_MARK;
+        $decimalMark = ($rawDecimalMark !== null && $rawDecimalMark !== '')
+            ? $rawDecimalMark
+            : self::DEFAULT_DECIMAL_MARK;
 
         $dateFormat = DateTimeUtil::convertFormatToSystem(
             $params->getDateFormat() ?? self::DEFAULT_DATE_FORMAT
@@ -1049,23 +1103,26 @@ class Import
                     );
                 }
 
-                return floatval($value);
+                $floatValue = floatval($value);
 
-            case Entity::INT:
-                $replaceList = [
-                    ' ',
-                    $decimalMark === '.' ? ',' : '.',
-                ];
-
-                $value = str_replace($replaceList, '', $value);
-
-                if (str_contains($value, $decimalMark) || !is_numeric($value)) {
+                if (!is_finite($floatValue)) {
                     throw ValidationError::create(
                         new Failure($entity->getEntityType(), $attribute, 'valid')
                     );
                 }
 
-                return intval($value);
+                return $floatValue;
+
+            case Entity::INT:
+                $intValue = $this->transformIntString($decimalMark, $value);
+
+                if ($intValue === null) {
+                    throw ValidationError::create(
+                        new Failure($entity->getEntityType(), $attribute, 'valid')
+                    );
+                }
+
+                return $intValue;
 
             case Entity::BOOL:
                 if ($value !== '0' && $value && strtolower($value) !== 'false') {
@@ -1285,27 +1342,120 @@ class Import
      */
     private function transformFloatString(string $decimalMark, string $value): ?string
     {
-        $a = explode($decimalMark, $value);
+        if (
+            strlen($decimalMark) !== 1 ||
+            ctype_digit($decimalMark) ||
+            in_array($decimalMark, ['+', '-', ' '], true)
+        ) {
+            return null;
+        }
 
-        $left = $a[0];
-        $right = $a[1] ?? null;
+        $value = trim($value);
 
-        $replaceList = [
-            ' ',
-            $decimalMark === '.' ? ',' : '.',
-        ];
+        if ($value === '') {
+            return null;
+        }
 
-        $left = str_replace($replaceList, '', $left);
+        $parts = explode($decimalMark, $value);
 
-        if (!is_numeric($left)) {
+        if (count($parts) > 2) {
+            return null;
+        }
+
+        $left = $parts[0];
+        $right = $parts[1] ?? null;
+
+        $sign = '';
+
+        if (str_starts_with($left, '-') || str_starts_with($left, '+')) {
+            $sign = $left[0];
+            $left = substr($left, 1);
+        }
+
+        $thousandsMark = $decimalMark === '.' ? ',' : '.';
+
+        if (
+            $left === '' ||
+            str_starts_with($left, ' ') ||
+            str_ends_with($left, ' ') ||
+            str_starts_with($left, $thousandsMark) ||
+            str_ends_with($left, $thousandsMark) ||
+            str_contains($left, '  ') ||
+            str_contains($left, $thousandsMark . $thousandsMark) ||
+            str_contains($left, ' ' . $thousandsMark) ||
+            str_contains($left, $thousandsMark . ' ')
+        ) {
+            return null;
+        }
+
+        $leftDigits = str_replace([' ', $thousandsMark], '', $left);
+
+        if (preg_match('/\A[0-9]+\z/', $leftDigits) !== 1) {
             return null;
         }
 
         if ($right !== null) {
-            return $left . '.' . $right;
+            if (preg_match('/\A[0-9]+\z/', $right) !== 1) {
+                return null;
+            }
+
+            return $sign . $leftDigits . '.' . $right;
         }
 
-        return $left;
+        return $sign . $leftDigits;
+    }
+
+    /**
+     * @param non-empty-string $decimalMark
+     */
+    private function transformIntString(string $decimalMark, string $value): ?int
+    {
+        if (
+            strlen($decimalMark) !== 1 ||
+            ctype_digit($decimalMark) ||
+            in_array($decimalMark, ['+', '-', ' '], true)
+        ) {
+            return null;
+        }
+
+        $value = trim($value);
+
+        if ($value === '' || str_contains($value, $decimalMark)) {
+            return null;
+        }
+
+        $sign = '';
+
+        if (str_starts_with($value, '-') || str_starts_with($value, '+')) {
+            $sign = $value[0];
+            $value = substr($value, 1);
+        }
+
+        $thousandsMark = $decimalMark === '.' ? ',' : '.';
+
+        if (
+            $value === '' ||
+            str_starts_with($value, ' ') ||
+            str_ends_with($value, ' ') ||
+            str_starts_with($value, $thousandsMark) ||
+            str_ends_with($value, $thousandsMark) ||
+            str_contains($value, '  ') ||
+            str_contains($value, $thousandsMark . $thousandsMark) ||
+            str_contains($value, ' ' . $thousandsMark) ||
+            str_contains($value, $thousandsMark . ' ')
+        ) {
+            return null;
+        }
+
+        $digits = str_replace([' ', $thousandsMark], '', $value);
+
+        if (preg_match('/\A[0-9]+\z/', $digits) !== 1) {
+            return null;
+        }
+
+        $parsed = filter_var($sign . $digits, FILTER_VALIDATE_INT);
+
+        return is_int($parsed) ? $parsed : null;
     }
 
     private function getFieldType(string $entityType, string $field): ?string
@@ -1986,7 +2136,43 @@ class Import
     {
         $entityType = $this->entityType ?? throw new LogicException();
 
+        $this->updateByOnlyIndices = [];
+        $this->updateByOnlyAttributeMap = [];
+
+        $action = $this->params->getAction() ?? self::DEFAULT_ACTION;
+        $isUpdateAction = in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE], true);
+        $updateBy = $isUpdateAction ? $this->params->getUpdateBy() : [];
+
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if ($isUpdateAction && $updateBy !== []) {
+            $readForbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList(
+                $this->user,
+                $entityType,
+                Table::ACTION_READ
+            );
+
+            foreach ($updateBy as $updateByIndex) {
+                if (!is_int($updateByIndex) || !array_key_exists($updateByIndex, $attributeList)) {
+                    continue;
+                }
+
+                $rawAttr = $attributeList[$updateByIndex];
+
+                if (!is_string($rawAttr) || $rawAttr === '') {
+                    continue;
+                }
+
+                if (
+                    in_array($rawAttr, self::SYSTEM_RESTRICTED_ATTRIBUTE_LIST, true) ||
+                    ($entityType === User::ENTITY_TYPE && in_array($rawAttr, self::USER_RESTRICTED_ATTRIBUTE_LIST, true))
+                ) {
+                    continue;
+                }
+
+                $this->validateUpdateByAttribute($entityDefs, $entityType, $rawAttr, $readForbiddenAttributeList);
+            }
+        }
 
         $forbiddenAttributeList = $this->getEditForbiddenAttributeList();
 
@@ -2006,7 +2192,13 @@ class Import
         $sanitizedAttributeList = [];
 
         foreach ($attributeList as $k => $attribute) {
-            if (!is_string($attribute)) {
+            if (!is_string($attribute) || $attribute === '') {
+                $sanitizedAttributeList[$k] = '';
+
+                continue;
+            }
+
+            if (preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*\z/', $attribute) !== 1) {
                 $sanitizedAttributeList[$k] = '';
 
                 continue;
@@ -2048,6 +2240,19 @@ class Import
                 continue;
             }
 
+            if (
+                $isUpdateAction &&
+                is_int($k) &&
+                in_array($k, $updateBy, true) &&
+                !($entityType === User::ENTITY_TYPE && in_array($attribute, self::USER_RESTRICTED_ATTRIBUTE_LIST, true))
+            ) {
+                $sanitizedAttributeList[$k] = $attribute;
+                $this->updateByOnlyIndices[$k] = true;
+                $this->updateByOnlyAttributeMap[$attribute] = true;
+
+                continue;
+            }
+
             $sanitizedAttributeList[$k] = '';
         }
 
@@ -2068,6 +2273,145 @@ class Import
         if (!$this->aclManager->checkScope($this->user, $entityType, Table::ACTION_CREATE)) {
             throw new Forbidden("Create is forbidden for '$entityType'.");
         }
+
+        if ($isUpdateAction && !$this->aclManager->checkScope($this->user, $entityType, Table::ACTION_EDIT)) {
+            throw new Forbidden("Edit is forbidden for '$entityType'.");
+        }
+    }
+
+    /**
+     * @param string[] $readForbiddenAttributeList
+     * @throws Forbidden
+     */
+    private function validateUpdateByAttribute(
+        EntityDefs $entityDefs,
+        string $entityType,
+        string $attribute,
+        array $readForbiddenAttributeList,
+    ): void {
+        if (
+            preg_match('/\A[a-zA-Z_][a-zA-Z0-9_]*\z/', $attribute) !== 1 ||
+            !$entityDefs->hasAttribute($attribute)
+        ) {
+            throw new Forbidden("Update-by attribute is not allowed.");
+        }
+
+        $attributeDefs = $entityDefs->getAttribute($attribute);
+
+        $isQueryable =
+            !$attributeDefs->isNotStorable() ||
+            $attributeDefs->getType() === AttributeType::FOREIGN ||
+            $attributeDefs->getParam('where') !== null;
+
+        if (!$isQueryable) {
+            throw new Forbidden("Update-by attribute '$attribute' is not queryable.");
+        }
+
+        if (in_array($attribute, $readForbiddenAttributeList, true)) {
+            throw new Forbidden("No read access to update-by attribute '$attribute'.");
+        }
+
+        if ($attributeDefs->getType() === AttributeType::FOREIGN) {
+            $relation = $attributeDefs->getParam(AttributeParam::RELATION);
+            $foreign = $attributeDefs->getParam(AttributeParam::FOREIGN);
+
+            if (!is_string($relation) || $relation === '' || !$entityDefs->hasRelation($relation)) {
+                throw new Forbidden("Invalid foreign update-by attribute '$attribute'.");
+            }
+
+            $relationDefs = $entityDefs->getRelation($relation);
+
+            if (!$relationDefs->hasForeignEntityType()) {
+                throw new Forbidden("Invalid foreign update-by relation '$relation'.");
+            }
+
+            $foreignEntityType = $relationDefs->getForeignEntityType();
+            $defs = $this->entityManager->getDefs();
+
+            if (!$defs->hasEntity($foreignEntityType)) {
+                throw new Forbidden("Invalid foreign update-by entity '$foreignEntityType'.");
+            }
+
+            if (
+                !$this->aclManager->checkLink($this->user, $entityType, $relation, Table::ACTION_READ) ||
+                !$this->aclManager->tryCheck($this->user, $foreignEntityType, Table::ACTION_READ)
+            ) {
+                throw new Forbidden("No read access to foreign update-by attribute '$attribute'.");
+            }
+
+            $foreignEntityDefs = $defs->getEntity($foreignEntityType);
+            $foreignReadForbiddenList = $this->aclManager->getScopeForbiddenAttributeList(
+                $this->user,
+                $foreignEntityType,
+                Table::ACTION_READ
+            );
+
+            $foreignAttrList = [];
+
+            if (is_string($foreign) && $foreign !== '') {
+                $foreignAttrList = [$foreign];
+            } else if (is_array($foreign)) {
+                foreach ($foreign as $part) {
+                    if (is_string($part) && $foreignEntityDefs->hasAttribute($part)) {
+                        $foreignAttrList[] = $part;
+                    }
+                }
+            }
+
+            if ($foreignAttrList === []) {
+                throw new Forbidden("Invalid foreign update-by attribute '$attribute'.");
+            }
+
+            foreach ($foreignAttrList as $foreignAttr) {
+                if (in_array($foreignAttr, $foreignReadForbiddenList, true)) {
+                    throw new Forbidden("No read access to foreign update-by attribute '$attribute'.");
+                }
+            }
+        }
+    }
+
+    /**
+     * @param string[] $updateByAttributeList
+     */
+    private function checkUpdateByForeignEntityAccess(Entity $entity, array $updateByAttributeList): bool
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entity->getEntityType());
+
+        foreach ($updateByAttributeList as $attribute) {
+            $attributeDefs = $entityDefs->tryGetAttribute($attribute);
+
+            if ($attributeDefs?->getType() !== AttributeType::FOREIGN) {
+                continue;
+            }
+
+            $relation = $attributeDefs->getParam(AttributeParam::RELATION);
+
+            if (!is_string($relation) || $relation === '' || !$entityDefs->hasRelation($relation)) {
+                return false;
+            }
+
+            $relationDefs = $entityDefs->getRelation($relation);
+
+            if (!$relationDefs->hasForeignEntityType()) {
+                return false;
+            }
+
+            $foreignEntityType = $relationDefs->getForeignEntityType();
+            $keyAttribute = $relationDefs->hasKey() ? $relationDefs->getKey() : $relation . 'Id';
+            $foreignId = $entity->get($keyAttribute);
+
+            if (!is_string($foreignId) || $foreignId === '') {
+                return false;
+            }
+
+            $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
+
+            if (!$foreignEntity || !$this->aclManager->tryCheck($this->user, $foreignEntity, Table::ACTION_READ)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function getUserFieldValidationManager(): FieldValidationManager
