@@ -118,6 +118,7 @@ class NotePinApiTest extends TestCase
 
     public function testPostThrowsNotFoundWhenNoteMissing(): void
     {
+        $this->user->method('isEffectiveAdmin')->willReturn(true);
         $this->noteRepository->expects($this->once())
             ->method('getById')
             ->with('note-missing')
@@ -130,6 +131,7 @@ class NotePinApiTest extends TestCase
 
     public function testDeleteThrowsNotFoundWhenNoteMissing(): void
     {
+        $this->user->method('isEffectiveAdmin')->willReturn(true);
         $this->noteRepository->expects($this->once())
             ->method('getById')
             ->with('note-missing')

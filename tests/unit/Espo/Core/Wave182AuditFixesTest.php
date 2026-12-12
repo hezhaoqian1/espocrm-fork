@@ -172,9 +172,9 @@ class Wave182AuditFixesTest extends TestCase
 
         $mentions = isset($storedData->mentions) ? get_object_vars($storedData->mentions) : [];
         $this->assertSame(
-            ['@colleague'],
+            ['@outsider', '@colleague'],
             array_keys($mentions),
-            'Defect 1: Only readable non-portal/non-system/non-API users who can access the note may be written into note.data.mentions.'
+            'Defect 1: Only readable non-portal/non-system/non-API users may be written into note.data.mentions (while checkNote gates notifications to avoid target-ACL oracle).'
         );
         $this->assertSame(['u-ok'], $notifiedIds);
 

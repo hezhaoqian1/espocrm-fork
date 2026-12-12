@@ -444,12 +444,14 @@ class FollowerRecordService
         $entity = $this->loadEntityOrNull($entityType, $id);
 
         if (!$entity) {
-            if ($this->acl->getLevel($entityType, Acl\Table::ACTION_READ) !== Acl\Table::LEVEL_ALL) {
-                throw new Forbidden("No 'read' access.");
-            }
+            if (!$this->isBooleanAclScope($entityType)) {
+                if ($this->acl->getLevel($entityType, Acl\Table::ACTION_READ) !== Acl\Table::LEVEL_ALL) {
+                    throw new Forbidden("No 'read' access.");
+                }
 
-            if ($this->acl->getLevel($entityType, Acl\Table::ACTION_STREAM) !== Acl\Table::LEVEL_ALL) {
-                throw new Forbidden("No 'stream' access.");
+                if ($this->acl->getLevel($entityType, Acl\Table::ACTION_STREAM) !== Acl\Table::LEVEL_ALL) {
+                    throw new Forbidden("No 'stream' access.");
+                }
             }
 
             throw new NotFound("Record not found.");
@@ -475,12 +477,14 @@ class FollowerRecordService
         $entity = $this->loadEntityOrNull($entityType, $id);
 
         if (!$entity) {
-            if ($this->acl->getLevel($entityType, Acl\Table::ACTION_EDIT) !== Acl\Table::LEVEL_ALL) {
-                throw new Forbidden("No 'edit' access.");
-            }
+            if (!$this->isBooleanAclScope($entityType)) {
+                if ($this->acl->getLevel($entityType, Acl\Table::ACTION_EDIT) !== Acl\Table::LEVEL_ALL) {
+                    throw new Forbidden("No 'edit' access.");
+                }
 
-            if ($this->acl->getLevel($entityType, Acl\Table::ACTION_STREAM) !== Acl\Table::LEVEL_ALL) {
-                throw new Forbidden("No 'stream' access.");
+                if ($this->acl->getLevel($entityType, Acl\Table::ACTION_STREAM) !== Acl\Table::LEVEL_ALL) {
+                    throw new Forbidden("No 'stream' access.");
+                }
             }
 
             throw new NotFound("Record not found.");
@@ -495,6 +499,11 @@ class FollowerRecordService
         }
 
         return $entity;
+    }
+
+    private function isBooleanAclScope(string $entityType): bool
+    {
+        return $this->metadata->get(['scopes', $entityType, 'acl']) === 'boolean';
     }
 
     /**

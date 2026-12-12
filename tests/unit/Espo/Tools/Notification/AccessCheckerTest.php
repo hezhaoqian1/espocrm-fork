@@ -263,9 +263,14 @@ class AccessCheckerTest extends TestCase
         ]);
 
         $this->userAclManagerProvider->method('get')->willReturn($this->aclManager);
+        $this->entityManager->method('hasRepository')->willReturn(true);
         $this->aclManager->method('tryCheck')->willReturnMap([
             [$user, 'Account', Table::ACTION_READ, true],
             [$user, 'Opportunity', Table::ACTION_READ, false],
+        ]);
+        $this->aclManager->method('checkReadAll')->willReturnMap([
+            [$user, 'Account', true],
+            [$user, 'Opportunity', false],
         ]);
 
         $this->entityManager->expects($this->never())->method('getEntityById');
@@ -615,10 +620,9 @@ class AccessCheckerTest extends TestCase
         $this->entityManager->method('getEntityById')->with(User::ENTITY_TYPE, 'u-other')->willReturn($otherUser);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')->willReturnMap([
-            [$user, User::ENTITY_TYPE, Table::ACTION_READ, true],
-            [$user, $otherUser, Table::ACTION_READ, false],
-        ]);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static fn (User $u, mixed $subj, ?string $a = null): bool => $subj !== $otherUser
+        );
         $aclManager->method('checkField')->willReturn(false);
 
         $filter = new NotificationOutputFilter($this->checker, $user, $aclManager);
@@ -726,6 +730,7 @@ class AccessCheckerTest extends TestCase
         // 6. Null createdById allowed when User.read === LEVEL_ALL AND User.name readable.
         $aclAll = $this->createMock(AclManager::class);
         $aclAll->method('getLevel')->with($viewer, User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(Table::LEVEL_ALL);
+        $aclAll->method('tryCheck')->willReturn(true);
         $aclAll->method('checkField')->willReturn(true);
         $notifAll = $this->createRealNotification([
             'id' => 'n-all-createdby',
@@ -760,6 +765,7 @@ class AccessCheckerTest extends TestCase
 
         // Email.name is readable, ONLY Email.subject is forbidden!
         $aclNoSubject = $this->createMock(AclManager::class);
+        $aclNoSubject->method('tryCheck')->willReturn(true);
         $aclNoSubject->method('checkField')->willReturnCallback(
             static fn (User $u, string $scope, string $field): bool => !($scope === Email::ENTITY_TYPE && $field === 'subject')
         );
@@ -796,6 +802,7 @@ class AccessCheckerTest extends TestCase
 
         // When BOTH Email.name and Email.subject are allowed, checkEntityNameRead returns true.
         $aclAll = $this->createMock(AclManager::class);
+        $aclAll->method('tryCheck')->willReturn(true);
         $aclAll->method('checkField')->willReturn(true);
         $this->assertTrue($this->checker->checkEntityNameRead($user, Email::ENTITY_TYPE, $aclAll));
     }
@@ -809,7 +816,9 @@ class AccessCheckerTest extends TestCase
         $this->entityManager->method('getEntityById')->with('Contact', 'c-hidden')->willReturn($contact);
 
         $acl = $this->createMock(AclManager::class);
-        $acl->method('tryCheck')->with($user, $contact, Table::ACTION_READ)->willReturn(false);
+        $acl->method('tryCheck')->willReturnCallback(
+            static fn (User $u, mixed $subj, ?string $a = null): bool => $subj !== $contact
+        );
         $acl->method('checkField')->willReturnCallback(
             static fn (User $u, string $scope, string $field): bool => !($scope === Email::ENTITY_TYPE && $field === 'subject')
         );
@@ -1022,6 +1031,7 @@ class AccessCheckerTest extends TestCase
             [$user, $accDirect, Table::ACTION_READ, true],
             [$user, $emailEntity, Table::ACTION_READ, false],
         ]);
+        $this->aclManager->method('checkReadAll')->willReturn(true);
 
         // 1st prefetch executes exactly one WHERE id IN (...) per readable entity type.
         $this->checker->prefetchForNotifications($user, $batch);
@@ -1168,6 +1178,7 @@ class AccessCheckerTest extends TestCase
         $acl = $this->createMock(AclManager::class);
         $acl->method('tryCheck')->willReturnMap([
             [$viewer, User::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$viewer, Email::ENTITY_TYPE, Table::ACTION_READ, true],
             [$viewer, 'Contact', Table::ACTION_READ, true],
             [$viewer, $hiddenUser, Table::ACTION_READ, false],
             [$viewer, $visibleUser, Table::ACTION_READ, true],

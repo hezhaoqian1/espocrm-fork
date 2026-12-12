@@ -93,6 +93,10 @@ class PostNotePin implements Action
         $note = $this->entityManager->getRDBRepositoryByClass(Note::class)->getById($id);
 
         if (!$note) {
+            if (!$this->user->isEffectiveAdmin()) {
+                throw new Forbidden("No read access.");
+            }
+
             throw new NotFound();
         }
 

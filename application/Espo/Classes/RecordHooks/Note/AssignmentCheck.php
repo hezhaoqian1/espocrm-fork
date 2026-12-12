@@ -74,6 +74,14 @@ class AssignmentCheck implements SaveHook
             $userIdList,
             static fn (string $id): bool => $id !== ''
         )));
+        $uniquePortalIdList = array_values(array_unique(array_filter(
+            $portalIdList,
+            static fn (string $id): bool => $id !== ''
+        )));
+        $uniqueTeamIdList = array_values(array_unique(array_filter(
+            $teamIdList,
+            static fn (string $id): bool => $id !== ''
+        )));
 
         if ($targetType === Note::TARGET_USERS && $uniqueUserIdList !== []) {
             /** @var iterable<User> $targetUserList */
@@ -85,18 +93,16 @@ class AssignmentCheck implements SaveHook
         }
 
         $hasPortalTargetUser = false;
-        $allTargetUsersArePortal = true;
+        $allTargetUsersAreSelfOrPortal = true;
         $foundTargetUserCount = 0;
 
         foreach ($targetUserList as $user) {
             $foundTargetUserCount++;
 
-            if (!$user->isPortal()) {
-                $allTargetUsersArePortal = false;
-            }
-
             if ($user->isPortal()) {
                 $hasPortalTargetUser = true;
+            } elseif ($user->getId() !== $this->user->getId()) {
+                $allTargetUsersAreSelfOrPortal = false;
             }
         }
 
@@ -118,7 +124,7 @@ class AssignmentCheck implements SaveHook
                     $targetType === Note::TARGET_USERS &&
                     $portalPermission === AclTable::LEVEL_YES &&
                     $allTargetUsersFound &&
-                    $allTargetUsersArePortal
+                    $allTargetUsersAreSelfOrPortal
                 )
             ) {
                 throw new Forbidden('Not permitted to post to anybody except self.');
@@ -126,7 +132,7 @@ class AssignmentCheck implements SaveHook
         }
 
         if ($targetType === Note::TARGET_TEAMS) {
-            if (empty($teamIdList)) {
+            if (empty($uniqueTeamIdList)) {
                 throw new BadRequest("No team IDS.");
             }
         }
@@ -138,7 +144,7 @@ class AssignmentCheck implements SaveHook
         }
 
         if ($targetType === Note::TARGET_PORTALS) {
-            if (empty($portalIdList)) {
+            if (empty($uniquePortalIdList)) {
                 throw new BadRequest("No portal IDs.");
             }
 
@@ -161,7 +167,7 @@ class AssignmentCheck implements SaveHook
                 throw new Forbidden('Not permitted to post to foreign teams.');
             }
 
-            foreach ($teamIdList as $teamId) {
+            foreach ($uniqueTeamIdList as $teamId) {
                 if (!in_array($teamId, $userTeamIdList)) {
                     throw new Forbidden("Not permitted to post to foreign teams.");
                 }

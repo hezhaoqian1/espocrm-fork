@@ -88,12 +88,6 @@ class GetNoteReactors implements Action, ConfigAware
             throw new Forbidden("No read access.");
         }
 
-        $note = $this->entityProvider->getByClass(Note::class, $id);
-
-        if ($note->getType() !== Note::TYPE_POST) {
-            throw new Forbidden("No access to note reactions.");
-        }
-
         /** @var ?Config $config */
         $config = $this->config;
 
@@ -120,6 +114,12 @@ class GetNoteReactors implements Action, ConfigAware
             !in_array(self::FIELD_REACTION_COUNTS, $noteForbiddenAttributeList, true);
 
         if (!$canReadNoteReactions) {
+            throw new Forbidden("No access to note reactions.");
+        }
+
+        $note = $this->entityProvider->getByClass(Note::class, $id);
+
+        if ($note->getType() !== Note::TYPE_POST) {
             throw new Forbidden("No access to note reactions.");
         }
 

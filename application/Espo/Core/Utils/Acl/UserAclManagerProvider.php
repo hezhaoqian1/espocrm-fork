@@ -35,6 +35,7 @@ use Espo\Entities\Portal;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\Core\AclManager;
+use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\ApplicationState;
 
@@ -60,6 +61,14 @@ class UserAclManagerProvider
     public function get(User $user): AclManager
     {
         $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+
+        if ($user->isPortal()) {
+            $portalId = $this->applicationState->isPortal()
+                ? $this->applicationState->getPortal()->getId()
+                : ($user->getPortalId() ?? '');
+
+            $key .= ':p:' . $portalId;
+        }
 
         if (!isset($this->map[$key])) {
             $this->map[$key] = $this->load($user);
@@ -91,6 +100,24 @@ class UserAclManagerProvider
                 )
             ) {
                 return $portal;
+            }
+        }
+
+        $explicitPortalId = $user->getPortalId();
+
+        if (is_string($explicitPortalId) && $explicitPortalId !== '') {
+            /** @var ?Portal $explicitPortal */
+            $explicitPortal = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->getRelation($user, 'portals')
+                ->where([
+                    'id' => $explicitPortalId,
+                    'isActive' => true,
+                ])
+                ->findOne();
+
+            if ($explicitPortal) {
+                return $explicitPortal;
             }
         }
 
@@ -127,6 +154,10 @@ class UserAclManagerProvider
     private function load(User $user): AclManager
     {
         if (!$user->isPortal()) {
+            if ($this->aclManager instanceof PortalAclManager) {
+                return $this->aclManager->getInternalAclManager();
+            }
+
             return $this->aclManager;
         }
 
