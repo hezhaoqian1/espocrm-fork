@@ -121,6 +121,24 @@ class Import
     private ?FieldValidationManager $userFieldValidationManager = null;
     /** @var array<string, AssignmentChecker<Entity>> */
     private array $customAssignmentCheckerCache = [];
+    /**
+     * @var ?array{
+     *   attributeByIndex: array<int, string>,
+     *   attributeList: string[],
+     *   baseQuery: ?Select,
+     *   forbidden: bool,
+     * }
+     */
+    private ?array $compiledUpdateByPlan = null;
+    /** @var ?array{0: string, 1: string[], 2: mixed[]} */
+    private ?array $compiledUpdateByKey = null;
+    private bool $hasCompiledUpdateByPlan = false;
+    /** @var ?array<string, true> */
+    private ?array $editForbiddenAttributeMapCache = null;
+    /** @var ?array{0: string, 1: string[]} */
+    private ?array $cachedWritableAttrKey = null;
+    /** @var string[] */
+    private array $cachedWritableAttributeList = [];
 
     public function __construct(
         private AclManager $aclManager,
@@ -152,6 +170,7 @@ class Import
         $this->linkCheck = null;
         $this->userFieldValidationManager = null;
         $this->customAssignmentCheckerCache = [];
+        $this->resetRunCaches();
 
         return $this;
     }
@@ -162,6 +181,7 @@ class Import
     public function setEntityType(string $entityType): self
     {
         $this->entityType = $entityType;
+        $this->resetRunCaches();
 
         return $this;
     }
@@ -194,6 +214,7 @@ class Import
     public function setAttributeList(array $attributeList): self
     {
         $this->attributeList = $attributeList;
+        $this->resetRunCaches();
 
         return $this;
     }
@@ -204,6 +225,7 @@ class Import
     public function setParams(Params $params): self
     {
         $this->params = $params;
+        $this->resetRunCaches();
 
         return $this;
     }
@@ -231,6 +253,7 @@ class Import
     public function run(): Result
     {
         $this->validate();
+        $this->resetRunCaches();
 
         $params = $this->params;
 
@@ -485,39 +508,6 @@ class Import
 
         $updateByAttributeList = [];
         $whereClause = [];
-        $updateByEntityDefs = null;
-
-        if (in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE])) {
-            $updateBy = $params->getUpdateBy();
-
-            if (count($updateBy)) {
-                $updateByEntityDefs = $this->entityManager->getDefs()->getEntity($this->entityType);
-                $readForbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList(
-                    $this->user,
-                    $this->entityType,
-                    Table::ACTION_READ
-                );
-
-                foreach ($updateBy as $i) {
-                    if (
-                        !is_int($i) ||
-                        !array_key_exists($i, $attributeList) ||
-                        !array_key_exists($i, $row) ||
-                        !$this->isValidUpdateByAttribute(
-                            $attributeList[$i],
-                            $updateByEntityDefs,
-                            $readForbiddenAttributeList
-                        )
-                    ) {
-                        return null;
-                    }
-
-                    $updateByAttributeList[] = $attributeList[$i];
-
-                    $whereClause[$attributeList[$i]] = $row[$i];
-                }
-            }
-        }
 
         $recordService = $this->recordServiceContainer->get($this->entityType);
 
@@ -525,63 +515,13 @@ class Import
             $action === Params::ACTION_CREATE_AND_UPDATE ||
             $action === Params::ACTION_UPDATE
         ) {
-            if (!count($updateByAttributeList) || !$updateByEntityDefs) {
+            $plan = $this->getUpdateByPlan($attributeList, $params->getUpdateBy());
+
+            if ($plan === null) {
                 return null;
             }
 
-            try {
-                $baseQuery = $this->selectBuilderFactory
-                    ->create()
-                    ->forUser($this->user)
-                    ->from($this->entityType)
-                    ->withAccessControlFilter()
-                    ->build();
-
-                $selectBuilder = $this->entityManager
-                    ->getRDBRepository($this->entityType)
-                    ->clone($baseQuery)
-                    ->select([Attribute::ID]);
-
-                $addedJoins = [];
-
-                foreach ($updateByAttributeList as $updateByAttr) {
-                    $attrDefs = $updateByEntityDefs->getAttribute($updateByAttr);
-
-                    if ($attrDefs->getType() !== AttributeType::FOREIGN) {
-                        continue;
-                    }
-
-                    /** @var string $relation */
-                    $relation = $attrDefs->getParam(AttributeParam::RELATION);
-                    $foreignEntityType = $updateByEntityDefs->getRelation($relation)->getForeignEntityType();
-
-                    if (!isset($addedJoins[$relation])) {
-                        $addedJoins[$relation] = true;
-
-                        if (!$this->hasJoinAlias($baseQuery, $relation)) {
-                            $selectBuilder->leftJoin($relation);
-                        }
-
-                        if (!$this->hasAllReadLevel($foreignEntityType)) {
-                            $foreignBaseQuery = $this->selectBuilderFactory
-                                ->create()
-                                ->forUser($this->user)
-                                ->from($foreignEntityType)
-                                ->withAccessControlFilter()
-                                ->build();
-
-                            $foreignIdSubSelect = OrmSelectBuilder::create()
-                                ->clone($foreignBaseQuery)
-                                ->select([Attribute::ID])
-                                ->build();
-
-                            $selectBuilder->where(
-                                Cond::in(Expr::column($relation . '.id'), $foreignIdSubSelect)
-                            );
-                        }
-                    }
-                }
-            } catch (Forbidden) {
+            if ($plan['forbidden'] || $plan['baseQuery'] === null) {
                 $this->createError(
                     ImportError::TYPE_NO_ACCESS,
                     index: $index,
@@ -593,13 +533,35 @@ class Import
                 return ['isError' => true];
             }
 
-            $found = $selectBuilder
+            $updateByAttributeList = $plan['attributeList'];
+
+            foreach ($plan['attributeByIndex'] as $i => $attr) {
+                if (!array_key_exists($i, $row)) {
+                    $this->createError(
+                        type: ImportError::TYPE_NOT_FOUND,
+                        index: $index,
+                        row: $row,
+                        import: $import,
+                        errorIndex: $errorIndex,
+                    );
+
+                    return ['isError' => true];
+                }
+
+                $whereClause[$attr] = $row[$i];
+            }
+
+            $compiledBaseQuery = $plan['baseQuery'];
+
+            $entity = $this->entityManager
+                ->getRDBRepository($this->entityType)
+                ->clone($compiledBaseQuery)
                 ->where($whereClause)
                 ->findOne();
 
-            $entity = $found ?
-                $this->entityManager->getEntityById($this->entityType, $found->getId()) :
-                null;
+            if ($entity && $compiledBaseQuery->getSelect() !== []) {
+                $entity = $this->entityManager->getEntityById($this->entityType, $entity->getId());
+            }
 
             if ($entity && !$this->aclManager->tryCheck($this->user, $entity, Table::ACTION_READ)) {
                 $entity = null;
@@ -635,7 +597,10 @@ class Import
             if (!$entity) {
                 $entity = $this->entityManager->getNewEntity($this->entityType);
 
-                if (array_key_exists(Attribute::ID, $whereClause)) {
+                if (
+                    array_key_exists(Attribute::ID, $whereClause) &&
+                    !isset($this->getEditForbiddenAttributeMap()[Attribute::ID])
+                ) {
                     $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
                 }
             }
@@ -651,10 +616,12 @@ class Import
 
         $failureList = [];
 
+        $writableAttributeList = $this->getWritableAttributeList($attributeList);
+
         $defaultValues = $this->filterValuesMap($params->getDefaultValues());
 
         if (!$isNew) {
-            $this->loadUpdatedLinkMultipleFields($entity, $attributeList, $defaultValues);
+            $this->loadUpdatedLinkMultipleFields($entity, $writableAttributeList, $defaultValues);
         }
 
         $this->sanitizeDefaultValues($entity, $defaultValues, $failureList);
@@ -662,9 +629,9 @@ class Import
         $entity->setMultiple($defaultValues);
 
         // Values are not supposed to be sanitized with the field Sanitizer.
-        $valueMap = $this->prepareRowValueMap($attributeList, $row);
+        $valueMap = $this->prepareRowValueMap($writableAttributeList, $row);
 
-        foreach ($attributeList as $i => $attribute) {
+        foreach ($writableAttributeList as $i => $attribute) {
             if (
                 empty($attribute) ||
                 !array_key_exists($i, $row)
@@ -707,8 +674,8 @@ class Import
             }
         }
 
-        $this->processForeignNames($attributeList, $entity);
-        $this->processForeignFields($attributeList, $entity);
+        $this->processForeignNames($writableAttributeList, $entity);
+        $this->processForeignFields($writableAttributeList, $entity);
         $this->syncLinkMultipleIdsFromColumns($entity);
 
         if ($isNew) {
@@ -2094,6 +2061,14 @@ class Import
             $this->getSyntheticPhoneMultiAttributeList($entityType) :
             [];
 
+        $action = $this->params->getAction() ?? self::DEFAULT_ACTION;
+        $isUpdateAction = in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE], true);
+        $updateByIndexMap = $isUpdateAction
+            ? array_fill_keys(array_filter($this->params->getUpdateBy(), 'is_int'), true)
+            : [];
+        /** @var ?string[] $readForbiddenAttributeList */
+        $readForbiddenAttributeList = null;
+
         /** @var string[] $sanitizedAttributeList */
         $sanitizedAttributeList = [];
 
@@ -2138,6 +2113,22 @@ class Import
                 $sanitizedAttributeList[$k] = $attribute;
 
                 continue;
+            }
+
+            if (is_int($k) && isset($updateByIndexMap[$k])) {
+                if ($readForbiddenAttributeList === null) {
+                    $readForbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList(
+                        $this->user,
+                        $entityType,
+                        Table::ACTION_READ
+                    );
+                }
+
+                if ($this->isValidUpdateByAttribute($attribute, $entityDefs, $readForbiddenAttributeList)) {
+                    $sanitizedAttributeList[$k] = $attribute;
+
+                    continue;
+                }
             }
 
             $sanitizedAttributeList[$k] = '';
@@ -2201,14 +2192,14 @@ class Import
 
     private function filterValuesMap(stdClass $values): stdClass
     {
-        $forbiddenAttributeList = $this->getEditForbiddenAttributeList();
+        $forbiddenAttributeMap = $this->getEditForbiddenAttributeMap();
 
         $output = (object) [];
 
         foreach (get_object_vars($values) as $attribute => $value) {
             if (
                 $attribute === Attribute::ID ||
-                in_array($attribute, $forbiddenAttributeList, true)
+                isset($forbiddenAttributeMap[$attribute])
             ) {
                 continue;
             }
@@ -2217,6 +2208,207 @@ class Import
         }
 
         return $output;
+    }
+
+    private function resetRunCaches(): void
+    {
+        $this->compiledUpdateByPlan = null;
+        $this->compiledUpdateByKey = null;
+        $this->hasCompiledUpdateByPlan = false;
+        $this->editForbiddenAttributeMapCache = null;
+        $this->cachedWritableAttrKey = null;
+        $this->cachedWritableAttributeList = [];
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function getEditForbiddenAttributeMap(): array
+    {
+        if ($this->editForbiddenAttributeMapCache === null) {
+            $this->editForbiddenAttributeMapCache = array_fill_keys(
+                $this->getEditForbiddenAttributeList(),
+                true
+            );
+        }
+
+        return $this->editForbiddenAttributeMapCache;
+    }
+
+    /**
+     * Strips edit-forbidden attributes (such as read-only updateBy lookup keys) before writing row values.
+     *
+     * @param string[] $attributeList
+     * @return string[]
+     */
+    private function getWritableAttributeList(array $attributeList): array
+    {
+        $entityType = $this->entityType ?? throw new LogicException();
+        $cacheKey = [$entityType, $attributeList];
+
+        if ($this->cachedWritableAttrKey === $cacheKey) {
+            return $this->cachedWritableAttributeList;
+        }
+
+        $forbiddenMap = $this->getEditForbiddenAttributeMap();
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $writable = [];
+
+        foreach ($attributeList as $k => $attribute) {
+            if ($attribute === '' || !isset($forbiddenMap[$attribute])) {
+                $writable[$k] = $attribute;
+
+                continue;
+            }
+
+            $attributeDefs = $entityDefs->tryGetAttribute($attribute);
+
+            if (
+                $attributeDefs?->getType() === AttributeType::FOREIGN &&
+                $entityDefs->tryGetField($attribute)?->getParam('relateOnImport') &&
+                $this->aclManager->checkField($this->user, $entityType, $attribute)
+            ) {
+                $writable[$k] = $attribute;
+
+                continue;
+            }
+
+            $writable[$k] = '';
+        }
+
+        $this->cachedWritableAttrKey = $cacheKey;
+        $this->cachedWritableAttributeList = $writable;
+
+        return $writable;
+    }
+
+    /**
+     * Compiles and caches the validated updateBy lookup plan and ACL-scoped base query once per Import run.
+     *
+     * @param string[] $attributeList
+     * @param mixed[] $updateBy
+     * @return ?array{
+     *   attributeByIndex: array<int, string>,
+     *   attributeList: string[],
+     *   baseQuery: ?Select,
+     *   forbidden: bool,
+     * }
+     */
+    private function getUpdateByPlan(array $attributeList, array $updateBy): ?array
+    {
+        $entityType = $this->entityType ?? throw new LogicException();
+        $cacheKey = [$entityType, $attributeList, $updateBy];
+
+        if ($this->hasCompiledUpdateByPlan && $this->compiledUpdateByKey === $cacheKey) {
+            return $this->compiledUpdateByPlan;
+        }
+
+        $this->compiledUpdateByKey = $cacheKey;
+        $this->hasCompiledUpdateByPlan = true;
+        $this->compiledUpdateByPlan = null;
+
+        if ($updateBy === []) {
+            return null;
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $readForbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList(
+            $this->user,
+            $entityType,
+            Table::ACTION_READ
+        );
+
+        /** @var array<int, string> $attributeByIndex */
+        $attributeByIndex = [];
+        /** @var string[] $updateByAttributeList */
+        $updateByAttributeList = [];
+
+        foreach ($updateBy as $i) {
+            if (
+                !is_int($i) ||
+                !array_key_exists($i, $attributeList) ||
+                !$this->isValidUpdateByAttribute(
+                    $attributeList[$i],
+                    $entityDefs,
+                    $readForbiddenAttributeList
+                )
+            ) {
+                return null;
+            }
+
+            $attributeByIndex[$i] = $attributeList[$i];
+            $updateByAttributeList[] = $attributeList[$i];
+        }
+
+        try {
+            $scopedBaseQuery = $this->selectBuilderFactory
+                ->create()
+                ->forUser($this->user)
+                ->from($entityType)
+                ->withAccessControlFilter()
+                ->build();
+
+            $queryBuilder = OrmSelectBuilder::create()->clone($scopedBaseQuery);
+            $addedJoins = [];
+
+            foreach ($updateByAttributeList as $updateByAttr) {
+                $attrDefs = $entityDefs->getAttribute($updateByAttr);
+
+                if ($attrDefs->getType() !== AttributeType::FOREIGN) {
+                    continue;
+                }
+
+                /** @var string $relation */
+                $relation = $attrDefs->getParam(AttributeParam::RELATION);
+                $foreignEntityType = $entityDefs->getRelation($relation)->getForeignEntityType();
+
+                if (!isset($addedJoins[$relation])) {
+                    $addedJoins[$relation] = true;
+
+                    if (!$this->hasJoinAlias($scopedBaseQuery, $relation)) {
+                        $queryBuilder->leftJoin($relation);
+                    }
+
+                    if (!$this->hasAllReadLevel($foreignEntityType)) {
+                        $foreignBaseQuery = $this->selectBuilderFactory
+                            ->create()
+                            ->forUser($this->user)
+                            ->from($foreignEntityType)
+                            ->withAccessControlFilter()
+                            ->build();
+
+                        $foreignIdSubSelect = OrmSelectBuilder::create()
+                            ->clone($foreignBaseQuery)
+                            ->select([Attribute::ID])
+                            ->build();
+
+                        $queryBuilder->where(
+                            Cond::in(Expr::column($relation . '.id'), $foreignIdSubSelect)
+                        );
+                    }
+                }
+            }
+
+            $compiledBaseQuery = $queryBuilder->build();
+        } catch (Forbidden) {
+            $this->compiledUpdateByPlan = [
+                'attributeByIndex' => $attributeByIndex,
+                'attributeList' => $updateByAttributeList,
+                'baseQuery' => null,
+                'forbidden' => true,
+            ];
+
+            return $this->compiledUpdateByPlan;
+        }
+
+        $this->compiledUpdateByPlan = [
+            'attributeByIndex' => $attributeByIndex,
+            'attributeList' => $updateByAttributeList,
+            'baseQuery' => $compiledBaseQuery,
+            'forbidden' => false,
+        ];
+
+        return $this->compiledUpdateByPlan;
     }
 
     /**

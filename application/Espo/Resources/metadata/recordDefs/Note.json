@@ -18,5 +18,16 @@
     "outputFilterClassNameList": [
         "Espo\\Classes\\Record\\Note\\OutputFilter"
     ],
-    "forceSelectAllAttributes": true
+    "mandatoryAttributeList": [
+        "type",
+        "parentType",
+        "relatedType",
+        "relatedId",
+        "createdById",
+        "createdByName",
+        "createdByGender",
+        "modifiedById",
+        "modifiedByName",
+        "data"
+    ]
 }

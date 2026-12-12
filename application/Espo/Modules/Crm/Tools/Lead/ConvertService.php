@@ -467,14 +467,10 @@ class ConvertService
             ($canRelateMeetingContacts || $canReparentMeeting) &&
             $this->acl->checkScope(Meeting::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
         ) {
-            $meetingRelation = $leadRepository->getRelation($lead, 'meetings');
-
             /** @var Collection<Meeting> $meetings */
-            $meetings = $canReparentMeeting
-                ? $meetingRelation->find()
-                : $meetingRelation
-                    ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
-                    ->find();
+            $meetings = $leadRepository
+                ->getRelation($lead, 'meetings')
+                ->find();
 
             foreach ($meetings as $meeting) {
                 if (!$this->acl->checkEntityEdit($meeting)) {
@@ -513,14 +509,10 @@ class ConvertService
             ($canRelateCallContacts || $canReparentCall) &&
             $this->acl->checkScope(Call::ENTITY_TYPE, Acl\Table::ACTION_EDIT)
         ) {
-            $callRelation = $leadRepository->getRelation($lead, 'calls');
-
             /** @var Collection<Call> $calls */
-            $calls = $canReparentCall
-                ? $callRelation->find()
-                : $callRelation
-                    ->select([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'])
-                    ->find();
+            $calls = $leadRepository
+                ->getRelation($lead, 'calls')
+                ->find();
 
             foreach ($calls as $call) {
                 if (!$this->acl->checkEntityEdit($call)) {
@@ -599,7 +591,6 @@ class ConvertService
             /** @var Collection<Document> $documents */
             $documents = $leadRepository
                 ->getRelation($lead, 'documents')
-                ->select([Attribute::ID, 'assignedUserId', 'createdById'])
                 ->find();
 
             foreach ($documents as $document) {
@@ -814,8 +805,14 @@ class ConvertService
 
                 $value = $item->$itemKey ?? null;
 
-                if (!is_string($value)) {
-                    throw new BadRequest("Invalid '$itemKey' in '$dataAttr'.");
+                if ($value !== null) {
+                    $isValidType = $type === FieldType::PHONE
+                        ? (is_string($value) || is_int($value) || is_float($value))
+                        : is_string($value);
+
+                    if (!$isValidType) {
+                        throw new BadRequest("Invalid '$itemKey' in '$dataAttr'.");
+                    }
                 }
 
                 if (
@@ -874,14 +871,24 @@ class ConvertService
                     foreach ($data->$dataAttr as $item) {
                         $obj = is_array($item) ? (object) $item : $item;
 
-                        if (!is_object($obj) || !isset($obj->emailAddress) || !is_string($obj->emailAddress)) {
+                        if (!$obj instanceof stdClass) {
                             throw new BadRequest("Invalid 'emailAddress' in '$dataAttr'.");
                         }
 
-                        $trimmedEmail = trim($obj->emailAddress);
+                        $rawEmail = $obj->emailAddress ?? null;
+
+                        if ($rawEmail === null) {
+                            continue;
+                        }
+
+                        if (!is_string($rawEmail)) {
+                            throw new BadRequest("Invalid 'emailAddress' in '$dataAttr'.");
+                        }
+
+                        $trimmedEmail = trim($rawEmail);
 
                         if ($trimmedEmail === '') {
-                            throw new BadRequest("Empty 'emailAddress' in '$dataAttr'.");
+                            continue;
                         }
 
                         $obj->emailAddress = $trimmedEmail;
@@ -898,14 +905,24 @@ class ConvertService
                     foreach ($data->$dataAttr as $item) {
                         $obj = is_array($item) ? (object) $item : $item;
 
-                        if (!is_object($obj) || !isset($obj->phoneNumber) || !is_string($obj->phoneNumber)) {
+                        if (!$obj instanceof stdClass) {
                             throw new BadRequest("Invalid 'phoneNumber' in '$dataAttr'.");
                         }
 
-                        $trimmedPhone = trim($obj->phoneNumber);
+                        $rawPhone = $obj->phoneNumber ?? null;
+
+                        if ($rawPhone === null) {
+                            continue;
+                        }
+
+                        if (!is_string($rawPhone) && !is_int($rawPhone) && !is_float($rawPhone)) {
+                            throw new BadRequest("Invalid 'phoneNumber' in '$dataAttr'.");
+                        }
+
+                        $trimmedPhone = trim((string) $rawPhone);
 
                         if ($trimmedPhone === '') {
-                            throw new BadRequest("Empty 'phoneNumber' in '$dataAttr'.");
+                            continue;
                         }
 
                         $obj->phoneNumber = $trimmedPhone;

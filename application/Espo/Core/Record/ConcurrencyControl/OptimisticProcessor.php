@@ -73,29 +73,30 @@ class OptimisticProcessor
 
         $entityType = $entity->getEntityType();
 
-        if (!$this->acl->tryCheck($entityType, AclTable::ACTION_READ)) {
-            return null;
-        }
-
         $entityDefs = $this->entityManager
             ->getDefs()
             ->getEntity($entityType);
 
-        $fetchedEntity = $this->createFetchedSnapshot($entity, $entityDefs);
+        $canReadEntity = $this->acl->tryCheck($entityType, AclTable::ACTION_READ);
+        $fetchedEntity = null;
+        $forbiddenAttributeMap = [];
 
-        if (!$this->acl->tryCheck($fetchedEntity, AclTable::ACTION_READ)) {
-            return null;
+        if ($canReadEntity) {
+            $fetchedEntity = $this->createFetchedSnapshot($entity, $entityDefs);
+            $canReadEntity = $this->acl->tryCheck($fetchedEntity, AclTable::ACTION_READ);
         }
 
-        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, AclTable::ACTION_READ);
-        $forbiddenAttributeMap = array_fill_keys($forbiddenAttributeList, true);
+        if ($canReadEntity && $fetchedEntity !== null) {
+            $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, AclTable::ACTION_READ);
+            $forbiddenAttributeMap = array_fill_keys($forbiddenAttributeList, true);
 
-        foreach ($forbiddenAttributeList as $attribute) {
-            $fetchedEntity->clear($attribute);
-        }
+            foreach ($forbiddenAttributeList as $attribute) {
+                $fetchedEntity->clear($attribute);
+            }
 
-        foreach ($this->outputFilterProvider->get($entityType) as $filter) {
-            $filter->filter($fetchedEntity);
+            foreach ($this->outputFilterProvider->get($entityType) as $filter) {
+                $filter->filter($fetchedEntity);
+            }
         }
 
         $writtenAttributeMap = $writtenAttributeList !== null
@@ -103,6 +104,7 @@ class OptimisticProcessor
             : null;
 
         $changedFieldList = [];
+        $hasRedactedConflict = false;
 
         foreach ($entityDefs->getFieldList() as $fieldDefs) {
             $field = $fieldDefs->getName();
@@ -116,10 +118,6 @@ class OptimisticProcessor
             }
 
             foreach ($this->fieldUtil->getActualAttributeList($entityType, $field) as $attribute) {
-                if (isset($forbiddenAttributeMap[$attribute])) {
-                    continue;
-                }
-
                 if ($writtenAttributeMap !== null) {
                     if (!isset($writtenAttributeMap[$attribute])) {
                         continue;
@@ -135,7 +133,15 @@ class OptimisticProcessor
                     continue;
                 }
 
-                if (!$fetchedEntity->has($attribute)) {
+                if (!$canReadEntity || $fetchedEntity === null) {
+                    $hasRedactedConflict = true;
+
+                    break 2;
+                }
+
+                if (isset($forbiddenAttributeMap[$attribute]) || !$fetchedEntity->has($attribute)) {
+                    $hasRedactedConflict = true;
+
                     continue;
                 }
 
@@ -147,39 +153,37 @@ class OptimisticProcessor
             }
         }
 
-        if ($changedFieldList === []) {
+        if ($changedFieldList === [] && !$hasRedactedConflict) {
             return null;
         }
 
         $values = (object) [];
         $filteredFieldList = [];
 
-        foreach ($changedFieldList as $field) {
-            $fieldHasReadableAttribute = false;
+        if ($canReadEntity && $fetchedEntity !== null) {
+            foreach ($changedFieldList as $field) {
+                $fieldHasReadableAttribute = false;
 
-            foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
-                if (isset($forbiddenAttributeMap[$attribute])) {
-                    continue;
+                foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+                    if (isset($forbiddenAttributeMap[$attribute])) {
+                        continue;
+                    }
+
+                    if ($entity->hasFetched($attribute) && !$fetchedEntity->has($attribute)) {
+                        continue;
+                    }
+
+                    $values->$attribute = $fetchedEntity->has($attribute)
+                        ? $fetchedEntity->get($attribute)
+                        : null;
+
+                    $fieldHasReadableAttribute = true;
                 }
 
-                if ($entity->hasFetched($attribute) && !$fetchedEntity->has($attribute)) {
-                    continue;
+                if ($fieldHasReadableAttribute) {
+                    $filteredFieldList[] = $field;
                 }
-
-                $values->$attribute = $fetchedEntity->has($attribute)
-                    ? $fetchedEntity->get($attribute)
-                    : null;
-
-                $fieldHasReadableAttribute = true;
             }
-
-            if ($fieldHasReadableAttribute) {
-                $filteredFieldList[] = $field;
-            }
-        }
-
-        if ($filteredFieldList === [] || get_object_vars($values) === []) {
-            return null;
         }
 
         return new Result(

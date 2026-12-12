@@ -277,23 +277,27 @@ class ConvertServiceTest extends TestCase
             $this->assertNull($capturedEntity, 'findDuplicates must not be called for malformed emailAddressData.');
         }
 
-        // Case 2: Malformed phoneNumberData item (non-string phoneNumber) -> must throw 400 BadRequest.
-        $badPhoneRecords = Values::create()->with(Account::ENTITY_TYPE, (object) [
-            'name' => 'Acme',
-            'phoneNumberData' => [(object) ['phoneNumber' => 12345]],
-        ]);
+        // Case 2: Malformed phoneNumberData / emailAddressData types -> must throw 400 BadRequest.
+        $badTypePayloads = [
+            'array phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => ['12345']]]],
+            'bool phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => true]]],
+            'int emailAddress' => ['emailAddressData' => [(object) ['emailAddress' => 12345]]],
+            'bool emailAddress' => ['emailAddressData' => [(object) ['emailAddress' => false]]],
+        ];
 
-        try {
-            $this->service->convert('lead-malformed', $badPhoneRecords, new Params(skipDuplicateCheck: false));
-            $this->fail('Expected BadRequest for non-string phoneNumber.');
-        } catch (BadRequest) {
-            $this->assertNull($capturedEntity);
+        foreach ($badTypePayloads as $label => $payload) {
+            $badTypeRecords = Values::create()->with(Account::ENTITY_TYPE, (object) array_merge(['name' => 'Acme'], $payload));
+
+            try {
+                $this->service->convert('lead-malformed', $badTypeRecords, new Params(skipDuplicateCheck: false));
+                $this->fail("Expected BadRequest for $label.");
+            } catch (BadRequest) {
+                $this->assertNull($capturedEntity, "findDuplicates must not be called for $label.");
+            }
         }
 
-        // Case 2b: Empty/whitespace/invalid/duplicate emailAddressData & phoneNumberData -> must throw 400 BadRequest (not 500).
+        // Case 2b: Invalid/duplicate emailAddressData & phoneNumberData -> must throw 400 BadRequest (not 500).
         $invalidPayloads = [
-            'empty email' => ['emailAddressData' => [(object) ['emailAddress' => '']]],
-            'whitespace email' => ['emailAddressData' => [(object) ['emailAddress' => '   ']]],
             'invalid email syntax' => ['emailAddressData' => [(object) ['emailAddress' => 'not-an-email']]],
             'case-insensitive duplicate email' => [
                 'emailAddressData' => [
@@ -301,8 +305,6 @@ class ConvertServiceTest extends TestCase
                     (object) ['emailAddress' => 'A@B.COM'],
                 ],
             ],
-            'empty phone' => ['phoneNumberData' => [(object) ['phoneNumber' => '']]],
-            'whitespace phone' => ['phoneNumberData' => [(object) ['phoneNumber' => '   ']]],
             'duplicate phone' => [
                 'phoneNumberData' => [
                     (object) ['phoneNumber' => '+15551234567'],
@@ -622,10 +624,10 @@ class ConvertServiceTest extends TestCase
         $this->assertNotContains('Document:d-fa:accounts->acc-fa', $relatedOps, 'Document.accounts link-forbidden must block relating.');
         $this->assertContains('Document:d-fa:opportunities->opp-fa', $relatedOps);
 
-        // Verify lightweight column projections (no SELECT * loading Email.body / description blobs!).
-        $this->assertSame([Attribute::ID, 'parentId', 'parentType', 'assignedUserId', 'createdById'], $selectedColumnsByLink['meetings'] ?? null);
-        $this->assertArrayNotHasKey('calls', $selectedColumnsByLink, 'Calls are reparented and must load full rows to avoid Event::beforeSave() 1+N reloads.');
-        $this->assertSame([Attribute::ID, 'assignedUserId', 'createdById'], $selectedColumnsByLink['documents'] ?? null);
+        // Verify processLinks loads full rows (never narrow partial select) so custom AccessCheckers/hooks never N+1 reload.
+        $this->assertArrayNotHasKey('meetings', $selectedColumnsByLink, 'Meetings must load full rows before checkEntityEdit().');
+        $this->assertArrayNotHasKey('calls', $selectedColumnsByLink, 'Calls must load full rows before checkEntityEdit() / saveEntity().');
+        $this->assertArrayNotHasKey('documents', $selectedColumnsByLink, 'Documents must load full rows before checkEntityEdit().');
     }
 
     public function testProcessLinksDoesNotReparentMeetingOrCallWithNonLeadParent(): void
@@ -1776,5 +1778,99 @@ class ConvertServiceTest extends TestCase
             $capturedEmailWhere,
             'Emails query must filter parentType/parentId in SQL.'
         );
+    }
+
+    public function testDuplicateCheckSkipsEmptyEmailAndPhonePlaceholdersAndAcceptsNumericPhoneItems(): void
+    {
+        $lead = $this->createLeadEntity('lead-placeholders');
+        $leadService = $this->createMock(RecordService::class);
+        $leadService->method('getEntity')->with('lead-placeholders')->willReturn($lead);
+
+        $accountDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'emailAddress' => ['type' => Entity::VARCHAR],
+                'emailAddressData' => ['type' => Entity::JSON_ARRAY],
+                'phoneNumber' => ['type' => Entity::VARCHAR],
+                'phoneNumberData' => ['type' => Entity::JSON_ARRAY],
+            ],
+            'relations' => [],
+        ];
+
+        $this->metadata->method('get')->willReturnCallback(
+            fn (string|array $key): mixed => match ($key) {
+                ['entityDefs', Account::ENTITY_TYPE, 'fields'] => [
+                    'name' => ['type' => FieldType::VARCHAR],
+                    'emailAddress' => ['type' => FieldType::EMAIL],
+                    'phoneNumber' => ['type' => FieldType::PHONE],
+                ],
+                default => null,
+            }
+        );
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('getNew')->willReturnCallback(
+            fn (): Account => new Account(Account::ENTITY_TYPE, $accountDefs, $this->entityManager)
+        );
+
+        $leadRepo = $this->createMock(RDBRepository::class);
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [Account::class, $accountRepo],
+            [Lead::class, $leadRepo],
+        ]);
+
+        $capturedEntity = null;
+        $createdAccount = $this->createAccountEntity('acc-placeholder-ok');
+        $accountService = $this->createMock(RecordService::class);
+        $accountService->method('findDuplicates')->willReturnCallback(
+            function (Entity $e) use (&$capturedEntity): ?EntityCollection {
+                $capturedEntity = $e;
+
+                return null;
+            }
+        );
+        $accountService->method('create')->willReturn(new CreateResult($createdAccount));
+
+        $this->recordServiceContainer->method('getByClass')->willReturnMap([
+            [Lead::class, $leadService],
+            [Account::class, $accountService],
+        ]);
+
+        $this->acl->method('checkEntityEdit')->with($lead)->willReturn(true);
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('checkField')->willReturn(false);
+        $this->acl->method('checkLink')->willReturn(false);
+        $this->streamService->method('checkIsFollowed')->willReturn(false);
+
+        $records = Values::create()->with(Account::ENTITY_TYPE, (object) [
+            'name' => 'Acme',
+            'emailAddressData' => [
+                (object) ['emailAddress' => ''],
+                (object) ['emailAddress' => '   '],
+                (object) [],
+                (object) ['emailAddress' => '  valid@example.com  ', 'primary' => true],
+            ],
+            'phoneNumberData' => [
+                (object) ['phoneNumber' => ''],
+                (object) ['phoneNumber' => '   '],
+                (object) ['phoneNumber' => null],
+                (object) ['phoneNumber' => 1234567890, 'type' => 'Office'],
+            ],
+        ]);
+
+        $this->service->convert('lead-placeholders', $records, new Params(skipDuplicateCheck: false));
+
+        $this->assertInstanceOf(Account::class, $capturedEntity);
+
+        $emailData = $capturedEntity->get('emailAddressData');
+        $this->assertIsArray($emailData);
+        $this->assertCount(1, $emailData, 'Empty/whitespace/null email placeholders must be skipped rather than failing with 400.');
+        $this->assertSame('valid@example.com', $emailData[0]->emailAddress);
+
+        $phoneData = $capturedEntity->get('phoneNumberData');
+        $this->assertIsArray($phoneData);
+        $this->assertCount(1, $phoneData, 'Empty/whitespace/null phone placeholders must be skipped and numeric phone items accepted.');
+        $this->assertSame('1234567890', $phoneData[0]->phoneNumber);
     }
 }

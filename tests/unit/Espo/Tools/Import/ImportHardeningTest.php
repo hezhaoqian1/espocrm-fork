@@ -185,13 +185,13 @@ class ImportHardeningTest extends TestCase
         $selectBuilderFactory->expects($this->once())->method('create')->willReturn($selectBuilder);
 
         $rdbSelect = $this->createMock(RDBSelectBuilder::class);
-        $rdbSelect->expects($this->once())->method('select')->with([Attribute::ID])->willReturnSelf();
+        $rdbSelect->expects($this->never())->method('select');
         $rdbSelect->expects($this->once())->method('where')->with(['name' => 'AdminSecretCorp'])->willReturnSelf();
         $rdbSelect->expects($this->once())->method('findOne')->willReturn(null);
 
         $accountRepo = $this->createMock(RDBRepository::class);
         $accountRepo->expects($this->never())->method('where');
-        $accountRepo->expects($this->once())->method('clone')->with($baseQuery)->willReturn($rdbSelect);
+        $accountRepo->expects($this->once())->method('clone')->willReturn($rdbSelect);
 
         $createdErrorTypes = [];
 
@@ -422,34 +422,33 @@ class ImportHardeningTest extends TestCase
             }
         );
 
-        // Build a real OrmSelectBuilder inside RDBSelectBuilder stub to verify the exact composed SQL!
-        $ormBuilder = OrmSelectBuilder::create()->clone($baseContactQuery);
+        // Capture the compiled Select cloned into RDBRepository and compose with real MysqlQueryComposer!
+        $ormBuilder = null;
         $capturedSelect = null;
 
         $rdbSelect = $this->createMock(RDBSelectBuilder::class);
-        $rdbSelect->method('select')->willReturnCallback(function (array $cols) use ($ormBuilder, $rdbSelect): RDBSelectBuilder {
-            $ormBuilder->select($cols);
-
-            return $rdbSelect;
-        });
-        $rdbSelect->method('leftJoin')->willReturnCallback(function (string $rel) use ($ormBuilder, $rdbSelect): RDBSelectBuilder {
-            $ormBuilder->leftJoin($rel);
-
-            return $rdbSelect;
-        });
-        $rdbSelect->method('where')->willReturnCallback(function (mixed $w) use ($ormBuilder, $rdbSelect): RDBSelectBuilder {
+        $rdbSelect->expects($this->never())->method('select');
+        $rdbSelect->method('where')->willReturnCallback(function (mixed $w) use (&$ormBuilder, $rdbSelect): RDBSelectBuilder {
+            assert($ormBuilder instanceof OrmSelectBuilder);
             $ormBuilder->where($w);
 
             return $rdbSelect;
         });
-        $rdbSelect->method('findOne')->willReturnCallback(function () use ($ormBuilder, &$capturedSelect): ?Entity {
+        $rdbSelect->method('findOne')->willReturnCallback(function () use (&$ormBuilder, &$capturedSelect): ?Entity {
+            assert($ormBuilder instanceof OrmSelectBuilder);
             $capturedSelect = $ormBuilder->build();
 
             return null;
         });
 
         $contactRepo = $this->createMock(RDBRepository::class);
-        $contactRepo->expects($this->once())->method('clone')->with($baseContactQuery)->willReturn($rdbSelect);
+        $contactRepo->expects($this->once())->method('clone')->willReturnCallback(
+            function (Select $query) use (&$ormBuilder, $rdbSelect): RDBSelectBuilder {
+                $ormBuilder = OrmSelectBuilder::create()->clone($query);
+
+                return $rdbSelect;
+            }
+        );
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);
@@ -526,6 +525,7 @@ class ImportHardeningTest extends TestCase
         $sql = $composer->composeSelect($capturedSelect);
 
         $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $sql, 'FOREIGN updateBy must LEFT JOIN relation so SQL 1054 never occurs.');
+        $this->assertSame(1, substr_count($sql, 'LEFT JOIN `account` AS `account`'), 'Full-entity query must not emit duplicate LEFT JOIN alias.');
         $this->assertStringContainsString("account.name = 'Acme'", $sql);
         $this->assertStringContainsString('account.id IN (SELECT account.id', $sql, 'Row-level foreign ACL must constrain joined foreign record.');
     }
@@ -882,6 +882,325 @@ class ImportHardeningTest extends TestCase
 
         $params = Params::fromRaw((object) []);
         $this->assertNull($params->getTimeFormat(), 'Omitted timeFormat must default to null, not false/empty string.');
+    }
+
+    public function testImportUpdateByPreservesReadOnlyIdentifierColumnWithoutWritingItAndStripsSystemRestrictedColumns(): void
+    {
+        $caseRaw = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'number' => ['type' => Entity::VARCHAR],
+                'name' => ['type' => Entity::VARCHAR],
+                'readOnlyNote' => ['type' => Entity::VARCHAR],
+                'deleted' => ['type' => Entity::BOOL],
+            ],
+            'fields' => [
+                'number' => ['type' => 'varchar', 'readOnly' => true],
+                'name' => ['type' => 'varchar'],
+                'readOnlyNote' => ['type' => 'varchar', 'readOnly' => true],
+            ],
+            'relations' => [],
+        ];
+        $caseDefs = EntityDefs::fromRaw($caseRaw, 'Case');
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Case')->willReturn($caseDefs);
+
+        $baseQuery = Select::fromRaw(['from' => 'Case']);
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('forUser')->willReturnSelf();
+        $selectBuilder->method('from')->with('Case')->willReturnSelf();
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($baseQuery);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->expects($this->once())->method('create')->willReturn($selectBuilder);
+
+        $existingCase = new CoreEntity('Case', $caseRaw, $this->createMock(EntityManager::class));
+        $existingCase->setMultiple(['id' => 'case-existing-1', 'number' => 'CASE-200', 'name' => 'Old Title', 'readOnlyNote' => 'ORIG']);
+        $existingCase->setAsFetched();
+
+        $findCall = 0;
+        $capturedWheres = [];
+        $rdbSelect = $this->createMock(RDBSelectBuilder::class);
+        $rdbSelect->method('where')->willReturnCallback(function (array $where) use (&$capturedWheres, $rdbSelect): RDBSelectBuilder {
+            $capturedWheres[] = $where;
+
+            return $rdbSelect;
+        });
+        // Row 1 returns null (creates new entity); Row 2 returns existingCase (updates matched entity).
+        $rdbSelect->method('findOne')->willReturnCallback(function () use (&$findCall, $existingCase): ?CoreEntity {
+            $findCall++;
+
+            return $findCall === 1 ? null : $existingCase;
+        });
+
+        $caseRepo = $this->createMock(RDBRepository::class);
+        $caseRepo->method('clone')->willReturn($rdbSelect);
+
+        $createdEntities = [];
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Case')->willReturn($caseRepo);
+        $em->method('getNewEntity')->with('Case')->willReturnCallback(
+            function () use ($caseRaw, $em, &$createdEntities): CoreEntity {
+                $e = new CoreEntity('Case', $caseRaw, $em);
+                $createdEntities[] = $e;
+
+                return $e;
+            }
+        );
+        $em->method('saveEntity')->willReturnCallback(function (Entity $e): void {
+            if (!$e->hasId()) {
+                $e->set('id', 'case-new-1');
+            }
+        });
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+        $user->method('isAdmin')->willReturn(false);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkScope')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('checkEntityEdit')->willReturn(true);
+        $aclManager->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (User $u, string $scope, string $action = Table::ACTION_READ): array =>
+                $action === Table::ACTION_EDIT ? ['number', 'readOnlyNote'] : []
+        );
+
+        $systemRestriction = $this->createMock(SystemRestriction::class);
+        $systemRestriction->method('checkEntityTypeWrite')->with('Case')->willReturn(true);
+
+        $userAcl = $this->createMock(Acl::class);
+        $aclManager->method('createUserAcl')->willReturn($userAcl);
+
+        $linkCheck = $this->createMock(\Espo\Core\Record\Access\LinkCheck::class);
+        $validationManager = $this->createMock(FieldValidationManager::class);
+        $validationManager->method('processAll')->willReturn([]);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            static fn (string $class): object => $class === \Espo\Core\Record\Access\LinkCheck::class
+                ? $linkCheck
+                : $validationManager
+        );
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn([]);
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Case')->willReturn($this->createMock(RecordService::class));
+
+        $assignmentCheckerManager = $this->createMock(AssignmentCheckerManager::class);
+        $assignmentCheckerManager->method('check')->willReturn(true);
+
+        $import = new Import(
+            $aclManager,
+            $em,
+            $metadata,
+            $user,
+            $this->createMock(FileStorageManager::class),
+            $recordServiceContainer,
+            $this->createMock(JobSchedulerFactory::class),
+            $this->createMock(Log::class),
+            $validationManager,
+            $this->createMock(PhoneNumberSanitizer::class),
+            $this->createMock(CurrencyConfig::class),
+            $systemRestriction,
+            $assignmentCheckerManager,
+            $this->createMock(AssignmentCheckerHelper::class),
+            $injectableFactory,
+            $selectBuilderFactory,
+        );
+        $import->setEntityType('Case');
+        $import->setParams(
+            Params::create()
+                ->withAction(Params::ACTION_CREATE_AND_UPDATE)
+                ->withUpdateBy([0])
+                ->withSkipDuplicateChecking()
+        );
+
+        $attributeList = ['number', 'name', 'readOnlyNote', 'deleted'];
+        $applyAcl = new ReflectionMethod(Import::class, 'applyAcl');
+        $applyAcl->invokeArgs($import, [&$attributeList]);
+
+        $this->assertSame('number', $attributeList[0], 'Readable read-only updateBy identifier must be preserved by applyAcl().');
+        $this->assertSame('name', $attributeList[1]);
+        $this->assertSame('', $attributeList[2], 'Non-updateBy edit-forbidden column must still be stripped.');
+        $this->assertSame('', $attributeList[3], 'System-restricted column deleted must still be stripped.');
+
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-ro');
+        $importRow = new ReflectionMethod(Import::class, 'importRow');
+        $errorIndex = 0;
+
+        $rowRes = $importRow->invokeArgs($import, [$attributeList, ['CASE-100', 'New Case Title', 'HACKED', '1'], 0, $importEntity, &$errorIndex]);
+
+        $this->assertIsArray($rowRes);
+        $this->assertTrue($rowRes['isImported'] ?? false);
+        $this->assertCount(1, $createdEntities);
+        $this->assertSame('New Case Title', $createdEntities[0]->get('name'));
+        $this->assertFalse($createdEntities[0]->has('number'), 'Edit-forbidden updateBy identifier must NEVER be written onto newly created entity.');
+        $this->assertFalse($createdEntities[0]->has('readOnlyNote'));
+
+        // Row 2 matches existing record by read-only `number` and updates ONLY writable `name`.
+        $rowRes2 = $importRow->invokeArgs($import, [$attributeList, ['CASE-200', 'Updated Title', 'HACKED-2', '1'], 1, $importEntity, &$errorIndex]);
+
+        $this->assertIsArray($rowRes2);
+        $this->assertTrue($rowRes2['isUpdated'] ?? false);
+        $this->assertSame([['number' => 'CASE-100'], ['number' => 'CASE-200']], $capturedWheres);
+        $this->assertSame('Updated Title', $existingCase->get('name'));
+        $this->assertSame('ORIG', $existingCase->get('readOnlyNote'));
+        $this->assertSame('CASE-200', $existingCase->get('number'));
+    }
+
+    public function testImportUpdateByRaggedRowMissingValidUpdateByCellRecordsNotFoundErrorInsteadOfSilentDrop(): void
+    {
+        $rawDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'externalId' => ['type' => Entity::VARCHAR],
+            ],
+            'relations' => [],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $baseQuery = Select::fromRaw(['from' => 'Account']);
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('forUser')->willReturnSelf();
+        $selectBuilder->method('from')->with('Account')->willReturnSelf();
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($baseQuery);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->expects($this->once())->method('create')->willReturn($selectBuilder);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->expects($this->never())->method('clone');
+
+        $createdErrorTypes = [];
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
+        $em->method('createEntity')->willReturnCallback(
+            function (string $entityType, array $data) use (&$createdErrorTypes): Entity {
+                if ($entityType === ImportError::ENTITY_TYPE) {
+                    $createdErrorTypes[] = $data['type'] ?? null;
+                }
+
+                return $this->createMock(Entity::class);
+            }
+        );
+
+        $user = $this->createMock(User::class);
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Account')->willReturn($this->createMock(RecordService::class));
+
+        $import = $this->createImport($aclManager, $em, $user, $recordServiceContainer, $selectBuilderFactory);
+        $import->setEntityType('Account');
+        $import->setParams(Params::create()->withAction(Params::ACTION_UPDATE)->withUpdateBy([1]));
+
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-ragged');
+
+        $importRow = new ReflectionMethod(Import::class, 'importRow');
+        $errorIndex = 0;
+
+        // Ragged CSV row: only 1 cell (index 0), missing valid updateBy cell at index 1.
+        $res = $importRow->invokeArgs($import, [['name', 'externalId'], ['Acme Only'], 0, $importEntity, &$errorIndex]);
+
+        $this->assertSame(['isError' => true], $res, 'Ragged row missing valid updateBy cell must record an error instead of silently dropping.');
+        $this->assertSame([ImportError::TYPE_NOT_FOUND], $createdErrorTypes);
+    }
+
+    public function testImportUpdateByHoistsPlanAndUsesSingleQueryPerMatchedRow(): void
+    {
+        $rawDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'description' => ['type' => Entity::TEXT],
+            ],
+            'relations' => [],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $baseQuery = Select::fromRaw(['from' => 'Account']);
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->expects($this->once())->method('forUser')->willReturnSelf();
+        $selectBuilder->expects($this->once())->method('from')->with('Account')->willReturnSelf();
+        $selectBuilder->expects($this->once())->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->expects($this->once())->method('build')->willReturn($baseQuery);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        // Critical O(1) hoisting invariant: must build SelectBuilder ONCE across all 3 rows!
+        $selectBuilderFactory->expects($this->once())->method('create')->willReturn($selectBuilder);
+
+        $readAclCalls = 0;
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            function (User $u, string $scope, string $action = Table::ACTION_READ) use (&$readAclCalls): array {
+                if ($action === Table::ACTION_READ) {
+                    $readAclCalls++;
+                }
+
+                return [];
+            }
+        );
+        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('checkEntityEdit')->willReturn(false);
+
+        $matchedEntity = new CoreEntity('Account', $rawDefs, $this->createMock(EntityManager::class));
+        $matchedEntity->setMultiple(['id' => 'acc-1', 'name' => 'Acme']);
+        $matchedEntity->setAsFetched();
+
+        $rdbSelect = $this->createMock(RDBSelectBuilder::class);
+        $rdbSelect->expects($this->never())->method('select');
+        $rdbSelect->expects($this->exactly(3))->method('where')->willReturnSelf();
+        $rdbSelect->expects($this->exactly(3))->method('findOne')->willReturn($matchedEntity);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->expects($this->exactly(3))->method('clone')->willReturn($rdbSelect);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
+        // Critical single-query invariant: matched entity is loaded in 1 query; NO second getEntityById()!
+        $em->expects($this->never())->method('getEntityById');
+        $em->method('createEntity')->willReturn($this->createMock(Entity::class));
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Account')->willReturn($this->createMock(RecordService::class));
+
+        $import = $this->createImport($aclManager, $em, $user, $recordServiceContainer, $selectBuilderFactory);
+        $import->setEntityType('Account');
+        $import->setParams(Params::create()->withAction(Params::ACTION_UPDATE)->withUpdateBy([0]));
+
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-perf');
+        $importRow = new ReflectionMethod(Import::class, 'importRow');
+        $errorIndex = 0;
+
+        foreach ([['Acme 1'], ['Acme 2'], ['Acme 3']] as $idx => $row) {
+            $res = $importRow->invokeArgs($import, [['name'], $row, $idx, $importEntity, &$errorIndex]);
+            $this->assertSame(['isError' => true], $res);
+        }
+
+        $this->assertSame(1, $readAclCalls, 'Read-forbidden ACL list must be resolved ONCE per Import run, not O(N) per row.');
     }
 
     private function createImport(
