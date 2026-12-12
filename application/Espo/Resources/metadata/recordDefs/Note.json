@@ -17,5 +17,6 @@
     ],
     "outputFilterClassNameList": [
         "Espo\\Classes\\Record\\Note\\OutputFilter"
-    ]
+    ],
+    "forceSelectAllAttributes": true
 }

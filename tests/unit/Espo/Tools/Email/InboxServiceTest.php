@@ -1,0 +1,198 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\Tools\Email;
+
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Field\Link;
+use Espo\Core\Select\SelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Log;
+use Espo\Core\WebSocket\Submission;
+use Espo\Entities\Email;
+use Espo\Entities\EmailFolder;
+use Espo\Entities\GroupEmailFolder;
+use Espo\Entities\User;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\Tools\Email\GroupFolderApplier;
+use Espo\Tools\Email\InboxService;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+
+class InboxServiceTest extends TestCase
+{
+    private User&MockObject $user;
+    private EntityManager&MockObject $entityManager;
+    private AclManager&MockObject $aclManager;
+    private SelectBuilderFactory&MockObject $selectBuilderFactory;
+    private InboxService $service;
+
+    protected function setUp(): void
+    {
+        $this->user = $this->createMock(User::class);
+        $this->user->method('getId')->willReturn('user-1');
+
+        $this->entityManager = $this->createMock(EntityManager::class);
+        $this->aclManager = $this->createMock(AclManager::class);
+        $this->selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+
+        $this->service = new InboxService(
+            $this->user,
+            $this->entityManager,
+            $this->aclManager,
+            $this->createMock(Log::class),
+            $this->selectBuilderFactory,
+            $this->createMock(Submission::class),
+            $this->createMock(GroupFolderApplier::class),
+        );
+    }
+
+    public function testGetFoldersNotReadCountsThrowsForbiddenWithoutEmailReadScope(): void
+    {
+        $this->aclManager->method('checkScope')
+            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(false);
+
+        $this->selectBuilderFactory->expects($this->never())->method('create');
+
+        $this->expectException(Forbidden::class);
+
+        $this->service->getFoldersNotReadCounts();
+    }
+
+    public function testGetFoldersNotReadCountsPropagatesForbiddenInsteadOfRuntimeException500(): void
+    {
+        $this->aclManager->method('checkScope')
+            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+
+        $this->user->method('isEffectiveAdmin')->willReturn(false);
+        $this->user->method('getTeamIdList')->willReturn([]);
+
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('from')->willReturnSelf();
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('withWhere')->willReturnSelf();
+        $selectBuilder->method('build')->willThrowException(new Forbidden('No access'));
+
+        $this->selectBuilderFactory->method('create')->willReturn($selectBuilder);
+
+        $emptySelect = $this->createMock(RDBSelectBuilder::class);
+        $emptySelect->method('distinct')->willReturnSelf();
+        $emptySelect->method('leftJoin')->willReturnSelf();
+        $emptySelect->method('where')->willReturnSelf();
+        $emptySelect->method('find')->willReturn(new EntityCollection([]));
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('where')->willReturn($emptySelect);
+        $repo->method('distinct')->willReturn($emptySelect);
+
+        $this->entityManager->method('getRDBRepository')->willReturn($repo);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(GroupEmailFolder::class)->willReturn($repo);
+
+        $this->expectException(Forbidden::class);
+
+        $this->service->getFoldersNotReadCounts();
+    }
+
+    public function testMoveAndTrashEnforceEmailReadScopeBeforeLookupAndEntityReadWithoutOracle(): void
+    {
+        // Case 1: User has Email read = no -> must throw Forbidden BEFORE touching Email repository.
+        $this->aclManager->method('checkScope')
+            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(false);
+
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
+
+        foreach (['moveToFolder', 'moveToTrash', 'retrieveFromTrash', 'moveToFolderIdList', 'moveToTrashIdList', 'retrieveFromTrashIdList'] as $method) {
+            try {
+                if ($method === 'moveToFolder') {
+                    $this->service->moveToFolder('email-secret', 'inbox');
+                } else if ($method === 'moveToFolderIdList') {
+                    $this->service->moveToFolderIdList(['email-secret'], 'inbox');
+                } else if ($method === 'moveToTrashIdList') {
+                    $this->service->moveToTrashIdList(['email-secret']);
+                } else if ($method === 'retrieveFromTrashIdList') {
+                    $this->service->retrieveFromTrashIdList(['email-secret']);
+                } else {
+                    $this->service->$method('email-secret');
+                }
+                $this->fail("Expected Forbidden for $method without Email read scope.");
+            } catch (Forbidden) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testMoveAndTrashDenyUnreadableEmailAndMissingEmailUniformlyForRestrictedUser(): void
+    {
+        $this->aclManager->method('checkScope')
+            ->with($this->user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+        $this->aclManager->method('checkReadAll')
+            ->with($this->user, Email::ENTITY_TYPE)
+            ->willReturn(false);
+        $this->aclManager->method('checkEntityRead')->willReturn(false);
+
+        $secretEmail = $this->createMock(Email::class);
+        $secretEmail->method('getGroupFolder')->willReturn(Link::create('gf-1'));
+
+        $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('getById')->willReturnCallback(
+            fn (string $id): ?Email => $id === 'email-secret' ? $secretEmail : null
+        );
+
+        $this->entityManager->method('getRDBRepositoryByClass')
+            ->with(Email::class)
+            ->willReturn($emailRepo);
+        // Must NEVER probe GroupEmailFolder or mutate DB when user lacks read access to email!
+        $this->entityManager->expects($this->never())->method('getEntityById');
+        $this->entityManager->expects($this->never())->method('getQueryExecutor');
+
+        foreach (['email-secret', 'email-nonexistent'] as $candidateId) {
+            foreach (['moveToFolder', 'moveToTrash', 'retrieveFromTrash'] as $method) {
+                try {
+                    if ($method === 'moveToFolder') {
+                        $this->service->moveToFolder($candidateId, 'inbox');
+                    } else {
+                        $this->service->$method($candidateId);
+                    }
+                    $this->fail("Expected Forbidden for $method on $candidateId.");
+                } catch (Forbidden) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        }
+    }
+}

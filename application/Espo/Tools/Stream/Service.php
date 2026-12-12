@@ -141,6 +141,10 @@ class Service
      */
     public function followEntityMass(Entity $entity, array $sourceUserIdList, bool $skipAclCheck = false): void
     {
+        if (!$entity->hasId()) {
+            return;
+        }
+
         if (!$this->checkIsEnabled($entity->getEntityType())) {
             return;
         }
@@ -155,17 +159,26 @@ class Service
             $userIdList[] = $id;
         }
 
-        $userIdList = array_unique($userIdList);
+        $userIdList = array_values(array_unique($userIdList));
 
-        if (!$skipAclCheck) {
+        if (!$skipAclCheck && $userIdList !== []) {
+            $users = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->where([
+                    Attribute::ID => $userIdList,
+                    User::ATTR_IS_ACTIVE => true,
+                ])
+                ->find();
+
+            /** @var array<string, User> $userMap */
+            $userMap = [];
+
+            foreach ($users as $user) {
+                $userMap[$user->getId()] = $user;
+            }
+
             foreach ($userIdList as $i => $userId) {
-                $user = $this->entityManager
-                    ->getRDBRepositoryByClass(User::class)
-                    ->where([
-                        Attribute::ID => $userId,
-                        User::ATTR_IS_ACTIVE => true,
-                    ])
-                    ->findOne();
+                $user = $userMap[$userId] ?? null;
 
                 if (!$user) {
                     unset($userIdList[$i]);
@@ -200,18 +213,6 @@ class Service
             return;
         }
 
-        $delete = $this->entityManager->getQueryBuilder()
-            ->delete()
-            ->from(StreamSubscription::ENTITY_TYPE)
-            ->where([
-                'userId' => $userIdList,
-                'entityId' => $entity->getId(),
-                'entityType' => $entity->getEntityType(),
-            ])
-            ->build();
-
-        $this->entityManager->getQueryExecutor()->execute($delete);
-
         $collection = new EntityCollection();
 
         foreach ($userIdList as $userId) {
@@ -226,7 +227,27 @@ class Service
             $collection[] = $subscription;
         }
 
-        $this->entityManager->getMapper()->massInsert($collection);
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($entity, $userIdList, $collection): void {
+                if (!$this->lockEntityForSubscription($entity)) {
+                    return;
+                }
+
+                $delete = $this->entityManager->getQueryBuilder()
+                    ->delete()
+                    ->from(StreamSubscription::ENTITY_TYPE)
+                    ->where([
+                        'userId' => $userIdList,
+                        'entityId' => $entity->getId(),
+                        'entityType' => $entity->getEntityType(),
+                    ])
+                    ->build();
+
+                $this->entityManager->getQueryExecutor()->execute($delete);
+
+                $this->entityManager->getMapper()->massInsert($collection);
+            }
+        );
     }
 
     public function followEntity(Entity $entity, string $userId, bool $skipAclCheck = false): bool
@@ -235,18 +256,26 @@ class Service
             return false;
         }
 
+        if (!$entity->hasId()) {
+            return false;
+        }
+
         if (!$this->checkIsEnabled($entity->getEntityType())) {
             return false;
         }
 
         if (!$skipAclCheck) {
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE => true,
-                ])
-                ->findOne();
+            if ($userId === $this->user->getId()) {
+                $user = $this->user->isActive() ? $this->user : null;
+            } else {
+                $user = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where([
+                        Attribute::ID => $userId,
+                        User::ATTR_IS_ACTIVE => true,
+                    ])
+                    ->findOne();
+            }
 
             if (!$user) {
                 return false;
@@ -274,13 +303,35 @@ class Service
             return true;
         }
 
-        $this->entityManager->createEntity(StreamSubscription::ENTITY_TYPE, [
-            'entityId' => $entity->getId(),
-            'entityType' => $entity->getEntityType(),
-            'userId' => $userId,
-        ]);
+        return (bool) $this->entityManager->getTransactionManager()->run(
+            function () use ($entity, $userId): bool {
+                if (!$this->lockEntityForSubscription($entity)) {
+                    return false;
+                }
 
-        return true;
+                if ($this->checkIsFollowed($entity, $userId)) {
+                    return true;
+                }
+
+                $this->entityManager->createEntity(StreamSubscription::ENTITY_TYPE, [
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                    'userId' => $userId,
+                ]);
+
+                return true;
+            }
+        );
+    }
+
+    private function lockEntityForSubscription(Entity $entity): bool
+    {
+        return $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $entity->getId()])
+            ->forUpdate()
+            ->findOne() !== null;
     }
 
     /**

@@ -55,7 +55,8 @@ class Collection implements IteratorAggregate
         private LoaderParams $loaderParams,
         private ?AdditionalFieldsLoader $additionalFieldsLoader,
         private RecordService $recordService,
-        private ProcessorParams $processorParams
+        private ProcessorParams $processorParams,
+        private bool $applyAccessControl = true,
     ) {}
 
     public function getIterator(): Traversable
@@ -80,6 +81,10 @@ class Collection implements IteratorAggregate
 
         if ($this->additionalFieldsLoader && $this->processorParams->getFieldList()) {
             $this->additionalFieldsLoader->load($entity, $this->processorParams->getFieldList());
+        }
+
+        if ($this->applyAccessControl) {
+            $this->recordService->prepareEntityForOutput($entity);
         }
 
         foreach ($entity->getAttributeList() as $attribute) {
