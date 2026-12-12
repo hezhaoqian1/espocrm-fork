@@ -72,6 +72,8 @@ class BaseNotificationItemView extends View {
             this.messageTemplate = this.translate(this.messageName, 'notificationMessages', parentType) || '';
         }
 
+        this.messageTemplate = this.messageTemplate || '';
+
         if (
             this.messageTemplate.indexOf('{entityType}') === 0 &&
             typeof this.messageData.entityType === 'string'
@@ -148,8 +150,12 @@ class BaseNotificationItemView extends View {
         span.style.color = color ? color : '';
         span.title =  this.translate('View');
         span.dataset.action = 'quickView';
-        span.dataset.id = id;
-        span.dataset.scope = entityType;
+        if (id != null) {
+            span.dataset.id = id;
+        }
+        if (entityType != null) {
+            span.dataset.scope = entityType;
+        }
 
         return span.outerHTML;
     }

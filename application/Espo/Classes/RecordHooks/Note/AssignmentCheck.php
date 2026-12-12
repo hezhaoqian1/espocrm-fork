@@ -70,20 +70,27 @@ class AssignmentCheck implements SaveHook
 
         /** @var iterable<User> $targetUserList */
         $targetUserList = [];
+        $uniqueUserIdList = array_values(array_unique(array_filter(
+            $userIdList,
+            static fn (string $id): bool => $id !== ''
+        )));
 
-        if ($targetType === Note::TARGET_USERS) {
+        if ($targetType === Note::TARGET_USERS && $uniqueUserIdList !== []) {
             /** @var iterable<User> $targetUserList */
             $targetUserList = $this->entityManager
                 ->getRDBRepository(User::ENTITY_TYPE)
                 ->select([Attribute::ID, 'type'])
-                ->where([Attribute::ID => $userIdList])
+                ->where([Attribute::ID => $uniqueUserIdList])
                 ->find();
         }
 
         $hasPortalTargetUser = false;
         $allTargetUsersArePortal = true;
+        $foundTargetUserCount = 0;
 
         foreach ($targetUserList as $user) {
+            $foundTargetUserCount++;
+
             if (!$user->isPortal()) {
                 $allTargetUsersArePortal = false;
             }
@@ -93,6 +100,8 @@ class AssignmentCheck implements SaveHook
             }
         }
 
+        $allTargetUsersFound = $uniqueUserIdList !== [] && $foundTargetUserCount === count($uniqueUserIdList);
+
         $messagePermission = $this->acl->getPermissionLevel(Permission::MESSAGE);
 
         if ($messagePermission === AclTable::LEVEL_NO) {
@@ -101,11 +110,13 @@ class AssignmentCheck implements SaveHook
                 $targetType !== Note::TARGET_PORTALS &&
                 !(
                     $targetType === Note::TARGET_USERS &&
-                    count($userIdList) === 1 &&
-                    $userIdList[0] === $this->user->getId()
+                    count($uniqueUserIdList) === 1 &&
+                    $uniqueUserIdList[0] === $this->user->getId()
                 ) &&
                 !(
-                    $targetType === Note::TARGET_USERS && $allTargetUsersArePortal
+                    $targetType === Note::TARGET_USERS &&
+                    $allTargetUsersFound &&
+                    $allTargetUsersArePortal
                 )
             ) {
                 throw new Forbidden('Not permitted to post to anybody except self.');
@@ -168,7 +179,7 @@ class AssignmentCheck implements SaveHook
             $messagePermission === AclTable::LEVEL_TEAM &&
             $targetType === Note::TARGET_USERS
         ) {
-            if (empty($userTeamIdList)) {
+            if (empty($userTeamIdList) || !$allTargetUsersFound) {
                 throw new Forbidden('Not permitted to post to users from foreign teams.');
             }
 

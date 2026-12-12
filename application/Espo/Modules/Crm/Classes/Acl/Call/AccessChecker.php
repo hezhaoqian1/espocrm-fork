@@ -76,7 +76,7 @@ class AccessChecker implements AccessEntityCREDSChecker
 
         assert($entity instanceof CoreEntity);
 
-        if ($data->getStream() === Table::LEVEL_OWN || $data->getRead() === Table::LEVEL_TEAM) {
+        if ($data->getStream() === Table::LEVEL_OWN || $data->getStream() === Table::LEVEL_TEAM) {
             if ($entity->hasLinkMultipleId('users', $user->getId())) {
                 return true;
             }

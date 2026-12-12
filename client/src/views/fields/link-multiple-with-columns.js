@@ -153,12 +153,12 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
     getDetailLinkHtml(id, name) {
         // Do not use the `html` method to avoid XSS.
 
-        name = name || this.nameHash[id] || id;
+        name = name || this.nameHash?.[id] || id;
 
         const $a = $('<a>')
-            .attr('href', '#' + this.foreignScope + '/view/' + id)
-            .attr('data-id', id)
-            .text(name);
+            .attr('href', '#' + (this.foreignScope ?? '') + '/view/' + (id ?? ''))
+            .attr('data-id', id ?? null)
+            .text(name ?? '');
 
         if (this.mode === this.MODE_LIST) {
             $a.addClass('text-default');
@@ -299,7 +299,7 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
 
         const $select = $('<select>')
             .addClass('role form-control input-sm')
-            .attr('data-id', id)
+            .attr('data-id', id ?? null)
             .attr('data-column', column);
 
         options.forEach(itemValue => {
@@ -307,7 +307,7 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
 
             const $option = $('<option>')
                 .val(itemValue)
-                .text(text);
+                .text(text ?? '');
 
             if (itemValue === (value || '')) {
                 $option.attr('selected', 'selected');
@@ -337,8 +337,8 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
         const $input = $('<input>')
             .addClass('role form-control input-sm')
             .attr('data-column', column)
-            .attr('placeholder', text)
-            .attr('data-id', id)
+            .attr('placeholder', text ?? '')
+            .attr('data-id', id ?? null)
             .attr('value', value || '');
 
         if (maxLength) {
@@ -369,14 +369,14 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
                     .attr('tabindex', '0')
                     .attr('data-action', 'toggleBoolColumn')
                     .attr('data-column', column)
-                    .attr('data-id', id)
+                    .attr('data-id', id ?? null)
                     .append(
                         $('<span>')
                             .addClass('check-icon fas fa-check pull-right')
                             .addClass(!value ? 'hidden' : '')
                     )
                     .append(
-                        $('<div>').text(text)
+                        $('<div>').text(text ?? '')
                     )
             );
     }
@@ -394,22 +394,27 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
         const $el = $('<div>')
             .addClass('form-inline clearfix')
             .addClass('list-group-item link-with-role link-group-item-with-columns')
-            .addClass('link-' + id)
-            .attr('data-id', id)
+            .attr('data-id', id ?? null);
+
+        if (id != null && id !== '') {
+            $el.addClass('link-' + id);
+        }
 
         const $remove = $('<a>')
             .attr('role', 'button')
             .attr('tabindex', '0')
-            .attr('data-id', id)
+            .attr('data-id', id ?? null)
             .attr('data-action', 'clearLink')
             .addClass('pull-right')
             .append(
                 $('<span>').addClass('fas fa-times')
             );
 
+        name = name || id;
+
         const $name = $('<div>')
             .addClass('link-item-name')
-            .text(name)
+            .text(name ?? '')
             .append('&nbsp;');
 
         const $columnList = [];

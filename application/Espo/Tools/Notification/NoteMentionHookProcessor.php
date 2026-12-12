@@ -31,7 +31,6 @@ namespace Espo\Tools\Notification;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Permission;
-use Espo\Core\AclManager;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
 use Espo\Entities\Note;
@@ -45,7 +44,7 @@ class NoteMentionHookProcessor
         private EntityManager $entityManager,
         private User $user,
         private Acl $acl,
-        private AclManager $aclManager
+        private AccessChecker $accessChecker,
     ) {}
 
     public function beforeSave(Note $note): void
@@ -101,57 +100,57 @@ class NoteMentionHookProcessor
 
         $mentionCount = 0;
 
-        $parent = $note->getParentId() && $note->getParentType() ?
-            $this->entityManager->getEntityById($note->getParentType(), $note->getParentId()) :
-            null;
+        try {
+            foreach ($matchList as $item) {
+                $userName = substr($item, 1);
 
-        foreach ($matchList as $item) {
-            $userName = substr($item, 1);
+                $user = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where([
+                        'userName' => $userName,
+                        'isActive' => true,
+                    ])
+                    ->findOne();
 
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    'userName' => $userName,
-                    'isActive' => true,
-                ])
-                ->findOne();
+                if (!$user) {
+                    continue;
+                }
 
-            if (!$user) {
-                continue;
+                if (!$this->acl->checkUserPermission($user, Permission::MENTION)) {
+                    continue;
+                }
+
+                $mentionData->$item = (object) [
+                    'id' => $user->getId(),
+                    'name' => $user->getName(),
+                    'userName' => $user->getUserName(),
+                    '_scope' => $user->getEntityType(),
+                ];
+
+                $mentionCount++;
+
+                if (in_array($item, $previousMentionList)) {
+                    continue;
+                }
+
+                if ($user->getId() === $this->user->getId()) {
+                    continue;
+                }
+
+                if ($user->isPortal()) {
+                    continue;
+                }
+
+                if (!$this->accessChecker->checkNote($user, $note)) {
+                    continue;
+                }
+
+                $note->addNotifiedUserId($user->getId());
+
+                $this->service->notifyAboutMentionInPost($user->getId(), $note);
             }
-
-            if (!$this->acl->checkUserPermission($user, Permission::MENTION)) {
-                continue;
-            }
-
-            $mentionData->$item = (object) [
-                'id' => $user->getId(),
-                'name' => $user->getName(),
-                'userName' => $user->getUserName(),
-                '_scope' => $user->getEntityType(),
-            ];
-
-            $mentionCount++;
-
-            if (in_array($item, $previousMentionList)) {
-                continue;
-            }
-
-            if ($user->getId() === $this->user->getId()) {
-                continue;
-            }
-
-            if ($user->isPortal()) {
-                continue;
-            }
-
-            if ($parent && !$this->aclManager->checkEntityStream($user, $parent)) {
-                continue;
-            }
-
-            $note->addNotifiedUserId($user->getId());
-
-            $this->service->notifyAboutMentionInPost($user->getId(), $note);
+        } finally {
+            $this->accessChecker->clearCache();
         }
 
         return $mentionCount;

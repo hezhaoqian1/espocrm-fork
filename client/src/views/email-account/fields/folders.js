@@ -212,8 +212,8 @@ export default class EmailAccountFoldersFieldView extends ArrayFieldView {
         for (const item of folderDataList) {
             const option = document.createElement('option');
 
-            option.value = item.id;
-            option.text = item.name;
+            option.value = item.id ?? '';
+            option.text = item.name ?? '';
 
             if (folderId && item.id === folderId) {
                 option.selected = true;

@@ -518,7 +518,7 @@ class Step1ImportView extends View {
      * @param {string} name
      */
     setFileName(name) {
-        this.$el.find('.import-file-name').text(name);
+        this.$el.find('.import-file-name').text(name ?? '');
         this.$el.find('.import-file-info').text('');
     }
 

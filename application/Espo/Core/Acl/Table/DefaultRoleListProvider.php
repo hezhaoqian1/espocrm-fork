@@ -51,6 +51,10 @@ class DefaultRoleListProvider implements RoleListProvider
      */
     public function get(): array
     {
+        if ($this->user->isPortal()) {
+            return [];
+        }
+
         $roleList = [];
 
         $baselineRole = $this->getBaselineRole();

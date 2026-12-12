@@ -30,12 +30,14 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Entities\User;
 use Espo\Tools\Stream\FollowerRecordService;
 
 /**
@@ -45,23 +47,31 @@ class DeleteFollowers implements Action
 {
     public function __construct(
         private FollowerRecordService $service,
-        private Acl $acl
+        private Acl $acl,
+        private User $user,
     ) {}
 
     public function process(Request $request): Response
     {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
         $entityType = $request->getRouteParam('entityType');
         $id = $request->getRouteParam('id');
-
-        $data = $request->getParsedBody();
 
         if (!$entityType || !$id) {
             throw new BadRequest();
         }
 
-        if (!$this->acl->check($entityType)) {
+        if (
+            !$this->acl->tryCheck($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->tryCheck($entityType, Table::ACTION_STREAM)
+        ) {
             throw new Forbidden();
         }
+
+        $data = $request->getParsedBody();
 
         $ids = $data->ids ?? (isset($data->id) ? [$data->id] : []);
 
@@ -69,15 +79,18 @@ class DeleteFollowers implements Action
             throw new BadRequest("No ids.");
         }
 
+        if (count($ids) > FollowerRecordService::MAX_BATCH_SIZE) {
+            throw new BadRequest("Too many ids.");
+        }
+
         foreach ($ids as $userId) {
-            if (!is_string($userId)) {
+            if (!is_string($userId) || $userId === '') {
                 throw new BadRequest("Bad id item.");
             }
         }
 
-        foreach ($ids as $userId) {
-            $this->service->unlink($entityType, $id, $userId);
-        }
+        /** @var string[] $ids */
+        $this->service->unlinkMultiple($entityType, $id, $ids);
 
         return ResponseComposer::json(true);
     }

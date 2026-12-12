@@ -30,6 +30,7 @@
 namespace Espo\Tools\Stream\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -39,8 +40,11 @@ use Espo\Core\Exceptions\Error\Body;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
+use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 
 /**
  * @noinspection PhpUnused
@@ -52,7 +56,9 @@ class PostNotePin implements Action
     public function __construct(
         private Config $config,
         private EntityManager $entityManager,
-        private Acl $acl
+        private Acl $acl,
+        private Metadata $metadata,
+        private User $user,
     ) {}
 
     /**
@@ -90,6 +96,16 @@ class PostNotePin implements Action
             throw new NotFound();
         }
 
+        $parentType = $note->getParentType();
+
+        if (
+            $parentType &&
+            !$this->user->isEffectiveAdmin() &&
+            !$this->isValidParentType($parentType)
+        ) {
+            throw new Forbidden("No read access.");
+        }
+
         if (!$this->acl->checkEntityRead($note)) {
             throw new Forbidden("No read access.");
         }
@@ -104,13 +120,19 @@ class PostNotePin implements Action
     {
         $maxCount = $this->config->get('notePinnedMaxCount') ?? self::PINNED_MAX_COUNT;
 
+        $where = [
+            'parentId' => $entity->getParentId(),
+            'parentType' => $entity->getParentType(),
+            'isPinned' => true,
+        ];
+
+        if ($this->user->isPortal()) {
+            $where[Note::FIELD_IS_INTERNAL] = false;
+        }
+
         $count = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
-            ->where([
-                'parentId' => $entity->getParentId(),
-                'parentType' => $entity->getParentType(),
-                'isPinned' => true,
-            ])
+            ->where($where)
             ->count();
 
         if ($count < $maxCount) {
@@ -128,19 +150,47 @@ class PostNotePin implements Action
      */
     private function checkParent(Note $note): void
     {
-        if (!$note->getParentType() || !$note->getParentId()) {
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+
+        if (!$parentType || !$parentId) {
             throw new Forbidden("No parent.");
         }
 
-        $parent = $this->entityManager->getEntityById($note->getParentType(), $note->getParentId());
+        if (!$this->metadata->get(['scopes', $parentType, 'stream'])) {
+            throw new Forbidden("No parent stream.");
+        }
+
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->entityManager->getRepository($parentType) instanceof RDBRepository
+        ) {
+            throw new Forbidden("Parent not found.");
+        }
+
+        $parent = $note->getParent() ?? $this->entityManager->getEntityById($parentType, $parentId);
 
         if (!$parent) {
             throw new Forbidden("Parent not found.");
         }
 
-        if (!$this->acl->checkEntityEdit($parent)) {
+        if (!$this->acl->tryCheck($parent, Table::ACTION_EDIT)) {
             throw new Forbidden("No parent edit access.");
         }
+
+        if (
+            $this->user->isEffectiveAdmin() &&
+            !$this->acl->tryCheck($parent, Table::ACTION_STREAM)
+        ) {
+            throw new Forbidden("No parent stream access.");
+        }
+    }
+
+    private function isValidParentType(string $parentType): bool
+    {
+        return (bool) $this->metadata->get(['scopes', $parentType, 'stream']) &&
+            $this->entityManager->hasRepository($parentType) &&
+            $this->entityManager->getRepository($parentType) instanceof RDBRepository;
     }
 
     /**

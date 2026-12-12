@@ -75,34 +75,51 @@ class Download implements EntryPoint
 
         $stream = $this->fileStorageManager->getStream($attachment);
 
-        $outputFileName = str_replace("\"", "\\\"", $attachment->getName() ?? '');
+        $outputFileName = self::sanitizeFileName($attachment->getName());
 
         $type = $attachment->getType();
+        $normalizedType = is_string($type) && preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $type) !== 1
+            ? trim($type)
+            : '';
+        $contentType = $normalizedType !== '' ? $normalizedType : 'application/octet-stream';
 
         $disposition = 'attachment';
 
         /** @var string[] $inlineMimeTypeList */
         $inlineMimeTypeList = $this->metadata->get(['app', 'file', 'inlineMimeTypeList']) ?? [];
 
-        if (in_array($type, $inlineMimeTypeList)) {
+        if ($normalizedType !== '' && in_array($normalizedType, $inlineMimeTypeList, true)) {
             $disposition = 'inline';
 
-            $response->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'none'; object-src 'none';");
+            $response->setHeader(
+                'Content-Security-Policy',
+                "default-src 'none'; script-src 'none'; object-src 'none'; " .
+                "media-src 'self'; img-src 'self'; " .
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'self';"
+            );
         }
 
-        $response->setHeader('Content-Description', 'File Transfer');
-
-        if ($type) {
-            $response->setHeader('Content-Type', $type);
-        }
+        $response
+            ->setHeader('Content-Description', 'File Transfer')
+            ->setHeader('Content-Type', $contentType)
+            ->setHeader('X-Content-Type-Options', 'nosniff');
 
         $size = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 
         $response
             ->setHeader('Content-Disposition', $disposition . ";filename=\"" . $outputFileName . "\"")
             ->setHeader('Expires', '0')
-            ->setHeader('Cache-Control', 'must-revalidate')
+            ->setHeader('Cache-Control', 'private, no-store, max-age=0, must-revalidate')
             ->setHeader('Content-Length', (string) $size)
             ->setBody($stream);
+    }
+
+    private static function sanitizeFileName(?string $fileName): string
+    {
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]/', '', $fileName ?? '') ?? '';
+        $sanitized = str_replace('\\', '\\\\', $sanitized);
+        $sanitized = str_replace('"', '\\"', $sanitized);
+
+        return $sanitized;
     }
 }
