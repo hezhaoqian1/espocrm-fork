@@ -184,9 +184,17 @@ class EmailBodyFieldView extends WysiwygFieldView {
      * @return {string}
      */
     processQuotePart(contents, isEdit) {
+        if (!contents) {
+            return contents;
+        }
+
         const inertDoc = document.implementation.createHTMLDocument('');
         const container = inertDoc.createElement('div');
-        container.innerHTML = contents || '';
+        container.innerHTML = contents;
+
+        container.querySelectorAll('script, style, link[rel~="stylesheet" i]').forEach(el => {
+            el.remove();
+        });
 
         let selector = `:scope > [data-quote-start="true"]`;
 
@@ -199,19 +207,7 @@ class EmailBodyFieldView extends WysiwygFieldView {
         let element = container.querySelector(selector);
 
         if (!element) {
-            return contents;
-        }
-
-        container.querySelectorAll('style, link[rel~="stylesheet" i]').forEach(el => {
-            el.remove();
-        });
-
-        if (!container.contains(element)) {
-            element = container.querySelector(selector);
-
-            if (!element) {
-                return container.innerHTML;
-            }
+            return container.innerHTML;
         }
 
         this.replyPart = '';

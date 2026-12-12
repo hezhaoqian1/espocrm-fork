@@ -303,6 +303,7 @@ describe('url fields and email compose security and UX hardening', () => {
             window.__espoWysiwygPlainXss = false;
             const plain = view.htmlToPlain(
                 '<p>Hello <a href="https://example.com">Example</a></p>' +
+                '<svg><a href="https://svg.example/x">SvgLink</a></svg>' +
                 '<style>.hide{display:none}</style>' +
                 '<link rel="stylesheet" href="data:text/css,body{}">' +
                 '<script>window.__espoWysiwygPlainXss = true;</script>' +
@@ -311,6 +312,8 @@ describe('url fields and email compose security and UX hardening', () => {
             );
 
             expect(plain).toContain('Hello Example (https://example.com/)');
+            expect(plain).toContain('SvgLink');
+            expect(plain).not.toContain('[object SVGAnimatedString]');
             expect(plain).toContain('> Quoted line');
             expect(plain).not.toContain('.hide{display:none}');
             expect(plain).not.toContain('__espoWysiwygPlainXss');
@@ -320,6 +323,110 @@ describe('url fields and email compose security and UX hardening', () => {
                 delete window.__espoWysiwygPlainXss;
                 done();
             }, 50);
+        });
+    });
+
+    it('wysiwyg htmlToPlain handles empty/missing href, hash anchors, and relative URLs without emitting () or about:blank', done => {
+        Espo.require(['views/fields/wysiwyg'], WysiwygFieldView => {
+            const view = Object.create(WysiwygFieldView.prototype);
+
+            expect(view.htmlToPlain('<a name="sec">Title</a>')).toBe('Title');
+            expect(view.htmlToPlain('<a href="">Click</a>')).toBe('Click');
+            expect(view.htmlToPlain('<a href="   ">Spaced</a>')).toBe('Spaced');
+            expect(view.htmlToPlain('<a href="#top">Back</a>')).toBe('Back (#top)');
+            expect(view.htmlToPlain('<a href="#top">#top</a>')).toBe('#top');
+
+            const relativePlain = view.htmlToPlain('<a href="/docs">Docs</a>');
+            const expectedDocsUrl = new URL('/docs', document.baseURI).href;
+            expect(relativePlain).toBe(`Docs (${expectedDocsUrl})`);
+            expect(relativePlain).not.toContain('about:blank');
+
+            expect(view.htmlToPlain('<a href="https://example.com">Example</a>'))
+                .toBe('Example (https://example.com/)');
+            expect(view.htmlToPlain('<a href="https://example.com/">https://example.com/</a>'))
+                .toBe('https://example.com/');
+            expect(view.htmlToPlain('<a href="http://[invalid">Broken</a>'))
+                .toBe('Broken (http://[invalid)');
+            expect(view.htmlToPlain('<svg><a href="https://svg.example/x">SvgLink</a></svg>'))
+                .toBe('SvgLink');
+
+            done();
+        });
+    });
+
+    it('url and url-multiple reject malformed digit-prefixed host/port inputs via new URL() under optionalProtocol=true while preserving valid URLs', done => {
+        Espo.require(['views/fields/url', 'views/fields/url-multiple', 'views/fields/array'], (
+            UrlFieldView,
+            UrlMultipleFieldView,
+            ArrayFieldView
+        ) => {
+            const urlView = Object.create(UrlFieldView.prototype);
+            urlView.name = 'website';
+            urlView.params = {};
+            urlView.optionalProtocol = true;
+            urlView.defaultProtocol = 'https:';
+            urlView.getMetadata = createMetadataStub;
+
+            const multiView = Object.create(UrlMultipleFieldView.prototype);
+            multiView.params = {};
+            multiView.optionalProtocol = true;
+            multiView.defaultProtocol = 'https:';
+            multiView.selected = [];
+            multiView.getMetadata = createMetadataStub;
+            multiView.translate = () => 'Invalid URL for {field}';
+            multiView.getLabelText = () => 'Websites';
+            multiView.showValidationMessage = () => {};
+
+            const added = [];
+            spyOn(ArrayFieldView.prototype, 'addValueFromUi').and.callFake(val => added.push(val));
+
+            const invalidInputs = [
+                '127.0.0.1:abc',
+                '127.0.0.1:80:90',
+                '1foo:bar.baz',
+                '127.0.0.1:999999/bad',
+                '1foo://bar.com',
+                'example.com/has space',
+            ];
+
+            for (const bad of invalidInputs) {
+                expect(urlView.isValid(bad))
+                    .withContext(`UrlFieldView.isValid must reject ${bad}`)
+                    .toBe(false);
+                expect(multiView.isValidUrl(bad))
+                    .withContext(`UrlMultipleFieldView.isValidUrl must reject ${bad}`)
+                    .toBe(false);
+            }
+
+            for (const bad of ['127.0.0.1:abc', '127.0.0.1:80:90', '1foo:bar.baz', '1foo://bar.com']) {
+                multiView.addValueFromUi(bad);
+            }
+
+            expect(added).toEqual([]);
+
+            const validInputs = [
+                'example.com/path',
+                'example.com:8080/path',
+                '127.0.0.1:8080/path',
+                '127.0.0.1/path',
+                'example.com/r?u=https://other.com',
+                'web.archive.org/web/2026/https://example.com',
+                'http://[::1]:8080/a',
+                'https://user:pass@[2001:db8::1]:8443/path',
+                'https://example.com/hello%20world',
+                'https://example.com/%E6%B5%8B%E8%AF%95',
+            ];
+
+            for (const good of validInputs) {
+                expect(urlView.isValid(good))
+                    .withContext(`UrlFieldView.isValid must accept ${good}`)
+                    .toBe(true);
+                expect(multiView.isValidUrl(good))
+                    .withContext(`UrlMultipleFieldView.isValidUrl must accept ${good}`)
+                    .toBe(true);
+            }
+
+            done();
         });
     });
 });

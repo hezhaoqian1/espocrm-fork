@@ -78,13 +78,13 @@ class UrlMultipleFieldView<
             return false;
         }
 
-        const schemeMatch = value.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*):\/\//);
+        const schemeMatch = value.match(/^([a-zA-Z0-9][a-zA-Z0-9+\-.]*):\/\//);
 
         if (schemeMatch) {
             return /^https?$/i.test(schemeMatch[1]);
         }
 
-        if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:/.test(value)) {
+        if (/^[a-zA-Z0-9][a-zA-Z0-9+\-.]*:/.test(value)) {
             return /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[/?#].*)?$/.test(value);
         }
 
@@ -92,7 +92,7 @@ class UrlMultipleFieldView<
     }
 
     private isValidUrl(value: string): boolean {
-        if (!this.hasAllowedProtocol(value)) {
+        if (!this.hasAllowedProtocol(value) || /\s/.test(value)) {
             return false;
         }
 
@@ -128,12 +128,10 @@ class UrlMultipleFieldView<
             return false;
         }
 
-        if (/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[/?#].*)?$/.test(value)) {
-            try {
-                new URL(this.defaultProtocol + '//' + value);
-            } catch (e) {
-                return false;
-            }
+        try {
+            new URL(this.defaultProtocol + '//' + value);
+        } catch (e) {
+            return false;
         }
 
         return true;

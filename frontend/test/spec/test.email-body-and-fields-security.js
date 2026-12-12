@@ -385,4 +385,110 @@ describe('email body, mailto, insert-field, and field views security and UX hard
             done();
         });
     });
+
+    it('email body processQuotePart strips script/style/link even without quote blocks and preserves empty-input fast path', done => {
+        Espo.require(['views/email/fields/body'], EmailBodyFieldView => {
+            const view = Object.create(EmailBodyFieldView.prototype);
+            view.element = document.createElement('div');
+
+            expect(view.processQuotePart('', true)).toBe('');
+            expect(view.processQuotePart(null, false)).toBeNull();
+
+            window.__espoNoQuoteXss = false;
+            const noQuoteHtml =
+                '<p>Hello</p>' +
+                '<script>window.__espoNoQuoteXss = true;</script>' +
+                '<style>body{display:none}</style>' +
+                '<link rel="stylesheet" href="https://evil.example/a.css">' +
+                '<link rel="alternate STYLESHEET" href="https://evil.example/b.css">';
+
+            for (const isEdit of [true, false]) {
+                view.replyPart = undefined;
+                const cleaned = view.processQuotePart(noQuoteHtml, isEdit);
+
+                expect(cleaned).withContext(`isEdit=${isEdit}`).toContain('<p>Hello</p>');
+                expect(cleaned).withContext(`isEdit=${isEdit}`).not.toContain('<script');
+                expect(cleaned).withContext(`isEdit=${isEdit}`).not.toContain('<style');
+                expect(cleaned).withContext(`isEdit=${isEdit}`).not.toContain('<link');
+                expect(cleaned).withContext(`isEdit=${isEdit}`).not.toContain('display:none');
+                expect(cleaned).withContext(`isEdit=${isEdit}`).not.toContain('evil.example');
+                expect(cleaned).withContext(`isEdit=${isEdit}`).not.toContain('__espoNoQuoteXss');
+                expect(view.replyPart).toBeUndefined();
+            }
+
+            // Quote block containing <script> must also strip <script> from both visible body and replyPart.
+            view.replyPart = undefined;
+            const quotedWithScript =
+                '<p>Reply</p>' +
+                '<script>window.__espoNoQuoteXss = true;</script>' +
+                '<div data-quote-start="true">' +
+                    '<script>alert(1)</script>' +
+                    '<blockquote>Old</blockquote>' +
+                '</div>';
+            const cleanedQuoted = view.processQuotePart(quotedWithScript, true);
+
+            expect(cleanedQuoted).toContain('<p>Reply</p>');
+            expect(cleanedQuoted).not.toContain('<script');
+            expect(cleanedQuoted).not.toContain('__espoNoQuoteXss');
+            expect(view.replyPart).toContain('Old');
+            expect(view.replyPart).not.toContain('<script');
+            expect(view.replyPart).not.toContain('alert(1)');
+
+            // <script data-quote-start="true"> must not leak into replyPart.
+            view.replyPart = undefined;
+            const scriptQuote = '<p>Hi</p><script data-quote-start="true">alert(1)</script>';
+            const cleanedScriptQuote = view.processQuotePart(scriptQuote, true);
+
+            expect(cleanedScriptQuote).toContain('<p>Hi</p>');
+            expect(cleanedScriptQuote).not.toContain('<script');
+            expect(view.replyPart).toBeUndefined();
+
+            expect(window.__espoNoQuoteXss).toBe(false);
+            delete window.__espoNoQuoteXss;
+            done();
+        });
+    });
+
+    it('mailto helper trims and filters empty cc/bcc segments and converts HTML to plain text at DOM node level', done => {
+        Espo.require(['helpers/misc/mailto'], MailtoHelper => {
+            const helper = Object.create(MailtoHelper.prototype);
+            helper.config = {
+                get: key => (key === 'outboundEmailBccAddress' ? ' archive@example.com ; ' : null),
+            };
+
+            const link = helper.composeLink({
+                to: ' a@example.com ; ; b@example.com ',
+                cc: ' cc1@example.com ; ; cc2@example.com ; ',
+                bcc: ' ; bcc1@example.com ; ',
+            });
+
+            expect(link).toBe(
+                'mailto:a@example.com,b@example.com' +
+                '?cc=' + encodeURIComponent('cc1@example.com,cc2@example.com') +
+                '&bcc=' + encodeURIComponent('archive@example.com,bcc1@example.com')
+            );
+
+            helper.config = {get: () => ' ; '};
+            const emptyCcBccLink = helper.composeLink({
+                to: 'only@example.com',
+                cc: ' ; ; ',
+                bcc: ' ; ',
+            });
+            expect(emptyCcBccLink).toBe('mailto:only@example.com');
+
+            // DOM-level htmlToPlain: handles <div>, <p>, <br> newlines cleanly without breaking attribute boundaries or script/style tags.
+            expect(helper.htmlToPlain('<div>Line 1</div><div>Line 2</div>')).toBe('Line 1\nLine 2\n');
+            expect(helper.htmlToPlain('Intro<div>Line 1</div><p>Para<br>Next</p>End'))
+                .toBe('Intro\nLine 1\nPara\nNext\n\nEnd');
+            expect(helper.htmlToPlain('<span title=foo<br>>Bar</span>')).toBe('>Bar');
+            expect(helper.htmlToPlain(
+                '<script>const s = "</p><br>"; window.__espoMailtoDomXss = true;</script>' +
+                '<style>/* <br></p> */.x{color:red}</style>' +
+                '<link rel="stylesheet" href="https://evil.example/x.css">' +
+                '<p>Safe</p>'
+            )).toBe('Safe\n\n');
+
+            done();
+        });
+    });
 });

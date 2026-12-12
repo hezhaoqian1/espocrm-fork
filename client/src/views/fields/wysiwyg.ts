@@ -841,14 +841,35 @@ class WysiwygFieldView <
             if (node.nodeType === Node.ELEMENT_NODE) {
                 const tagName = (node as HTMLElement).tagName.toLowerCase();
 
-                if (tagName === 'a') {
+                if (tagName === 'a' && typeof (node as HTMLAnchorElement).href === 'string') {
                     const anchor = node as HTMLAnchorElement;
+                    const rawHref = (anchor.getAttribute('href') || '').trim();
 
-                    if (anchor.textContent === anchor.href) {
-                        return anchor.href;
+                    if (rawHref === '') {
+                        return Array.from(anchor.childNodes).map(processNode).join('');
                     }
 
-                    return `${anchor.textContent} (${anchor.href})`;
+                    let resolvedHref = rawHref;
+
+                    if (!rawHref.startsWith('#')) {
+                        try {
+                            resolvedHref = new URL(rawHref, document.baseURI).href;
+                        } catch (e) {
+                            resolvedHref = rawHref;
+                        }
+                    }
+
+                    const text = anchor.textContent || '';
+
+                    if (!resolvedHref) {
+                        return text;
+                    }
+
+                    if (text === resolvedHref) {
+                        return resolvedHref;
+                    }
+
+                    return `${text} (${resolvedHref})`;
                 }
 
                 if (tagName === 'blockquote') {
