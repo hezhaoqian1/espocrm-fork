@@ -178,10 +178,7 @@ class PostNotePin implements Action
             throw new Forbidden("No parent edit access.");
         }
 
-        if (
-            $this->user->isEffectiveAdmin() &&
-            !$this->acl->tryCheck($parent, Table::ACTION_STREAM)
-        ) {
+        if (!$this->acl->tryCheck($parent, Table::ACTION_STREAM)) {
             throw new Forbidden("No parent stream access.");
         }
     }

@@ -31,6 +31,8 @@ namespace Espo\Tools\Notification;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Permission;
+use Espo\Core\Acl\Table;
+use Espo\Core\Name\Field;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
 use Espo\Entities\Note;
@@ -99,6 +101,18 @@ class NoteMentionHookProcessor
     ): int {
 
         $mentionCount = 0;
+        $forbiddenUserAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE);
+        $canReadUserIdentity =
+            $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
+            !in_array(Field::NAME, $forbiddenUserAttrs, true) &&
+            !in_array('firstName', $forbiddenUserAttrs, true) &&
+            !in_array('lastName', $forbiddenUserAttrs, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
+            !in_array(User::FIELD_USER_NAME, $forbiddenUserAttrs, true);
+
+        if (!$canReadUserIdentity) {
+            return 0;
+        }
 
         try {
             foreach ($matchList as $item) {
@@ -116,7 +130,19 @@ class NoteMentionHookProcessor
                     continue;
                 }
 
+                if ($user->isPortal() || $user->isSystem() || $user->isApi()) {
+                    continue;
+                }
+
                 if (!$this->acl->checkUserPermission($user, Permission::MENTION)) {
+                    continue;
+                }
+
+                if (!$this->acl->tryCheck($user, Table::ACTION_READ)) {
+                    continue;
+                }
+
+                if (!$this->accessChecker->checkNote($user, $note)) {
                     continue;
                 }
 
@@ -134,14 +160,6 @@ class NoteMentionHookProcessor
                 }
 
                 if ($user->getId() === $this->user->getId()) {
-                    continue;
-                }
-
-                if ($user->isPortal()) {
-                    continue;
-                }
-
-                if (!$this->accessChecker->checkNote($user, $note)) {
                     continue;
                 }
 

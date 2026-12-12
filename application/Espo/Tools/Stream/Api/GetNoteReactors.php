@@ -35,6 +35,8 @@ use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
+use Espo\Core\Di\ConfigAware;
+use Espo\Core\Di\ConfigSetter;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
@@ -42,6 +44,7 @@ use Espo\Core\Record\EntityProvider;
 use Espo\Core\Record\SearchParamsFetcher;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
@@ -57,8 +60,12 @@ use Espo\ORM\Query\SelectBuilder;
 /**
  * @noinspection PhpUnused
  */
-class GetNoteReactors implements Action
+class GetNoteReactors implements Action, ConfigAware
 {
+    use ConfigSetter;
+
+    private const FIELD_REACTION_COUNTS = 'reactionCounts';
+
     public function __construct(
         private EntityProvider $entityProvider,
         private SearchParamsFetcher $searchParamsFetcher,
@@ -82,13 +89,49 @@ class GetNoteReactors implements Action
         }
 
         $note = $this->entityProvider->getByClass(Note::class, $id);
+
+        if ($note->getType() !== Note::TYPE_POST) {
+            throw new Forbidden("No access to note reactions.");
+        }
+
+        /** @var ?Config $config */
+        $config = $this->config;
+
+        if ($config !== null) {
+            $rawAvailableReactions = $config->get('availableReactions', []);
+            $availableReactions = is_array($rawAvailableReactions)
+                ? array_values(array_filter(
+                    $rawAvailableReactions,
+                    static fn (mixed $item): bool => is_string($item) && $item !== ''
+                ))
+                : [];
+
+            if (!in_array($type, $availableReactions, true)) {
+                throw new Forbidden("Reaction type is not available.");
+            }
+        }
+
+        $noteForbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE);
+
+        $canReadNoteReactions =
+            $this->acl->checkField(Note::ENTITY_TYPE, Note::FIELD_POST) &&
+            !in_array(Note::FIELD_POST, $noteForbiddenAttributeList, true) &&
+            $this->acl->checkField(Note::ENTITY_TYPE, self::FIELD_REACTION_COUNTS) &&
+            !in_array(self::FIELD_REACTION_COUNTS, $noteForbiddenAttributeList, true);
+
+        if (!$canReadNoteReactions) {
+            throw new Forbidden("No access to note reactions.");
+        }
+
         $searchParams = $this->searchParamsFetcher->fetch($request)->withSelect(null);
 
         $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE);
 
         $canReadName =
             $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
-            !in_array(Field::NAME, $forbiddenAttributeList, true);
+            !in_array(Field::NAME, $forbiddenAttributeList, true) &&
+            !in_array('firstName', $forbiddenAttributeList, true) &&
+            !in_array('lastName', $forbiddenAttributeList, true);
 
         $canReadUserName =
             $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&

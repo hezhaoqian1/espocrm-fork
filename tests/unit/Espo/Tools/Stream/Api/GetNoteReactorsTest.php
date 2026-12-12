@@ -156,14 +156,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn(['password']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, ['password']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
@@ -233,14 +236,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn(['name', 'firstName', 'lastName']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, ['name', 'firstName', 'lastName']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, false],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
@@ -298,14 +304,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn(['userName']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, ['userName']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, false],
             ]);
@@ -363,10 +372,11 @@ class GetNoteReactorsTest extends TestCase
             ->willReturn(true);
 
         // Even if checkField returns true, forbiddenAttributeList must also block them.
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn([Field::NAME, User::FIELD_USER_NAME]);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, [Field::NAME, User::FIELD_USER_NAME]],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
@@ -424,14 +434,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn(['name', 'firstName', 'lastName']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, ['name', 'firstName', 'lastName']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, false],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
@@ -486,14 +499,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn([]);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, []],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
@@ -541,14 +557,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn([Field::NAME, 'firstName', 'lastName']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, [Field::NAME, 'firstName', 'lastName']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, false],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
             ]);
@@ -582,14 +601,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn(['emailAddress']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, ['emailAddress']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ, false],
@@ -628,14 +650,17 @@ class GetNoteReactorsTest extends TestCase
             ->with(User::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
 
-        $this->acl->expects($this->once())
-            ->method('getScopeForbiddenAttributeList')
-            ->with(User::ENTITY_TYPE)
-            ->willReturn(['password']);
+        $this->acl->method('getScopeForbiddenAttributeList')
+            ->willReturnMap([
+                [Note::ENTITY_TYPE, []],
+                [User::ENTITY_TYPE, ['password']],
+            ]);
 
         $this->acl->expects($this->any())
             ->method('checkField')
             ->willReturnMap([
+                [Note::ENTITY_TYPE, Note::FIELD_POST, Table::ACTION_READ, true],
+                [Note::ENTITY_TYPE, 'reactionCounts', Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, User::FIELD_USER_NAME, Table::ACTION_READ, true],
                 [User::ENTITY_TYPE, 'emailAddress', Table::ACTION_READ, true],
@@ -707,11 +732,13 @@ class GetNoteReactorsTest extends TestCase
             [
                 'attributes' => [
                     'id' => ['type' => 'id'],
+                    'type' => ['type' => 'varchar'],
                 ],
             ],
         );
 
         $note->set('id', $id);
+        $note->set('type', Note::TYPE_POST);
 
         return $note;
     }

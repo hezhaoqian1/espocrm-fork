@@ -538,10 +538,12 @@ class NotePinApiTest extends TestCase
 
         $this->entityManager->expects($this->never())->method('getEntityById');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->exactly(2))
             ->method('tryCheck')
-            ->with($parent, Table::ACTION_EDIT)
-            ->willReturn(true);
+            ->willReturnMap([
+                [$parent, Table::ACTION_EDIT, true],
+                [$parent, Table::ACTION_STREAM, true],
+            ]);
 
         $this->config->method('get')->with('notePinnedMaxCount')->willReturn(2);
 
@@ -580,10 +582,12 @@ class NotePinApiTest extends TestCase
         $this->acl->method('checkEntityRead')->with($note)->willReturn(true);
         $this->entityManager->expects($this->never())->method('getEntityById');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->exactly(2))
             ->method('tryCheck')
-            ->with($parent, Table::ACTION_EDIT)
-            ->willReturn(true);
+            ->willReturnMap([
+                [$parent, Table::ACTION_EDIT, true],
+                [$parent, Table::ACTION_STREAM, true],
+            ]);
 
         $this->config->method('get')->with('notePinnedMaxCount')->willReturn(5);
 
@@ -650,10 +654,12 @@ class NotePinApiTest extends TestCase
         $this->acl->method('checkEntityRead')->with($note)->willReturn(true);
         $this->entityManager->expects($this->never())->method('getEntityById');
 
-        $this->acl->expects($this->once())
+        $this->acl->expects($this->exactly(2))
             ->method('tryCheck')
-            ->with($parent, Table::ACTION_EDIT)
-            ->willReturn(true);
+            ->willReturnMap([
+                [$parent, Table::ACTION_EDIT, true],
+                [$parent, Table::ACTION_STREAM, true],
+            ]);
 
         $note->expects($this->once())->method('setIsPinned')->with(false)->willReturnSelf();
         $this->entityManager->expects($this->once())->method('saveEntity')->with($note);
