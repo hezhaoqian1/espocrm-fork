@@ -31,6 +31,7 @@ namespace Espo\Tools\Layout;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\DataManager;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
@@ -116,20 +117,36 @@ class Service
             throw new NotFound("Layout $scope:$name is not found.");
         }
 
+        $isAdmin = $this->user->isEffectiveAdmin() && !$this->user->isPortal();
+
         if (
-            !$this->user->isEffectiveAdmin() &&
+            !$isAdmin &&
             ($effectiveName === 'relationships' || $name === 'relationshipsPortal') &&
             is_array($data)
         ) {
             $data = $this->filterRelationships($scope, $data);
         }
 
-        if ($data === false && $effectiveName === 'bottomPanelsDetail') {
+        if (
+            $data === false &&
+            ($effectiveName === 'bottomPanelsDetail' || $name === 'bottomPanelsDetailPortal')
+        ) {
             $relationshipsName = str_ends_with($name, 'Portal') ?
                 'relationshipsPortal' :
                 'relationships';
 
             return $this->getForFrontendBottomPanelsDetail($scope, $layoutSetId, $relationshipsName);
+        }
+
+        if (
+            !$isAdmin &&
+            $data instanceof stdClass &&
+            (
+                in_array($effectiveName, ['bottomPanelsDetail', 'bottomPanelsDetailSmall'], true) ||
+                in_array($name, ['bottomPanelsDetailPortal', 'bottomPanelsDetailSmallPortal'], true)
+            )
+        ) {
+            $data = $this->filterBottomPanels($scope, $data);
         }
 
         return $data;
@@ -202,19 +219,47 @@ class Service
                 continue;
             }
 
-            $foreignEntityType = $this->metadata
-                ->get(['entityDefs', $scope, 'links', $link, RelationParam::ENTITY]);
-
-            if (
-                is_string($foreignEntityType) &&
-                $foreignEntityType !== '' &&
-                !$this->acl->tryCheck($foreignEntityType)
-            ) {
+            if (!$this->canAccessRelationshipLink($scope, $link)) {
                 unset($data[$i]);
             }
         }
 
         return array_values($data);
+    }
+
+    private function filterBottomPanels(string $scope, stdClass $data): stdClass
+    {
+        $filtered = clone $data;
+
+        foreach (get_object_vars($filtered) as $panelName => $panelDef) {
+            $link = $panelName;
+
+            if (is_object($panelDef) && isset($panelDef->link) && is_string($panelDef->link) && $panelDef->link !== '') {
+                $link = $panelDef->link;
+            }
+
+            if (!$this->canAccessRelationshipLink($scope, $link)) {
+                unset($filtered->$panelName);
+            }
+        }
+
+        return $filtered;
+    }
+
+    private function canAccessRelationshipLink(string $scope, string $link): bool
+    {
+        $foreignEntityType = $this->metadata
+            ->get(['entityDefs', $scope, 'links', $link, RelationParam::ENTITY]);
+
+        if (!is_string($foreignEntityType) || $foreignEntityType === '') {
+            return true;
+        }
+
+        if (!$this->acl->checkLink($scope, $link, Table::ACTION_READ)) {
+            return false;
+        }
+
+        return $this->acl->tryCheck($foreignEntityType, Table::ACTION_READ);
     }
 
     /**
@@ -361,7 +406,7 @@ class Service
             throw new Error("Bad 'relationships' layout.");
         }
 
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!($this->user->isEffectiveAdmin() && !$this->user->isPortal())) {
             $relationships = $this->filterRelationships($scope, $relationships);
         }
 

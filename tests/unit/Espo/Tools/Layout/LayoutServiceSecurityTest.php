@@ -30,6 +30,7 @@
 namespace tests\unit\Espo\Tools\Layout;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\DataManager;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Link;
@@ -55,6 +56,7 @@ class LayoutServiceSecurityTest extends TestCase
      * @param array<string, bool> $aclScopeAccess map of entityType => allowed
      * @param array<string, ?string> $providerLayouts map of layoutName => raw json string or null
      * @param array<string, ?string> $setRecords map of fullName (e.g. 'Account.relationships') => raw data string or null
+     * @param list<string> $forbiddenLinks links denied by Acl::checkLink($scope, $link, Table::ACTION_READ)
      */
     private function createService(
         bool $isPortal = false,
@@ -64,6 +66,7 @@ class LayoutServiceSecurityTest extends TestCase
         array $aclScopeAccess = [],
         array $providerLayouts = [],
         array $setRecords = [],
+        array $forbiddenLinks = [],
     ): Service {
         $user = $this->createMock(User::class);
         $user->method('isPortal')->willReturn($isPortal);
@@ -81,7 +84,14 @@ class LayoutServiceSecurityTest extends TestCase
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
         $acl->method('tryCheck')->willReturnCallback(
-            static fn (mixed $subject): bool => is_string($subject) && ($aclScopeAccess[$subject] ?? false)
+            static fn (mixed $subject, ?string $action = null): bool =>
+                is_string($subject) &&
+                ($aclScopeAccess[$subject] ?? false) &&
+                ($action === null || $action === Table::ACTION_READ)
+        );
+        $acl->method('checkLink')->willReturnCallback(
+            static fn (string $scope, string $link, string $action = Table::ACTION_READ): bool =>
+                $action === Table::ACTION_READ && !in_array($link, $forbiddenLinks, true)
         );
 
         $metadata = $this->createMock(Metadata::class);
@@ -422,5 +432,96 @@ class LayoutServiceSecurityTest extends TestCase
         $this->assertInstanceOf(stdClass::class, $bottomPanels);
         $this->assertObjectHasProperty('cases', $bottomPanels);
         $this->assertObjectHasProperty('opportunities', $bottomPanels);
+    }
+
+    public function testGetForFrontendFiltersObjectShapedBottomPanelsDetailAndSmallAndPortalVariants(): void
+    {
+        $objectLayout = (string) json_encode([
+            '_tabBreak_0' => ['index' => 0, 'tabBreak' => true, 'tabLabel' => '$Stream'],
+            'stream' => ['sticked' => false, 'index' => 1],
+            'contacts' => ['index' => 2],
+            'opportunities' => ['index' => 3],
+            'documents' => ['index' => 4],
+            'cases' => ['index' => 5],
+            'customOppPanel' => ['index' => 6, 'link' => 'opportunities'],
+        ]);
+
+        $service = $this->createService(
+            isPortal: false,
+            isAdmin: false,
+            layoutSetId: null,
+            linkEntityMap: [
+                'contacts' => 'Contact',
+                'opportunities' => 'Opportunity',
+                'documents' => 'Document',
+                'cases' => 'Case',
+            ],
+            aclScopeAccess: [
+                'Contact' => true,
+                'Opportunity' => false,
+                'Document' => true,
+                'Case' => true,
+            ],
+            forbiddenLinks: ['documents'],
+            providerLayouts: [
+                'bottomPanelsDetail' => $objectLayout,
+                'bottomPanelsDetailSmall' => $objectLayout,
+                'bottomPanelsDetailPortal' => 'false',
+                'relationshipsPortal' => '["contacts", "opportunities", "documents", "cases"]',
+                'relationships' => '["contacts", "opportunities", "documents", "cases"]',
+            ],
+        );
+
+        foreach (['bottomPanelsDetail', 'bottomPanelsDetailSmall'] as $layoutName) {
+            $result = $service->getForFrontend('Account', $layoutName);
+
+            $this->assertInstanceOf(stdClass::class, $result);
+            $this->assertObjectHasProperty('_tabBreak_0', $result);
+            $this->assertObjectHasProperty('stream', $result);
+            $this->assertObjectHasProperty('contacts', $result);
+            $this->assertObjectHasProperty('cases', $result);
+            $this->assertObjectNotHasProperty('opportunities', $result);
+            $this->assertObjectNotHasProperty('documents', $result);
+            $this->assertObjectNotHasProperty('customOppPanel', $result);
+        }
+
+        // Link-level denial must also filter standard relationships layout.
+        $relationships = $service->getForFrontend('Account', 'relationships');
+        $this->assertSame(['contacts', 'cases'], $relationships);
+
+        // Non-portal user requesting bottomPanelsDetailPortal='false' must also fall back with ACL filtering.
+        $portalFallback = $service->getForFrontend('Account', 'bottomPanelsDetailPortal');
+        $this->assertInstanceOf(stdClass::class, $portalFallback);
+        $this->assertObjectHasProperty('contacts', $portalFallback);
+        $this->assertObjectHasProperty('cases', $portalFallback);
+        $this->assertObjectNotHasProperty('opportunities', $portalFallback);
+        $this->assertObjectNotHasProperty('documents', $portalFallback);
+
+        // Portal user reading object-shaped bottomPanelsDetailPortal is also filtered.
+        $portalService = $this->createService(
+            isPortal: true,
+            isAdmin: false,
+            layoutSetId: null,
+            linkEntityMap: [
+                'contacts' => 'Contact',
+                'opportunities' => 'Opportunity',
+                'cases' => 'Case',
+            ],
+            aclScopeAccess: [
+                'Contact' => false,
+                'Opportunity' => false,
+                'Case' => true,
+            ],
+            providerLayouts: [
+                'bottomPanelsDetailPortal' => $objectLayout,
+            ],
+        );
+
+        $portalResult = $portalService->getForFrontend('Account', 'bottomPanelsDetailPortal');
+        $this->assertInstanceOf(stdClass::class, $portalResult);
+        $this->assertObjectHasProperty('stream', $portalResult);
+        $this->assertObjectHasProperty('cases', $portalResult);
+        $this->assertObjectNotHasProperty('contacts', $portalResult);
+        $this->assertObjectNotHasProperty('opportunities', $portalResult);
     }
 }
