@@ -43,6 +43,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Expression as Expr;
@@ -183,9 +184,12 @@ class Service
         $idsByEntityType = [];
         /** @var array<string, bool> $seenRows */
         $seenRows = [];
+        $rawRowCount = 0;
 
         try {
             while ($row = $sth->fetch()) {
+                $rawRowCount++;
+
                 $entityType = $row['entityType'] ?? null;
                 $id = $row[Attribute::ID] ?? null;
 
@@ -215,6 +219,8 @@ class Service
         } finally {
             $sth->closeCursor();
         }
+
+        $hasMore = $rawRowCount > $maxSize;
 
         /** @var array<string, array<string, Entity>> $entitiesByTypeAndId */
         $entitiesByTypeAndId = [];
@@ -251,9 +257,13 @@ class Service
         $recordServices = [];
 
         foreach ($orderedRows as [$entityType, $id]) {
+            if (count($collection) >= $maxSize) {
+                break;
+            }
+
             $entity = $entitiesByTypeAndId[$entityType][$id] ?? null;
 
-            if (!$entity) {
+            if (!$entity || !$this->acl->checkEntityRead($entity)) {
                 continue;
             }
 
@@ -263,7 +273,10 @@ class Service
             $collection->append($entity);
         }
 
-        return Collection::createNoCount($collection, $maxSize);
+        return new Collection(
+            $collection,
+            $hasMore ? Collection::TOTAL_HAS_MORE : Collection::TOTAL_HAS_NO_MORE
+        );
     }
 
     /**
@@ -330,16 +343,24 @@ class Service
             [(string) $i, 'order'],
         ];
 
-        $fullTextFilter = mb_strpos($filter, 'ft:') === 0
-            ? mb_substr($filter, 3)
-            : $filter;
+        $forceFullText = false;
+        $fullTextFilter = $filter;
 
-        $fullTextSearchDataComposer = $this->fullTextSearchDataComposerFactory->create($entityType);
+        if (mb_strpos($filter, 'ft:') === 0) {
+            $fullTextFilter = mb_substr($filter, 3);
+            $forceFullText = true;
+        }
 
-        $fullTextSearchData = $fullTextSearchDataComposer->compose(
-            $fullTextFilter,
-            FullTextSearchDataComposerParams::create()
-        );
+        $fullTextSearchData = null;
+
+        if ($forceFullText || !$this->toSkipFullText($fullTextFilter)) {
+            $fullTextSearchDataComposer = $this->fullTextSearchDataComposerFactory->create($entityType);
+
+            $fullTextSearchData = $fullTextSearchDataComposer->compose(
+                $fullTextFilter,
+                FullTextSearchDataComposerParams::create()
+            );
+        }
 
         if (
             $fullTextSearchData &&
@@ -465,7 +486,7 @@ class Service
     ): bool {
         if (
             !$entityDefs->hasField(Field::NAME) ||
-            !$entityDefs->hasAttribute(Field::NAME) ||
+            !$this->isAttributeSqlSelectable($entityDefs, Field::NAME) ||
             in_array(Field::NAME, $forbiddenAttributeList, true) ||
             in_array(Field::NAME, $forbiddenFieldList, true)
         ) {
@@ -507,9 +528,41 @@ class Service
         array $forbiddenFieldList,
     ): bool {
         return
-            $entityDefs->hasAttribute($statusField) &&
+            $this->isAttributeSqlSelectable($entityDefs, $statusField) &&
             !in_array($statusField, $forbiddenAttributeList, true) &&
             !in_array($statusField, $forbiddenFieldList, true);
+    }
+
+    private function isAttributeSqlSelectable(EntityDefs $entityDefs, string $attribute): bool
+    {
+        if (!$entityDefs->hasAttribute($attribute)) {
+            return false;
+        }
+
+        $attributeDefs = $entityDefs->getAttribute($attribute);
+
+        if ($attributeDefs->getParam('noSelect')) {
+            return false;
+        }
+
+        return !$attributeDefs->isNotStorable() ||
+            $attributeDefs->getType() === AttributeType::FOREIGN ||
+            $attributeDefs->getParam('select') !== null;
+    }
+
+    private function toSkipFullText(string $filter): bool
+    {
+        $min = $this->config->get('fullTextSearchMinLength');
+
+        if (!is_int($min) || strlen($filter) >= $min) {
+            return false;
+        }
+
+        return
+            !str_contains($filter, '*') &&
+            !str_contains($filter, '"') &&
+            !str_contains($filter, '+') &&
+            !str_contains($filter, '-');
     }
 
     private function isPerson(EntityDefs $entityDefs): bool

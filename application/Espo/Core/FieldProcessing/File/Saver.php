@@ -83,7 +83,11 @@ class Saver implements SaverInterface
 
         $attachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
 
-        if (!$attachment) {
+        if (!$attachment instanceof Attachment) {
+            return;
+        }
+
+        if (!$this->canBindAttachment($entity, $name, $attachment)) {
             return;
         }
 
@@ -91,6 +95,16 @@ class Saver implements SaverInterface
             'relatedId' => $entity->getId(),
             'relatedType' => $entity->getEntityType(),
         ]);
+
+        $parentId = $attachment->getParentId();
+        $parentType = $attachment->getParentType();
+
+        if (
+            ($parentId === null || $parentId === '') &&
+            $parentType === $entity->getEntityType()
+        ) {
+            $attachment->set('parentType', null);
+        }
 
         $this->entityManager->saveEntity($attachment, [SaveOption::SKIP_MODIFIED_BY => true]);
 
@@ -101,6 +115,56 @@ class Saver implements SaverInterface
         if (!$skipRemovePrevious) {
             $this->removePrevious($entity, $name, $attribute);
         }
+    }
+
+    private function canBindAttachment(Entity $entity, string $name, Attachment $attachment): bool
+    {
+        if ($attachment->isBeingUploaded()) {
+            return false;
+        }
+
+        $role = $attachment->getRole();
+
+        if ($role !== null && $role !== '' && $role !== Attachment::ROLE_ATTACHMENT) {
+            return false;
+        }
+
+        $targetField = $attachment->getTargetField();
+
+        if ($targetField !== null && $targetField !== '' && $targetField !== $name) {
+            return false;
+        }
+
+        $relatedType = $attachment->getRelatedType();
+        $relatedId = $attachment->getRelatedId();
+        $parentType = $attachment->getParentType();
+        $parentId = $attachment->getParentId();
+
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
+        $hasRelatedType = $relatedType !== null && $relatedType !== '';
+        $hasRelatedId = $relatedId !== null && $relatedId !== '';
+
+        $entityType = $entity->getEntityType();
+        $entityId = $entity->getId();
+
+        if ($hasParentId && ($parentType !== $entityType || $parentId !== $entityId)) {
+            return false;
+        }
+
+        if ($hasParentType && !$hasParentId && $parentType !== $entityType) {
+            return false;
+        }
+
+        if ($hasRelatedId && ($relatedType !== $entityType || $relatedId !== $entityId)) {
+            return false;
+        }
+
+        if ($hasRelatedType && !$hasRelatedId && $relatedType !== $entityType) {
+            return false;
+        }
+
+        return true;
     }
 
     private function removePrevious(Entity $entity, string $name, string $attribute): void

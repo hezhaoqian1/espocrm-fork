@@ -249,6 +249,7 @@ class ServiceAclTest extends TestCase
             static fn (string $scope, ?string $action = null): bool =>
                 $action === AclTable::ACTION_READ && isset($entitySpecs[$scope])
         );
+        $acl->method('checkEntityRead')->willReturn(true);
         $acl->method('getScopeForbiddenFieldList')->willReturnCallback(
             static fn (string $scope): array => $entitySpecs[$scope]['forbiddenFields'] ?? []
         );

@@ -529,6 +529,7 @@ class GlobalSearchSecurityTest extends TestCase
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
         $acl->method('getScopeForbiddenAttributeList')->willReturnCallback(
             static fn (string $et): array => $et === 'PartialPerson' ? ['firstName'] : []
         );
@@ -679,6 +680,7 @@ class GlobalSearchSecurityTest extends TestCase
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
         $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('getScopeForbiddenFieldList')->willReturn([]);
 
@@ -713,11 +715,12 @@ class GlobalSearchSecurityTest extends TestCase
             $resultIds[] = $entity->getId();
         }
 
-        // maxSize=2 with 3 distinct rows -> Collection::createNoCount trims 3rd sentinel row and sets total = TOTAL_HAS_MORE (-1)!
+        // maxSize=2 with 3 distinct rows -> caps returned collection at maxSize=2, skips unnecessary
+        // prepareEntityForOutput on discarded sentinel row 'a1', and sets total = TOTAL_HAS_MORE (-1).
         $this->assertSame(['a2', 'c1'], $resultIds, 'Must preserve UNION order and trim maxSize+1 sentinel row.');
         $this->assertSame(Collection::TOTAL_HAS_MORE, $result->getTotal());
         // Duplicate ('Account', 'a2') must NOT invoke prepareEntityForOutput twice!
-        $this->assertSame(['a2', 'c1', 'a1'], $preparedIds);
+        $this->assertSame(['a2', 'c1'], $preparedIds);
     }
 
     // -------------------------------------------------------------------------
@@ -769,6 +772,7 @@ class GlobalSearchSecurityTest extends TestCase
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
         $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('getScopeForbiddenFieldList')->willReturn([]);
 
@@ -829,5 +833,131 @@ class GlobalSearchSecurityTest extends TestCase
             }
             $this->assertTrue($caughtFallback, "Malformed limit '{$badLimit}' must fall back to default 200.");
         }
+    }
+
+    public function testF6SkipsFtsBelowMinLengthChecksSqlSelectabilityReverifiesEntityReadAndPreservesHasMore(): void
+    {
+        // 1. Query shorter than fullTextSearchMinLength=4 (without 'ft:' or FTS operators) must skip FTS relevance
+        //    so non-FTS entities do not outrank FTS entities with constant 1.1 > 0.0.
+        $ftComposer = $this->createMock(FullTextDataComposer::class);
+        $ftComposer->expects($this->never())->method('compose');
+        $ftFactory = $this->createMock(FullTextDataComposerFactory::class);
+        $ftFactory->method('create')->willReturn($ftComposer);
+
+        // 2. Entity with notStorable=true (no select expr) on name and noSelect=true on status must fall back cleanly!
+        $accountDefs = $this->createEntityDefsMock(
+            hasNameField: true,
+            nameNotStorable: true,
+            nameParams: [],
+            statusField: 'status',
+            statusNotStorable: false,
+            statusParams: ['noSelect' => true],
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($accountDefs);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(static fn (string $k): mixed => match ($k) {
+            'scopes.Account' => ['entity' => true],
+            'scopes.Account.statusField' => 'status',
+            default => null,
+        });
+
+        // 3. UNION returns maxSize+1 (=3) rows, where row #2 fails Phase-2 acl->checkEntityRead() ->
+        //    only 2 entities returned? Wait: maxSize=2, row #1 ok, row #2 denied by checkEntityRead, row #3 ok ->
+        //    even after filtering/dedup, raw UNION rows (3) > maxSize (2) MUST report TOTAL_HAS_MORE (-1)!
+        $unionRows = [
+            ['id' => 'a-1', 'entityType' => 'Account'],
+            ['id' => 'a-denied', 'entityType' => 'Account'],
+            ['id' => 'a-3', 'entityType' => 'Account'],
+        ];
+        $rowIdx = 0;
+        $sth = $this->createMock(PDOStatement::class);
+        $sth->method('fetch')->willReturnCallback(static function () use ($unionRows, &$rowIdx): array|false {
+            return $unionRows[$rowIdx++] ?? false;
+        });
+
+        $capturedUnion = null;
+        $executor = $this->createMock(QueryExecutor::class);
+        $executor->method('execute')->willReturnCallback(function (Union $u) use (&$capturedUnion, $sth): PDOStatement {
+            $capturedUnion = $u;
+
+            return $sth;
+        });
+
+        $e1 = $this->createMock(Entity::class);
+        $e1->method('getId')->willReturn('a-1');
+        $e1->method('getEntityType')->willReturn('Account');
+        $eDenied = $this->createMock(Entity::class);
+        $eDenied->method('getId')->willReturn('a-denied');
+        $eDenied->method('getEntityType')->willReturn('Account');
+        $e3 = $this->createMock(Entity::class);
+        $e3->method('getId')->willReturn('a-3');
+        $e3->method('getEntityType')->willReturn('Account');
+
+        $rdbSb = $this->createMock(RDBSelectBuilder::class);
+        $rdbSb->method('where')->willReturnSelf();
+        $rdbSb->method('find')->willReturn(new EntityCollection([$e1, $eDenied, $e3], 'Account'));
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('select')->willReturn($rdbSb);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($executor);
+        $em->method('getRDBRepository')->with('Account')->willReturn($repo);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('checkEntityRead')->willReturnCallback(
+            static fn (Entity $e): bool => $e->getId() !== 'a-denied'
+        );
+
+        $recordService = $this->createMock(RecordService::class);
+        $serviceContainer = $this->createMock(ServiceContainer::class);
+        $serviceContainer->method('get')->with('Account')->willReturn($recordService);
+
+        $service = $this->createService(
+            $em,
+            $metadata,
+            $acl,
+            $this->createConfigFromMap([
+                'globalSearchEntityList' => ['Account'],
+                'fullTextSearchMinLength' => 4,
+            ]),
+            $this->createPassthroughSelectBuilderFactory(),
+            $ftFactory,
+            $serviceContainer,
+        );
+
+        $result = $service->find('ab', 0, 2);
+
+        $this->assertNotNull($capturedUnion);
+        $unionRaw = $capturedUnion->getRaw();
+        $outerOrderCols = array_map(static fn (array $o): string => (string) $o[0], $unionRaw['orderBy'] ?? []);
+        $this->assertNotContains('relevance', $outerOrderCols, 'F6: query shorter than fullTextSearchMinLength must not sort by relevance.');
+
+        /** @var Select $sub */
+        $sub = $unionRaw['queries'][0];
+        $subSelect = $sub->getRaw()['select'];
+        $this->assertContains(['id', 'name'], $subSelect, 'F6: notStorable name without select expr must fall back to id AS name.');
+        $this->assertNotContains('name', $subSelect);
+        $this->assertContains(['VALUE:', 'status'], $subSelect, 'F6: noSelect statusField must fall back to VALUE:.');
+        $this->assertNotContains(['status', 'status'], $subSelect);
+
+        $returnedIds = [];
+        foreach ($result->getCollection() as $entity) {
+            $returnedIds[] = $entity->getId();
+        }
+        $this->assertSame(['a-1', 'a-3'], $returnedIds, 'F6: Phase-2 hydration must exclude entity denied by checkEntityRead().');
+        $this->assertSame(
+            \Espo\Core\Record\Collection::TOTAL_HAS_MORE,
+            $result->getTotal(),
+            'F6: TOTAL_HAS_MORE must reflect raw UNION row count > maxSize even when a row is filtered/deduped.'
+        );
     }
 }
