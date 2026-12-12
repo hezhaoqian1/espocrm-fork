@@ -29,7 +29,10 @@
 
 namespace tests\unit\Espo\Modules\Crm\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\AclManager;
+use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
@@ -212,6 +215,8 @@ class SubmitPopupRemindersTest extends TestCase
 
         // Zero N+1 individual entity loads, saves, or deletes.
         $this->assertSame([], $harness['getEntityByIdCalls']);
+        $this->assertSame([], $harness['userGetByIdCalls']);
+        $this->assertSame([], $harness['repoGetByIdCalls']);
         $this->assertSame([], $harness['saveEntityCalls']);
         $this->assertSame([], $harness['deleteFromDbCalls']);
 
@@ -855,6 +860,363 @@ class SubmitPopupRemindersTest extends TestCase
         $this->assertSame(['r-zero', 'r-nc', 'r-bc'], array_column($wsByUser["\0" . '0'], 'id'));
     }
 
+    public function testCaseInsensitiveCollationDoesNotDeleteLiveRemindersAndPreservesAttendeeChecks(): void
+    {
+        $u1 = $this->createUser('user1');
+        $u2 = $this->createUser('user2');
+
+        $m1 = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'meet1', [
+            'name' => 'CI Meeting 1',
+            'dateStart' => '2026-12-11 10:00:00',
+            'dateStartDate' => '2026-12-11',
+        ]);
+        $m2 = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'meet2', [
+            'name' => 'CI Meeting 2',
+            'dateStart' => '2026-12-11 11:00:00',
+            'dateStartDate' => null,
+        ]);
+        $m3 = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'meet3', [
+            'name' => 'CI Meeting 3',
+            'dateStart' => '2026-12-11 12:00:00',
+            'dateStartDate' => null,
+        ]);
+
+        $reminders = [
+            // Case-mismatched userId + entityId (duplicated across r1 & r2 -> fallback getById cached!).
+            $this->createReminder('r1', 'USER1', Meeting::ENTITY_TYPE, 'MEET1'),
+            $this->createReminder('r2', 'USER1', Meeting::ENTITY_TYPE, 'MEET1'),
+            // Declined user whose Reminder has uppercase FK, MeetingUser has canonical lowercase IDs.
+            $this->createReminder('r3', 'USER2', Meeting::ENTITY_TYPE, 'MEET1'),
+            // Declined user where MeetingUser itself has case-mismatched FKs.
+            $this->createReminder('r4', 'USER1', Meeting::ENTITY_TYPE, 'MEET2'),
+            // Same chunk has BOTH exact 'meet3' and case-variant 'MEET3' (plus PAD-SPACE trailing space 'meet3 ').
+            $this->createReminder('r5', 'user1', Meeting::ENTITY_TYPE, 'meet3'),
+            $this->createReminder('r6', 'USER1', Meeting::ENTITY_TYPE, 'MEET3'),
+            $this->createReminder('r7', 'user1 ', Meeting::ENTITY_TYPE, 'meet3 '),
+            // Genuinely missing entity -> must still be deleted.
+            $this->createReminder('r8', 'USER1', Meeting::ENTITY_TYPE, 'M-MISSING'),
+        ];
+
+        $harness = $this->createHarness(
+            reminders: $reminders,
+            entitiesByType: [Meeting::ENTITY_TYPE => [$m1, $m2, $m3]],
+            statusRowsByMiddleType: [
+                'MeetingUser' => [
+                    ['entityId' => 'meet1', 'userId' => 'user1', 'status' => Meeting::ATTENDEE_STATUS_ACCEPTED],
+                    ['entityId' => 'meet1', 'userId' => 'user2', 'status' => Meeting::ATTENDEE_STATUS_DECLINED],
+                    ['entityId' => 'MEET2', 'userId' => 'USER1', 'status' => Meeting::ATTENDEE_STATUS_DECLINED],
+                    ['entityId' => 'meet3', 'userId' => 'user1', 'status' => Meeting::ATTENDEE_STATUS_ACCEPTED],
+                ],
+            ],
+            failOnLinkMultipleLoad: true,
+            users: [$u1, $u2],
+            caseInsensitiveLookup: true,
+        );
+
+        $harness['job']->run();
+
+        // Only declined (r3, r4) and genuinely missing (r8) reminders deleted; NO live reminders destroyed!
+        $this->assertCount(1, $harness['deleteQueries']);
+        $this->canonicalizeIdListWhere($harness['deleteQueries'][0]->getRaw()['whereClause'], ['r3', 'r4', 'r8']);
+
+        // All 5 live reminders submitted and grouped under canonical userId 'user1'.
+        $this->assertCount(1, $harness['updateQueries']);
+        $this->canonicalizeIdListWhere($harness['updateQueries'][0]->getRaw()['whereClause'], ['r1', 'r2', 'r5', 'r6', 'r7']);
+
+        $this->assertCount(1, $harness['wsSubmissions']);
+        $this->assertSame('user1', $harness['wsSubmissions'][0]['userId']);
+        $this->assertSame(
+            ['r1', 'r2', 'r5', 'r6', 'r7'],
+            array_column($harness['wsSubmissions'][0]['data']['list'], 'id'),
+        );
+        $this->assertSame('meet1', $harness['wsSubmissions'][0]['data']['list'][0]['data']->id);
+        $this->assertSame('meet3', $harness['wsSubmissions'][0]['data']['list'][3]['data']->id);
+
+        // Attendee status query used canonical stored entity/user IDs (deduplicated!).
+        $this->assertCount(1, $harness['selectQueries']);
+        $this->assertSame(
+            [
+                'meetingId' => ['meet1', 'meet2', 'meet3'],
+                'userId' => ['user1', 'user2'],
+                Attribute::DELETED => false,
+            ],
+            $harness['selectQueries'][0]->getRaw()['whereClause'],
+        );
+
+        // Duplicate mismatched IDs ('USER1', 'MEET1') hit getById at most once each!
+        $this->assertSame(1, count(array_keys($harness['userGetByIdCalls'], 'USER1', true)));
+        $this->assertSame(
+            1,
+            count(array_filter(
+                $harness['repoGetByIdCalls'],
+                static fn (array $call): bool => $call === [Meeting::ENTITY_TYPE, 'MEET1'],
+            )),
+        );
+    }
+
+    public function testCaseSensitiveCollationDoesNotFalseMatchDifferentCaseIds(): void
+    {
+        $u1 = $this->createUser('user1');
+        $m1 = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'meet1', [
+            'name' => 'CS Meeting',
+            'dateStart' => '2026-12-11 10:00:00',
+        ]);
+
+        // Under case-sensitive DB (e.g. PostgreSQL), 'MEET1' and 'USER1' do NOT exist when only 'meet1'/'user1' exist.
+        $reminders = [
+            $this->createReminder('r-exact', 'user1', Meeting::ENTITY_TYPE, 'meet1'),
+            $this->createReminder('r-upper-entity', 'user1', Meeting::ENTITY_TYPE, 'MEET1'),
+            $this->createReminder('r-upper-user', 'USER1', Meeting::ENTITY_TYPE, 'meet1'),
+            $this->createReminder('r-unrelated-missing', 'user1', Meeting::ENTITY_TYPE, 'other-missing'),
+        ];
+
+        $harness = $this->createHarness(
+            reminders: $reminders,
+            entitiesByType: [Meeting::ENTITY_TYPE => [$m1]],
+            statusRowsByMiddleType: ['MeetingUser' => []],
+            failOnLinkMultipleLoad: true,
+            users: [$u1],
+            caseInsensitiveLookup: false,
+        );
+
+        $harness['job']->run();
+
+        $this->assertCount(1, $harness['deleteQueries']);
+        $this->canonicalizeIdListWhere(
+            $harness['deleteQueries'][0]->getRaw()['whereClause'],
+            ['r-upper-entity', 'r-upper-user', 'r-unrelated-missing'],
+        );
+
+        $this->assertCount(1, $harness['updateQueries']);
+        $this->assertSame([Attribute::ID => ['r-exact']], $harness['updateQueries'][0]->getRaw()['whereClause']);
+
+        $this->assertCount(1, $harness['wsSubmissions']);
+        $this->assertSame('user1', $harness['wsSubmissions'][0]['userId']);
+        $this->assertSame(['r-exact'], array_column($harness['wsSubmissions'][0]['data']['list'], 'id'));
+
+        // Unrelated missing ASCII ID 'other-missing' must NOT trigger an N+1 getById() call.
+        $this->assertNotContains([Meeting::ENTITY_TYPE, 'other-missing'], $harness['repoGetByIdCalls']);
+    }
+
+    public function testAclEnforcementFieldRedactionAndTaskDefaultDateEnd(): void
+    {
+        // Remove reminders.dateField from Task defs to exercise the hardcoded Task => 'dateEnd' default.
+        $this->rawDefsMap[Task::ENTITY_TYPE]['fields'] = [
+            'reminders' => ['type' => 'jsonArray'],
+        ];
+        $this->rebuildMetadata();
+
+        $uActive = $this->createUser('u-active', isActive: true, isPortal: false);
+        $uInactive = $this->createUser('u-inactive', isActive: false, isPortal: false);
+        $uPortal = $this->createUser('u-portal', isActive: true, isPortal: true);
+        $uNoAcl = $this->createUser('u-no-acl', isActive: true, isPortal: false);
+        $uMaskName = $this->createUser('u-mask-name', isActive: true, isPortal: false);
+        $uMaskDate = $this->createUser('u-mask-date', isActive: true, isPortal: false);
+
+        $mAllowed = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'm-ok', [
+            'name' => 'Secret Meeting',
+            'dateStart' => '2026-12-11 10:00:00',
+            'dateStartDate' => '2026-12-11',
+        ]);
+        $mDenied = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'm-denied', [
+            'name' => 'Denied Meeting',
+            'dateStart' => '2026-12-11 11:00:00',
+        ]);
+        $mNotImpl = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'm-not-impl', [
+            'name' => 'NotImpl Meeting',
+            'dateStart' => '2026-12-11 12:00:00',
+        ]);
+        $mOnlyInactive = $this->createTargetEntity(Meeting::ENTITY_TYPE, 'm-inactive-only', [
+            'name' => 'Should Not Load',
+            'dateStart' => '2026-12-11 13:00:00',
+        ]);
+        $t1 = $this->createTargetEntity(Task::ENTITY_TYPE, 't-default', [
+            'name' => 'Default Task',
+            'dateStart' => '2026-12-10 09:00:00',
+            'dateEnd' => '2026-12-11 18:00:00',
+            'dateEndDate' => '2026-12-11',
+        ]);
+
+        $reminders = [
+            $this->createReminder('r-inactive', 'u-inactive', Meeting::ENTITY_TYPE, 'm-inactive-only'),
+            $this->createReminder('r-portal', 'u-portal', Meeting::ENTITY_TYPE, 'm-inactive-only'),
+            $this->createReminder('r-missing-user', 'u-ghost', Meeting::ENTITY_TYPE, 'm-inactive-only'),
+            $this->createReminder('r-not-avail-1', 'u-no-acl', Meeting::ENTITY_TYPE, 'm-inactive-only'),
+            $this->createReminder('r-not-avail-2', 'u-no-acl', Meeting::ENTITY_TYPE, 'm-ok'),
+            $this->createReminder('r-denied', 'u-active', Meeting::ENTITY_TYPE, 'm-denied'),
+            $this->createReminder('r-not-impl', 'u-active', Meeting::ENTITY_TYPE, 'm-not-impl'),
+            $this->createReminder('r-mask-name', 'u-mask-name', Meeting::ENTITY_TYPE, 'm-ok'),
+            $this->createReminder('r-mask-date', 'u-mask-date', Meeting::ENTITY_TYPE, 'm-ok'),
+            $this->createReminder('r-task-ok', 'u-active', Task::ENTITY_TYPE, 't-default'),
+            $this->createReminder('r-task-mask-date', 'u-mask-date', Task::ENTITY_TYPE, 't-default'),
+        ];
+
+        $aclProviderCallsByUser = [];
+        $checkFieldCalls = [];
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkEntityRead')->willReturnCallback(
+            static function (User $user, Entity $entity): bool {
+                if ($entity->getId() === 'm-denied') {
+                    return false;
+                }
+
+                if ($entity->getId() === 'm-not-impl') {
+                    throw new NotImplemented('No ACL implementation');
+                }
+
+                return true;
+            }
+        );
+        $aclManager->method('checkField')->willReturnCallback(
+            static function (User $user, string $entityType, string $field) use (&$checkFieldCalls): bool {
+                $checkFieldCalls[] = [$user->getId(), $entityType, $field];
+
+                if ($user->getId() === 'u-mask-name' && $field === Field::NAME) {
+                    return false;
+                }
+
+                if ($user->getId() === 'u-mask-date' && ($field === 'dateStart' || $field === 'dateEnd')) {
+                    return false;
+                }
+
+                return true;
+            }
+        );
+
+        $harness = $this->createHarness(
+            reminders: $reminders,
+            entitiesByType: [
+                Meeting::ENTITY_TYPE => [$mAllowed, $mDenied, $mNotImpl, $mOnlyInactive],
+                Task::ENTITY_TYPE => [$t1],
+            ],
+            statusRowsByMiddleType: ['MeetingUser' => []],
+            failOnLinkMultipleLoad: true,
+            users: [$uActive, $uInactive, $uPortal, $uNoAcl, $uMaskName, $uMaskDate],
+            userAclManagerResolver: static function (User $user) use ($aclManager, &$aclProviderCallsByUser): AclManager {
+                $uid = $user->getId();
+                $aclProviderCallsByUser[$uid] = ($aclProviderCallsByUser[$uid] ?? 0) + 1;
+
+                if ($uid === 'u-no-acl') {
+                    throw new NotAvailable('ACL unavailable');
+                }
+
+                return $aclManager;
+            },
+        );
+
+        $harness['job']->run();
+
+        // UserAclManagerProvider::get() called once for u-no-acl (NotAvailable cached across r-not-avail-1 & r-not-avail-2)
+        // and never called for inactive/portal users.
+        $this->assertSame(1, $aclProviderCallsByUser['u-no-acl'] ?? 0);
+        $this->assertArrayNotHasKey('u-inactive', $aclProviderCallsByUser);
+        $this->assertArrayNotHasKey('u-portal', $aclProviderCallsByUser);
+
+        // m-inactive-only was never loaded because every user referencing it was rejected before target hydration.
+        $loadedMeetingIds = [];
+        foreach ($harness['batchLoadCalls'] as $call) {
+            if ($call['entityType'] === Meeting::ENTITY_TYPE) {
+                $loadedMeetingIds = array_merge($loadedMeetingIds, $call['ids']);
+            }
+        }
+        $this->assertNotContains('m-inactive-only', $loadedMeetingIds);
+
+        // Attendee status query only ran for authorized meeting 'm-ok' (never m-denied or m-not-impl).
+        $this->assertCount(1, $harness['selectQueries']);
+        $this->assertSame(['m-ok'], $harness['selectQueries'][0]->getRaw()['whereClause']['meetingId']);
+
+        // All rejected reminders deleted in one batch.
+        $this->assertCount(1, $harness['deleteQueries']);
+        $this->canonicalizeIdListWhere(
+            $harness['deleteQueries'][0]->getRaw()['whereClause'],
+            [
+                'r-inactive',
+                'r-portal',
+                'r-missing-user',
+                'r-not-avail-1',
+                'r-not-avail-2',
+                'r-denied',
+                'r-not-impl',
+            ],
+        );
+
+        // Authorized reminders marked submitted.
+        $this->assertCount(1, $harness['updateQueries']);
+        $this->canonicalizeIdListWhere(
+            $harness['updateQueries'][0]->getRaw()['whereClause'],
+            ['r-mask-name', 'r-mask-date', 'r-task-ok', 'r-task-mask-date'],
+        );
+
+        $wsByUser = [];
+        foreach ($harness['wsSubmissions'] as $sub) {
+            $wsByUser[$sub['userId']] = $sub['data']['list'];
+        }
+
+        // checkField(name) => false masks name to null while preserving dateStart/dateStartDate.
+        $this->assertEquals(
+            (object) [
+                'id' => 'm-ok',
+                'entityType' => Meeting::ENTITY_TYPE,
+                'name' => null,
+                'dateField' => 'dateStart',
+                'attributes' => (object) [
+                    'dateStart' => '2026-12-11 10:00:00',
+                    'dateStartDate' => '2026-12-11',
+                ],
+            ],
+            $wsByUser['u-mask-name'][0]['data'],
+        );
+
+        // checkField(dateStart) => false masks both dateStart & dateStartDate to null while preserving name.
+        $this->assertEquals(
+            (object) [
+                'id' => 'm-ok',
+                'entityType' => Meeting::ENTITY_TYPE,
+                'name' => 'Secret Meeting',
+                'dateField' => 'dateStart',
+                'attributes' => (object) [
+                    'dateStart' => null,
+                    'dateStartDate' => null,
+                ],
+            ],
+            $wsByUser['u-mask-date'][0]['data'],
+        );
+
+        // Task without reminders.dateField metadata defaults to dateEnd and checks ACL on dateEnd.
+        $this->assertEquals(
+            (object) [
+                'id' => 't-default',
+                'entityType' => Task::ENTITY_TYPE,
+                'name' => 'Default Task',
+                'dateField' => 'dateEnd',
+                'attributes' => (object) [
+                    'dateEnd' => '2026-12-11 18:00:00',
+                    'dateEndDate' => '2026-12-11',
+                ],
+            ],
+            $wsByUser['u-active'][0]['data'],
+        );
+
+        // Task with checkField('Task', 'dateEnd') => false masks dateEnd & dateEndDate to null.
+        $this->assertEquals(
+            (object) [
+                'id' => 't-default',
+                'entityType' => Task::ENTITY_TYPE,
+                'name' => 'Default Task',
+                'dateField' => 'dateEnd',
+                'attributes' => (object) [
+                    'dateEnd' => null,
+                    'dateEndDate' => null,
+                ],
+            ],
+            $wsByUser['u-mask-date'][1]['data'],
+        );
+
+        $this->assertContains(['u-active', Task::ENTITY_TYPE, 'dateEnd'], $checkFieldCalls);
+        $this->assertContains(['u-mask-date', Task::ENTITY_TYPE, 'dateEnd'], $checkFieldCalls);
+    }
+
     /**
      * Asserts that $where has only Attribute::ID matching $expectedIds (as a set) and returns $where normalized.
      *
@@ -885,10 +1247,14 @@ class SubmitPopupRemindersTest extends TestCase
      * @param array<string, list<array<string, mixed>>> $statusRowsByMiddleType
      * @param list<string> $nonRdbTypes
      * @param (\Closure(string): void)|null $onDefsGetEntity
+     * @param list<User>|null $users
+     * @param (\Closure(User): AclManager)|null $userAclManagerResolver
      * @return array{
      *     job: SubmitPopupReminders,
      *     userBatchLoadCalls: list<array{ids: list<string>, sth: bool}>,
+     *     userGetByIdCalls: list<string>,
      *     batchLoadCalls: list<array{entityType: string, ids: list<string>, sth: bool}>,
+     *     repoGetByIdCalls: list<array{string, string}>,
      *     getEntityByIdCalls: list<array{string, string}>,
      *     selectQueries: list<Select>,
      *     deleteQueries: list<Delete>,
@@ -907,9 +1273,14 @@ class SubmitPopupRemindersTest extends TestCase
         bool $failOnLinkMultipleLoad = false,
         ?string $wsThrowForUserId = null,
         ?\Closure $onDefsGetEntity = null,
+        ?array $users = null,
+        bool $caseInsensitiveLookup = false,
+        ?\Closure $userAclManagerResolver = null,
     ): array {
         $userBatchLoadCalls = [];
+        $userGetByIdCalls = [];
         $batchLoadCalls = [];
+        $repoGetByIdCalls = [];
         $getEntityByIdCalls = [];
         $selectQueries = [];
         $deleteQueries = [];
@@ -918,6 +1289,10 @@ class SubmitPopupRemindersTest extends TestCase
         $deleteFromDbCalls = [];
         $wsSubmissions = [];
         $loggedErrors = [];
+
+        $lookupKey = static fn (string $id): string => $caseInsensitiveLookup
+            ? "\0" . mb_strtolower(rtrim($id, ' '), 'UTF-8')
+            : "\0" . $id;
 
         $config = $this->createMock(Config::class);
         $config->method('get')
@@ -961,27 +1336,36 @@ class SubmitPopupRemindersTest extends TestCase
         );
 
         $userIndex = [];
-        foreach ($reminders as $reminder) {
-            $uid = $reminder->getUserId();
-
-            if ($uid === null || $uid === '') {
-                continue;
+        if ($users !== null) {
+            foreach ($users as $user) {
+                $userIndex[$lookupKey($user->getId())] = $user;
             }
+        } else {
+            foreach ($reminders as $reminder) {
+                $uid = $reminder->getUserId();
 
-            $uKey = "\0" . $uid;
+                if ($uid === null || $uid === '') {
+                    continue;
+                }
 
-            if (!isset($userIndex[$uKey])) {
-                $user = $this->createMock(User::class);
-                $user->method('getId')->willReturn($uid);
-                $user->method('isActive')->willReturn(true);
-                $user->method('isPortal')->willReturn(false);
-                $userIndex[$uKey] = $user;
+                $uKey = $lookupKey($uid);
+
+                if (!isset($userIndex[$uKey])) {
+                    $userIndex[$uKey] = $this->createUser($uid);
+                }
             }
         }
 
         $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->willReturnCallback(
+            function (string $id) use ($userIndex, &$userGetByIdCalls, $lookupKey): ?User {
+                $userGetByIdCalls[] = $id;
+
+                return $userIndex[$lookupKey($id)] ?? null;
+            }
+        );
         $userRepo->method('where')->willReturnCallback(
-            function (array $where) use ($userIndex, &$userBatchLoadCalls): RDBSelectBuilder {
+            function (array $where) use ($userIndex, &$userBatchLoadCalls, $lookupKey): RDBSelectBuilder {
                 $ids = $where[Attribute::ID] ?? [];
                 /** @var list<string> $idList */
                 $idList = is_array($ids) ? array_values($ids) : [(string) $ids];
@@ -995,17 +1379,22 @@ class SubmitPopupRemindersTest extends TestCase
                     return $builder;
                 });
                 $builder->method('find')->willReturnCallback(
-                    function () use ($idList, $userIndex, &$userBatchLoadCalls, &$useSth): EntityCollection {
+                    function () use ($idList, $userIndex, &$userBatchLoadCalls, &$useSth, $lookupKey): EntityCollection {
                         $userBatchLoadCalls[] = [
                             'ids' => $idList,
                             'sth' => $useSth,
                         ];
 
                         $found = [];
+                        $seenStored = [];
                         foreach ($idList as $id) {
-                            $key = "\0" . $id;
+                            $key = $lookupKey($id);
                             if (isset($userIndex[$key])) {
-                                $found[] = $userIndex[$key];
+                                $storedKey = "\0" . $userIndex[$key]->getId();
+                                if (!isset($seenStored[$storedKey])) {
+                                    $seenStored[$storedKey] = true;
+                                    $found[] = $userIndex[$key];
+                                }
                             }
                         }
 
@@ -1020,7 +1409,7 @@ class SubmitPopupRemindersTest extends TestCase
         $entityIndexByType = [];
         foreach ($entitiesByType as $entityType => $list) {
             foreach ($list as $entity) {
-                $entityIndexByType[$entityType]["\0" . $entity->getId()] = $entity;
+                $entityIndexByType[$entityType][$lookupKey($entity->getId())] = $entity;
             }
         }
 
@@ -1065,8 +1454,16 @@ class SubmitPopupRemindersTest extends TestCase
                 $repo->method('getRelation')->willReturn($relation);
             }
 
+            $repo->method('getById')->willReturnCallback(
+                function (string $id) use ($entityType, $entityIndexByType, &$repoGetByIdCalls, $lookupKey): ?Entity {
+                    $repoGetByIdCalls[] = [$entityType, $id];
+
+                    return $entityIndexByType[$entityType][$lookupKey($id)] ?? null;
+                }
+            );
+
             $repo->method('where')->willReturnCallback(
-                function (array $where) use ($entityType, $entityIndexByType, &$batchLoadCalls): RDBSelectBuilder {
+                function (array $where) use ($entityType, $entityIndexByType, &$batchLoadCalls, $lookupKey): RDBSelectBuilder {
                     $ids = $where[Attribute::ID] ?? [];
                     /** @var list<string> $idList */
                     $idList = is_array($ids) ? array_values($ids) : [(string) $ids];
@@ -1080,7 +1477,7 @@ class SubmitPopupRemindersTest extends TestCase
                         return $builder;
                     });
                     $builder->method('find')->willReturnCallback(
-                        function () use ($entityType, $idList, $entityIndexByType, &$batchLoadCalls, &$useSth): EntityCollection {
+                        function () use ($entityType, $idList, $entityIndexByType, &$batchLoadCalls, &$useSth, $lookupKey): EntityCollection {
                             $batchLoadCalls[] = [
                                 'entityType' => $entityType,
                                 'ids' => $idList,
@@ -1088,10 +1485,16 @@ class SubmitPopupRemindersTest extends TestCase
                             ];
 
                             $found = [];
+                            $seenStored = [];
                             foreach ($idList as $id) {
-                                $key = "\0" . $id;
+                                $key = $lookupKey($id);
                                 if (isset($entityIndexByType[$entityType][$key])) {
-                                    $found[] = $entityIndexByType[$entityType][$key];
+                                    $entity = $entityIndexByType[$entityType][$key];
+                                    $storedKey = "\0" . $entity->getId();
+                                    if (!isset($seenStored[$storedKey])) {
+                                        $seenStored[$storedKey] = true;
+                                        $found[] = $entity;
+                                    }
                                 }
                             }
 
@@ -1108,7 +1511,7 @@ class SubmitPopupRemindersTest extends TestCase
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')->willReturnCallback(
-            function (Query $query) use (&$selectQueries, &$deleteQueries, &$updateQueries, $statusRowsByMiddleType): PDOStatement {
+            function (Query $query) use (&$selectQueries, &$deleteQueries, &$updateQueries, $statusRowsByMiddleType, $lookupKey): PDOStatement {
                 if ($query instanceof Select) {
                     $selectQueries[] = $query;
                     $middleType = (string) ($query->getFrom() ?? '');
@@ -1127,7 +1530,7 @@ class SubmitPopupRemindersTest extends TestCase
                         if ($k === 'userId' || str_ends_with((string) $k, 'UserId')) {
                             $userFilter = [];
                             foreach ((array) $v as $item) {
-                                $userFilter["\0" . (string) $item] = true;
+                                $userFilter[$lookupKey((string) $item)] = true;
                             }
 
                             continue;
@@ -1135,14 +1538,14 @@ class SubmitPopupRemindersTest extends TestCase
 
                         $entityFilter = [];
                         foreach ((array) $v as $item) {
-                            $entityFilter["\0" . (string) $item] = true;
+                            $entityFilter[$lookupKey((string) $item)] = true;
                         }
                     }
 
                     $filtered = [];
                     foreach ($allRows as $row) {
-                        $eOk = $entityFilter === null || isset($entityFilter["\0" . (string) ($row['entityId'] ?? '')]);
-                        $uOk = $userFilter === null || isset($userFilter["\0" . (string) ($row['userId'] ?? '')]);
+                        $eOk = $entityFilter === null || isset($entityFilter[$lookupKey((string) ($row['entityId'] ?? ''))]);
+                        $uOk = $userFilter === null || isset($userFilter[$lookupKey((string) ($row['userId'] ?? ''))]);
 
                         if ($eOk && $uOk) {
                             $filtered[] = $row;
@@ -1224,10 +1627,10 @@ class SubmitPopupRemindersTest extends TestCase
             });
         $entityManager->method('getEntityById')
             ->willReturnCallback(
-                function (string $type, string $id) use ($entityIndexByType, &$getEntityByIdCalls): ?Entity {
+                function (string $type, string $id) use ($entityIndexByType, &$getEntityByIdCalls, $lookupKey): ?Entity {
                     $getEntityByIdCalls[] = [$type, $id];
 
-                    return $entityIndexByType[$type]["\0" . $id] ?? null;
+                    return $entityIndexByType[$type][$lookupKey($id)] ?? null;
                 }
             );
         $entityManager->method('saveEntity')
@@ -1249,14 +1652,20 @@ class SubmitPopupRemindersTest extends TestCase
         $aclManager->method('checkField')->willReturn(true);
 
         $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
-        $userAclManagerProvider->method('get')->willReturn($aclManager);
+        if ($userAclManagerResolver !== null) {
+            $userAclManagerProvider->method('get')->willReturnCallback($userAclManagerResolver);
+        } else {
+            $userAclManagerProvider->method('get')->willReturn($aclManager);
+        }
 
         $job = new SubmitPopupReminders($entityManager, $config, $wsSubmission, $log, $wsConfig, $userAclManagerProvider);
 
         return [
             'job' => $job,
             'userBatchLoadCalls' => &$userBatchLoadCalls,
+            'userGetByIdCalls' => &$userGetByIdCalls,
             'batchLoadCalls' => &$batchLoadCalls,
+            'repoGetByIdCalls' => &$repoGetByIdCalls,
             'getEntityByIdCalls' => &$getEntityByIdCalls,
             'selectQueries' => &$selectQueries,
             'deleteQueries' => &$deleteQueries,
@@ -1266,6 +1675,16 @@ class SubmitPopupRemindersTest extends TestCase
             'wsSubmissions' => &$wsSubmissions,
             'loggedErrors' => &$loggedErrors,
         ];
+    }
+
+    private function createUser(string $id, bool $isActive = true, bool $isPortal = false): User
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn($id);
+        $user->method('isActive')->willReturn($isActive);
+        $user->method('isPortal')->willReturn($isPortal);
+
+        return $user;
     }
 
     private function createReminder(string $id, string $userId, string $entityType, string $entityId): Reminder

@@ -831,4 +831,70 @@ class ServiceBatchOverflowTest extends TestCase
 
         return $service;
     }
+
+    public function testReadAndListLoadProcessorCacheInvalidatesWhenUserOrAclChanges(): void
+    {
+        $userA = $this->createMock(User::class);
+        $userB = $this->createMock(User::class);
+        $aclA = $this->createMock(Acl::class);
+        $aclB = $this->createMock(Acl::class);
+
+        $readProcessorA = $this->createMock(\Espo\Core\FieldProcessing\ReadLoadProcessor::class);
+        $readProcessorA->expects($this->exactly(2))->method('process');
+        $readProcessorB = $this->createMock(\Espo\Core\FieldProcessing\ReadLoadProcessor::class);
+        $readProcessorB->expects($this->once())->method('processCollection');
+        $readProcessorC = $this->createMock(\Espo\Core\FieldProcessing\ReadLoadProcessor::class);
+        $readProcessorC->expects($this->once())->method('process');
+
+        $readCreateUsers = [];
+        $readCreateAcls = [];
+        $readCallIdx = 0;
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            function (string $className, \Espo\Core\Binding\BindingContainer $binding) use (
+                &$readCreateUsers,
+                &$readCreateAcls,
+                &$readCallIdx,
+                $readProcessorA,
+                $readProcessorB,
+                $readProcessorC,
+            ): object {
+                $this->assertSame(\Espo\Core\FieldProcessing\ReadLoadProcessor::class, $className);
+
+                $readCreateUsers[] = $binding->getByInterface(User::class)->getValue();
+                $readCreateAcls[] = $binding->getByInterface(Acl::class)->getValue();
+
+                return match ($readCallIdx++) {
+                    0 => $readProcessorA,
+                    1 => $readProcessorB,
+                    default => $readProcessorC,
+                };
+            }
+        );
+
+        /** @var Service<Entity> $service */
+        $service = new Service($this->createMock(SelectBuilderFactory::class), 'Account');
+        $service->setInjectableFactory($injectableFactory);
+        $service->setUser($userA);
+        $service->setAcl($aclA);
+
+        $e1 = new BaseEntity('Account', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $e1->set('id', 'a1');
+
+        // Same user+acl -> reused cache (only 1 creation for 2 calls).
+        $service->loadAdditionalFields($e1);
+        $service->loadAdditionalFields($e1);
+
+        // Switch User -> MUST rebuild ReadLoadProcessor bound to $userB!
+        $service->setUser($userB);
+        $service->loadAdditionalFieldsForCollection([$e1]);
+
+        // Switch Acl -> MUST rebuild ReadLoadProcessor bound to $aclB!
+        $service->setAcl($aclB);
+        $service->loadAdditionalFields($e1);
+
+        $this->assertSame([$userA, $userB, $userB], $readCreateUsers);
+        $this->assertSame([$aclA, $aclA, $aclB], $readCreateAcls);
+    }
 }

@@ -179,15 +179,17 @@ class SubmitPopupReminders implements JobDataLess
                     continue;
                 }
 
-                if (!array_key_exists($userKey, $aclManagerByUserKey)) {
+                $canonicalUserKey = "\0" . $user->getId();
+
+                if (!array_key_exists($canonicalUserKey, $aclManagerByUserKey)) {
                     try {
-                        $aclManagerByUserKey[$userKey] = $this->userAclManagerProvider->get($user);
+                        $aclManagerByUserKey[$canonicalUserKey] = $this->userAclManagerProvider->get($user);
                     } catch (NotAvailable) {
-                        $aclManagerByUserKey[$userKey] = null;
+                        $aclManagerByUserKey[$canonicalUserKey] = null;
                     }
                 }
 
-                if ($aclManagerByUserKey[$userKey] === null) {
+                if ($aclManagerByUserKey[$canonicalUserKey] === null) {
                     $reminderIdsToDelete["\0" . $entry['reminderId']] = $entry['reminderId'];
 
                     continue;
@@ -210,11 +212,9 @@ class SubmitPopupReminders implements JobDataLess
 
             foreach ($activeEntries as $entry) {
                 $reminderId = $entry['reminderId'];
-                $userId = $entry['userId'];
-                $userKey = "\0" . $userId;
+                $userKey = "\0" . $entry['userId'];
                 $entityType = $entry['entityType'];
-                $entityId = $entry['entityId'];
-                $entityKey = "\0" . $entityId;
+                $entityKey = "\0" . $entry['entityId'];
                 $entity = $entitiesByType[$entityType][$entityKey] ?? null;
 
                 if ($entity === null) {
@@ -224,7 +224,9 @@ class SubmitPopupReminders implements JobDataLess
                 }
 
                 $user = $usersByKey[$userKey];
-                $aclManager = $aclManagerByUserKey[$userKey];
+                $canonicalUserId = $user->getId();
+                $canonicalUserKey = "\0" . $canonicalUserId;
+                $aclManager = $aclManagerByUserKey[$canonicalUserKey] ?? null;
 
                 if ($aclManager === null) {
                     $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
@@ -244,13 +246,16 @@ class SubmitPopupReminders implements JobDataLess
                     continue;
                 }
 
+                $canonicalEntityId = $entity->getId();
+                $canonicalEntityKey = "\0" . $canonicalEntityId;
+
                 $authorizedEntries[] = [
                     'reminderId' => $reminderId,
-                    'userId' => $userId,
+                    'userId' => $canonicalUserId,
                     'user' => $user,
                     'aclManager' => $aclManager,
                     'entityType' => $entityType,
-                    'entityId' => $entityId,
+                    'entityId' => $canonicalEntityId,
                     'entity' => $entity,
                 ];
 
@@ -261,8 +266,8 @@ class SubmitPopupReminders implements JobDataLess
                     !$entity->has(self::ATTR_USERS_COLUMNS) &&
                     !$entity->isNew()
                 ) {
-                    $statusEntityIdsByType[$entityType][$entityKey] = $entityId;
-                    $userIdsByEntityByType[$entityType][$entityKey][$userKey] = $userId;
+                    $statusEntityIdsByType[$entityType][$canonicalEntityKey] = $canonicalEntityId;
+                    $userIdsByEntityByType[$entityType][$canonicalEntityKey][$canonicalUserKey] = $canonicalUserId;
                 }
             }
 
@@ -357,26 +362,13 @@ class SubmitPopupReminders implements JobDataLess
      */
     private function loadUsers(array $userIdMap): array
     {
-        $usersByKey = [];
-
         if ($userIdMap === []) {
-            return $usersByKey;
+            return [];
         }
 
         $repository = $this->entityManager->getRDBRepositoryByClass(User::class);
 
-        foreach (array_chunk(array_values($userIdMap), self::ENTITY_BATCH_SIZE) as $chunk) {
-            $collection = $repository
-                ->where([Attribute::ID => $chunk])
-                ->sth()
-                ->find();
-
-            foreach ($collection as $user) {
-                $usersByKey["\0" . $user->getId()] = $user;
-            }
-        }
-
-        return $usersByKey;
+        return $this->loadEntitiesByRdbBatch($repository, array_values($userIdMap));
     }
 
     /**
@@ -403,19 +395,92 @@ class SubmitPopupReminders implements JobDataLess
                 continue;
             }
 
-            foreach (array_chunk($idList, self::ENTITY_BATCH_SIZE) as $chunk) {
-                $collection = $repository
-                    ->where([Attribute::ID => $chunk])
-                    ->sth()
-                    ->find();
+            $entitiesByType[$entityType] = $this->loadEntitiesByRdbBatch($repository, $idList);
+        }
 
-                foreach ($collection as $entity) {
-                    $entitiesByType[$entityType]["\0" . $entity->getId()] = $entity;
+        return $entitiesByType;
+    }
+
+    /**
+     * @template TEntity of Entity
+     * @param RDBRepository<TEntity> $repository
+     * @param list<string> $idList
+     * @return array<string, TEntity>
+     */
+    private function loadEntitiesByRdbBatch(RDBRepository $repository, array $idList): array
+    {
+        /** @var array<string, TEntity> $entitiesByKey */
+        $entitiesByKey = [];
+
+        foreach (array_chunk($idList, self::ENTITY_BATCH_SIZE) as $chunk) {
+            /** @var array<string, true> $chunkSet */
+            $chunkSet = [];
+
+            foreach ($chunk as $requestedId) {
+                $chunkSet["\0" . $requestedId] = true;
+            }
+
+            $collection = $repository
+                ->where([Attribute::ID => $chunk])
+                ->sth()
+                ->find();
+
+            $hasReturnedRows = false;
+            $hasUnmatchedReturnedRow = false;
+            $hasNonAsciiReturnedRow = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+
+            foreach ($collection as $entity) {
+                $storedId = $entity->getId();
+                $storedKey = "\0" . $storedId;
+                $hasReturnedRows = true;
+
+                if (isset($chunkSet[$storedKey])) {
+                    $entitiesByKey[$storedKey] = $entity;
+                } else {
+                    $hasUnmatchedReturnedRow = true;
+                }
+
+                $returnedFoldedSet["\0" . strtolower(rtrim($storedId, ' '))] = true;
+
+                if (!$hasNonAsciiReturnedRow && preg_match('/[^\x20-\x7E]/', $storedId) === 1) {
+                    $hasNonAsciiReturnedRow = true;
+                }
+            }
+
+            if (!$hasReturnedRows) {
+                continue;
+            }
+
+            // Under non-binary collations (e.g. MariaDB CI/AI/PAD-SPACE or ICU), a requested FK ID
+            // may match a row whose stored ID differs in case/spacing/accents. Fall back at most once
+            // per distinct unmatched ID via getById() so the DB's native collation is authoritative.
+            foreach ($chunk as $requestedId) {
+                $requestedKey = "\0" . $requestedId;
+
+                if (isset($entitiesByKey[$requestedKey])) {
+                    continue;
+                }
+
+                if (
+                    !$hasUnmatchedReturnedRow &&
+                    !isset($returnedFoldedSet["\0" . strtolower(rtrim($requestedId, ' '))]) &&
+                    !$hasNonAsciiReturnedRow &&
+                    preg_match('/[^\x20-\x7E]/', $requestedId) !== 1
+                ) {
+                    continue;
+                }
+
+                $entity = $repository->getById($requestedId);
+
+                if ($entity !== null) {
+                    $entitiesByKey[$requestedKey] = $entity;
                 }
             }
         }
 
-        return $entitiesByType;
+        return $entitiesByKey;
     }
 
     /**
@@ -443,6 +508,7 @@ class SubmitPopupReminders implements JobDataLess
 
             /** @var array<string, mixed> $statusMap */
             $statusMap = [];
+            $hasUnmappedStatusRow = false;
             $userIdsByEntity = $userIdsByEntityByType[$entityType];
 
             foreach (array_chunk(array_values($entityIdMap), self::ENTITY_BATCH_SIZE) as $entityIdChunk) {
@@ -465,11 +531,14 @@ class SubmitPopupReminders implements JobDataLess
 
                     /** @var list<string> $scopedEntityIds */
                     $scopedEntityIds = [];
+                    /** @var array<string, true> $scopedEntitySet */
+                    $scopedEntitySet = [];
 
                     foreach ($entityIdChunk as $entityId) {
                         foreach ($userIdsByEntity["\0" . $entityId] as $userKey => $unused) {
                             if (isset($userChunkSet[$userKey])) {
                                 $scopedEntityIds[] = $entityId;
+                                $scopedEntitySet["\0" . $entityId] = true;
 
                                 break;
                             }
@@ -503,6 +572,11 @@ class SubmitPopupReminders implements JobDataLess
 
                     $sth = $queryExecutor->execute($query);
 
+                    /** @var array<string, list<string>>|null $foldedEntityIds */
+                    $foldedEntityIds = null;
+                    /** @var array<string, list<string>>|null $foldedUserIds */
+                    $foldedUserIds = null;
+
                     while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
                         $rawEntityId = $row['entityId'] ?? null;
                         $rawUserId = $row['userId'] ?? null;
@@ -517,19 +591,60 @@ class SubmitPopupReminders implements JobDataLess
                         $eId = (string) $rawEntityId;
                         $uId = (string) $rawUserId;
 
-                        if (!isset($userIdsByEntity["\0" . $eId]["\0" . $uId])) {
+                        if (isset($scopedEntitySet["\0" . $eId])) {
+                            $matchedEntityIds = [$eId];
+                        } else {
+                            $foldedEntityIds ??= $this->buildFoldedIdLookup($scopedEntityIds);
+                            $matchedEntityIds = $foldedEntityIds["\0" . mb_strtolower(rtrim($eId, ' '), 'UTF-8')] ?? [];
+                        }
+
+                        if (isset($userChunkSet["\0" . $uId])) {
+                            $matchedUserIds = [$uId];
+                        } else {
+                            $foldedUserIds ??= $this->buildFoldedIdLookup($userIdChunk);
+                            $matchedUserIds = $foldedUserIds["\0" . mb_strtolower(rtrim($uId, ' '), 'UTF-8')] ?? [];
+                        }
+
+                        if ($matchedEntityIds === [] || $matchedUserIds === []) {
+                            $hasUnmappedStatusRow = true;
+
                             continue;
                         }
 
-                        $statusMap["\0" . $eId . "\0" . $uId] = $row['status'] ?? null;
+                        foreach ($matchedEntityIds as $matchedEId) {
+                            foreach ($matchedUserIds as $matchedUId) {
+                                if (!isset($userIdsByEntity["\0" . $matchedEId]["\0" . $matchedUId])) {
+                                    continue;
+                                }
+
+                                $statusMap["\0" . $matchedEId . "\0" . $matchedUId] = $row['status'] ?? null;
+                            }
+                        }
                     }
                 }
             }
 
-            $statusMapsByType[$entityType] = $statusMap;
+            if (!$hasUnmappedStatusRow) {
+                $statusMapsByType[$entityType] = $statusMap;
+            }
         }
 
         return $statusMapsByType;
+    }
+
+    /**
+     * @param list<string> $idList
+     * @return array<string, list<string>>
+     */
+    private function buildFoldedIdLookup(array $idList): array
+    {
+        $map = [];
+
+        foreach ($idList as $id) {
+            $map["\0" . mb_strtolower(rtrim($id, ' '), 'UTF-8')][] = $id;
+        }
+
+        return $map;
     }
 
     /**

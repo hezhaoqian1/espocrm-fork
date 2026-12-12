@@ -176,14 +176,21 @@ class PopupNotificationsProvider implements Provider
         $statusTargetIdsByType = [];
 
         foreach ($entitiesByType as $entityType => $entityMap) {
-            foreach ($entityMap as $entityKey => $entity) {
-                try {
-                    $hasAccess = $aclManager->checkEntityRead($user, $entity);
-                } catch (NotImplemented) {
-                    $hasAccess = false;
-                }
+            foreach ($entityMap as $entity) {
+                $canonicalEntityId = $entity->getId();
+                $canonicalEntityKey = "\0" . $canonicalEntityId;
 
-                $accessByType[$entityType][$entityKey] = $hasAccess;
+                if (!array_key_exists($canonicalEntityKey, $accessByType[$entityType] ?? [])) {
+                    try {
+                        $hasAccess = $aclManager->checkEntityRead($user, $entity);
+                    } catch (NotImplemented) {
+                        $hasAccess = false;
+                    }
+
+                    $accessByType[$entityType][$canonicalEntityKey] = $hasAccess;
+                } else {
+                    $hasAccess = $accessByType[$entityType][$canonicalEntityKey];
+                }
 
                 if (
                     $hasAccess &&
@@ -193,7 +200,7 @@ class PopupNotificationsProvider implements Provider
                     !$entity->has(self::ATTR_USERS_COLUMNS) &&
                     !$entity->isNew()
                 ) {
-                    $statusTargetIdsByType[$entityType][$entityKey] = $entity->getId();
+                    $statusTargetIdsByType[$entityType][$canonicalEntityKey] = $canonicalEntityId;
                 }
             }
         }
@@ -214,11 +221,15 @@ class PopupNotificationsProvider implements Provider
                 continue;
             }
 
-            if (!($accessByType[$entityType][$entityKey] ?? false)) {
+            $canonicalEntityId = $entity->getId();
+            $canonicalEntityKey = "\0" . $canonicalEntityId;
+
+            if (!($accessByType[$entityType][$canonicalEntityKey] ?? false)) {
                 $reminderIdsToDelete["\0" . $reminderId] = $reminderId;
 
                 continue;
             }
+
             if (
                 $entity instanceof CoreEntity &&
                 $entity->hasLinkMultipleField(self::FIELD_USERS) &&
@@ -229,7 +240,7 @@ class PopupNotificationsProvider implements Provider
                     !$entity->isNew() &&
                     array_key_exists($entityType, $statusMapsByType)
                 ) {
-                    $status = $statusMapsByType[$entityType][$entityKey] ?? null;
+                    $status = $statusMapsByType[$entityType][$canonicalEntityKey] ?? null;
                 } else {
                     $status = $entity->getLinkMultipleColumn(self::FIELD_USERS, self::COLUMN_STATUS, $userId);
                 }
@@ -306,13 +317,70 @@ class PopupNotificationsProvider implements Provider
             }
 
             foreach (array_chunk($idList, self::ENTITY_BATCH_SIZE) as $chunk) {
+                /** @var array<string, true> $chunkSet */
+                $chunkSet = [];
+
+                foreach ($chunk as $requestedId) {
+                    $chunkSet["\0" . $requestedId] = true;
+                }
+
                 $collection = $repository
                     ->where([Attribute::ID => $chunk])
                     ->sth()
                     ->find();
 
+                $hasReturnedRows = false;
+                $hasUnmatchedReturnedRow = false;
+                $hasNonAsciiReturnedRow = false;
+                /** @var array<string, true> $returnedFoldedSet */
+                $returnedFoldedSet = [];
+
                 foreach ($collection as $entity) {
-                    $entitiesByType[$entityType]["\0" . $entity->getId()] = $entity;
+                    $storedId = $entity->getId();
+                    $storedKey = "\0" . $storedId;
+                    $hasReturnedRows = true;
+
+                    if (isset($chunkSet[$storedKey])) {
+                        $entitiesByType[$entityType][$storedKey] = $entity;
+                    } else {
+                        $hasUnmatchedReturnedRow = true;
+                    }
+
+                    $returnedFoldedSet["\0" . strtolower(rtrim($storedId, ' '))] = true;
+
+                    if (!$hasNonAsciiReturnedRow && preg_match('/[^\x20-\x7E]/', $storedId) === 1) {
+                        $hasNonAsciiReturnedRow = true;
+                    }
+                }
+
+                if (!$hasReturnedRows) {
+                    continue;
+                }
+
+                // Under non-binary collations (e.g. MariaDB CI/AI/PAD-SPACE or ICU), a requested FK ID
+                // may match a row whose stored ID differs in case/spacing/accents. Fall back at most once
+                // per distinct unmatched ID via getById() so the DB's native collation is authoritative.
+                foreach ($chunk as $requestedId) {
+                    $requestedKey = "\0" . $requestedId;
+
+                    if (isset($entitiesByType[$entityType][$requestedKey])) {
+                        continue;
+                    }
+
+                    if (
+                        !$hasUnmatchedReturnedRow &&
+                        !isset($returnedFoldedSet["\0" . strtolower(rtrim($requestedId, ' '))]) &&
+                        !$hasNonAsciiReturnedRow &&
+                        preg_match('/[^\x20-\x7E]/', $requestedId) !== 1
+                    ) {
+                        continue;
+                    }
+
+                    $entity = $repository->getById($requestedId);
+
+                    if ($entity !== null) {
+                        $entitiesByType[$entityType][$requestedKey] = $entity;
+                    }
                 }
             }
         }
@@ -344,8 +412,16 @@ class PopupNotificationsProvider implements Provider
 
             /** @var array<string, mixed> $statusMap */
             $statusMap = [];
+            $hasUnmappedStatusRow = false;
 
             foreach (array_chunk(array_values($idMap), self::ENTITY_BATCH_SIZE) as $chunk) {
+                /** @var array<string, true> $chunkSet */
+                $chunkSet = [];
+
+                foreach ($chunk as $entityId) {
+                    $chunkSet["\0" . $entityId] = true;
+                }
+
                 $where = [
                     $relation['distantKey'] => $userId,
                     $relation['nearKey'] => $chunk,
@@ -368,6 +444,9 @@ class PopupNotificationsProvider implements Provider
 
                 $sth = $queryExecutor->execute($query);
 
+                /** @var array<string, list<string>>|null $foldedEntityIds */
+                $foldedEntityIds = null;
+
                 while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
                     $rawEntityId = $row['entityId'] ?? null;
 
@@ -375,14 +454,48 @@ class PopupNotificationsProvider implements Provider
                         continue;
                     }
 
-                    $statusMap["\0" . (string) $rawEntityId] = $row['status'] ?? null;
+                    $eId = (string) $rawEntityId;
+
+                    if (isset($chunkSet["\0" . $eId])) {
+                        $matchedEntityIds = [$eId];
+                    } else {
+                        $foldedEntityIds ??= $this->buildFoldedIdLookup($chunk);
+                        $matchedEntityIds = $foldedEntityIds["\0" . mb_strtolower(rtrim($eId, ' '), 'UTF-8')] ?? [];
+                    }
+
+                    if ($matchedEntityIds === []) {
+                        $hasUnmappedStatusRow = true;
+
+                        continue;
+                    }
+
+                    foreach ($matchedEntityIds as $matchedEId) {
+                        $statusMap["\0" . $matchedEId] = $row['status'] ?? null;
+                    }
                 }
             }
 
-            $statusMapsByType[$entityType] = $statusMap;
+            if (!$hasUnmappedStatusRow) {
+                $statusMapsByType[$entityType] = $statusMap;
+            }
         }
 
         return $statusMapsByType;
+    }
+
+    /**
+     * @param list<string> $idList
+     * @return array<string, list<string>>
+     */
+    private function buildFoldedIdLookup(array $idList): array
+    {
+        $map = [];
+
+        foreach ($idList as $id) {
+            $map["\0" . mb_strtolower(rtrim($id, ' '), 'UTF-8')][] = $id;
+        }
+
+        return $map;
     }
 
     /**

@@ -346,7 +346,7 @@ class ProcessorTest extends TestCase
             ->with(ReadLoadProcessor::class, $this->anything())
             ->willReturn($readLoadProcessor);
 
-        $acl = $this->createAllowingAcl();
+        $acl = $this->createAllowingAcl(static fn (): bool => true);
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('user-1');
 
@@ -404,7 +404,7 @@ class ProcessorTest extends TestCase
             ->with(ReadLoadProcessor::class, $this->anything())
             ->willReturn($readLoadProcessor);
 
-        $acl = $this->createAllowingAcl();
+        $acl = $this->createAllowingAcl(static fn (): bool => true);
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('user-1');
 
@@ -431,7 +431,7 @@ class ProcessorTest extends TestCase
         $perEntityLoadedIds = [];
         $batchLoadedChunks = [];
 
-        $acl = $this->createAllowingAcl();
+        $acl = $this->createAllowingAcl(static fn (): bool => true);
         $user = $this->createMock(User::class);
         $user->method('getId')->willReturn('user-1');
 
@@ -1334,5 +1334,100 @@ class ProcessorTest extends TestCase
         $this->assertSame(3, $resultAllMissing->getCount());
         $this->assertSame([], $savedAllMissing['am-1']);
         $this->assertSame([], $savedAllMissing['am-2']);
+    }
+
+    public function testPreloadUncachedSourceAttachmentsChunksOver200IdsAndNegativeCachesPerChunk(): void
+    {
+        $ids = [];
+        $chunk1Entities = [];
+
+        for ($i = 0; $i < 250; $i++) {
+            $id = 'att-' . $i;
+            $ids[] = $id;
+
+            // First 200 exist; remaining 50 (chunk 2) are all missing.
+            if ($i < 200) {
+                $chunk1Entities[] = $this->createAttachment($id);
+            }
+        }
+
+        $whereChunks = [];
+        $rdbRepo = $this->createMock(RDBRepository::class);
+        $rdbRepo->method('where')->willReturnCallback(
+            function (array $where) use (&$whereChunks, $chunk1Entities): RDBSelectBuilder {
+                /** @var list<string> $chunkIds */
+                $chunkIds = $where[Attribute::ID];
+                $whereChunks[] = count($chunkIds);
+
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('find')->willReturn(
+                    count($whereChunks) === 1
+                        ? new EntityCollection($chunk1Entities, Attachment::ENTITY_TYPE)
+                        : new EntityCollection([], Attachment::ENTITY_TYPE)
+                );
+
+                return $sb;
+            }
+        );
+        // Chunk 2 had 0 returned rows -> MUST negative-cache directly with ZERO getById() calls!
+        $rdbRepo->expects($this->never())->method('getById');
+
+        $attachmentRepo = $this->createMock(AttachmentRepository::class);
+        $attachmentRepo->method('getCopiedAttachment')->willReturnCallback(
+            fn (Attachment $src): Attachment => $this->createAttachment('copy-' . $src->getId())
+        );
+
+        $readLoadProcessor = $this->createMock(ReadLoadProcessor::class);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturn($readLoadProcessor);
+
+        $fieldUtil = $this->createMock(FieldUtil::class);
+        $fieldUtil
+            ->method('getFieldByTypeList')
+            ->willReturnCallback(
+                fn (string $et, string $type): array => $type === FieldType::ATTACHMENT_MULTIPLE ? ['attachments'] : []
+            );
+        $fieldUtil
+            ->method('getActualAttributeList')
+            ->with('Account', 'attachments')
+            ->willReturn(['attachmentsIds']);
+        $fieldUtil
+            ->method('getEntityTypeFieldParam')
+            ->with('Account', 'attachments', 'type')
+            ->willReturn(FieldType::ATTACHMENT_MULTIPLE);
+
+        $acl = $this->createAllowingAcl(static fn (): bool => true);
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('user-1');
+
+        $savedCounts = [];
+        $sth = $this->createStreamingSthCollection(function (): \Generator {
+            yield $this->createAccount('chunk-0');
+            yield $this->createAccount('chunk-1');
+        });
+
+        $processor = $this->createProcessor(
+            $sth,
+            $this->createBaseService($injectableFactory, $acl, $user),
+            $acl,
+            $user,
+            [
+                'attachmentRdbRepository' => $rdbRepo,
+                'attachmentRepository' => $attachmentRepo,
+                'fieldUtil' => $fieldUtil,
+                'onSave' => function (Entity $entity) use (&$savedCounts): void {
+                    $savedCounts[$entity->getId()] = count($entity->get('attachmentsIds') ?? []);
+                },
+            ]
+        );
+
+        $result = $processor->process(
+            Params::createWithIds('Account', ['chunk-0', 'chunk-1']),
+            Data::create()->with('attachmentsIds', $ids)
+        );
+
+        $this->assertSame(2, $result->getCount());
+        $this->assertSame([200, 50], $whereChunks, 'preloadUncachedSourceAttachments() must chunk IN (...) queries at BATCH_SIZE=200.');
+        $this->assertSame(200, $savedCounts['chunk-1']);
     }
 }

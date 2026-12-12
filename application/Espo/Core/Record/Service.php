@@ -137,7 +137,11 @@ class Service implements Crud,
     private ?StreamService $streamService = null;
 
     private ?ListLoadProcessor $listLoadProcessor = null;
+    private ?User $listLoadProcessorUser = null;
+    private ?Acl $listLoadProcessorAcl = null;
     private ?ReadLoadProcessor $readLoadProcessor = null;
+    private ?User $readLoadProcessorUser = null;
+    private ?Acl $readLoadProcessorAcl = null;
     private ?DuplicateFinder $duplicateFinder = null;
     private ?LinkCheck $linkCheck = null;
     private ?ActionLogger $actionLogger = null;
@@ -304,9 +308,15 @@ class Service implements Crud,
 
     private function getReadLoadProcessor(): ReadLoadProcessor
     {
-        if (!$this->readLoadProcessor) {
+        if (
+            !$this->readLoadProcessor ||
+            $this->readLoadProcessorUser !== $this->user ||
+            $this->readLoadProcessorAcl !== $this->acl
+        ) {
             $this->readLoadProcessor =
                 $this->injectableFactory->createWithBinding(ReadLoadProcessor::class, $this->createBinding());
+            $this->readLoadProcessorUser = $this->user;
+            $this->readLoadProcessorAcl = $this->acl;
         }
 
         return $this->readLoadProcessor;
@@ -314,9 +324,15 @@ class Service implements Crud,
 
     private function getListLoadProcessor(): ListLoadProcessor
     {
-        if (!$this->listLoadProcessor) {
+        if (
+            !$this->listLoadProcessor ||
+            $this->listLoadProcessorUser !== $this->user ||
+            $this->listLoadProcessorAcl !== $this->acl
+        ) {
             $this->listLoadProcessor =
                 $this->injectableFactory->createWithBinding(ListLoadProcessor::class, $this->createBinding());
+            $this->listLoadProcessorUser = $this->user;
+            $this->listLoadProcessorAcl = $this->acl;
         }
 
         return $this->listLoadProcessor;

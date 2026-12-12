@@ -29,12 +29,24 @@
 
 namespace tests\unit\Espo\Tools\Stream\RecordService;
 
+use Espo\Classes\Acl\User\AccessChecker as UserAccessChecker;
 use Espo\Core\Acl;
+use Espo\Core\Acl\AccessChecker\ScopeChecker;
+use Espo\Core\Acl\DefaultAccessChecker;
+use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Entities\Person;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\Helper as OrmHelper;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
+use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
+use Espo\ORM\DataLoader\Loader as EntityLoader;
 use Espo\ORM\Defs;
 use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\EntityCollection;
@@ -47,6 +59,9 @@ use Espo\ORM\Type\RelationType;
 use Espo\Tools\Stream\RecordService\NoteHelper;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use ReflectionMethod;
+use ReflectionProperty;
 use stdClass;
 
 class NoteHelperTest extends TestCase
@@ -297,21 +312,17 @@ class NoteHelperTest extends TestCase
             ->willReturn($teamBuilder);
 
         $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder
-            ->expects($this->once())
-            ->method('where')
-            ->with(['id' => ['u1']])
-            ->willReturnSelf();
-        $userBuilder->method('sth')->willReturnSelf();
+        $userBuilder->expects($this->never())->method('sth');
         $userBuilder->method('find')->willReturn(new EntityCollection([
             $this->createForeignEntity('User', 'u1', 'Jane Doe'),
         ]));
 
         $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->never())->method('select');
         $userRepo
             ->expects($this->once())
-            ->method('select')
-            ->with(['id', 'name'])
+            ->method('where')
+            ->with(['id' => ['u1']])
             ->willReturn($userBuilder);
 
         $this->entityManager->method('hasRepository')->willReturn(true);
@@ -543,5 +554,246 @@ class NoteHelperTest extends TestCase
         $was = $n1->getData()->attributes->was;
         $this->assertSame('Numeric Team', $was->teamsNames->{'123'});
         $this->assertSame('Last Team', $was->teamsNames->{'team-1004'});
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function createRealUserWithLoader(
+        array $values,
+        EntityLoader $loader,
+        bool $partiallyLoaded,
+    ): User {
+        $userDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'userName' => ['type' => AttributeType::VARCHAR],
+                'isActive' => ['type' => AttributeType::BOOL],
+                'type' => ['type' => AttributeType::VARCHAR],
+            ],
+        ];
+
+        $ref = new ReflectionClass(User::class);
+        /** @var User $user */
+        $user = $ref->newInstanceWithoutConstructor();
+
+        (new ReflectionMethod(BaseEntity::class, '__construct'))->invoke(
+            $user,
+            User::ENTITY_TYPE,
+            $userDefs,
+            $this->entityManager,
+            null,
+            null,
+            $loader,
+        );
+        (new ReflectionProperty(Person::class, 'helper'))->setValue(
+            $user,
+            $this->createMock(OrmHelper::class),
+        );
+
+        $user->setMultiple($values);
+        $user->setAsNotNew();
+        $user->setAsFetched();
+
+        if ($partiallyLoaded) {
+            $user->setAsPartiallyLoaded();
+        }
+
+        return $user;
+    }
+
+    public function testPrepareCollectionDoesNotUseSthOrNarrowSelectForCustomAccessCheckerScopes(): void
+    {
+        $this->setDefs([
+            'Account' => [
+                'relations' => [
+                    'assignedUsers' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => User::ENTITY_TYPE,
+                    ],
+                    'teams' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => 'Team',
+                    ],
+                    'customSecrets' => [
+                        'type' => RelationType::MANY_MANY,
+                        'entity' => 'CustomSecret',
+                    ],
+                ],
+            ],
+            User::ENTITY_TYPE => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'isActive' => ['type' => AttributeType::BOOL],
+                    'type' => ['type' => AttributeType::VARCHAR],
+                ],
+            ],
+            'Team' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                ],
+            ],
+            'CustomSecret' => [
+                'attributes' => [
+                    'id' => ['type' => AttributeType::ID],
+                    'name' => ['type' => AttributeType::VARCHAR],
+                    'secretFlag' => ['type' => AttributeType::BOOL],
+                ],
+            ],
+        ]);
+
+        $note = $this->createNote('n-custom-acl', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
+            'fields' => ['assignedUsers', 'teams', 'customSecrets'],
+            'attributes' => (object) [
+                'was' => (object) [
+                    'assignedUsersIds' => ['u-active', 'u-inactive'],
+                    'teamsIds' => ['t-1'],
+                    'customSecretsIds' => ['cs-1'],
+                ],
+            ],
+        ]);
+
+        $this->fieldUtil
+            ->method('getFieldType')
+            ->willReturnMap([
+                ['Account', 'assignedUsers', FieldType::LINK_MULTIPLE],
+                ['Account', 'teams', FieldType::LINK_MULTIPLE],
+                ['Account', 'customSecrets', FieldType::LINK_MULTIPLE],
+                [User::ENTITY_TYPE, 'name', FieldType::VARCHAR],
+                ['Team', 'name', FieldType::VARCHAR],
+                ['CustomSecret', 'name', FieldType::VARCHAR],
+            ]);
+
+        $entityLoader = $this->createMock(EntityLoader::class);
+        $entityLoader->expects($this->never())->method('load');
+
+        $viewer = $this->createRealUserWithLoader(
+            ['id' => 'viewer-1', 'name' => 'Regular Viewer', 'isActive' => true, 'type' => User::TYPE_REGULAR],
+            $entityLoader,
+            partiallyLoaded: false,
+        );
+
+        $aclManager = $this->createMock(AclManager::class);
+        $defaultChecker = new DefaultAccessChecker(
+            $aclManager,
+            $this->createMock(Config::class),
+            new ScopeChecker(),
+        );
+        $userAccessChecker = new UserAccessChecker($defaultChecker, $aclManager);
+        $userScopeData = ScopeData::fromRaw((object) [
+            Table::ACTION_READ => Table::LEVEL_ALL,
+        ]);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('tryCheck')->willReturnCallback(
+            static function (mixed $subject, ?string $action = null) use ($userAccessChecker, $viewer, $userScopeData): bool {
+                if ($subject instanceof User) {
+                    return $userAccessChecker->checkEntityRead($viewer, $subject, $userScopeData);
+                }
+
+                return true;
+            }
+        );
+
+        // User repo: if select() is called, simulate real ORM returning partially-loaded User entities (id+name only),
+        // which triggers EntityLoader::load() when User\AccessChecker reads isActive/type!
+        $makeUserBuilder = function (bool $narrowed) use ($entityLoader): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('where')->willReturnSelf();
+            $builder->expects($this->never())->method('sth');
+            $builder->method('find')->willReturnCallback(function () use ($narrowed, $entityLoader): EntityCollection {
+                if ($narrowed) {
+                    return new EntityCollection([
+                        $this->createRealUserWithLoader(['id' => 'u-active', 'name' => 'Active User'], $entityLoader, partiallyLoaded: true),
+                        $this->createRealUserWithLoader(['id' => 'u-inactive', 'name' => 'Inactive User'], $entityLoader, partiallyLoaded: true),
+                    ], User::ENTITY_TYPE);
+                }
+
+                return new EntityCollection([
+                    $this->createRealUserWithLoader(
+                        ['id' => 'u-active', 'name' => 'Active User', 'isActive' => true, 'type' => User::TYPE_REGULAR],
+                        $entityLoader,
+                        partiallyLoaded: false,
+                    ),
+                    $this->createRealUserWithLoader(
+                        ['id' => 'u-inactive', 'name' => 'Inactive User', 'isActive' => false, 'type' => User::TYPE_REGULAR],
+                        $entityLoader,
+                        partiallyLoaded: false,
+                    ),
+                ], User::ENTITY_TYPE);
+            });
+
+            return $builder;
+        };
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('select')->willReturnCallback(static fn (): RDBSelectBuilder => $makeUserBuilder(true));
+        $userRepo->method('where')->willReturnCallback(static fn (): RDBSelectBuilder => $makeUserBuilder(false));
+
+        // Normal scope (Team): still narrows select(['id', 'name']) under LEVEL_ALL, and must NOT call sth().
+        $teamBuilder = $this->createMock(RDBSelectBuilder::class);
+        $teamBuilder->expects($this->once())->method('where')->with(['id' => ['t-1']])->willReturnSelf();
+        $teamBuilder->expects($this->never())->method('sth');
+        $teamBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Team', 't-1', 'Alpha Team'),
+        ], 'Team'));
+
+        $teamRepo = $this->createMock(RDBRepository::class);
+        $teamRepo->expects($this->once())->method('select')->with(['id', 'name'])->willReturn($teamBuilder);
+
+        // Custom metadata scope (CustomSecret): has aclDefs.CustomSecret.accessCheckerClassName -> must NOT narrow select() or call sth().
+        $customBuilder = $this->createMock(RDBSelectBuilder::class);
+        $customBuilder->expects($this->never())->method('sth');
+        $customBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('CustomSecret', 'cs-1', 'Secret One'),
+        ], 'CustomSecret'));
+
+        $customRepo = $this->createMock(RDBRepository::class);
+        $customRepo->expects($this->never())->method('select');
+        $customRepo->expects($this->once())->method('where')->with(['id' => ['cs-1']])->willReturn($customBuilder);
+
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager
+            ->method('getRepository')
+            ->willReturnMap([
+                [User::ENTITY_TYPE, $userRepo],
+                ['Team', $teamRepo],
+                ['CustomSecret', $customRepo],
+            ]);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(static function (mixed $key): mixed {
+            if ($key === ['aclDefs', 'CustomSecret', 'accessCheckerClassName']) {
+                return 'Custom\\Acl\\CustomSecret\\AccessChecker';
+            }
+
+            if ($key === ['aclDefs', User::ENTITY_TYPE, 'accessCheckerClassName']) {
+                return UserAccessChecker::class;
+            }
+
+            return null;
+        });
+
+        $helper = new NoteHelper($this->entityManager, $this->fieldUtil);
+        $helper->setAcl($acl);
+
+        if (method_exists($helper, 'setMetadata')) {
+            $helper->setMetadata($metadata);
+        }
+
+        $helper->prepareCollection([$note]);
+
+        $was = $note->getData()->attributes->was;
+        $this->assertSame('Active User', $was->assignedUsersNames->{'u-active'});
+        $this->assertObjectNotHasProperty('u-inactive', $was->assignedUsersNames);
+        $this->assertSame('Alpha Team', $was->teamsNames->{'t-1'});
+        $this->assertSame('Secret One', $was->customSecretsNames->{'cs-1'});
     }
 }

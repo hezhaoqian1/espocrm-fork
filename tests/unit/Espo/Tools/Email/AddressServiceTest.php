@@ -1373,4 +1373,72 @@ class AddressServiceTest extends TestCase
 
         $this->assertSame(['0', 'abc'], $state['textFiltersByType'][Contact::ENTITY_TYPE] ?? []);
     }
+
+    public function testOnlyActualDoesNotTriggerPartialEntityReloadForEmailAddressIsOptedOut(): void
+    {
+        $entityDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'emailAddress' => ['type' => AttributeType::VARCHAR],
+                'emailAddressIsOptedOut' => [
+                    'type' => AttributeType::BOOL,
+                    'notStorable' => true,
+                    'select' => 'emailAddresses.optOut',
+                ],
+            ],
+            'relations' => [],
+        ];
+
+        $entityLoader = $this->createMock(\Espo\ORM\DataLoader\Loader::class);
+        $entityLoader->expects($this->never())->method('load');
+
+        $entity1 = new BaseEntity(Contact::ENTITY_TYPE, $entityDefs, null, null, null, $entityLoader);
+        $entity1->set(['id' => 'c-partial-1', 'name' => 'Partial Active', 'emailAddress' => 'active@example.com']);
+        $entity1->setAsFetched();
+        $entity1->setAsPartiallyLoaded();
+
+        $entity2 = new BaseEntity(Contact::ENTITY_TYPE, $entityDefs, null, null, null, $entityLoader);
+        $entity2->set(['id' => 'c-partial-2', 'name' => 'Partial OptOut', 'emailAddress' => 'optout@example.com']);
+        $entity2->setAsFetched();
+        $entity2->setAsPartiallyLoaded();
+
+        $emailAddressRepository = $this->createMock(EmailAddressRepository::class);
+        $emailAddressRepository->expects($this->never())->method('getEmailAddressData');
+        $emailAddressRepository->expects($this->once())
+            ->method('getEmailAddressDataByEntityIdList')
+            ->with(Contact::ENTITY_TYPE, ['c-partial-1', 'c-partial-2'])
+            ->willReturn([
+                'c-partial-1' => [
+                    (object) [
+                        'emailAddress' => 'active@example.com',
+                        'lower' => 'active@example.com',
+                        'primary' => true,
+                        'optOut' => false,
+                        'invalid' => false,
+                    ],
+                ],
+                'c-partial-2' => [
+                    (object) [
+                        'emailAddress' => 'optout@example.com',
+                        'lower' => 'optout@example.com',
+                        'primary' => true,
+                        'optOut' => true,
+                        'invalid' => false,
+                    ],
+                ],
+            ]);
+
+        $service = $this->buildAddressService(
+            emailAddressRepository: $emailAddressRepository,
+            entitiesByType: [Contact::ENTITY_TYPE => [$entity1, $entity2]],
+            lookupEntityTypeList: [Contact::ENTITY_TYPE],
+        );
+
+        $results = $service->searchInAddressBook('example', 20, true);
+
+        $this->assertSame(['active@example.com'], array_column($results, 'emailAddress'));
+        $this->assertTrue($entity1->isPartiallyLoaded(), 'Entity must remain partially loaded without triggering N+1 reload.');
+        $this->assertTrue($entity2->isPartiallyLoaded(), 'Entity must remain partially loaded without triggering N+1 reload.');
+    }
 }

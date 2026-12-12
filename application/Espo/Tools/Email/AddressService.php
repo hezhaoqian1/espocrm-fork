@@ -47,6 +47,7 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\SelectBuilder;
@@ -334,7 +335,14 @@ class AddressService
             }
 
             if ($onlyActual) {
-                if ($entity->get('emailAddressIsOptedOut')) {
+                if (
+                    (
+                        !$entity instanceof BaseEntity ||
+                        !$entity->isPartiallyLoaded() ||
+                        $entity->hasLoadedAttribute('emailAddressIsOptedOut')
+                    ) &&
+                    $entity->get('emailAddressIsOptedOut')
+                ) {
                     $skipPrimaryEmailAddress = true;
                 }
 

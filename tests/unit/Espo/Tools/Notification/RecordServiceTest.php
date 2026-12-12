@@ -1002,13 +1002,31 @@ class RecordServiceTest extends TestCase
             'u-creator' => $this->createUser('u-creator'),
         ];
 
+        $accountGetByIdCalls = 0;
+        $caseGetByIdCalls = 0;
+
         $this->entityManager
             ->method('getEntityById')
-            ->willReturnCallback(static fn (string $type, string $id): ?CoreEntity => match ($type) {
-                'Account' => $accountsById[$id] ?? null,
-                'Case' => $casesById[$id] ?? null,
-                User::ENTITY_TYPE => $usersById[$id] ?? null,
-                default => null,
+            ->willReturnCallback(static function (string $type, string $id) use (
+                $accountsById,
+                $casesById,
+                $usersById,
+                &$accountGetByIdCalls,
+                &$caseGetByIdCalls,
+            ): ?CoreEntity {
+                if ($type === 'Account') {
+                    $accountGetByIdCalls++;
+
+                    return $accountsById[$id] ?? null;
+                }
+
+                if ($type === 'Case') {
+                    $caseGetByIdCalls++;
+
+                    return $casesById[$id] ?? null;
+                }
+
+                return $type === User::ENTITY_TYPE ? ($usersById[$id] ?? null) : null;
             });
 
         $executedQueries = [];
@@ -1178,10 +1196,21 @@ class RecordServiceTest extends TestCase
 
         // Constant O(1) query counts (not 3 + 3N..4N!).
         $this->assertSame(0, $noteStats['getByIdCalls'], 'Notes must be batch-loaded, not via getById N+1');
+        $this->assertSame(0, $accountGetByIdCalls, 'Account ACL checks must be batched, not via getEntityById N+1');
+        $this->assertSame(0, $caseGetByIdCalls, 'Case ACL checks must be batched, not via getEntityById N+1');
         $this->assertSame(1, $noteStats['findCalls'], 'All 19 notes must load in 1 batch query');
-        $this->assertSame(1, $accountStats['findCalls'], 'All Account parent/related/reaction names must load in 1 batch query');
+        $this->assertSame(
+            3,
+            $accountStats['findCalls'],
+            'Account: 1 notification ACL preload + 1 note related ACL preload + 1 parentName batch (reusing preloaded Accounts)',
+        );
         $this->assertSame(1, $caseStats['findCalls'], 'All Case parent names must load in 1 batch query');
-        $this->assertSame([Attribute::ID, Field::NAME], $accountStats['selectArgs'][0]);
+        $this->assertSame([Attribute::ID, Field::NAME], $accountStats['selectArgs'][2]);
+        $this->assertSame(
+            ['acc-2', 'acc-3', 'acc-4', 'acc-5', 'acc-6', 'acc-7', 'acc-8'],
+            $accountStats['whereIdBatches'][2],
+            'loadParentNamesBatch must reuse already-preloaded Account entities (acc-1, acc-rel-*, acc-react-*)',
+        );
         $this->assertSame([Attribute::ID, Field::NAME], $caseStats['selectArgs'][0]);
 
         $this->assertSame(
@@ -1998,9 +2027,14 @@ class RecordServiceTest extends TestCase
         $items = [...$recordCollection->getCollection()];
 
         $this->assertSame(1, $unionExecuted);
-        $this->assertSame(1, $accountStats['findCalls'], '10 grouped Account items must load in 1 batch query');
-        $this->assertSame(1, $caseStats['findCalls'], '9 grouped Case items must load in 1 batch query');
-        $this->assertSame(0, $leadStats['findCalls'], 'Overflow Lead group must not load relatedParentName');
+        $this->assertSame(1, $accountStats['findCalls'], '10 grouped Account items must load in 1 batch query (ACL preload reused for relatedParentName)');
+        $this->assertSame(1, $caseStats['findCalls'], '9 grouped Case items must load in 1 batch query (ACL preload reused for relatedParentName)');
+        $this->assertSame(1, $leadStats['findCalls'], 'Overflow Lead group runs at most 1 ACL preload check');
+        $this->assertNotContains(
+            [Attribute::ID, Field::NAME],
+            $leadStats['selectArgs'],
+            'Overflow Lead group must not load relatedParentName',
+        );
         $this->assertCount(20, $items);
 
         // Verify Account items (1..9 found, 10 deleted -> null).
@@ -2889,5 +2923,284 @@ class RecordServiceTest extends TestCase
         $this->assertCount(1, $updateQueries);
         $rawUpdateWhere = $updateQueries[0]->getRaw()['whereClause'] ?? [];
         $this->assertStringContainsString('"0"', json_encode($rawUpdateWhere, JSON_THROW_ON_ERROR));
+    }
+
+    public function testPrepareCollectionBatchesAndCachesAclChecksAcrossTwentyNotifications(): void
+    {
+        $viewer = $this->createUser('u-viewer');
+
+        $sharedCase = $this->createGenericEntity('Case', 'case-shared', ['name' => 'Shared Case']);
+        $relatedCase = $this->createGenericEntity('Case', 'case-rel', ['name' => 'Related Case']);
+        $attAllowed = $this->createGenericEntity(Attachment::ENTITY_TYPE, 'att-ok', ['name' => 'ok.pdf', 'type' => 'application/pdf']);
+        $attDenied = $this->createGenericEntity(Attachment::ENTITY_TYPE, 'att-secret', ['name' => 'secret.pdf', 'type' => 'application/pdf']);
+        $targetUserOk = $this->createUser('u-target-ok');
+        $targetUserDenied = $this->createUser('u-target-denied');
+
+        $notesById = [];
+        $notifications = [];
+
+        for ($i = 1; $i <= 20; $i++) {
+            $noteId = 'note-f4-' . $i;
+            $isParentless = $i > 10;
+
+            $notesById[$noteId] = $this->createNote($noteId, [
+                'type' => Note::TYPE_POST,
+                'isGlobal' => false,
+                'parentType' => $isParentless ? null : 'Case',
+                'parentId' => $isParentless ? null : 'case-shared',
+                'targetType' => $isParentless ? Note::TARGET_USERS : null,
+                'relatedType' => $i <= 10 ? 'Case' : null,
+                'relatedId' => $i <= 10 ? 'case-rel' : null,
+            ]);
+
+            $notifications[] = $this->createNotification('notif-f4-' . $i, [
+                'type' => Notification::TYPE_NOTE,
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $noteId,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => 'case-shared',
+            ]);
+        }
+
+        $noteStats = [];
+        $caseStats = [];
+        $attachmentStats = [];
+        $userStats = [];
+
+        $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, $notesById, $noteStats);
+        $caseRepo = $this->createRecordRepository('Case', [
+            'case-shared' => $sharedCase,
+            'case-rel' => $relatedCase,
+        ], $caseStats);
+        $attachmentRepo = $this->createRecordRepository(Attachment::ENTITY_TYPE, [
+            'att-ok' => $attAllowed,
+            'att-secret' => $attDenied,
+        ], $attachmentStats);
+        $userRepo = $this->createRecordRepository(User::ENTITY_TYPE, [
+            'u-target-ok' => $targetUserOk,
+            'u-target-denied' => $targetUserDenied,
+        ], $userStats);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->willReturnCallback(
+            static fn (string $type): RDBRepository => match ($type) {
+                'Case' => $caseRepo,
+                Attachment::ENTITY_TYPE => $attachmentRepo,
+                User::ENTITY_TYPE => $userRepo,
+                default => throw new \RuntimeException("Unexpected repository $type"),
+            }
+        );
+
+        // Must batch-load via repositories, NEVER N+1 / N*M getEntityById() calls!
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $tryCheckCounts = [];
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_TEAM);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('tryCheck')->willReturnCallback(
+            static function (mixed $subject) use (&$tryCheckCounts): bool {
+                if ($subject instanceof Entity) {
+                    $key = $subject->getEntityType() . ':' . $subject->getId();
+                    $tryCheckCounts[$key] = ($tryCheckCounts[$key] ?? 0) + 1;
+
+                    return !in_array($subject->getId(), ['att-secret', 'u-target-denied'], true);
+                }
+
+                return true;
+            }
+        );
+
+        $this->queryExecutor->method('execute')->willReturnCallback(function (Query $query): PDOStatement {
+            $this->assertInstanceOf(Select::class, $query);
+
+            if ($query->getFrom() === Attachment::ENTITY_TYPE) {
+                $rows = [];
+
+                for ($i = 1; $i <= 20; $i++) {
+                    $rows[] = ['id' => 'att-ok', 'name' => 'ok.pdf', 'type' => 'application/pdf', '__ownerId' => 'note-f4-' . $i];
+                    $rows[] = ['id' => 'att-secret', 'name' => 'secret.pdf', 'type' => 'application/pdf', '__ownerId' => 'note-f4-' . $i];
+                }
+
+                return $this->createStatementFromRows($rows);
+            }
+
+            if ($query->getFrom() === User::ENTITY_TYPE) {
+                $rows = [];
+
+                for ($i = 11; $i <= 20; $i++) {
+                    $rows[] = ['id' => 'u-target-ok', 'name' => 'Allowed User', 'userName' => 'ok', '__ownerId' => 'note-f4-' . $i];
+                    $rows[] = ['id' => 'u-target-denied', 'name' => 'Denied User', 'userName' => 'denied', '__ownerId' => 'note-f4-' . $i];
+                }
+
+                return $this->createStatementFromRows($rows);
+            }
+
+            return $this->createStatementFromRows([]);
+        });
+
+        $service = new RecordService(
+            $this->entityManager,
+            $acl,
+            $this->metadata,
+            $this->noteAccessControl,
+            $this->selectBuilderFactory,
+            $this->config,
+            $this->preferencesProvider,
+        );
+
+        $result = $service->prepareCollection(
+            new EntityCollection($notifications, Notification::ENTITY_TYPE),
+            $viewer,
+        );
+
+        $items = [...$result];
+        $this->assertCount(20, $items);
+
+        // Cached per-chunk ACL checks: each unique entity checked ONCE, not 20x / 10x!
+        $this->assertSame(1, $tryCheckCounts['Case:case-shared'] ?? 0);
+        $this->assertSame(1, $tryCheckCounts['Case:case-rel'] ?? 0);
+        $this->assertSame(1, $tryCheckCounts['Attachment:att-ok'] ?? 0);
+        $this->assertSame(1, $tryCheckCounts['Attachment:att-secret'] ?? 0);
+        $this->assertSame(1, $tryCheckCounts['User:u-target-ok'] ?? 0);
+        $this->assertSame(1, $tryCheckCounts['User:u-target-denied'] ?? 0);
+
+        // Batched repository queries (0 getByIdCalls, O(1) findCalls, NO duplicate loadParentNamesBatch re-fetch for preloaded Case!).
+        $this->assertSame(0, $caseStats['getByIdCalls']);
+        $this->assertSame(2, $caseStats['findCalls'], 'Case: 1 preload for relatedParent + 1 preload for note related, 0 duplicate loadParentNamesBatch fetch!');
+        $this->assertSame(1, $attachmentStats['findCalls'], 'All Attachment records preloaded in 1 batch query');
+        $this->assertSame(1, $userStats['findCalls'], 'All User records preloaded in 1 batch query');
+
+        // Functional parity: parentName + relatedName reused from preloaded Case entities, unauthorized attachments/users stripped.
+        /** @var stdClass $noteData1 */
+        $noteData1 = $items[0]->get('noteData');
+        $this->assertSame('Shared Case', $noteData1->parentName);
+        $this->assertSame('Related Case', $noteData1->relatedName);
+        $this->assertSame(['att-ok'], $noteData1->attachmentsIds);
+        $this->assertObjectNotHasProperty('att-secret', $noteData1->attachmentsNames);
+
+        /** @var stdClass $noteData11 */
+        $noteData11 = $items[10]->get('noteData');
+        $this->assertSame(['u-target-ok'], $noteData11->usersIds);
+        $this->assertObjectNotHasProperty('u-target-denied', $noteData11->usersNames);
+        $this->assertSame(['att-ok'], $noteData11->attachmentsIds);
+    }
+
+    public function testPrepareCollectionDeliversCaseMismatchedNoteWithoutDeletingNotification(): void
+    {
+        $user = $this->createUser();
+
+        // Simulate MariaDB CI collation: Notification.relatedId is 'NOTE1' while DB Note.id is 'note1'
+        // -> DB native collation via getEntityById('NOTE1') returns 'note1' (NOT deleted!).
+        $noteLower = $this->createNote('note1', [
+            'type' => Note::TYPE_POST,
+            'post' => 'Live note with lowercase ID',
+            'isGlobal' => true,
+        ]);
+
+        // Simulate PostgreSQL CS collation: 'pgnote' exists, while 'PGNOTE' is genuinely missing
+        // -> DB native collation via getEntityById('PGNOTE') returns null (deleted, ZERO cross-contamination with 'pgnote'!).
+        $notePg = $this->createNote('pgnote', [
+            'type' => Note::TYPE_POST,
+            'post' => 'PG live note',
+            'isGlobal' => true,
+        ]);
+
+        // Unrelated missing note 'missing-unrelated' must NOT trigger any extra getEntityById() when no unmatched IDs returned.
+        $notifUpper = $this->createNotification('notif-upper', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'NOTE1',
+        ]);
+        $notifLower = $this->createNotification('notif-lower', [
+            'type' => Notification::TYPE_USER_REACTION,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'note1',
+        ]);
+        $notifPgLive = $this->createNotification('notif-pg-live', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'pgnote',
+        ]);
+        $notifPgMissing = $this->createNotification('notif-pg-missing', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'PGNOTE',
+        ]);
+        $notifUnrelatedMissing = $this->createNotification('notif-unrelated-missing', [
+            'type' => Notification::TYPE_NOTE,
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => 'missing-unrelated',
+        ]);
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteBuilder = $this->createMock(RDBSelectBuilder::class);
+        $noteBuilder->method('find')->willReturn(new EntityCollection(
+            [$noteLower, $notePg],
+            Note::ENTITY_TYPE,
+        ));
+        $noteRepo->method('where')->willReturn($noteBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+
+        $fallbackLookups = [];
+        $this->entityManager
+            ->method('getEntityById')
+            ->willReturnCallback(static function (string $entityType, string $id) use (
+                &$fallbackLookups,
+                $noteLower,
+            ): ?Entity {
+                $fallbackLookups[] = [$entityType, $id];
+
+                if ($entityType === Note::ENTITY_TYPE && $id === 'NOTE1') {
+                    return $noteLower;
+                }
+
+                return null;
+            });
+
+        $removedIds = [];
+        $this->entityManager
+            ->method('removeEntity')
+            ->willReturnCallback(static function (Entity $entity) use (&$removedIds): void {
+                $removedIds[] = $entity->getId();
+            });
+        $this->queryExecutor->method('execute')->willReturn($this->createStatementFromRows([]));
+
+        $result = $this->service->prepareCollection(
+            new EntityCollection(
+                [$notifUpper, $notifLower, $notifPgLive, $notifPgMissing, $notifUnrelatedMissing],
+                Notification::ENTITY_TYPE,
+            ),
+            $user,
+        );
+
+        $items = [...$result];
+        $this->assertCount(3, $items);
+        $this->assertSame('notif-upper', $items[0]->getId());
+        $this->assertSame('Live note with lowercase ID', $items[0]->get('noteData')->post);
+        $this->assertSame('notif-lower', $items[1]->getId());
+        $this->assertSame('Live note with lowercase ID', $items[1]->get('noteData')->post);
+        // Shared note across 'NOTE1' (TYPE_NOTE) and 'note1' (TYPE_USER_REACTION) must remain isolated via clone!
+        $this->assertObjectHasProperty('attachmentsIds', $items[0]->get('noteData'));
+        $this->assertObjectNotHasProperty('attachmentsIds', $items[1]->get('noteData'));
+        $this->assertSame('notif-pg-live', $items[2]->getId());
+        $this->assertSame('PG live note', $items[2]->get('noteData')->post);
+
+        // Native DB collation fallback runs ONLY for case-colliding IDs ('NOTE1', 'PGNOTE'), NOT 'missing-unrelated'!
+        $this->assertSame([
+            [Note::ENTITY_TYPE, 'NOTE1'],
+            [Note::ENTITY_TYPE, 'PGNOTE'],
+        ], $fallbackLookups);
+        // Only genuinely missing notifications deleted; 'notif-upper' preserved; 'notif-pg-missing' NEVER cross-contaminated with 'pgnote'!
+        $this->assertSame(['notif-pg-missing', 'notif-unrelated-missing'], $removedIds);
     }
 }

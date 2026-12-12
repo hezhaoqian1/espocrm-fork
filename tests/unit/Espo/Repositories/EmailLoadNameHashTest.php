@@ -1840,4 +1840,46 @@ class EmailLoadNameHashTest extends TestCase
 
         return $entityFactory;
     }
+
+    public function testLoadNameHashResolvesNonAsciiUtf8InboundEmailCaseInsensitively(): void
+    {
+        $eaQueries = [];
+        $rdbQueries = [];
+        $inboundQueries = [];
+
+        $env = $this->createHarness(
+            eaRowsByLower: [],
+            entitiesByType: [],
+            inboundEntities: [
+                $this->createInboundEmailEntity('inb-utf8', 'Jürg Support', 'jürg@example.com'),
+            ],
+            eaQueries: $eaQueries,
+            rdbQueries: $rdbQueries,
+            inboundQueries: $inboundQueries,
+        );
+
+        $email = $this->createEmailEntity([
+            'from' => 'JÜRG@example.com',
+            'to' => 'other@example.com',
+            'addressNameMap' => (object) [
+                'JÜRG@EXAMPLE.COM' => 'Header Jürg',
+                'ÖL@EXAMPLE.COM' => 'Header Öl',
+            ],
+        ]);
+        $email->set('cc', 'öl@example.com');
+
+        $env['emailRepository']->loadNameHash($email);
+
+        /** @var stdClass $nameHash */
+        $nameHash = $email->get('nameHash');
+        /** @var stdClass $typeHash */
+        $typeHash = $email->get('typeHash');
+        /** @var stdClass $idHash */
+        $idHash = $email->get('idHash');
+
+        $this->assertSame('Jürg Support', $nameHash->{'JÜRG@example.com'} ?? null);
+        $this->assertSame(InboundEmail::ENTITY_TYPE, $typeHash->{'JÜRG@example.com'} ?? null);
+        $this->assertSame('inb-utf8', $idHash->{'JÜRG@example.com'} ?? null);
+        $this->assertSame('Header Öl', $nameHash->{'öl@example.com'} ?? null);
+    }
 }

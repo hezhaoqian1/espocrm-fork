@@ -284,7 +284,10 @@ class Email extends Database implements
                 $singleAddress = $addressList[0];
                 $singleRelated = $emailAddressRepository->getEntityByAddress($singleAddress);
                 $relatedByLower = $singleRelated !== null
-                    ? [strtolower($singleAddress) => $singleRelated]
+                    ? [
+                        strtolower($singleAddress) => $singleRelated,
+                        mb_strtolower($singleAddress, 'UTF-8') => $singleRelated,
+                    ]
                     : [];
             } else {
                 $relatedByLower = $emailAddressRepository->getEntityMapByAddressList($addressList);
@@ -294,15 +297,20 @@ class Email extends Database implements
             $unmatchedLowerMap = [];
 
             foreach ($addressList as $address) {
-                $lower = strtolower($address);
-                $lowerKey = "\0" . $lower;
+                $asciiLower = strtolower($address);
+                $utf8Lower = mb_strtolower($address, 'UTF-8');
+                $lowerKey = "\0" . $utf8Lower;
 
                 if (!isset($allowedAddressMap[$lowerKey])) {
                     $allowedAddressMap[$lowerKey] = $address;
                 }
 
-                if (!array_key_exists($lower, $relatedByLower)) {
-                    $unmatchedLowerMap[$lowerKey] = $lower;
+                if (!array_key_exists($asciiLower, $relatedByLower) && !array_key_exists($utf8Lower, $relatedByLower)) {
+                    $unmatchedLowerMap["\0" . $utf8Lower] = $utf8Lower;
+
+                    if ($asciiLower !== $utf8Lower) {
+                        $unmatchedLowerMap["\0" . $asciiLower] = $asciiLower;
+                    }
                 }
             }
 
@@ -329,15 +337,17 @@ class Email extends Database implements
                         }
 
                         $inboundByExact["\0" . $inboundAddress] ??= $inboundEmail;
-                        $inboundByLower["\0" . strtolower($inboundAddress)] ??= $inboundEmail;
+                        $inboundByLower["\0" . mb_strtolower($inboundAddress, 'UTF-8')] ??= $inboundEmail;
                     }
                 }
             }
 
             foreach ($addressList as $address) {
-                $lower = strtolower($address);
-                $lowerKey = "\0" . $lower;
-                $related = $relatedByLower[$lower]
+                $asciiLower = strtolower($address);
+                $utf8Lower = mb_strtolower($address, 'UTF-8');
+                $lowerKey = "\0" . $utf8Lower;
+                $related = $relatedByLower[$asciiLower]
+                    ?? $relatedByLower[$utf8Lower]
                     ?? $inboundByExact["\0" . $address]
                     ?? $inboundByLower[$lowerKey]
                     ?? null;
@@ -355,7 +365,7 @@ class Email extends Database implements
 
         if (is_object($addressNameMap)) {
             foreach (get_object_vars($addressNameMap) as $key => $value) {
-                $lowerKey = "\0" . strtolower((string) $key);
+                $lowerKey = "\0" . mb_strtolower((string) $key, 'UTF-8');
 
                 if (isset($allowedAddressMap[$lowerKey]) && !isset($populatedLower[$lowerKey])) {
                     $canonicalAddress = $allowedAddressMap[$lowerKey];

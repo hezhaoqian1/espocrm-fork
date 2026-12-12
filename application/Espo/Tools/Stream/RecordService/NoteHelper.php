@@ -36,6 +36,7 @@ use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\ORM\Entity;
@@ -44,12 +45,46 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
 use stdClass;
 
-class NoteHelper implements Di\AclAware, Di\ConfigAware
+class NoteHelper implements Di\AclAware, Di\ConfigAware, Di\MetadataAware
 {
     use Di\AclSetter;
     use Di\ConfigSetter;
+    use Di\MetadataSetter;
 
     private const int BATCH_SIZE = 1000;
+
+    /**
+     * Built-in scopes that ship custom AccessChecker implementations which may inspect
+     * attributes beyond `id`/`name` even when READ level is `ALL`.
+     *
+     * @var array<string, true>
+     */
+    private const array CUSTOM_ACCESS_CHECKER_SCOPES = [
+        'Attachment' => true,
+        'AuthenticationProvider' => true,
+        'AuthToken' => true,
+        'Call' => true,
+        'Case' => true,
+        'CurrencyRecordRate' => true,
+        'DashboardTemplate' => true,
+        'Email' => true,
+        'EmailAccount' => true,
+        'ExternalAccount' => true,
+        'Import' => true,
+        'ImportEml' => true,
+        'Integration' => true,
+        'KnowledgeBaseArticle' => true,
+        'MassEmail' => true,
+        'Meeting' => true,
+        'Note' => true,
+        'Pipeline' => true,
+        'PipelineStage' => true,
+        'Portal' => true,
+        'Preferences' => true,
+        'ScheduledJob' => true,
+        'User' => true,
+        'Webhook' => true,
+    ];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -224,11 +259,12 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware
                         (bool) $nameAttr->getParam('select');
                 }
 
-                // Only narrow SELECT when user has LEVEL_ALL read; non-ALL levels require owner/team/account fields for tryCheck().
-                $isLevelAll = $effectiveAcl->getLevel($foreignEntityType, Table::ACTION_READ) === Table::LEVEL_ALL;
+                // Only narrow SELECT when READ level is ALL and scope uses DefaultAccessChecker;
+                // non-ALL levels and custom AccessChecker scopes may inspect additional columns during tryCheck().
+                $canNarrowSelect = $this->canNarrowSelectUnderLevelAll($effectiveAcl, $foreignEntityType);
 
                 foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
-                    if ($isLevelAll) {
+                    if ($canNarrowSelect) {
                         $builder = match (true) {
                             $hasNameAttr && $canSelectNameOnly => $repository
                                 ->select([Attribute::ID, Field::NAME])
@@ -240,7 +276,7 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware
                                 ->where([Attribute::ID => $chunk]),
                         };
 
-                        $collection = $builder->sth()->find();
+                        $collection = $builder->find();
                     } else {
                         $collection = $repository
                             ->where([Attribute::ID => $chunk])
@@ -389,8 +425,9 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware
             ->getRDBRepository($foreignEntityType)
             ->where([Attribute::ID => $ids]);
 
-        // Only narrow SELECT when user has LEVEL_ALL read; non-ALL levels require owner/team/account fields for tryCheck().
-        if ($effectiveAcl->getLevel($foreignEntityType, Table::ACTION_READ) === Table::LEVEL_ALL) {
+        // Only narrow SELECT when READ level is ALL and scope uses DefaultAccessChecker;
+        // non-ALL levels and custom AccessChecker scopes may inspect additional columns during tryCheck().
+        if ($this->canNarrowSelectUnderLevelAll($effectiveAcl, $foreignEntityType)) {
             $builder->select([Attribute::ID, Field::NAME]);
         }
 
@@ -447,6 +484,31 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware
                 ) {
                     return false;
                 }
+            }
+        }
+
+        return true;
+    }
+
+    private function canNarrowSelectUnderLevelAll(Acl $acl, string $entityType): bool
+    {
+        if ($acl->getLevel($entityType, Table::ACTION_READ) !== Table::LEVEL_ALL) {
+            return false;
+        }
+
+        if (isset(self::CUSTOM_ACCESS_CHECKER_SCOPES[$entityType])) {
+            return false;
+        }
+
+        /** @var ?Metadata $metadata */
+        $metadata = $this->metadata;
+
+        if ($metadata instanceof Metadata) {
+            if (
+                $metadata->get(['aclDefs', $entityType, 'accessCheckerClassName']) ||
+                $metadata->get(['aclPortalDefs', $entityType, 'accessCheckerClassName'])
+            ) {
+                return false;
             }
         }
 

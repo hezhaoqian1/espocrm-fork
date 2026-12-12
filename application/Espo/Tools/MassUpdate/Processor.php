@@ -570,33 +570,36 @@ class Processor
             return;
         }
 
-        $collection = $this->entityManager
-            ->getRDBRepositoryByClass(Attachment::class)
-            ->where([Attribute::ID => $uncachedIds])
-            ->find();
+        $attachmentRdbRepository = $this->entityManager->getRDBRepositoryByClass(Attachment::class);
 
-        $hasReturnedRows = false;
+        foreach (array_chunk($uncachedIds, self::BATCH_SIZE) as $chunk) {
+            $collection = $attachmentRdbRepository
+                ->where([Attribute::ID => $chunk])
+                ->find();
 
-        foreach ($collection as $attachment) {
-            $attachmentId = $attachment->getId();
+            $chunkHasReturnedRows = false;
 
-            if ($attachmentId === '') {
-                continue;
+            foreach ($collection as $attachment) {
+                $attachmentId = $attachment->getId();
+
+                if ($attachmentId === '') {
+                    continue;
+                }
+
+                $chunkHasReturnedRows = true;
+                $this->sourceAttachmentCache["\0" . $attachmentId] = $attachment;
             }
 
-            $hasReturnedRows = true;
-            $this->sourceAttachmentCache["\0" . $attachmentId] = $attachment;
-        }
+            foreach ($chunk as $id) {
+                $cacheKey = "\0" . $id;
+                $this->preloadedSourceAttachmentKeys[$cacheKey] = true;
 
-        foreach ($uncachedIds as $id) {
-            $cacheKey = "\0" . $id;
-            $this->preloadedSourceAttachmentKeys[$cacheKey] = true;
-
-            // Only negative-cache directly when zero rows matched the batch; any remaining
-            // unreturned ID when rows were returned falls back at most once to native DB collation
-            // via getById(), avoiding false poisoning under MariaDB AI/CI/PAD-SPACE or ICU collations.
-            if (!$hasReturnedRows) {
-                $this->sourceAttachmentCache[$cacheKey] = null;
+                // Only negative-cache directly when zero rows matched the chunk; any remaining
+                // unreturned ID when rows were returned falls back at most once to native DB collation
+                // via getById(), avoiding false poisoning under MariaDB AI/CI/PAD-SPACE or ICU collations.
+                if (!$chunkHasReturnedRows) {
+                    $this->sourceAttachmentCache[$cacheKey] = null;
+                }
             }
         }
     }
