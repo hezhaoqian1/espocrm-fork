@@ -83,6 +83,20 @@ class CampaignUrl implements EntryPoint
             throw new NotFoundSilent("Tracking URL '$trackingUrlId' not found.");
         }
 
+        $redirectUrl = null;
+
+        if ($trackingUrl->getAction() !== CampaignTrackingUrl::ACTION_SHOW_MESSAGE) {
+            $url = $trackingUrl->getUrl();
+
+            if ($url !== null && $url !== '') {
+                $redirectUrl = $this->normalizeAndValidateRedirectUrl($url);
+
+                if ($redirectUrl === null) {
+                    throw new BadRequest("Invalid redirect URL.");
+                }
+            }
+        }
+
         if ($emailAddress && $hash) {
             $this->processWithHash($trackingUrl, $emailAddress, $hash);
         } else if ($uid && $hash) {
@@ -108,15 +122,66 @@ class CampaignUrl implements EntryPoint
             return;
         }
 
-        $url = $trackingUrl->getUrl();
-
-        if ($url) {
-            ob_clean();
-
-            header('Location: ' . $url);
-
-            die;
+        if ($redirectUrl !== null) {
+            $response
+                ->setStatus(302)
+                ->setHeader('Location', $redirectUrl);
         }
+    }
+
+    private function normalizeAndValidateRedirectUrl(string $url): ?string
+    {
+        if ($url === '' || $url !== trim($url)) {
+            return null;
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return null;
+        }
+
+        if (str_starts_with($url, '//')) {
+            return null;
+        }
+
+        if (preg_match('/^[a-zA-Z][a-zA-Z0-9+\-.]*:\/\//', $url) === 1) {
+            return $this->isValidRedirectUrl($url) ? $url : null;
+        }
+
+        if (preg_match('/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?(?:[\/?#].*)?$/D', $url) !== 1) {
+            return null;
+        }
+
+        $normalizedUrl = 'https://' . $url;
+
+        return $this->isValidRedirectUrl($normalizedUrl) ? $normalizedUrl : null;
+    }
+
+    private function isValidRedirectUrl(string $url): bool
+    {
+        if ($url === '' || $url !== trim($url)) {
+            return false;
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return false;
+        }
+
+        if (preg_match('/^https?:\/\//i', $url) !== 1) {
+            return false;
+        }
+
+        if (filter_var($url, FILTER_VALIDATE_URL) === false) {
+            return false;
+        }
+
+        $scheme = parse_url($url, PHP_URL_SCHEME);
+        $host = parse_url($url, PHP_URL_HOST);
+
+        if (!is_string($scheme) || !is_string($host) || $host === '') {
+            return false;
+        }
+
+        return in_array(strtolower($scheme), ['http', 'https'], true);
     }
 
     private function processWithQueueItem(CampaignTrackingUrl $trackingUrl, EmailQueueItem $queueItem): void

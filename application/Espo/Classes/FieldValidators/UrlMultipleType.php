@@ -29,11 +29,18 @@
 
 namespace Espo\Classes\FieldValidators;
 
+use Espo\Core\Utils\Metadata;
+use Espo\ORM\Defs;
 use Espo\ORM\Entity;
 
 class UrlMultipleType extends ArrayType
 {
     private const MAX_ITEM_LENGTH = 255;
+
+    public function __construct(Metadata $metadata, private Defs $defs)
+    {
+        parent::__construct($metadata, $defs);
+    }
 
     public function checkNoEmptyString(Entity $entity, string $field, ?bool $validationValue): bool
     {
@@ -49,23 +56,98 @@ class UrlMultipleType extends ArrayType
     {
         $value = $entity->get($field);
 
-        if (is_array($value)) {
-            $allValid = true;
+        if ($value === null) {
+            return true;
+        }
 
-            foreach ($value as $it) {
-                if (is_string($it) && filter_var($it, FILTER_VALIDATE_URL) === false) {
-                    $allValid = false;
-                }
+        if (!is_array($value)) {
+            return false;
+        }
+
+        $protocolRequired = (bool) (
+            $this->defs
+                ->getEntity($entity->getEntityType())
+                ->tryGetField($field)
+                ?->getParam('protocolRequired')
+        );
+
+        $preparedPattern = null;
+
+        foreach ($value as $item) {
+            if (!is_string($item)) {
+                return false;
             }
 
-            if ($allValid) {
-                return true;
+            if ($item === '') {
+                continue;
+            }
+
+            if (!$this->isValidUrl($item, $protocolRequired, $preparedPattern)) {
+                return false;
             }
         }
 
-        /** @var string $pattern */
-        $pattern = $this->metadata->get(['app', 'regExpPatterns', 'uriOptionalProtocol', 'pattern']);
+        return true;
+    }
 
-        return parent::checkPattern($entity, $field, $pattern);
+    private function isValidUrl(string $value, bool $protocolRequired, ?string &$preparedPattern): bool
+    {
+        if (!$this->hasAllowedSchemeAndNoControlChars($value, $protocolRequired)) {
+            return false;
+        }
+
+        if ($protocolRequired) {
+            return filter_var($value, FILTER_VALIDATE_URL) !== false;
+        }
+
+        if (filter_var($value, FILTER_VALIDATE_URL) !== false) {
+            return true;
+        }
+
+        if ($preparedPattern === null) {
+            /** @var string $pattern */
+            $pattern = $this->metadata->get(['app', 'regExpPatterns', 'uriOptionalProtocol', 'pattern']);
+
+            $preparedPattern = '/^' . $pattern . '$/D';
+        }
+
+        return (bool) preg_match($preparedPattern, $value);
+    }
+
+    private function hasAllowedSchemeAndNoControlChars(string $value, bool $protocolRequired): bool
+    {
+        if ($value === '' || $value !== trim($value)) {
+            return false;
+        }
+
+        if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+            return false;
+        }
+
+        if (str_starts_with($value, '//')) {
+            return false;
+        }
+
+        if (preg_match('/^([a-zA-Z][a-zA-Z0-9+\-.]*):\/\//', $value, $matches) === 1) {
+            $scheme = strtolower($matches[1]);
+
+            if ($scheme !== 'http' && $scheme !== 'https') {
+                return false;
+            }
+
+            $host = parse_url($value, PHP_URL_HOST);
+
+            return is_string($host) && $host !== '';
+        }
+
+        if ($protocolRequired) {
+            return false;
+        }
+
+        if (preg_match('/^[a-zA-Z][a-zA-Z0-9+\-.]*:/', $value) === 1) {
+            return preg_match('/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[\/?#].*)?$/', $value) === 1;
+        }
+
+        return true;
     }
 }
