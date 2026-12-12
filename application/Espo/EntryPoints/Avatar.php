@@ -244,13 +244,8 @@ class Avatar extends Image
         $color = $this->getColor($user, $canReadAvatarColor, $canReadUserName);
         $textColor = $this->isDark($color) ? $textColors[0] : $textColors[1];
 
-        $etag = md5($color . $name);
-
-        if ($this->processEtagMatch($request, $response, $etag)) {
-            return;
-        }
-
-        $avatar = (new InitialAvatar())->name($name);
+        $effectiveName = $name;
+        $avatar = (new InitialAvatar())->name($effectiveName);
 
         if (!self::isAllowedLanguage($avatar)) {
             $fallbackName = $canReadUserName ? ($user->getUserName() ?? $userId) : $userId;
@@ -259,7 +254,19 @@ class Avatar extends Image
                 $fallbackName = $userId;
             }
 
-            $avatar = $avatar->name($fallbackName);
+            $effectiveName = $fallbackName;
+            $avatar = $avatar->name($effectiveName);
+
+            if ($effectiveName !== $userId && !self::isAllowedLanguage($avatar)) {
+                $effectiveName = $userId;
+                $avatar = $avatar->name($effectiveName);
+            }
+        }
+
+        $etag = md5($color . $effectiveName);
+
+        if ($this->processEtagMatch($request, $response, $etag)) {
+            return;
         }
 
         $image = $avatar

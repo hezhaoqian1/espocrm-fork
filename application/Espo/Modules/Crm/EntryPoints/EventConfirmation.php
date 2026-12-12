@@ -46,6 +46,7 @@ use Espo\Entities\UniqueId;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\ORM\Entity;
+use Espo\ORM\Repository\RDBRepository;
 
 class EventConfirmation implements EntryPoint
 {
@@ -242,6 +243,7 @@ class EventConfirmation implements EntryPoint
     {
         if (
             !$this->entityManager->hasRepository($eventType) ||
+            !$this->entityManager->getRepository($eventType) instanceof RDBRepository ||
             !$this->entityManager->hasRepository($inviteeType)
         ) {
             return false;

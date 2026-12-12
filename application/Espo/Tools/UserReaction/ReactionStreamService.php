@@ -86,7 +86,10 @@ class ReactionStreamService
      */
     public function getReactionUpdates(DateTime $after, array $noteIds, ?string $userId): array
     {
-        if (count($noteIds) > $this->getMaxCount()) {
+        $maxCount = $this->getMaxCount();
+        $maxRawCount = max(1000, min($maxCount, intdiv(PHP_INT_MAX, 10)) * 10);
+
+        if (count($noteIds) > $maxRawCount) {
             throw new Forbidden("Too many note IDs.");
         }
 
@@ -106,6 +109,10 @@ class ReactionStreamService
 
         if ($filteredNoteIds === []) {
             return [];
+        }
+
+        if (count($filteredNoteIds) > $maxCount) {
+            throw new Forbidden("Too many note IDs.");
         }
 
         $availableReactions = $this->getAvailableReactions();
@@ -176,7 +183,16 @@ class ReactionStreamService
             return [];
         }
 
-        $preloadedEntities = $this->preloadNoteReferenceEntities($postNotes);
+        /** @var array<string, bool> $parentScopeCache */
+        $parentScopeCache = [];
+        /** @var array<string, bool> $relatedScopeCache */
+        $relatedScopeCache = [];
+
+        $preloadedEntities = $this->preloadNoteReferenceEntities(
+            $postNotes,
+            $parentScopeCache,
+            $relatedScopeCache,
+        );
 
         /** @var array<string, bool> $parentAccessCache */
         $parentAccessCache = [];
@@ -186,7 +202,16 @@ class ReactionStreamService
         $result = [];
 
         foreach ($postNotes as $note) {
-            if (!$this->canAccessNote($note, $parentAccessCache, $relatedAccessCache, $preloadedEntities)) {
+            if (
+                !$this->canAccessNote(
+                    $note,
+                    $parentAccessCache,
+                    $relatedAccessCache,
+                    $preloadedEntities,
+                    $parentScopeCache,
+                    $relatedScopeCache,
+                )
+            ) {
                 continue;
             }
 
@@ -371,20 +396,21 @@ class ReactionStreamService
 
     /**
      * @param list<Note> $notes
+     * @param array<string, bool> $parentScopeCache
+     * @param array<string, bool> $relatedScopeCache
      * @return array<string, array<string, ?Entity>>
      */
-    private function preloadNoteReferenceEntities(array $notes): array
-    {
+    private function preloadNoteReferenceEntities(
+        array $notes,
+        array &$parentScopeCache = [],
+        array &$relatedScopeCache = [],
+    ): array {
         if ($this->acl->checkAdmin() || !$this->acl->tryCheck(Note::ENTITY_TYPE, Table::ACTION_READ)) {
             return [];
         }
 
         $isPortal = $this->user->isPortal();
 
-        /** @var array<string, bool> $relatedScopeCache */
-        $relatedScopeCache = [];
-        /** @var array<string, bool> $parentScopeCache */
-        $parentScopeCache = [];
         /** @var array<string, array<string, true>> $idSetsByType */
         $idSetsByType = [];
         /** @var array<string, list<string>> $idsByType */
@@ -450,8 +476,8 @@ class ReactionStreamService
         $preloaded = [];
 
         foreach ($idsByType as $entityType => $ids) {
-            if (!$this->entityManager->hasRepository($entityType)) {
-                continue;
+            foreach ($ids as $id) {
+                $preloaded[$entityType]['k:' . $id] = null;
             }
 
             $repository = $this->entityManager->getRepository($entityType);
@@ -461,10 +487,6 @@ class ReactionStreamService
             }
 
             foreach (array_chunk($ids, self::USER_VISIBILITY_CHUNK_SIZE) as $chunk) {
-                foreach ($chunk as $id) {
-                    $preloaded[$entityType]['k:' . $id] = null;
-                }
-
                 $collection = $repository
                     ->where([Attribute::ID => $chunk])
                     ->find();
@@ -484,12 +506,16 @@ class ReactionStreamService
      * @param array<string, bool> $parentAccessCache
      * @param array<string, bool> $relatedAccessCache
      * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, bool> $parentScopeCache
+     * @param array<string, bool> $relatedScopeCache
      */
     private function canAccessNote(
         Note $note,
         array &$parentAccessCache,
         array &$relatedAccessCache,
         array $preloadedEntities = [],
+        array &$parentScopeCache = [],
+        array &$relatedScopeCache = [],
     ): bool {
         if ($this->user->isPortal() && $note->isInternal()) {
             return false;
@@ -521,12 +547,15 @@ class ReactionStreamService
             $relatedKey = $relatedType . ':' . $relatedId;
 
             if (!array_key_exists($relatedKey, $relatedAccessCache)) {
+                if (!array_key_exists($relatedType, $relatedScopeCache)) {
+                    $relatedScopeCache[$relatedType] =
+                        $this->entityManager->hasRepository($relatedType) &&
+                        $this->acl->tryCheck($relatedType, Table::ACTION_READ);
+                }
+
                 $relatedAllowed = false;
 
-                if (
-                    $this->entityManager->hasRepository($relatedType) &&
-                    $this->acl->tryCheck($relatedType, Table::ACTION_READ)
-                ) {
+                if ($relatedScopeCache[$relatedType]) {
                     $idKey = 'k:' . $relatedId;
                     $related = array_key_exists($relatedType, $preloadedEntities) &&
                         array_key_exists($idKey, $preloadedEntities[$relatedType])
@@ -547,14 +576,17 @@ class ReactionStreamService
             $parentKey = $parentType . ':' . $parentId;
 
             if (!array_key_exists($parentKey, $parentAccessCache)) {
+                if (!array_key_exists($parentType, $parentScopeCache)) {
+                    $parentScopeCache[$parentType] =
+                        (bool) $this->metadata->get(['scopes', $parentType, 'stream']) &&
+                        $this->entityManager->hasRepository($parentType) &&
+                        $this->acl->tryCheck($parentType, Table::ACTION_READ) &&
+                        $this->acl->tryCheck($parentType, Table::ACTION_STREAM);
+                }
+
                 $parentAllowed = false;
 
-                if (
-                    $this->metadata->get(['scopes', $parentType, 'stream']) &&
-                    $this->entityManager->hasRepository($parentType) &&
-                    $this->acl->tryCheck($parentType, Table::ACTION_READ) &&
-                    $this->acl->tryCheck($parentType, Table::ACTION_STREAM)
-                ) {
+                if ($parentScopeCache[$parentType]) {
                     $idKey = 'k:' . $parentId;
                     $parent = array_key_exists($parentType, $preloadedEntities) &&
                         array_key_exists($idKey, $preloadedEntities[$parentType])

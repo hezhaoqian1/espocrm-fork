@@ -524,4 +524,155 @@ class LayoutServiceSecurityTest extends TestCase
         $this->assertObjectNotHasProperty('contacts', $portalResult);
         $this->assertObjectNotHasProperty('opportunities', $portalResult);
     }
+
+    public function testBelongsToParentForbiddenLinkIsFilteredWithoutForeignEntityType(): void
+    {
+        $service = $this->createService(
+            isPortal: false,
+            isAdmin: false,
+            layoutSetId: null,
+            linkEntityMap: [
+                'cases' => 'Case',
+                // 'parent' intentionally omitted to simulate belongsToParent (no foreign entity in metadata).
+            ],
+            aclScopeAccess: [
+                'Case' => true,
+            ],
+            forbiddenLinks: ['parent'],
+            providerLayouts: [
+                'relationships' => '["parent", "cases"]',
+                'bottomPanelsDetail' => '{"parent": {"index": 1}, "cases": {"index": 2}}',
+            ],
+        );
+
+        $relationships = $service->getForFrontend('Account', 'relationships');
+        $this->assertSame(['cases'], $relationships);
+
+        $bottomPanels = $service->getForFrontend('Account', 'bottomPanelsDetail');
+        $this->assertInstanceOf(stdClass::class, $bottomPanels);
+        $this->assertObjectHasProperty('cases', $bottomPanels);
+        $this->assertObjectNotHasProperty('parent', $bottomPanels);
+    }
+
+    public function testFilterRelationshipsPrefersObjectLinkOverName(): void
+    {
+        $service = $this->createService(
+            isPortal: false,
+            isAdmin: false,
+            layoutSetId: null,
+            linkEntityMap: [
+                'contacts' => 'Contact',
+                'opportunities' => 'Opportunity',
+                'documents' => 'Document',
+                'cases' => 'Case',
+            ],
+            aclScopeAccess: [
+                'Contact' => true,
+                'Opportunity' => false,
+                'Document' => true,
+                'Case' => true,
+            ],
+            forbiddenLinks: ['documents'],
+            providerLayouts: [
+                'relationships' => (string) json_encode([
+                    ['name' => 'contacts', 'link' => 'opportunities'],
+                    ['name' => 'customDocPanel', 'link' => 'documents'],
+                    ['name' => 'opportunities', 'link' => ''],
+                    ['name' => 'customCasesPanel', 'link' => 'cases'],
+                ]),
+            ],
+        );
+
+        $result = $service->getForFrontend('Account', 'relationships');
+
+        $this->assertIsArray($result);
+        $this->assertCount(1, $result);
+        $this->assertInstanceOf(stdClass::class, $result[0]);
+        $this->assertSame('customCasesPanel', $result[0]->name);
+        $this->assertSame('cases', $result[0]->link);
+    }
+
+    public function testBottomPanelsDetailVariantsFilterArrayShapedLayouts(): void
+    {
+        $arrayLayout = (string) json_encode([
+            'contacts',
+            'opportunities',
+            ['name' => 'customOppPanel', 'link' => 'opportunities'],
+            ['name' => 'documents'],
+            ['name' => 'cases'],
+        ]);
+
+        $service = $this->createService(
+            isPortal: false,
+            isAdmin: false,
+            layoutSetId: null,
+            linkEntityMap: [
+                'contacts' => 'Contact',
+                'opportunities' => 'Opportunity',
+                'documents' => 'Document',
+                'cases' => 'Case',
+            ],
+            aclScopeAccess: [
+                'Contact' => true,
+                'Opportunity' => false,
+                'Document' => true,
+                'Case' => true,
+            ],
+            forbiddenLinks: ['documents'],
+            providerLayouts: [
+                'bottomPanelsDetail' => $arrayLayout,
+                'bottomPanelsDetailSmall' => $arrayLayout,
+                'bottomPanelsDetailPortal' => $arrayLayout,
+                'bottomPanelsDetailSmallPortal' => $arrayLayout,
+            ],
+        );
+
+        foreach (
+            [
+                'bottomPanelsDetail',
+                'bottomPanelsDetailSmall',
+                'bottomPanelsDetailPortal',
+                'bottomPanelsDetailSmallPortal',
+            ] as $layoutName
+        ) {
+            $result = $service->getForFrontend('Account', $layoutName);
+
+            $this->assertIsArray($result);
+            $this->assertCount(2, $result);
+            $this->assertSame('contacts', $result[0]);
+            $this->assertInstanceOf(stdClass::class, $result[1]);
+            $this->assertSame('cases', $result[1]->name);
+        }
+    }
+
+    public function testBottomPanelsDetailPortalFalseFallsBackToRelationshipsWhenRelationshipsPortalIsFalse(): void
+    {
+        $service = $this->createService(
+            isPortal: true,
+            isAdmin: false,
+            layoutSetId: null,
+            linkEntityMap: [
+                'contacts' => 'Contact',
+                'opportunities' => 'Opportunity',
+                'cases' => 'Case',
+            ],
+            aclScopeAccess: [
+                'Contact' => true,
+                'Opportunity' => false,
+                'Case' => true,
+            ],
+            providerLayouts: [
+                'bottomPanelsDetailPortal' => 'false',
+                'relationshipsPortal' => 'false',
+                'relationships' => '["contacts", "opportunities", "cases"]',
+            ],
+        );
+
+        $result = $service->getForFrontend('Account', 'bottomPanelsDetailPortal');
+
+        $this->assertInstanceOf(stdClass::class, $result);
+        $this->assertObjectHasProperty('contacts', $result);
+        $this->assertObjectHasProperty('cases', $result);
+        $this->assertObjectNotHasProperty('opportunities', $result);
+    }
 }

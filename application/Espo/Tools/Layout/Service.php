@@ -140,13 +140,15 @@ class Service
 
         if (
             !$isAdmin &&
-            $data instanceof stdClass &&
+            ($data instanceof stdClass || is_array($data)) &&
             (
                 in_array($effectiveName, ['bottomPanelsDetail', 'bottomPanelsDetailSmall'], true) ||
                 in_array($name, ['bottomPanelsDetailPortal', 'bottomPanelsDetailSmallPortal'], true)
             )
         ) {
-            $data = $this->filterBottomPanels($scope, $data);
+            $data = $data instanceof stdClass ?
+                $this->filterBottomPanels($scope, $data) :
+                $this->filterRelationships($scope, $data);
         }
 
         return $data;
@@ -212,7 +214,9 @@ class Service
 
             if (is_object($item)) {
                 /** @var stdClass $item */
-                $link = $item->name ?? null;
+                $link = isset($item->link) && is_string($item->link) && $item->link !== '' ?
+                    $item->link :
+                    ($item->name ?? null);
             }
 
             if (!is_string($link) || $link === '') {
@@ -248,15 +252,15 @@ class Service
 
     private function canAccessRelationshipLink(string $scope, string $link): bool
     {
+        if (!$this->acl->checkLink($scope, $link, Table::ACTION_READ)) {
+            return false;
+        }
+
         $foreignEntityType = $this->metadata
             ->get(['entityDefs', $scope, 'links', $link, RelationParam::ENTITY]);
 
         if (!is_string($foreignEntityType) || $foreignEntityType === '') {
             return true;
-        }
-
-        if (!$this->acl->checkLink($scope, $link, Table::ACTION_READ)) {
-            return false;
         }
 
         return $this->acl->tryCheck($foreignEntityType, Table::ACTION_READ);
@@ -396,7 +400,10 @@ class Service
     ): stdClass {
         $relationships = $this->resolveLayoutData($scope, $relationshipsName, $layoutSetId);
 
-        if ($relationships === null && $relationshipsName !== 'relationships') {
+        if (
+            ($relationships === null || $relationships === false) &&
+            $relationshipsName !== 'relationships'
+        ) {
             $relationships = $this->resolveLayoutData($scope, 'relationships', $layoutSetId);
         }
 

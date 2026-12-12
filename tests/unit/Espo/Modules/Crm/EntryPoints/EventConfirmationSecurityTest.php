@@ -51,6 +51,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\Repository\Repository;
 use GuzzleHttp\Psr7\Response as Psr7Response;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -242,6 +243,9 @@ class EventConfirmationSecurityTest extends TestCase
             ->with(UniqueId::class)
             ->willReturn($this->createUniqueIdRepository($uidToken, $uniqueId));
         $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')
+            ->with(Meeting::ENTITY_TYPE)
+            ->willReturn($eventRepo);
         $entityManager->method('getEntityById')->willReturnCallback(
             static fn (string $type, string $id): ?Entity => match ([$type, $id]) {
                 [Meeting::ENTITY_TYPE, 'meeting-1'] => $event,
@@ -453,6 +457,8 @@ class EventConfirmationSecurityTest extends TestCase
                 $inviteeType => $hasInviteeRepo,
                 default => false,
             });
+        $entityManager->method('getRepository')
+            ->willReturn($this->createMock(RDBRepository::class));
         $entityManager->expects($this->never())->method('getEntityById');
         $entityManager->expects($this->never())->method('getRDBRepository');
 
@@ -521,6 +527,9 @@ class EventConfirmationSecurityTest extends TestCase
             ->with(UniqueId::class)
             ->willReturn($this->createUniqueIdRepository($uidToken, $uniqueId));
         $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')
+            ->with('CustomActivity')
+            ->willReturn($this->createMock(RDBRepository::class));
         $entityManager->expects($this->never())->method('getEntityById');
 
         $capturedParams = null;
@@ -593,6 +602,9 @@ class EventConfirmationSecurityTest extends TestCase
             ->with(UniqueId::class)
             ->willReturn($this->createUniqueIdRepository($uidToken, $uniqueId));
         $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')
+            ->with(Meeting::ENTITY_TYPE)
+            ->willReturn($eventRepo);
         $entityManager->method('getEntityById')->willReturnCallback(
             static fn (string $type, string $id): ?Entity => match ([$type, $id]) {
                 [Meeting::ENTITY_TYPE, 'meeting-valid'] => $event,
@@ -679,6 +691,9 @@ class EventConfirmationSecurityTest extends TestCase
             ->with(UniqueId::class)
             ->willReturn($this->createUniqueIdRepository($uidToken, $uniqueId));
         $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')
+            ->with(Call::ENTITY_TYPE)
+            ->willReturn($eventRepo);
         $entityManager->method('getEntityById')->willReturnCallback(
             static fn (string $type, string $id): ?Entity => match ([$type, $id]) {
                 [Call::ENTITY_TYPE, 'call-1'] => $event,
@@ -788,5 +803,65 @@ class EventConfirmationSecurityTest extends TestCase
 
         $this->expectException(BadRequest::class);
         $entryPoint->run($this->createRequest(['uid' => 'uid-1', 'action' => 'invalid']), $this->createResponse());
+    }
+
+    public function testNonRdbEventRepositoryReturns404Without500(): void
+    {
+        $uidToken = 'uid-non-rdb-event';
+        $uniqueId = $this->createUniqueId((object) [
+            'eventType' => Meeting::ENTITY_TYPE,
+            'eventId' => 'meeting-non-rdb',
+            'inviteeType' => Contact::ENTITY_TYPE,
+            'inviteeId' => 'contact-1',
+            'link' => Meeting::LINK_CONTACTS,
+        ]);
+
+        $nonRdbRepo = $this->createMock(Repository::class);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')
+            ->with(UniqueId::class)
+            ->willReturn($this->createUniqueIdRepository($uidToken, $uniqueId));
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')
+            ->with(Meeting::ENTITY_TYPE)
+            ->willReturn($nonRdbRepo);
+        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->expects($this->never())->method('getRDBRepository');
+
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager->expects($this->never())->method('process');
+
+        $capturedParams = null;
+        $actionRenderer = $this->createMock(ActionRenderer::class);
+        $actionRenderer->expects($this->once())
+            ->method('write')
+            ->with(
+                $this->isInstanceOf(Response::class),
+                $this->callback(static function (Params $params) use (&$capturedParams): bool {
+                    $capturedParams = $params;
+
+                    return true;
+                }),
+            );
+
+        $entryPoint = new EventConfirmation(
+            $entityManager,
+            $hookManager,
+            $actionRenderer,
+            $this->createStandardEventMetadata(),
+            $this->createLanguageMock(),
+        );
+
+        $response = $this->createResponse();
+        $entryPoint->run(
+            $this->createRequest(['uid' => $uidToken, 'action' => 'accept']),
+            $response,
+        );
+
+        $this->assertNotNull($capturedParams);
+        $this->assertSame('controllers/base', $capturedParams->getController());
+        $this->assertSame('error404', $capturedParams->getAction());
+        $this->assertNoCacheHeaders($response);
     }
 }

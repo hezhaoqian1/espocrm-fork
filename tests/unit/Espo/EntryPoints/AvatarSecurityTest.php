@@ -586,4 +586,91 @@ class AvatarSecurityTest extends TestCase
         $this->assertSame(255, ($rgb >> 8) & 0xFF);
         $this->assertSame(0, $rgb & 0xFF);
     }
+
+    public function testInitialsAvatarNonLatinNameUsesEffectiveFallbackNameForEtagAndIfNoneMatch(): void
+    {
+        $target = $this->createUser(
+            id: 'user-cjk-etag-1',
+            name: '张三',
+            userName: 'zhangsan',
+            firstName: '张',
+            lastName: '三',
+            avatarColor: '#112233',
+        );
+
+        $entryPoint = $this->createEntryPoint(
+            acl: $this->createAcl($target),
+            entityManager: $this->createEntityManager(usersById: [$target->getId() => $target]),
+        );
+
+        $expectedEffectiveEtag = md5('#112233' . 'zhangsan');
+        $staleRawNameEtag = md5('#112233' . '张三');
+
+        $resp200 = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => $target->getId()]), $resp200);
+
+        $this->assertSame(200, $resp200->getStatusCode());
+        $this->assertSame($expectedEffectiveEtag, $resp200->getHeader('Etag'));
+        $this->assertNotSame($staleRawNameEtag, $resp200->getHeader('Etag'));
+
+        // Stale raw-name ETag must NOT trigger 304.
+        $respStale = $this->createResponse();
+        $entryPoint->run(
+            $this->createRequest(['id' => $target->getId()], ['If-None-Match' => $staleRawNameEtag]),
+            $respStale,
+        );
+        $this->assertSame(200, $respStale->getStatusCode());
+        $this->assertSame($expectedEffectiveEtag, $respStale->getHeader('Etag'));
+
+        // Effective fallback-name ETag MUST trigger 304.
+        $resp304 = $this->createResponse();
+        $entryPoint->run(
+            $this->createRequest(['id' => $target->getId()], ['If-None-Match' => $expectedEffectiveEtag]),
+            $resp304,
+        );
+        $this->assertSame(304, $resp304->getStatusCode());
+        $this->assertSame('', (string) $resp304->getBody());
+    }
+
+    public function testInitialsAvatarNonLatinFallbackUserNameContinuesFallbackToUserId(): void
+    {
+        $target = $this->createUser(
+            id: 'user-cjk-fallback-99',
+            name: '张三',
+            userName: '李四',
+            firstName: '张',
+            lastName: '三',
+            avatarColor: '#336699',
+        );
+
+        $control = $this->createUser(
+            id: 'user-cjk-fallback-99',
+            name: '张三',
+            userName: null,
+            firstName: '张',
+            lastName: '三',
+            avatarColor: '#336699',
+        );
+
+        $entryPoint = $this->createEntryPoint(
+            acl: $this->createAcl($target),
+            entityManager: $this->createEntityManager(usersById: [$target->getId() => $target]),
+        );
+        $resp = $this->createResponse();
+        $entryPoint->run($this->createRequest(['id' => $target->getId()]), $resp);
+
+        $controlEntry = $this->createEntryPoint(
+            acl: $this->createAcl($control),
+            entityManager: $this->createEntityManager(usersById: [$control->getId() => $control]),
+        );
+        $controlResp = $this->createResponse();
+        $controlEntry->run($this->createRequest(['id' => $control->getId()]), $controlResp);
+
+        $expectedEtag = md5('#336699' . 'user-cjk-fallback-99');
+
+        $this->assertSame(200, $resp->getStatusCode());
+        $this->assertSame($expectedEtag, $resp->getHeader('Etag'));
+        $this->assertSame($controlResp->getHeader('Etag'), $resp->getHeader('Etag'));
+        $this->assertSame((string) $controlResp->getBody(), (string) $resp->getBody());
+    }
 }
