@@ -81,7 +81,16 @@ class Service
     public function find(string $filter, ?int $offset = 0, ?int $maxSize = null): Collection
     {
         $rawLimit = $this->config->get('recordListMaxSizeLimit');
-        $maxSizeLimit = is_int($rawLimit) && $rawLimit > 0 ? $rawLimit : self::DEFAULT_MAX_SIZE_LIMIT;
+        $parsedLimit = is_int($rawLimit)
+            ? $rawLimit
+            : (
+                is_string($rawLimit) && ctype_digit(trim($rawLimit))
+                    ? filter_var(trim($rawLimit), FILTER_VALIDATE_INT)
+                    : false
+            );
+        $maxSizeLimit = is_int($parsedLimit) && $parsedLimit > 0
+            ? $parsedLimit
+            : self::DEFAULT_MAX_SIZE_LIMIT;
 
         $offset ??= 0;
         $maxSize ??= min(max(1, $this->applicationConfig->getRecordsPerPage()), $maxSizeLimit);
@@ -179,6 +188,10 @@ class Service
             while ($row = $sth->fetch()) {
                 $entityType = $row['entityType'] ?? null;
                 $id = $row[Attribute::ID] ?? null;
+
+                if (is_int($id)) {
+                    $id = (string) $id;
+                }
 
                 if (
                     !is_string($entityType) ||

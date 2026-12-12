@@ -719,4 +719,115 @@ class GlobalSearchSecurityTest extends TestCase
         // Duplicate ('Account', 'a2') must NOT invoke prepareEntityForOutput twice!
         $this->assertSame(['a2', 'c1', 'a1'], $preparedIds);
     }
+
+    // -------------------------------------------------------------------------
+    // 6. Audit Fix #40 ([GS-2] & [GS-3]): Numeric-string recordListMaxSizeLimit & integer PDO row IDs
+    // -------------------------------------------------------------------------
+
+    public function testFindSupportsNumericStringMaxSizeLimitAndIntegerPdoRowIds(): void
+    {
+        $defsObj = $this->createEntityDefsMock(hasNameField: true);
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->willReturn($defsObj);
+
+        // Native PDO fetches (ATTR_STRINGIFY_FETCHES=false) may return integer PKs.
+        $rows = [
+            ['id' => 42, 'entityType' => 'Account'],
+            ['id' => 43, 'entityType' => 'Account'],
+            ['id' => 42, 'entityType' => 'Account'], // Duplicate int PK must also deduplicate
+        ];
+        $rowIdx = 0;
+
+        $sth = $this->createMock(PDOStatement::class);
+        $sth->method('fetch')->willReturnCallback(
+            static function () use ($rows, &$rowIdx): array|false {
+                return $rows[$rowIdx++] ?? false;
+            }
+        );
+        $sth->expects($this->once())->method('closeCursor');
+
+        $executor = $this->createMock(QueryExecutor::class);
+        $executor->expects($this->once())->method('execute')->willReturn($sth);
+
+        $a42 = $this->createMock(Entity::class);
+        $a42->method('getId')->willReturn('42');
+        $a43 = $this->createMock(Entity::class);
+        $a43->method('getId')->willReturn('43');
+
+        $accountSb = $this->createMock(RDBSelectBuilder::class);
+        $accountSb->expects($this->once())->method('where')->with([Attribute::ID => ['42', '43']])->willReturnSelf();
+        $accountSb->expects($this->once())->method('find')->willReturn(new EntityCollection([$a43, $a42], 'Account'));
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->expects($this->once())->method('select')->with([Attribute::ID, Field::NAME])->willReturn($accountSb);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($executor);
+        $em->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+
+        $metadata = $this->createMetadataFromMap(['scopes.Account' => ['entity' => true]]);
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->expects($this->exactly(2))->method('prepareEntityForOutput');
+        $serviceContainer = $this->createMock(ServiceContainer::class);
+        $serviceContainer->method('get')->with('Account')->willReturn($recordService);
+
+        // [GS-2] Numeric-string config '500' must allow maxSize=350 without spurious Forbidden!
+        $service = $this->createService(
+            $em,
+            $metadata,
+            $acl,
+            $this->createConfigFromMap([
+                'globalSearchEntityList' => ['Account'],
+                'recordListMaxSizeLimit' => '500',
+            ]),
+            $this->createPassthroughSelectBuilderFactory(),
+            serviceContainer: $serviceContainer,
+        );
+
+        $result = $service->find('acme', 0, 350);
+
+        $ids = [];
+        foreach ($result->getCollection() as $entity) {
+            $ids[] = $entity->getId();
+        }
+        $this->assertSame(['42', '43'], $ids, 'Integer PDO row IDs must normalize to strings and preserve UNION order.');
+
+        // Exceeding numeric-string limit ('500') must still throw Forbidden.
+        $caught = false;
+        try {
+            $service->find('acme', 0, 501);
+        } catch (Forbidden) {
+            $caught = true;
+        }
+        $this->assertTrue($caught, 'maxSize > numeric-string recordListMaxSizeLimit must throw Forbidden.');
+
+        // Malformed / overflowing string limits must safely fall back to DEFAULT_MAX_SIZE_LIMIT (200).
+        foreach (['999999999999999999999999999', 'invalid', '-50', '0'] as $badLimit) {
+            $fallbackService = $this->createService(
+                $this->createMock(EntityManager::class),
+                $metadata,
+                $acl,
+                $this->createConfigFromMap([
+                    'globalSearchEntityList' => ['Account'],
+                    'recordListMaxSizeLimit' => $badLimit,
+                ]),
+            );
+
+            $caughtFallback = false;
+            try {
+                $fallbackService->find('acme', 0, 201);
+            } catch (Forbidden) {
+                $caughtFallback = true;
+            }
+            $this->assertTrue($caughtFallback, "Malformed limit '{$badLimit}' must fall back to default 200.");
+        }
+    }
 }

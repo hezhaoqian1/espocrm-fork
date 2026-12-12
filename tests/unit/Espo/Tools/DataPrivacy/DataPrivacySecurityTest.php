@@ -1073,16 +1073,21 @@ class DataPrivacySecurityTest extends TestCase
             $saver->process($entity, $params);
         };
 
-        // Must BLOCK all 5 unsafe cases:
+        // Must BLOCK all unsafe cases:
         $runCase($this->createAttachmentMock('att-foreign', null, null, 'Contact', 'other-contact', 'avatar', Attachment::ROLE_ATTACHMENT), false);
         $runCase($this->createAttachmentMock('att-wrong-field', null, null, 'Contact', 'c1', 'secretContract', Attachment::ROLE_ATTACHMENT), false);
         $runCase($this->createAttachmentMock('att-unowned', null, null, null, null, null, null), false);
+        $runCase($this->createAttachmentMock('att-type-hint-only', 'Contact', null, null, null, 'avatar', Attachment::ROLE_ATTACHMENT), false);
+        $runCase($this->createAttachmentMock('att-pending-note-parent-hint', 'Note', null, 'Contact', 'c1', null, Attachment::ROLE_ATTACHMENT), false);
+        $runCase($this->createAttachmentMock('att-wrong-related-hint', 'Contact', 'c1', 'Account', null, 'avatar', Attachment::ROLE_ATTACHMENT), false);
         $runCase($this->createAttachmentMock('att-note-parent', 'Note', 'note-1', 'Contact', 'c1', null, Attachment::ROLE_ATTACHMENT), false);
         $runCase($this->createAttachmentMock('att-inline', null, null, 'Contact', 'c1', null, Attachment::ROLE_INLINE_ATTACHMENT), false);
 
-        // Must ALLOW valid owned attachments (including FileTest.php where role=null, field=null, relatedType/Id set):
+        // Must ALLOW valid owned attachments (including legacy FileTest.php and standard UI uploads with parentType hint + relatedType/Id):
         $runCase($this->createAttachmentMock('att-valid-legacy', null, null, 'Contact', 'c1', null, null), true);
         $runCase($this->createAttachmentMock('att-valid-full', null, null, 'Contact', 'c1', 'avatar', Attachment::ROLE_ATTACHMENT), true);
+        $runCase($this->createAttachmentMock('att-valid-parent-type-hint', 'Contact', null, 'Contact', 'c1', 'avatar', Attachment::ROLE_ATTACHMENT), true);
+        $runCase($this->createAttachmentMock('att-valid-bound-parent', 'Contact', 'c1', null, null, 'avatar', Attachment::ROLE_ATTACHMENT), true);
 
         // Must SKIP removal when SAVE_OPTION_SKIP_REMOVE_PREVIOUS is true (defers physical unlink until post-commit):
         $runCase($this->createAttachmentMock('att-valid-deferred', null, null, 'Contact', 'c1', 'avatar', Attachment::ROLE_ATTACHMENT), false, true);

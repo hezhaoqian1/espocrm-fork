@@ -134,25 +134,31 @@ class Saver implements SaverInterface
         $parentType = $previousAttachment->getParentType();
         $parentId = $previousAttachment->getParentId();
 
-        $hasParent =
-            ($parentType !== null && $parentType !== '') ||
-            ($parentId !== null && $parentId !== '');
-        $hasRelated =
-            ($relatedType !== null && $relatedType !== '') ||
-            ($relatedId !== null && $relatedId !== '');
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
+        $hasRelatedType = $relatedType !== null && $relatedType !== '';
+        $hasRelatedId = $relatedId !== null && $relatedId !== '';
 
-        if (!$hasParent && !$hasRelated) {
+        if (!$hasParentId && !$hasRelatedId) {
             return;
         }
 
         $entityType = $entity->getEntityType();
         $entityId = $entity->getId();
 
-        if ($hasParent && ($parentType !== $entityType || $parentId !== $entityId)) {
+        if ($hasParentId && ($parentType !== $entityType || $parentId !== $entityId)) {
             return;
         }
 
-        if ($hasRelated && ($relatedType !== $entityType || $relatedId !== $entityId)) {
+        if ($hasParentType && !$hasParentId && $parentType !== $entityType) {
+            return;
+        }
+
+        if ($hasRelatedId && ($relatedType !== $entityType || $relatedId !== $entityId)) {
+            return;
+        }
+
+        if ($hasRelatedType && !$hasRelatedId && $relatedType !== $entityType) {
             return;
         }
 
