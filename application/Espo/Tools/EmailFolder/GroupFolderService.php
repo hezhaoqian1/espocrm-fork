@@ -30,11 +30,13 @@
 namespace Espo\Tools\EmailFolder;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Entities\GroupEmailFolder;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 class GroupFolderService
 {
@@ -54,41 +56,7 @@ class GroupFolderService
      */
     public function moveUp(string $id): void
     {
-        /** @var ?GroupEmailFolder $entity */
-        $entity = $this->entityManager->getEntityById(GroupEmailFolder::ENTITY_TYPE, $id);
-
-        if (!$entity) {
-            throw new NotFound();
-        }
-
-        if (!$this->acl->checkEntityEdit($entity)) {
-            throw new Forbidden();
-        }
-
-        $currentIndex = $entity->getOrder();
-
-        if (!is_int($currentIndex)) {
-            throw new Error();
-        }
-
-        $previousEntity = $this->entityManager
-            ->getRDBRepositoryByClass(GroupEmailFolder::class)
-            ->where([
-                'order<' => $currentIndex,
-            ])
-            ->order('order', true)
-            ->findOne();
-
-        if (!$previousEntity) {
-            return;
-        }
-
-        $entity->set('order', $previousEntity->getOrder());
-
-        $previousEntity->set('order', $currentIndex);
-
-        $this->entityManager->saveEntity($entity);
-        $this->entityManager->saveEntity($previousEntity);
+        $this->move($id, true);
     }
 
     /**
@@ -98,39 +66,134 @@ class GroupFolderService
      */
     public function moveDown(string $id): void
     {
-        /** @var ?GroupEmailFolder $entity */
-        $entity = $this->entityManager->getEntityById(GroupEmailFolder::ENTITY_TYPE, $id);
+        $this->move($id, false);
+    }
 
-        if (!$entity) {
-            throw new NotFound();
-        }
-        if (!$this->acl->checkEntityEdit($entity)) {
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     * @throws Error
+     */
+    private function move(string $id, bool $isUp): void
+    {
+        if (!$this->acl->checkScope(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_EDIT)) {
             throw new Forbidden();
         }
 
-        $currentIndex = $entity->getOrder();
+        $editLevel = $this->acl->getLevel(GroupEmailFolder::ENTITY_TYPE, Table::ACTION_EDIT);
+        $isRestrictedEditScope =
+            $editLevel === Table::LEVEL_OWN ||
+            $editLevel === Table::LEVEL_TEAM;
 
-        if (!is_int($currentIndex)) {
-            throw new Error();
-        }
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $isUp, $isRestrictedEditScope): void {
+                $repo = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class);
 
-        $nextEntity = $this->entityManager
-            ->getRDBRepositoryByClass(GroupEmailFolder::class)
-            ->where([
-                'order>' => $currentIndex,
-            ])
-            ->order('order', false)
-            ->findOne();
+                /** @var ?GroupEmailFolder $entity */
+                $entity = $repo
+                    ->where([Attribute::ID => $id])
+                    ->findOne();
 
-        if (!$nextEntity) {
-            return;
-        }
+                if (!$entity) {
+                    if ($isRestrictedEditScope) {
+                        throw new Forbidden();
+                    }
 
-        $entity->set('order', $nextEntity->getOrder());
+                    throw new NotFound();
+                }
 
-        $nextEntity->set('order', $currentIndex);
+                if (!$this->acl->checkEntityEdit($entity)) {
+                    throw new Forbidden();
+                }
 
-        $this->entityManager->saveEntity($entity);
-        $this->entityManager->saveEntity($nextEntity);
+                $currentIndex = $entity->getOrder();
+
+                if (!is_int($currentIndex)) {
+                    throw new Error();
+                }
+
+                /** @var ?GroupEmailFolder $neighborEntity */
+                $neighborEntity = $repo
+                    ->where([
+                        ($isUp ? 'order<' : 'order>') => $currentIndex,
+                    ])
+                    ->order('order', $isUp)
+                    ->findOne();
+
+                if (!$neighborEntity) {
+                    return;
+                }
+
+                if (!$this->acl->checkEntityEdit($neighborEntity)) {
+                    throw new Forbidden();
+                }
+
+                $entityId = $entity->getId();
+                $neighborId = $neighborEntity->getId();
+
+                if ($entityId === $neighborId) {
+                    return;
+                }
+
+                $lockIds = [$entityId, $neighborId];
+                sort($lockIds, SORT_STRING);
+
+                $lockedCollection = $repo
+                    ->forUpdate()
+                    ->where([Attribute::ID => $lockIds])
+                    ->order(Attribute::ID)
+                    ->find();
+
+                /** @var array<string, GroupEmailFolder> $lockedMap */
+                $lockedMap = [];
+
+                foreach ($lockedCollection as $lockedItem) {
+                    $lockedMap[$lockedItem->getId()] = $lockedItem;
+                }
+
+                $lockedEntity = $lockedMap[$entityId] ?? null;
+
+                if (!$lockedEntity) {
+                    if ($isRestrictedEditScope) {
+                        throw new Forbidden();
+                    }
+
+                    throw new NotFound();
+                }
+
+                $lockedNeighbor = $lockedMap[$neighborId] ?? null;
+
+                if (!$lockedNeighbor) {
+                    return;
+                }
+
+                if (
+                    !$this->acl->checkEntityEdit($lockedEntity) ||
+                    !$this->acl->checkEntityEdit($lockedNeighbor)
+                ) {
+                    throw new Forbidden();
+                }
+
+                $lockedCurrentIndex = $lockedEntity->getOrder();
+                $lockedNeighborIndex = $lockedNeighbor->getOrder();
+
+                if (!is_int($lockedCurrentIndex) || !is_int($lockedNeighborIndex)) {
+                    throw new Error();
+                }
+
+                if (
+                    ($isUp && $lockedNeighborIndex >= $lockedCurrentIndex) ||
+                    (!$isUp && $lockedNeighborIndex <= $lockedCurrentIndex)
+                ) {
+                    return;
+                }
+
+                $lockedEntity->set('order', $lockedNeighborIndex);
+                $lockedNeighbor->set('order', $lockedCurrentIndex);
+
+                $this->entityManager->saveEntity($lockedEntity);
+                $this->entityManager->saveEntity($lockedNeighbor);
+            }
+        );
     }
 }

@@ -42,12 +42,19 @@ class GroupEmailFolder extends Record
     public function postActionMoveUp(Request $request): bool
     {
         $data = $request->getParsedBody();
+        $id = $data->id ?? null;
 
-        if (empty($data->id)) {
+        if (!is_string($id)) {
             throw new BadRequest();
         }
 
-        $this->getEmailFolderService()->moveUp($data->id);
+        $id = trim($id);
+
+        if ($id === '') {
+            throw new BadRequest();
+        }
+
+        $this->getEmailFolderService()->moveUp($id);
 
         return true;
     }
@@ -58,12 +65,19 @@ class GroupEmailFolder extends Record
     public function postActionMoveDown(Request $request): bool
     {
         $data = $request->getParsedBody();
+        $id = $data->id ?? null;
 
-        if (empty($data->id)) {
+        if (!is_string($id)) {
             throw new BadRequest();
         }
 
-        $this->getEmailFolderService()->moveDown($data->id);
+        $id = trim($id);
+
+        if ($id === '') {
+            throw new BadRequest();
+        }
+
+        $this->getEmailFolderService()->moveDown($id);
 
         return true;
     }

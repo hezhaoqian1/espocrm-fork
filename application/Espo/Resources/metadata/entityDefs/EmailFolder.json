@@ -47,6 +47,14 @@
             "entity": "User"
         }
     },
+    "indexes": {
+        "assignedUserOrder": {
+            "columns": [
+                "assignedUserId",
+                "order"
+            ]
+        }
+    },
     "collection": {
         "orderBy": "order",
         "order": "asc"

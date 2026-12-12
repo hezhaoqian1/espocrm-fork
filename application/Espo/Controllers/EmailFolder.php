@@ -49,12 +49,19 @@ class EmailFolder extends RecordBase
     public function postActionMoveUp(Request $request): bool
     {
         $data = $request->getParsedBody();
+        $id = $data->id ?? null;
 
-        if (empty($data->id)) {
+        if (!is_string($id)) {
             throw new BadRequest();
         }
 
-        $this->getEmailFolderService()->moveUp($data->id);
+        $id = trim($id);
+
+        if ($id === '') {
+            throw new BadRequest();
+        }
+
+        $this->getEmailFolderService()->moveUp($id);
 
         return true;
     }
@@ -68,12 +75,19 @@ class EmailFolder extends RecordBase
     public function postActionMoveDown(Request $request): bool
     {
         $data = $request->getParsedBody();
+        $id = $data->id ?? null;
 
-        if (empty($data->id)) {
+        if (!is_string($id)) {
             throw new BadRequest();
         }
 
-        $this->getEmailFolderService()->moveDown($data->id);
+        $id = trim($id);
+
+        if ($id === '') {
+            throw new BadRequest();
+        }
+
+        $this->getEmailFolderService()->moveDown($id);
 
         return true;
     }
@@ -85,6 +99,14 @@ class EmailFolder extends RecordBase
     public function getActionListAll(Request $request): stdClass
     {
         $userId = $request->getQueryParam('userId');
+
+        if ($userId !== null) {
+            $userId = trim($userId);
+
+            if ($userId === '') {
+                $userId = null;
+            }
+        }
 
         $list = $this->getEmailFolderService()->listAll($userId);
 
