@@ -290,7 +290,7 @@ function Test-VcBaseFailureProof {
 
     $validBaseFailure = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.ExitCode -ne 0) -and (-not $hasSkippedOnBase) -and $(
         if ($AllowError) {
-            (($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)) -or (($RunResult.Parsed.Errors -gt 0) -and $patternMatched)
+            ($RunResult.Parsed.Errors -gt 0) -and $patternMatched
         }
         else {
             ($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)

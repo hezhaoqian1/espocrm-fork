@@ -450,6 +450,7 @@ function Resolve-QaToolchain {
 
     if (-not $resolvedMariaBinDir -and $clientRes.Path) {
         $resolvedMariaBinDir = Split-Path -Parent $clientRes.Path
+        $mariaSearchBase = $resolvedMariaBinDir
     }
 
     $installDbRes = Resolve-QaSingleTool `
@@ -3970,9 +3971,17 @@ function Assert-QaEnvironmentPreflight {
     if ($null -eq $envReport -or -not $envReport.PSObject.Properties['checks'] -or $null -eq $envReport.checks) {
         throw "QA environment preflight (check-env.ps1) returned malformed JSON without 'checks' (exit=$envExit)."
     }
+    if (-not $envReport.PSObject.Properties['ok'] -or ($envReport.ok -isnot [bool])) {
+        throw "QA environment preflight (check-env.ps1) returned malformed JSON without a strict boolean 'ok' property (exit=$envExit)."
+    }
     $allChecks = @($envReport.checks)
     if ($allChecks.Count -eq 0) {
         throw "QA environment preflight (check-env.ps1) returned an empty 'checks' list (exit=$envExit)."
+    }
+
+    $allowedStatuses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($stName in @('PASS', 'WARN', 'FAIL', 'SKIP')) {
+        $null = $allowedStatuses.Add($stName)
     }
 
     $phpVersion = 'unknown'
@@ -3980,37 +3989,91 @@ function Assert-QaEnvironmentPreflight {
         $phpVersion = [string]$envReport.php.version
     }
 
-    $blockingFails = @($allChecks | Where-Object {
-        (
-            $_.status -eq 'FAIL' -and
-            ($NeedsDb -or $_.category -ne 'database') -and
-            ($RequireComposer -or $_.name -ne 'Composer Binary')
-        ) -or (
-            $RequireVendor -and
-            $_.name -eq 'Composer Dependencies (vendor)' -and
-            $_.status -ne 'PASS'
-        )
-    })
+    $blockingFails = [System.Collections.Generic.List[object]]::new()
+    $vendorCheckSeen = $false
+    $ignoredFailCount = 0
+    foreach ($chk in $allChecks) {
+        $chkStatusValid = ($null -ne $chk) -and $chk.PSObject.Properties['status'] -and ($chk.status -is [string]) -and $allowedStatuses.Contains($chk.status)
+        if (-not $chkStatusValid) {
+            $rawSt = if ($null -ne $chk -and $chk.PSObject.Properties['status']) { [string]$chk.status } else { '<missing>' }
+            $rawName = if ($null -ne $chk -and $chk.PSObject.Properties['name'] -and ($chk.name -is [string]) -and -not [string]::IsNullOrWhiteSpace($chk.name)) { $chk.name } else { '<unnamed>' }
+            $blockingFails.Add([PSCustomObject]@{
+                Tag         = 'FAIL/STATUS'
+                name        = $rawName
+                value       = "invalid status '$rawSt'"
+                remediation = 'check-env.ps1 must emit exact uppercase PASS/WARN/FAIL/SKIP status values'
+            })
+            continue
+        }
+
+        $chkNameValid = $chk.PSObject.Properties['name'] -and ($chk.name -is [string]) -and (-not [string]::IsNullOrWhiteSpace($chk.name))
+        if (-not $chkNameValid) {
+            $blockingFails.Add([PSCustomObject]@{
+                Tag         = 'FAIL/SCHEMA'
+                name        = '<unnamed>'
+                value       = 'missing or non-string check name'
+                remediation = 'check-env.ps1 must emit a non-empty string name for every check'
+            })
+            continue
+        }
+
+        $chkName = $chk.name
+        $chkCategory = if ($chk.PSObject.Properties['category'] -and ($chk.category -is [string])) { $chk.category } else { '' }
+        $chkValue = if ($chk.PSObject.Properties['value'] -and $null -ne $chk.value) { [string]$chk.value } else { '' }
+        $chkRemediation = if ($chk.PSObject.Properties['remediation'] -and $null -ne $chk.remediation) { [string]$chk.remediation } else { '' }
+
+        if ($chkName -eq 'Composer Dependencies (vendor)') {
+            $vendorCheckSeen = $true
+        }
+
+        if ($chk.status -ceq 'FAIL') {
+            $isIgnoredDb = (-not $NeedsDb) -and ($chkCategory -eq 'database')
+            $isIgnoredComposer = (-not $RequireComposer) -and ($chkName -eq 'Composer Binary')
+            if ($isIgnoredDb -or $isIgnoredComposer) {
+                $ignoredFailCount++
+            }
+            else {
+                $blockingFails.Add([PSCustomObject]@{
+                    Tag         = 'FAIL'
+                    name        = $chkName
+                    value       = $chkValue
+                    remediation = $chkRemediation
+                })
+            }
+        }
+        elseif ($RequireVendor -and $chkName -eq 'Composer Dependencies (vendor)' -and $chk.status -cne 'PASS') {
+            $blockingFails.Add([PSCustomObject]@{
+                Tag         = 'FAIL/VENDOR'
+                name        = $chkName
+                value       = $chkValue
+                remediation = $chkRemediation
+            })
+        }
+    }
+
+    if ($RequireVendor -and -not $vendorCheckSeen) {
+        $blockingFails.Add([PSCustomObject]@{
+            Tag         = 'FAIL/VENDOR'
+            name        = 'Composer Dependencies (vendor)'
+            value       = 'missing from check-env.ps1 report'
+            remediation = 'Run composer install or ensure check-env.ps1 reports Composer Dependencies (vendor) as PASS'
+        })
+    }
 
     if ($blockingFails.Count -gt 0) {
         $detailLines = @($blockingFails | ForEach-Object {
-            $tag = if ($_.status -eq 'FAIL') { 'FAIL' } else { 'FAIL/VENDOR' }
-            "  [$tag] $($_.name): $($_.value) -> $($_.remediation)"
+            "  [$($_.Tag)] $($_.name): $($_.value) -> $($_.remediation)"
         })
         throw ("Environment self-check failed ($($blockingFails.Count) blocking issue(s)):`n" + ($detailLines -join "`n"))
     }
 
-    $ignoredFailCount = @($allChecks | Where-Object {
-        $_.status -eq 'FAIL' -and (
-            (-not $NeedsDb -and $_.category -eq 'database') -or
-            (-not $RequireComposer -and $_.name -eq 'Composer Binary')
-        )
-    }).Count
-
-    if ($envExit -ne 0 -and $ignoredFailCount -eq 0) {
+    if ($envExit -notin @(0, 1)) {
+        throw "Environment self-check (check-env.ps1) exited with unexpected error code ($envExit)."
+    }
+    if ($envExit -eq 1 -and $ignoredFailCount -eq 0) {
         throw "Environment self-check (check-env.ps1) exited non-zero ($envExit) without any matching ignored non-blocking FAIL check."
     }
-    if ($envReport.PSObject.Properties['ok'] -and ($envReport.ok -is [bool]) -and (-not $envReport.ok) -and $ignoredFailCount -eq 0) {
+    if ((-not $envReport.ok) -and $ignoredFailCount -eq 0) {
         throw "Environment self-check (check-env.ps1) reported ok=false without any matching ignored non-blocking FAIL check."
     }
 

@@ -931,9 +931,13 @@ foreach ($pf in $validProofFiles) {
                 }
             }
         }
-        $unfixedFailureKindValid = $unfixedCountsValid -and $unfixedFailuresValid -and (
-            (([long]$uObj.failed -gt 0) -and ([long]$uObj.errors -eq 0)) -or
-            ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([long]$uObj.errors -gt 0))
+        $unfixedFailureKindValid = $unfixedCountsValid -and $unfixedFailuresValid -and $(
+            if ($allowUnfixedErr) {
+                $expectedErrPatternValid -and $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([long]$uObj.errors -gt 0)
+            }
+            else {
+                ([long]$uObj.failed -gt 0) -and ([long]$uObj.errors -eq 0)
+            }
         )
         $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) -and $unfixedNoParseErr -and $unfixedExpFailOk -and $unfixedFailureKindValid
 

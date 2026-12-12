@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -17534,14 +17534,33 @@ echo json_encode(['r1' => $r1, 'r2' => $r2, 'r3' => $r3]);
         }
         $q3604Ok = ($q3604Fail.Count -eq 0)
 
-        # Q36-05: run-regression.ps1 -Repeat determinism gate uses -cne + Total/Passed/ParseError parity
+        # Q36-05: run-regression.ps1 -Repeat determinism gate enforces Ordinal Signature + Total/Passed/ParseError parity
         $q3605Fail = [System.Collections.Generic.List[string]]::new()
-        $rrSrc74 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+        $rrPath74 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $rrSrc74 = Get-Content -LiteralPath $rrPath74 -Raw -Encoding UTF8
         if ($rrSrc74 -match '\$_\.Signature\s+-ne\s+\$baselineSig') { $q3605Fail.Add('rr:case-insensitive-sig-ne') }
-        if ($rrSrc74 -notmatch '\$_\.Signature\s+-cne\s+\$baselineSig' -and $rrSrc74 -notmatch '\[string\]::Equals\([^\r\n]*\.Signature\s*,\s*\[string\]\$baselineSig\s*,\s*\[System\.StringComparison\]::Ordinal\)') { $q3605Fail.Add('rr:missing-sig-cne') }
-        if ($rrSrc74 -notmatch '\$_\.Total\s+-ne\s+\$runs\[0\]\.Total') { $q3605Fail.Add('rr:missing-total-parity') }
-        if ($rrSrc74 -notmatch '\$_\.Passed\s+-ne\s+\$runs\[0\]\.Passed') { $q3605Fail.Add('rr:missing-passed-parity') }
-        if ($rrSrc74 -notmatch '\$_\.ParseError\s+-or\s+\$runs\[0\]\.ParseError') { $q3605Fail.Add('rr:missing-parseerror-guard') }
+        $rrTok74 = $null; $rrErr74 = $null
+        $rrAst74 = [System.Management.Automation.Language.Parser]::ParseFile($rrPath74, [ref]$rrTok74, [ref]$rrErr74)
+        $rrDetFn74 = $rrAst74.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-QaRepeatOutcomesDeterministic' }, $true) | Select-Object -First 1
+        if ($null -eq $rrDetFn74) {
+            if ($rrSrc74 -notmatch '\$_\.Signature\s+-cne\s+\$baselineSig' -and $rrSrc74 -notmatch '\[string\]::Equals\([^\r\n]*\.Signature\s*,\s*\[string\]\$baselineSig\s*,\s*\[System\.StringComparison\]::Ordinal\)') { $q3605Fail.Add('rr:missing-sig-cne') }
+            if ($rrSrc74 -notmatch '\$_\.Total\s+-ne\s+\$runs\[0\]\.Total') { $q3605Fail.Add('rr:missing-total-parity') }
+            if ($rrSrc74 -notmatch '\$_\.Passed\s+-ne\s+\$runs\[0\]\.Passed') { $q3605Fail.Add('rr:missing-passed-parity') }
+            if ($rrSrc74 -notmatch '\$_\.ParseError\s+-or\s+\$runs\[0\]\.ParseError') { $q3605Fail.Add('rr:missing-parseerror-guard') }
+        }
+        else {
+            . ([scriptblock]::Create($rrDetFn74.Extent.Text))
+            $r74Base = [PSCustomObject]@{ Run = 1; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
+            $r74Case = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testa=P'; ParseError = $false }
+            $r74Tot  = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 2; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
+            $r74Pass = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 0; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $false }
+            $r74PE   = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = 1; Passed = 1; Failed = 0; Errors = 0; Skipped = 0; Signature = 'S::testA=P'; ParseError = $true }
+            if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74Case)) { $q3605Fail.Add('rr:missing-sig-cne') }
+            if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74Tot)) { $q3605Fail.Add('rr:missing-total-parity') }
+            if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74Pass)) { $q3605Fail.Add('rr:missing-passed-parity') }
+            if (Test-QaRepeatOutcomesDeterministic -Runs @($r74Base, $r74PE)) { $q3605Fail.Add('rr:missing-parseerror-guard') }
+            if (Test-QaRepeatOutcomesDeterministic -Runs @($r74PE, $r74Base)) { $q3605Fail.Add('rr:missing-base-parseerror-guard') }
+        }
         $q3605Ok = ($q3605Fail.Count -eq 0)
 
         # Docs parity: 65 core classes, 56 runtime funcs, 17 GD funcs, 74 harness checks, 9228e62cf2 DEV_ENV sync
@@ -21745,20 +21764,20 @@ echo json_encode(['fails' => $fails]);
             if ($caFnRes89.ExitCode -ne 0 -or -not $caFnRes89.JsonClean -or @($caFnRes89.Obj.fails).Count -gt 0) {
                 $q5004Fail.Add("parse-cafn(ec=$($caFnRes89.ExitCode))")
             }
-            # End-to-end check-env.php --json with openssl.capath=<caDir89> and disabled preg_match/preg_match_all/Closure (clear host SSL_CERT_FILE/SSL_CERT_DIR for isolation)
+            # End-to-end check-env.php --json with openssl.capath=<caDir89> (+ curl.cainfo=<pemPath89> for Windows php_curl.dll) and disabled preg_match/preg_match_all/Closure (clear host SSL_CERT_FILE/SSL_CERT_DIR for isolation)
             $savedSslFile89 = [Environment]::GetEnvironmentVariable('SSL_CERT_FILE', 'Process')
             $savedSslDir89 = [Environment]::GetEnvironmentVariable('SSL_CERT_DIR', 'Process')
             try {
                 [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $null, 'Process')
                 [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $null, 'Process')
-                $e2eCa89 = & $runPhp89 @('-d', 'openssl.cafile=', '-d', 'curl.cainfo=', "-d", "openssl.capath=$caDir89", '-d', 'disable_functions=preg_match,preg_match_all', '-d', 'disable_classes=Closure') $cePhp89 @('--json')
+                $e2eCa89 = & $runPhp89 @('-d', 'openssl.cafile=', '-d', "curl.cainfo=$pemPath89", "-d", "openssl.capath=$caDir89", '-d', 'disable_functions=preg_match,preg_match_all', '-d', 'disable_classes=Closure') $cePhp89 @('--json')
             }
             finally {
                 [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $savedSslFile89, 'Process')
                 [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $savedSslDir89, 'Process')
             }
             $caChk89 = @(if ($e2eCa89.JsonClean) { @($e2eCa89.Obj.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) })
-            if ($caChk89.Count -eq 0 -or [string]$caChk89[0].status -ne 'PASS') {
+            if ($caChk89.Count -eq 0 -or [string]$caChk89[0].status -ne 'PASS' -or ([string]$caChk89[0].value -notmatch 'openssl\.capath=')) {
                 $q5004Fail.Add("e2e-capath(clean=$($e2eCa89.JsonClean),st=$(if ($caChk89.Count -gt 0) { $caChk89[0].status } else { 'none' }))")
             }
         }
@@ -23697,6 +23716,349 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T96-AUDIT-5601' -Name 'AUDIT-5601 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T97: AUDIT-5701 Q57-01..Q57-05 (check-env.php Windows openssl.capath does not satisfy php_curl.dll + QA/WINDOWS docs; Assert-QaEnvironmentPreflight strict status/ok/RequireVendor/exitCode validation; verify-repro/verify-change/generate-report strict AllowUnfixedError requiring matched Errors > 0; Resolve-QaToolchain $mariaSearchBase propagation from resolved client dir; run-regression structured TestOutcomes + Failed/Errors/Skipped determinism check & $failureReason accumulation)
+try {
+    $t97Dir = Join-Path $tmpRoot ("qa-harness-t97-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t97Dir -Force | Out-Null
+    try {
+        $cePhp97 = Join-Path $PSScriptRoot 'check-env.php'
+        $qaDoc97 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc97 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+
+        # Q57-01: On Windows, openssl.capath alone MUST NOT mark PHP TLS CA Bundle as PASS (php_curl.dll ignores openssl.capath), while openssl.capath + curl.cainfo PASSES; plus docs accuracy & 97-check parity
+        $q5701Fail = [System.Collections.Generic.List[string]]::new()
+        $caDir97 = Join-Path $t97Dir 'ca-dir97'
+        New-Item -ItemType Directory -Path $caDir97 -Force | Out-Null
+        $ecdsa97 = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+        $pem97 = ''
+        try {
+            $req97 = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=qa-harness-t97-ca', $ecdsa97, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            $cert97 = $req97.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(365))
+            try { $pem97 = $cert97.ExportCertificatePem() } finally { $cert97.Dispose() }
+        }
+        finally { $ecdsa97.Dispose() }
+        $pemPath97 = Join-Path $t97Dir 'ca97.pem'
+        [System.IO.File]::WriteAllText($pemPath97, $pem97, [System.Text.UTF8Encoding]::new($false))
+        $hashScript97 = Join-Path $t97Dir 'hash97.php'
+        [System.IO.File]::WriteAllText($hashScript97, "<?php`n`$p = openssl_x509_parse((string) file_get_contents(`$argv[1]));`necho strtolower((string) (`$p['hash'] ?? ''));`n", [System.Text.UTF8Encoding]::new($false))
+        $h97 = ((& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $hashScript97 $pemPath97 2>&1) -join '').Trim()
+        if ($h97.Length -ne 8) {
+            $q5701Fail.Add("synth-hash-invalid($h97)")
+        }
+        else {
+            [System.IO.File]::WriteAllText((Join-Path $caDir97 "$h97.0"), $pem97, [System.Text.UTF8Encoding]::new($false))
+            $savedSslFile97 = [Environment]::GetEnvironmentVariable('SSL_CERT_FILE', 'Process')
+            $savedSslDir97 = [Environment]::GetEnvironmentVariable('SSL_CERT_DIR', 'Process')
+            $prevNative97a = $PSNativeCommandUseErrorActionPreference
+            try {
+                [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $null, 'Process')
+                [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $null, 'Process')
+                $PSNativeCommandUseErrorActionPreference = $false
+                $rawCapathOnly97 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d 'openssl.cafile=' -d 'curl.cainfo=' -d "openssl.capath=$caDir97" $cePhp97 --json 2>&1) -join "`n").Trim()
+                $ecCapathOnly97 = $LASTEXITCODE
+                $rawCapathPlusCurl97 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d 'openssl.cafile=' -d "curl.cainfo=$pemPath97" -d "openssl.capath=$caDir97" $cePhp97 --json 2>&1) -join "`n").Trim()
+                $ecCapathPlusCurl97 = $LASTEXITCODE
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNative97a
+                [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $savedSslFile97, 'Process')
+                [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $savedSslDir97, 'Process')
+            }
+            $jOnlyIdx = $rawCapathOnly97.IndexOf('{')
+            $objOnly97 = if ($jOnlyIdx -ge 0) { $rawCapathOnly97.Substring($jOnlyIdx) | ConvertFrom-Json } else { $null }
+            $caOnlyChk = if ($null -ne $objOnly97) { @($objOnly97.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) } else { @() }
+            if ([Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+                if ($caOnlyChk.Count -eq 0 -or [string]$caOnlyChk[0].status -cne 'FAIL' -or ([string]$caOnlyChk[0].value -notmatch 'openssl\.capath') -or $ecCapathOnly97 -ne 1) {
+                    $q5701Fail.Add("win-capath-only-must-fail(ec=$ecCapathOnly97,st=$(if ($caOnlyChk.Count -gt 0) { $caOnlyChk[0].status } else { 'none' }))")
+                }
+            }
+            $jBothIdx = $rawCapathPlusCurl97.IndexOf('{')
+            $objBoth97 = if ($jBothIdx -ge 0) { $rawCapathPlusCurl97.Substring($jBothIdx) | ConvertFrom-Json } else { $null }
+            $caBothChk = if ($null -ne $objBoth97) { @($objBoth97.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) } else { @() }
+            if ($caBothChk.Count -eq 0 -or [string]$caBothChk[0].status -cne 'PASS' -or ([string]$caBothChk[0].value -notmatch 'openssl\.capath=') -or ([string]$caBothChk[0].value -notmatch 'curl\.cainfo=')) {
+                $q5701Fail.Add("capath-plus-curl-must-pass(ec=$ecCapathPlusCurl97,st=$(if ($caBothChk.Count -gt 0) { $caBothChk[0].status } else { 'none' }))")
+            }
+        }
+        if ($qaDoc97 -notmatch 'php_curl\.dll[^\r\n]*openssl\.capath|openssl\.capath[^\r\n]*php_curl\.dll') { $q5701Fail.Add('qa-doc-missing-win-curl-capath-note') }
+        if ($winDoc97 -notmatch 'php_curl\.dll[^\r\n]*openssl\.capath|openssl\.capath[^\r\n]*php_curl\.dll') { $q5701Fail.Add('win-doc-missing-win-curl-capath-note') }
+        if ($qaDoc97 -notmatch '(?:9[7-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[7-9]|1[0-9]{2})`?') { $q5701Fail.Add('qa-doc-missing-97-count') }
+        $q5701Ok = ($q5701Fail.Count -eq 0)
+
+        # Q57-02: Assert-QaEnvironmentPreflight strict status allowlist, required boolean ok, RequireVendor presence check, and non-0/1 exit code rejection
+        $q5702Fail = [System.Collections.Generic.List[string]]::new()
+        $mockPreflightDir97 = Join-Path $t97Dir 'mock-preflight'
+        New-Item -ItemType Directory -Path $mockPreflightDir97 -Force | Out-Null
+        $mockScenarioFile97 = Join-Path $mockPreflightDir97 'scenario.json'
+        $mockCheckEnvPs197 = Join-Path $mockPreflightDir97 'check-env.ps1'
+        $mockCheckEnvCode97 = @'
+param(
+    [switch]$Json,
+    [string]$DbHost = '127.0.0.1',
+    [int]$DbPort = 3307,
+    [string]$DbUser = 'root',
+    [string]$DbPassword = '',
+    [int]$HttpPort = 8081,
+    [string]$PhpBin = '',
+    [string]$ComposerBin = '',
+    [string]$MariaDbBinDir = '',
+    [switch]$CheckLiveDb,
+    [string[]]$RequiredDbNames = @()
+)
+$sc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'scenario.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Output $sc.payload
+$global:LASTEXITCODE = [int]$sc.exitCode
+exit ([int]$sc.exitCode)
+'@
+        [System.IO.File]::WriteAllText($mockCheckEnvPs197, $mockCheckEnvCode97, [System.Text.UTF8Encoding]::new($false))
+        $runPreflightScenario97 = {
+            param([string]$PayloadJson, [int]$ExitCode, [bool]$NeedsDb, [bool]$RequireVendor)
+            [System.IO.File]::WriteAllText($mockScenarioFile97, (@{ payload = $PayloadJson; exitCode = $ExitCode } | ConvertTo-Json -Compress), [System.Text.UTF8Encoding]::new($false))
+            try {
+                $null = Assert-QaEnvironmentPreflight -ScriptDir $mockPreflightDir97 -NeedsDb $NeedsDb -RequireComposer $false -RequireVendor $RequireVendor
+                return [PSCustomObject]@{ Threw = $false; Msg = '' }
+            }
+            catch {
+                return [PSCustomObject]@{ Threw = $true; Msg = $_.Exception.Message }
+            }
+        }
+        # 2a. Unknown status 'ERROR' with ok=true, exit=0 -> MUST throw
+        $r2a = & $runPreflightScenario97 '{"ok":true,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"ERROR","value":"bad","remediation":"fix"}]}' 0 $false $false
+        if (-not $r2a.Threw) { $q5702Fail.Add('unknown-status-ERROR-accepted') }
+        # 2b. Lowercase 'fail' status with ok=true, exit=0 -> MUST throw
+        $r2b = & $runPreflightScenario97 '{"ok":true,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"fail","value":"bad","remediation":"fix"}]}' 0 $false $false
+        if (-not $r2b.Threw) { $q5702Fail.Add('lowercase-fail-status-accepted') }
+        # 2c. Missing 'ok' property -> MUST throw
+        $r2c = & $runPreflightScenario97 '{"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"PASS","value":"8.4","remediation":""}]}' 0 $false $false
+        if (-not $r2c.Threw) { $q5702Fail.Add('missing-ok-prop-accepted') }
+        # 2d. Non-boolean 'ok' ("true") -> MUST throw
+        $r2d = & $runPreflightScenario97 '{"ok":"true","php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"PASS","value":"8.4","remediation":""}]}' 0 $false $false
+        if (-not $r2d.Threw) { $q5702Fail.Add('string-ok-prop-accepted') }
+        # 2e. RequireVendor=$true when 'Composer Dependencies (vendor)' check is omitted -> MUST throw
+        $r2e = & $runPreflightScenario97 '{"ok":true,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"PASS","value":"8.4","remediation":""}]}' 0 $false $true
+        if (-not $r2e.Threw) { $q5702Fail.Add('missing-vendor-check-accepted-under-RequireVendor') }
+        # 2f. Crash exit code 2 even with ignored database FAIL -> MUST throw
+        $r2f = & $runPreflightScenario97 '{"ok":false,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"PASS","value":"8.4","remediation":""},{"name":"MariaDB","category":"database","status":"FAIL","value":"down","remediation":"start"}]}' 2 $false $false
+        if (-not $r2f.Threw) { $q5702Fail.Add('exit2-accepted-with-ignored-db-fail') }
+        # 2f2. StrictMode safety: partial check missing 'name', and FAIL check missing 'category'/'value'/'remediation' -> structured preflight error (not PropertyNotFoundException)
+        $r2f2 = & $runPreflightScenario97 '{"ok":true,"php":{"version":"8.4.28"},"checks":[{"status":"PASS"}]}' 0 $false $false
+        if (-not $r2f2.Threw -or $r2f2.Msg -notmatch 'FAIL/SCHEMA') { $q5702Fail.Add("missing-name-not-structured($($r2f2.Msg))") }
+        $r2f3 = & $runPreflightScenario97 '{"ok":false,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","status":"FAIL"}]}' 1 $false $false
+        if (-not $r2f3.Threw -or $r2f3.Msg -notmatch 'Environment self-check failed') { $q5702Fail.Add("partial-fail-check-not-structured($($r2f3.Msg))") }
+        # 2g. Positive controls: valid PASS + vendor PASS + ok=true + exit=0 succeeds; NeedsDb=false + ignored db FAIL + ok=false + exit=1 succeeds
+        $r2g1 = & $runPreflightScenario97 '{"ok":true,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"PASS","value":"8.4","remediation":""},{"name":"Composer Dependencies (vendor)","category":"deps","status":"PASS","value":"ok","remediation":""}]}' 0 $false $true
+        if ($r2g1.Threw) { $q5702Fail.Add("valid-pass-rejected($($r2g1.Msg))") }
+        $r2g2 = & $runPreflightScenario97 '{"ok":false,"php":{"version":"8.4.28"},"checks":[{"name":"PHP","category":"php","status":"PASS","value":"8.4","remediation":""},{"name":"MariaDB","category":"database","status":"FAIL","value":"down","remediation":"start"}]}' 1 $false $false
+        if ($r2g2.Threw) { $q5702Fail.Add("valid-ignored-db-fail-rejected($($r2g2.Msg))") }
+        $q5702Ok = ($q5702Fail.Count -eq 0)
+
+        # Q57-03: AllowUnfixedError / allowUnfixedError MUST NOT short-circuit on Failed > 0 && Errors == 0 across verify-change.ps1, generate-report.ps1, and verify-repro.ps1
+        $q5703Fail = [System.Collections.Generic.List[string]]::new()
+        $vcAstTokens97 = $null; $vcAstErrs97 = $null
+        $vcAst97 = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'verify-change.ps1'), [ref]$vcAstTokens97, [ref]$vcAstErrs97)
+        $vcProofFn97 = $vcAst97.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-VcBaseFailureProof' }, $true) | Select-Object -First 1
+        if ($null -eq $vcProofFn97) {
+            $q5703Fail.Add('vc-missing-Test-VcBaseFailureProof')
+        }
+        else {
+            . ([scriptblock]::Create($vcProofFn97.Extent.Text))
+            $assertOnlyRun97 = [PSCustomObject]@{
+                ExitCode = 1
+                Parsed   = [PSCustomObject]@{
+                    ParseError = $false; Total = 1; Passed = 0; Failed = 1; Errors = 0; Skipped = 0
+                    Failures   = @([PSCustomObject]@{ kind = 'failure'; type = 'ExpectationFailedException'; message = 'assert failed' })
+                }
+            }
+            $vcResAssertOnly = Test-VcBaseFailureProof -RunResult $assertOnlyRun97 -AllowError $true -ErrorPattern 'ArgumentCountError'
+            if ($vcResAssertOnly.ValidBaseFailure) { $q5703Fail.Add('vc-allowError-accepted-zero-errors') }
+            $errMatchRun97 = [PSCustomObject]@{
+                ExitCode = 2
+                Parsed   = [PSCustomObject]@{
+                    ParseError = $false; Total = 1; Passed = 0; Failed = 0; Errors = 1; Skipped = 0
+                    Failures   = @([PSCustomObject]@{ kind = 'error'; type = 'ArgumentCountError'; message = 'Too few arguments' })
+                }
+            }
+            $vcResErrMatch = Test-VcBaseFailureProof -RunResult $errMatchRun97 -AllowError $true -ErrorPattern 'ArgumentCountError'
+            if (-not $vcResErrMatch.ValidBaseFailure) { $q5703Fail.Add('vc-allowError-rejected-matching-error') }
+        }
+        $grProofZeroErr97 = Join-Path $t97Dir 'proof-allow-err-zero-errors.json'
+        $grProofZeroErrObj97 = [ordered]@{
+            verified             = $true
+            fixCommit            = '2222222222222222222222222222222222222222'
+            fixShortSha          = '2222222222'
+            fixSubject           = 'Q57-03 zero errors with allowUnfixedError'
+            testPath             = 'tests/unit/Q57Test.php'
+            repeatFixed          = 1
+            allowUnfixedError    = $true
+            expectedErrorPattern = 'PDOException'
+            testCountParity      = $true
+            unfixed              = [ordered]@{
+                exitCode            = 1
+                expectedFailure     = $true
+                actualFailed        = $true
+                errorPatternMatched = $false
+                total               = 1
+                passed              = 0
+                failed              = 1
+                errors              = 0
+                skipped             = 0
+                durationSec         = 0.1
+                parseError          = $false
+                failures            = @(
+                    [ordered]@{ test = 'Q57::testA'; kind = 'failure'; type = 'ExpectationFailedException'; message = 'assertion only' }
+                )
+            }
+            fixed                = [ordered]@{
+                allPassed     = $true
+                deterministic = $true
+                runs          = @(
+                    [ordered]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; durationSec = 0.1; signature = 'Q57::testA=P'; parseError = $false }
+                )
+            }
+        }
+        [System.IO.File]::WriteAllText($grProofZeroErr97, ($grProofZeroErrObj97 | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        $grProofValidErr97 = Join-Path $t97Dir 'proof-allow-err-valid-error.json'
+        $grProofValidErrObj97 = ($grProofZeroErrObj97 | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
+        $grProofValidErrObj97.unfixed.exitCode = 2
+        $grProofValidErrObj97.unfixed.failed = 0
+        $grProofValidErrObj97.unfixed.errors = 1
+        $grProofValidErrObj97.unfixed.errorPatternMatched = $true
+        $grProofValidErrObj97.unfixed.failures = @(
+            [ordered]@{ test = 'Q57::testA'; kind = 'error'; type = 'PDOException'; message = 'PDOException: connection failure' }
+        )
+        [System.IO.File]::WriteAllText($grProofValidErr97, ($grProofValidErrObj97 | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        $grOutZeroErr97 = Join-Path $t97Dir 'gr-zero-err.md'
+        $grOutValidErr97 = Join-Path $t97Dir 'gr-valid-err.md'
+        $prevNative97b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & (Join-Path $PSScriptRoot 'generate-report.ps1') -ProofJson @($grProofZeroErr97) -OutputPath $grOutZeroErr97 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+            & (Join-Path $PSScriptRoot 'generate-report.ps1') -ProofJson @($grProofValidErr97) -OutputPath $grOutValidErr97 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative97b }
+        $grZeroMd97 = if (Test-Path -LiteralPath $grOutZeroErr97 -PathType Leaf) { Get-Content -LiteralPath $grOutZeroErr97 -Raw -Encoding UTF8 } else { '' }
+        $grValidMd97 = if (Test-Path -LiteralPath $grOutValidErr97 -PathType Leaf) { Get-Content -LiteralPath $grOutValidErr97 -Raw -Encoding UTF8 } else { '' }
+        if ($grZeroMd97 -notmatch '\(\*\*FAILED\*\*\)' -or $grZeroMd97 -match '\(\*\*VERIFIED\*\*\)' -or $grZeroMd97 -notmatch '\|\s*NO\s*\|') {
+            $q5703Fail.Add('gr-allowUnfixedError-accepted-zero-errors')
+        }
+        if ($grValidMd97 -notmatch '\(\*\*VERIFIED\*\*\)' -or $grValidMd97 -match '\(\*\*FAILED\*\*\)') {
+            $q5703Fail.Add('gr-allowUnfixedError-rejected-matching-error')
+        }
+        $vrSrc97 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+        $vrModeM97 = [regex]::Match($vrSrc97, '(?s)\$unfixedFailureModeValid\s*=\s*if\s*\(\$AllowUnfixedError\)\s*\{(?<then>[^}]*)\}\s*else\s*\{(?<else>[^}]*)\}')
+        if (-not $vrModeM97.Success -or ($vrModeM97.Groups['then'].Value -match '\.Failed\s*-gt\s*0') -or ($vrModeM97.Groups['then'].Value -notmatch '\.Errors\s*-gt\s*0')) {
+            $q5703Fail.Add('vr-allowUnfixedError-still-short-circuits-on-failed')
+        }
+        $q5703Ok = ($q5703Fail.Count -eq 0)
+
+        # Q57-04: Resolve-QaToolchain propagates $resolvedMariaBinDir from clientRes into $mariaSearchBase for install-db/dump/admin
+        $q5704Fail = [System.Collections.Generic.List[string]]::new()
+        $fakeRepo97 = Join-Path $t97Dir 'fake-repo'
+        $fakeTools97 = Join-Path $t97Dir 'fake-tools'
+        $fakeToolsMariaBin97 = Join-Path $fakeTools97 'mariadb\bin'
+        $clientOnlyBin97 = Join-Path $t97Dir 'client-only-bin'
+        New-Item -ItemType Directory -Path $fakeRepo97, $fakeToolsMariaBin97, $clientOnlyBin97 -Force | Out-Null
+        foreach ($fn in @('mariadb-install-db.exe', 'mariadb-dump.exe', 'mariadb-admin.exe')) {
+            [System.IO.File]::WriteAllText((Join-Path $fakeToolsMariaBin97 $fn), 'decoy', [System.Text.UTF8Encoding]::new($false))
+        }
+        foreach ($fn in @('mariadb.exe', 'mariadb-install-db.exe', 'mariadb-dump.exe', 'mariadb-admin.exe')) {
+            [System.IO.File]::WriteAllText((Join-Path $clientOnlyBin97 $fn), 'target', [System.Text.UTF8Encoding]::new($false))
+        }
+        $savedToolsRoot97 = [Environment]::GetEnvironmentVariable('ESPO_QA_TOOLS_ROOT', 'Process')
+        $savedMariaEnv97 = [Environment]::GetEnvironmentVariable('ESPO_MARIADB_BIN_DIR', 'Process')
+        $savedPath97 = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+        try {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_TOOLS_ROOT', $fakeTools97, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_MARIADB_BIN_DIR', $null, 'Process')
+            [Environment]::SetEnvironmentVariable('PATH', $clientOnlyBin97, 'Process')
+            $tc97 = Resolve-QaToolchain -RepoRoot $fakeRepo97
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_TOOLS_ROOT', $savedToolsRoot97, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_MARIADB_BIN_DIR', $savedMariaEnv97, 'Process')
+            [Environment]::SetEnvironmentVariable('PATH', $savedPath97, 'Process')
+        }
+        $expClient97 = (Resolve-Path -LiteralPath (Join-Path $clientOnlyBin97 'mariadb.exe')).Path
+        $expInstallDb97 = (Resolve-Path -LiteralPath (Join-Path $clientOnlyBin97 'mariadb-install-db.exe')).Path
+        $expDump97 = (Resolve-Path -LiteralPath (Join-Path $clientOnlyBin97 'mariadb-dump.exe')).Path
+        $expAdmin97 = (Resolve-Path -LiteralPath (Join-Path $clientOnlyBin97 'mariadb-admin.exe')).Path
+        if ($tc97.MariaDbClient -ne $expClient97) { $q5704Fail.Add("client-mismatch($($tc97.MariaDbClient))") }
+        if ($tc97.MariaDbInstallDb -ne $expInstallDb97) { $q5704Fail.Add("installdb-not-from-client-dir($($tc97.MariaDbInstallDb))") }
+        if ($tc97.MariaDbDump -ne $expDump97) { $q5704Fail.Add("dump-not-from-client-dir($($tc97.MariaDbDump))") }
+        if ($tc97.MariaDbAdmin -ne $expAdmin97) { $q5704Fail.Add("admin-not-from-client-dir($($tc97.MariaDbAdmin))") }
+        $q5704Ok = ($q5704Fail.Count -eq 0)
+
+        # Q57-05: run-regression.ps1 Get-JunitSummary structured TestOutcomes + Repeat determinism check (Failed/Errors/Skipped + TestOutcomes delimiter collision) + $failureReason accumulation
+        $q5705Fail = [System.Collections.Generic.List[string]]::new()
+        $rrPath97 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $rrSrc97 = Get-Content -LiteralPath $rrPath97 -Raw -Encoding UTF8
+        $rrAstTokens97 = $null; $rrAstErrs97 = $null
+        $rrAst97 = [System.Management.Automation.Language.Parser]::ParseFile($rrPath97, [ref]$rrAstTokens97, [ref]$rrAstErrs97)
+        $rrJunitFn97 = $rrAst97.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-JunitSummary' }, $true) | Select-Object -First 1
+        $rrDetFn97 = $rrAst97.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-QaRepeatOutcomesDeterministic' }, $true) | Select-Object -First 1
+        if ($null -eq $rrJunitFn97) {
+            $q5705Fail.Add('rr-missing-Get-JunitSummary')
+        }
+        else {
+            . ([scriptblock]::Create($rrJunitFn97.Extent.Text))
+            $emptySum97 = Get-JunitSummary -JunitFile ''
+            if (-not $emptySum97.PSObject.Properties['TestOutcomes'] -or @($emptySum97.TestOutcomes).Count -ne 0) {
+                $q5705Fail.Add('Get-JunitSummary-empty-path-missing-TestOutcomes')
+            }
+            $xmlColA97 = Join-Path $t97Dir 'colA.xml'
+            $xmlColB97 = Join-Path $t97Dir 'colB.xml'
+            [System.IO.File]::WriteAllText($xmlColA97, '<?xml version="1.0"?><testsuites><testsuite name="S" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.1"><testcase classname="A" name="t1=P;B::t2" time="0.05"/><testcase classname="C" name="z" time="0.05"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($xmlColB97, '<?xml version="1.0"?><testsuites><testsuite name="S" tests="2" assertions="2" errors="0" failures="0" skipped="0" time="0.1"><testcase classname="A" name="t1" time="0.05"/><testcase classname="B" name="t2=P;C::z" time="0.05"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+            $sumA97 = Get-JunitSummary -JunitFile $xmlColA97
+            $sumB97 = Get-JunitSummary -JunitFile $xmlColB97
+            if (-not $sumA97.PSObject.Properties['TestOutcomes'] -or @($sumA97.TestOutcomes).Count -ne 2) {
+                $q5705Fail.Add('Get-JunitSummary-missing-TestOutcomes')
+            }
+            if ($null -eq $rrDetFn97) {
+                $q5705Fail.Add('rr-missing-Test-QaRepeatOutcomesDeterministic')
+            }
+            else {
+                . ([scriptblock]::Create($rrDetFn97.Extent.Text))
+                $runColA = [PSCustomObject]@{ Run = 1; ExitCode = 0; Total = $sumA97.Total; Passed = $sumA97.Passed; Failed = $sumA97.Failed; Errors = $sumA97.Errors; Skipped = $sumA97.Skipped; Signature = $sumA97.Signature; TestOutcomes = $sumA97.TestOutcomes; ParseError = $sumA97.ParseError }
+                $runColB = [PSCustomObject]@{ Run = 2; ExitCode = 0; Total = $sumB97.Total; Passed = $sumB97.Passed; Failed = $sumB97.Failed; Errors = $sumB97.Errors; Skipped = $sumB97.Skipped; Signature = $sumB97.Signature; TestOutcomes = $sumB97.TestOutcomes; ParseError = $sumB97.ParseError }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($runColA, $runColB)) {
+                    $q5705Fail.Add('determinism-missed-delimiter-collision')
+                }
+                if (-not (Test-QaRepeatOutcomesDeterministic -Runs @($runColA, $runColA))) {
+                    $q5705Fail.Add('determinism-rejected-identical-runs')
+                }
+                $runF1E0 = [PSCustomObject]@{ Run = 1; ExitCode = 1; Total = 1; Passed = 0; Failed = 1; Errors = 0; Skipped = 0; Signature = 'S::x=F'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'x'; status = 'F' }); ParseError = $false }
+                $runF0E1 = [PSCustomObject]@{ Run = 2; ExitCode = 1; Total = 1; Passed = 0; Failed = 0; Errors = 1; Skipped = 0; Signature = 'S::x=F'; TestOutcomes = @([PSCustomObject]@{ class = 'S'; name = 'x'; status = 'F' }); ParseError = $false }
+                if (Test-QaRepeatOutcomesDeterministic -Runs @($runF1E0, $runF0E1)) {
+                    $q5705Fail.Add('determinism-missed-failed-vs-errors-drift')
+                }
+            }
+        }
+        $repBlockM97 = [regex]::Match($rrSrc97, '(?s)if\s*\(\$Repeat\s*-gt\s*1\)\s*\{(?<body>.*?)\r?\n\s*\}\r?\n\}\r?\ncatch\s*\{')
+        if (-not $repBlockM97.Success) {
+            $q5705Fail.Add('rr-repeat-block-not-found')
+        }
+        else {
+            $rb97 = $repBlockM97.Groups['body'].Value
+            if ($rb97 -notmatch 'Test-QaRepeatOutcomesDeterministic') { $q5705Fail.Add('rr-repeat-not-calling-helper') }
+            if ($rb97 -match '(?m)^\s*\$failureReason\s*=\s*"Non-deterministic') { $q5705Fail.Add('rr-repeat-still-clobbers-failureReason') }
+        }
+        $q5705Ok = ($q5705Fail.Count -eq 0)
+
+        $ok97 = $q5701Ok -and $q5702Ok -and $q5703Ok -and $q5704Ok -and $q5705Ok
+        Add-HarnessTestResult `
+            -Id 'T97-AUDIT-5701' `
+            -Name 'AUDIT-5701 Q57-01..Q57-05 (Windows openssl.capath curl guard + docs97; Assert-QaEnvironmentPreflight strict status/ok/RequireVendor/exitCode; strict AllowUnfixedError across verify-change/generate-report/verify-repro; Resolve-QaToolchain $mariaSearchBase propagation; run-regression TestOutcomes & Failed/Errors/Skipped determinism + failureReason accumulation)' `
+            -Passed $ok97 `
+            -Detail "q5701=$q5701Ok([$($q5701Fail -join ';')]), q5702=$q5702Ok([$($q5702Fail -join ';')]), q5703=$q5703Ok([$($q5703Fail -join ';')]), q5704=$q5704Ok([$($q5704Fail -join ';')]), q5705=$q5705Ok([$($q5705Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t97Dir) { Remove-Item -LiteralPath $t97Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T97-AUDIT-5701' -Name 'AUDIT-5701 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -3121,7 +3121,8 @@ if ($rawOpenSslCaPath !== '') {
     $openSslCaPathErr = qaValidatePemCaBundleDir($rawOpenSslCaPath);
     if ($openSslCaPathErr === null) {
         $hasValidOpenSslCa = true;
-        $hasValidCurlCa = true;
+        // Note: On Windows, php_curl.dll only falls back to openssl.cafile (it ignores openssl.capath),
+        // so openssl.capath alone MUST NOT mark $hasValidCurlCa = true.
         $resolvedCaSource = $resolvedCaSource !== ''
             ? "{$resolvedCaSource}, openssl.capath={$rawOpenSslCaPath}"
             : "openssl.capath={$rawOpenSslCaPath}";
@@ -3212,12 +3213,15 @@ if ($caErrors !== []) {
     $caRemediation = "Download cacert.pem (https://curl.se/ca/cacert.pem) and set valid readable paths for openssl.cafile and curl.cainfo in {$iniLabel} (see docs/WINDOWS.md).";
 } elseif (!$hasValidOpenSslCa || (PHP_OS_FAMILY === 'Windows' && !$hasValidCurlCa)) {
     $caStatus = 'FAIL';
+    $curlCapathNote = ($hasValidOpenSslCa && PHP_OS_FAMILY === 'Windows' && !$hasValidCurlCa && $rawOpenSslCaPath !== '')
+        ? ' [Windows php_curl.dll ignores openssl.capath; configure curl.cainfo, openssl.cafile, or SSL_CERT_FILE]'
+        : '';
     $caValue = 'missing (openssl.cafile=' . ($rawOpenSslCaFile !== '' ? $rawOpenSslCaFile : '(unset)')
         . ', openssl.capath=' . ($rawOpenSslCaPath !== '' ? $rawOpenSslCaPath : '(unset)')
         . ', curl.cainfo=' . ($rawCurlCaInfo !== '' ? $rawCurlCaInfo : '(unset)')
-        . ', default_cert_file=' . ($defaultCaFile !== '' ? $defaultCaFile : '(none)') . ' missing)';
+        . ', default_cert_file=' . ($defaultCaFile !== '' ? $defaultCaFile : '(none)') . ' missing)' . $curlCapathNote;
     $caRemediation = PHP_OS_FAMILY === 'Windows'
-        ? "Windows PHP zip ships without a default CA bundle; Composer and HTTPS cURL calls will fail TLS verification. Download cacert.pem (https://curl.se/ca/cacert.pem) to <php-dir>/extras/ssl/cacert.pem and set openssl.cafile and curl.cainfo in {$iniLabel} (see docs/WINDOWS.md)."
+        ? "Windows PHP zip ships without a default CA bundle and php_curl.dll ignores openssl.capath; Composer and HTTPS cURL calls will fail TLS verification. Download cacert.pem (https://curl.se/ca/cacert.pem) to <php-dir>/extras/ssl/cacert.pem and set openssl.cafile and curl.cainfo in {$iniLabel} (see docs/WINDOWS.md)."
         : "No readable TLS CA bundle found; Composer and HTTPS cURL calls will fail TLS verification. Install system ca-certificates or download cacert.pem (https://curl.se/ca/cacert.pem) and set openssl.cafile / curl.cainfo in {$iniLabel} (or SSL_CERT_FILE).";
 } else {
     $caStatus = 'PASS';

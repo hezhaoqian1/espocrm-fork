@@ -75,6 +75,7 @@ function Get-JunitSummary {
             Errors            = 0
             Skipped           = 0
             Parts             = @()
+            TestOutcomes      = @()
             Signature         = 'parse-error'
             ParseError        = $true
             ParseErrorMessage = 'JUnit XML file path is empty.'
@@ -89,6 +90,7 @@ function Get-JunitSummary {
             Errors            = 0
             Skipped           = 0
             Parts             = @()
+            TestOutcomes      = @()
             Signature         = 'parse-error'
             ParseError        = $true
             ParseErrorMessage = "JUnit XML file not found: '$JunitFile'."
@@ -105,6 +107,7 @@ function Get-JunitSummary {
                 Errors            = 0
                 Skipped           = 0
                 Parts             = @()
+                TestOutcomes      = @()
                 Signature         = 'parse-error'
                 ParseError        = $true
                 ParseErrorMessage = "JUnit XML file '$JunitFile' is empty."
@@ -276,6 +279,7 @@ function Get-JunitSummary {
         $skipped = 0
         $duration = 0.0
         $parts = [System.Collections.Generic.List[string]]::new()
+        $outcomes = [System.Collections.Generic.List[object]]::new()
 
         foreach ($tc in $nodes) {
             $cls = if ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) { [string]$tc.Attributes['classname'].Value } elseif ($tc.Attributes['class'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['class'].Value)) { [string]$tc.Attributes['class'].Value } else { '' }
@@ -321,9 +325,22 @@ function Get-JunitSummary {
                 $st = 'P'
             }
             $parts.Add("${cls}::${name}=${st}")
+            $outcomes.Add([PSCustomObject]@{
+                class  = $cls
+                name   = $name
+                status = $st
+            })
         }
 
         $parts.Sort([System.StringComparer]::Ordinal)
+        $outcomes.Sort([System.Comparison[object]]{
+            param($a, $b)
+            $c = [System.StringComparer]::Ordinal.Compare([string]$a.class, [string]$b.class)
+            if ($c -ne 0) { return $c }
+            $c = [System.StringComparer]::Ordinal.Compare([string]$a.name, [string]$b.name)
+            if ($c -ne 0) { return $c }
+            return [System.StringComparer]::Ordinal.Compare([string]$a.status, [string]$b.status)
+        })
         return [PSCustomObject]@{
             Total             = $nodes.Count
             Passed            = $passed
@@ -331,6 +348,7 @@ function Get-JunitSummary {
             Errors            = $errors
             Skipped           = $skipped
             Parts             = @($parts)
+            TestOutcomes      = @($outcomes)
             Signature         = ($parts -join ';')
             ParseError        = $false
             ParseErrorMessage = ''
@@ -344,11 +362,67 @@ function Get-JunitSummary {
             Errors            = 0
             Skipped           = 0
             Parts             = @()
+            TestOutcomes      = @()
             Signature         = 'parse-error'
             ParseError        = $true
             ParseErrorMessage = $_.Exception.Message
         }
     }
+}
+
+function Test-QaRepeatOutcomesDeterministic {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Runs
+    )
+
+    if ($Runs.Count -le 1) {
+        return $true
+    }
+
+    $base = $Runs[0]
+    if ([bool]$base.ParseError) {
+        return $false
+    }
+    $baseOutcomes = if ($base.PSObject.Properties['TestOutcomes'] -and $null -ne $base.TestOutcomes) { @($base.TestOutcomes) } else { $null }
+
+    for ($i = 1; $i -lt $Runs.Count; $i++) {
+        $cur = $Runs[$i]
+        if (
+            [bool]$cur.ParseError -or
+            ([int]$cur.ExitCode -ne [int]$base.ExitCode) -or
+            ([int]$cur.Total -ne [int]$base.Total) -or
+            ([int]$cur.Passed -ne [int]$base.Passed) -or
+            ([int]$cur.Failed -ne [int]$base.Failed) -or
+            ([int]$cur.Errors -ne [int]$base.Errors) -or
+            ([int]$cur.Skipped -ne [int]$base.Skipped) -or
+            (-not [string]::Equals([string]$cur.Signature, [string]$base.Signature, [System.StringComparison]::Ordinal))
+        ) {
+            return $false
+        }
+
+        $curOutcomes = if ($cur.PSObject.Properties['TestOutcomes'] -and $null -ne $cur.TestOutcomes) { @($cur.TestOutcomes) } else { $null }
+        if (($null -eq $baseOutcomes) -ne ($null -eq $curOutcomes)) {
+            return $false
+        }
+        if ($null -ne $baseOutcomes) {
+            if ($baseOutcomes.Count -ne $curOutcomes.Count) {
+                return $false
+            }
+            for ($j = 0; $j -lt $baseOutcomes.Count; $j++) {
+                $bo = $baseOutcomes[$j]
+                $co = $curOutcomes[$j]
+                if (
+                    (-not [string]::Equals([string]$bo.class, [string]$co.class, [System.StringComparison]::Ordinal)) -or
+                    (-not [string]::Equals([string]$bo.name, [string]$co.name, [System.StringComparison]::Ordinal)) -or
+                    (-not [string]::Equals([string]$bo.status, [string]$co.status, [System.StringComparison]::Ordinal))
+                ) {
+                    return $false
+                }
+            }
+        }
+    }
+
+    return $true
 }
 
 function Invoke-QaHttpProbe {
@@ -1235,6 +1309,7 @@ try {
                 }
 
                 $combinedParts = [System.Collections.Generic.List[string]]::new()
+                $combinedOutcomes = [System.Collections.Generic.List[object]]::new()
                 $combTotal = 0
                 $combPassed = 0
                 $combFailed = 0
@@ -1274,6 +1349,9 @@ try {
                     }
                     foreach ($pt in @($wSummary.Parts)) {
                         $combinedParts.Add($pt)
+                    }
+                    foreach ($oc in @($wSummary.TestOutcomes)) {
+                        $combinedOutcomes.Add($oc)
                     }
 
                     $workerPassedAll = Test-QaSuiteSummaryPassed `
@@ -1322,17 +1400,26 @@ try {
                 }
 
                 $combinedParts.Sort([System.StringComparer]::Ordinal)
+                $combinedOutcomes.Sort([System.Comparison[object]]{
+                    param($a, $b)
+                    $c = [System.StringComparer]::Ordinal.Compare([string]$a.class, [string]$b.class)
+                    if ($c -ne 0) { return $c }
+                    $c = [System.StringComparer]::Ordinal.Compare([string]$a.name, [string]$b.name)
+                    if ($c -ne 0) { return $c }
+                    return [System.StringComparer]::Ordinal.Compare([string]$a.status, [string]$b.status)
+                })
                 $combinedSignature = if ($combParseError) { 'parse-error' } else { ($combinedParts -join ';') }
                 $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
-                    Run        = $iter
-                    ExitCode   = $combExit
-                    Total      = $combTotal
-                    Passed     = $combPassed
-                    Failed     = $combFailed
-                    Errors     = $combErrors
-                    Skipped    = $combSkipped
-                    Signature  = $combinedSignature
-                    ParseError = $combParseError
+                    Run          = $iter
+                    ExitCode     = $combExit
+                    Total        = $combTotal
+                    Passed       = $combPassed
+                    Failed       = $combFailed
+                    Errors       = $combErrors
+                    Skipped      = $combSkipped
+                    Signature    = $combinedSignature
+                    TestOutcomes = if ($combParseError) { @() } else { @($combinedOutcomes) }
+                    ParseError   = $combParseError
                 })
 
                 $wallSec = [Math]::Round($wallStopwatch.Elapsed.TotalSeconds, 3)
@@ -1454,15 +1541,16 @@ try {
                 $summary = Get-JunitSummary -JunitFile $junitPath
 
                 $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
-                    Run        = $iter
-                    ExitCode   = $puExit
-                    Total      = $summary.Total
-                    Passed     = $summary.Passed
-                    Failed     = $summary.Failed
-                    Errors     = $summary.Errors
-                    Skipped    = $summary.Skipped
-                    Signature  = $summary.Signature
-                    ParseError = $summary.ParseError
+                    Run          = $iter
+                    ExitCode     = $puExit
+                    Total        = $summary.Total
+                    Passed       = $summary.Passed
+                    Failed       = $summary.Failed
+                    Errors       = $summary.Errors
+                    Skipped      = $summary.Skipped
+                    Signature    = $summary.Signature
+                    TestOutcomes = @($summary.TestOutcomes)
+                    ParseError   = $summary.ParseError
                 })
 
                 $singleSec = [Math]::Round($singleSw.Elapsed.TotalSeconds, 3)
@@ -1515,20 +1603,17 @@ try {
         foreach ($st in $suiteTargets) {
             $runs = @($repeatOutcomes[$st.Name])
             if ($runs.Count -gt 1) {
-                $baselineSig = $runs[0].Signature
-                $baselineExit = $runs[0].ExitCode
-                $inconsistent = @($runs | Where-Object {
-                    (-not [string]::Equals([string]$_.Signature, [string]$baselineSig, [System.StringComparison]::Ordinal)) -or
-                    $_.ExitCode -ne $baselineExit -or
-                    $_.Total -ne $runs[0].Total -or
-                    $_.Passed -ne $runs[0].Passed -or
-                    $_.ParseError -or
-                    $runs[0].ParseError
-                })
-                if ($inconsistent.Count -gt 0) {
+                $isDeterministic = Test-QaRepeatOutcomesDeterministic -Runs $runs
+                if (-not $isDeterministic) {
                     $pipelineFailed = $true
-                    $failureReason = "Non-deterministic (flaky) test outcomes detected for suite '$($st.Name)' across $Repeat runs."
-                    Write-QaLog $failureReason 'Red'
+                    $flakyMsg = "Non-deterministic (flaky) test outcomes detected for suite '$($st.Name)' across $Repeat runs."
+                    if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                        $failureReason = $flakyMsg
+                    }
+                    else {
+                        $failureReason = "$failureReason; $flakyMsg"
+                    }
+                    Write-QaLog $flakyMsg 'Red'
                 }
                 else {
                     Write-QaLog "Determinism verified for '$($st.Name)': all $Repeat runs produced identical results." 'Green'

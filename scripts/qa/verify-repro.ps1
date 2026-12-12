@@ -1277,8 +1277,7 @@ try {
         # For bugs whose unfixed behavior is genuinely an uncaught exception, require explicit
         # -AllowUnfixedError + -ExpectedErrorPattern matching EVERY structured error record.
         $unfixedFailureModeValid = if ($AllowUnfixedError) {
-            (($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)) -or
-            (($unfixedRun.Parsed.Errors -gt 0) -and $unfixedErrorPatternMatched)
+            ($unfixedRun.Parsed.Errors -gt 0) -and $unfixedErrorPatternMatched
         }
         else {
             ($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)
@@ -1292,6 +1291,9 @@ try {
         }
         elseif ($unfixedRun.Parsed.Errors -gt 0 -and -not $AllowUnfixedError) {
             'REJECTED (unexpected PHPUnit error; pass -AllowUnfixedError -ExpectedErrorPattern if uncaught exception is the bug)'
+        }
+        elseif ((-not $unfixedRun.Parsed.ParseError) -and $AllowUnfixedError -and $unfixedRun.Parsed.Errors -eq 0) {
+            'REJECTED (-AllowUnfixedError was requested, but unfixed run produced 0 PHPUnit error records)'
         }
         elseif ($unfixedRun.Parsed.Errors -gt 0 -and $AllowUnfixedError -and -not $unfixedErrorPatternMatched) {
             'REJECTED (one or more PHPUnit error records did not match -ExpectedErrorPattern)'
