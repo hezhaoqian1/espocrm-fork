@@ -765,6 +765,24 @@ else {
         -Remediation "Ensure mariadb-dump.exe or mysqldump.exe is present in $mariaBinHint (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
 }
 
+if ($toolchain.MariaDbAdmin) {
+    Add-EnvCheck `
+        -Name 'MariaDB Admin Tool' `
+        -Category 'database' `
+        -Status 'PASS' `
+        -Value $toolchain.MariaDbAdmin `
+        -Required 'mariadb-admin.exe / mysqladmin.exe (graceful MariaDB shutdown)'
+}
+else {
+    Add-EnvCheck `
+        -Name 'MariaDB Admin Tool' `
+        -Category 'database' `
+        -Status 'WARN' `
+        -Value 'Missing (graceful MariaDB shutdown disabled; falls back to Stop-Process)' `
+        -Required 'mariadb-admin.exe / mysqladmin.exe' `
+        -Remediation "Ensure mariadb-admin.exe or mysqladmin.exe is present in $mariaBinHint (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
+}
+
 # 4. Directory Writability (note: on Windows, Tester.php uses robocopy.exe /MIR /MT:8
 #    with pure-PHP FileManager fallback and guards POSIX rm/cp behind DIRECTORY_SEPARATOR !== '\\',
 #    so Git usr\bin rm.exe/cp.exe is no longer required).

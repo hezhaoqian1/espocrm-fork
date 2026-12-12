@@ -278,7 +278,7 @@ function Get-JunitSummary {
         $parts = [System.Collections.Generic.List[string]]::new()
 
         foreach ($tc in $nodes) {
-            $cls = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } else { '' }
+            $cls = if ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) { [string]$tc.Attributes['classname'].Value } elseif ($tc.Attributes['class'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['class'].Value)) { [string]$tc.Attributes['class'].Value } else { '' }
             $name = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
             $t = 0.0
             if ($tc.Attributes['time']) {

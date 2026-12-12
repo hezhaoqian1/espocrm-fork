@@ -1810,8 +1810,17 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
 
         // 4. End-to-end REAL Client::send() over real CurlHandler against an ephemeral loopback php -S server
         //    (zero ReflectionMethod, zero MockHandler, zero external network).
-        $prevNoProxy = getenv('NO_PROXY');
-        $prevNoProxyLower = getenv('no_proxy');
+        $proxyKeys = ['NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+        $prevProxyEnv = [];
+        foreach ($proxyKeys as $proxyKey) {
+            $prevProxyEnv[$proxyKey] = [
+                'getenv' => getenv($proxyKey),
+                'hasServer' => array_key_exists($proxyKey, $_SERVER),
+                'server' => $_SERVER[$proxyKey] ?? null,
+                'hasEnv' => array_key_exists($proxyKey, $_ENV),
+                'env' => $_ENV[$proxyKey] ?? null,
+            ];
+        }
         $routerFile = null;
         $redirSsrfHitFile = null;
         $loopbackServer = null;
@@ -1820,7 +1829,17 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             if (function_exists('putenv')) {
                 putenv('NO_PROXY=127.0.0.1,localhost');
                 putenv('no_proxy=127.0.0.1,localhost');
+                putenv('HTTP_PROXY');
+                putenv('http_proxy');
+                putenv('ALL_PROXY');
+                putenv('all_proxy');
             }
+            $_SERVER['NO_PROXY'] = '127.0.0.1,localhost';
+            $_SERVER['no_proxy'] = '127.0.0.1,localhost';
+            $_ENV['NO_PROXY'] = '127.0.0.1,localhost';
+            $_ENV['no_proxy'] = '127.0.0.1,localhost';
+            unset($_SERVER['HTTP_PROXY'], $_SERVER['http_proxy'], $_SERVER['ALL_PROXY'], $_SERVER['all_proxy']);
+            unset($_ENV['HTTP_PROXY'], $_ENV['http_proxy'], $_ENV['ALL_PROXY'], $_ENV['all_proxy']);
 
             $reserveLoopbackPort = static function (): int {
                 $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
@@ -2090,9 +2109,21 @@ PHP;
             if ($redirSsrfHitFile !== null && is_file($redirSsrfHitFile)) {
                 @unlink($redirSsrfHitFile);
             }
-            if (function_exists('putenv')) {
-                putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
-                putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+            foreach ($prevProxyEnv as $proxyKey => $savedProxy) {
+                if (function_exists('putenv')) {
+                    $gv = $savedProxy['getenv'];
+                    putenv($gv === false ? $proxyKey : "{$proxyKey}={$gv}");
+                }
+                if ($savedProxy['hasServer']) {
+                    $_SERVER[$proxyKey] = $savedProxy['server'];
+                } else {
+                    unset($_SERVER[$proxyKey]);
+                }
+                if ($savedProxy['hasEnv']) {
+                    $_ENV[$proxyKey] = $savedProxy['env'];
+                } else {
+                    unset($_ENV[$proxyKey]);
+                }
             }
         }
     }

@@ -1513,6 +1513,26 @@ function qaStrcasecmpSafe(string $a, string $b): int
     return $aLen <=> $bLen;
 }
 
+function qaCountSubstringOccurrences(string $haystack, string $needle): int
+{
+    $needleLen = strlen($needle);
+    if ($needleLen === 0) {
+        return 0;
+    }
+    $count = 0;
+    $cursor = 0;
+    while (true) {
+        $pos = qaFindSubstringOffset($haystack, $needle, $cursor);
+        if ($pos === false) {
+            break;
+        }
+        $count++;
+        $cursor = $pos + $needleLen;
+    }
+
+    return $count;
+}
+
 /**
  * Extract all complete X.509 PEM certificate blocks without PCRE backtracking
  * so low pcre.backtrack_limit cannot misdiagnose a healthy CA bundle as corrupt.
@@ -2966,6 +2986,16 @@ function qaValidatePemCaBundleFile(string $path): ?string
         return 'does not contain a PEM certificate (-----BEGIN CERTIFICATE-----)';
     }
 
+    $beginCount = qaCountSubstringOccurrences($raw, '-----BEGIN CERTIFICATE-----');
+    $endCount = qaCountSubstringOccurrences($raw, '-----END CERTIFICATE-----');
+    $pemBlocks = qaExtractPemCertBlocks($raw);
+    if (count($pemBlocks) === 0) {
+        return 'does not contain a complete PEM certificate block';
+    }
+    if ($beginCount !== $endCount || $beginCount !== count($pemBlocks)) {
+        return "contains truncated or malformed PEM certificate block(s) (BEGIN={$beginCount}, END={$endCount}, complete=" . count($pemBlocks) . ')';
+    }
+
     if (extension_loaded('openssl')) {
         if (!function_exists('openssl_x509_read')) {
             return 'cannot validate X.509 PEM certificate (openssl_x509_read is disabled)';
@@ -2973,12 +3003,11 @@ function qaValidatePemCaBundleFile(string $path): ?string
         if (qaIsClassDisabledInIni('OpenSSLCertificate') || !class_exists('OpenSSLCertificate', false)) {
             return 'cannot validate X.509 PEM certificate (OpenSSLCertificate class is disabled)';
         }
-        $pemBlocks = qaExtractPemCertBlocks($raw);
-        if (count($pemBlocks) === 0) {
-            return 'does not contain a complete PEM certificate block';
-        }
-        if (@openssl_x509_read($pemBlocks[0]) === false) {
-            return 'contains an invalid/unparseable X.509 PEM certificate';
+        foreach ($pemBlocks as $idx => $pemBlock) {
+            if (@openssl_x509_read($pemBlock) === false) {
+                $blockNum = $idx + 1;
+                return "contains an invalid/unparseable X.509 PEM certificate (block #{$blockNum})";
+            }
         }
     }
 

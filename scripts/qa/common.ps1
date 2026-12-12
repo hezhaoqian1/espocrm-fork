@@ -2981,27 +2981,102 @@ function Resolve-QaLatestTimingBaselineJunit {
                     @($doc.SelectNodes("//*[local-name()='testsuites'][parent::*]")).Count -gt 0 -or
                     @($doc.SelectNodes("//*[local-name()='testsuite'][ancestor::*[local-name()='testcase']]")).Count -gt 0 -or
                     @($doc.SelectNodes("//*[local-name()='testcase'][ancestor::*[local-name()='testcase']]")).Count -gt 0 -or
-                    @($doc.SelectNodes("//*[local-name()='testcase'][*[local-name()='skipped'] and (*[local-name()='failure'] or *[local-name()='error'] or *[local-name()='warning'])]")).Count -gt 0
+                    @($doc.SelectNodes("//*[local-name()='testcase'][*[local-name()='skipped'] and (*[local-name()='failure'] or *[local-name()='error'] or *[local-name()='warning'])]")).Count -gt 0 -or
+                    @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning' or local-name()='skipped'][not(parent::*[local-name()='testcase'])]")).Count -gt 0
                 ) {
+                    continue
+                }
+                $suiteNodesInvalid = $false
+                $suiteNodesCheck = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
+                if ([string]::Equals([string]$doc.DocumentElement.LocalName, 'testsuites', [System.StringComparison]::Ordinal)) {
+                    $suiteNodesCheck.Add($doc.DocumentElement)
+                }
+                foreach ($tsNode in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
+                    if ($null -ne $tsNode) { $suiteNodesCheck.Add($tsNode) }
+                }
+                foreach ($tsNode in $suiteNodesCheck) {
+                    if ($tsNode.Attributes -and $tsNode.Attributes['time']) {
+                        $rawTsT = ([string]$tsNode.Attributes['time'].Value).Trim()
+                        if ($rawTsT -ne '') {
+                            $parsedTsT = 0.0
+                            if (-not ([double]::TryParse($rawTsT, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTsT) -and [double]::IsFinite($parsedTsT) -and $parsedTsT -ge 0.0)) {
+                                $suiteNodesInvalid = $true
+                                break
+                            }
+                        }
+                    }
+                    $actCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']")).Count
+                    $actFailElems = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
+                    $actFailCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
+                    $actErrElems = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']/*[local-name()='error']")).Count
+                    $actErrCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='error']]")).Count
+                    $actWarnElems = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']/*[local-name()='warning']")).Count
+                    $actWarnCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='warning']]")).Count
+                    $actSkipCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='skipped']]")).Count
+                    foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
+                        if ($tsNode.Attributes -and $tsNode.Attributes[$attrName]) {
+                            $rawAttrV = ([string]$tsNode.Attributes[$attrName].Value).Trim()
+                            $parsedAttrV = [long]0
+                            if (-not [long]::TryParse($rawAttrV, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedAttrV)) {
+                                $suiteNodesInvalid = $true
+                                break
+                            }
+                            $attrMismatch = switch ($attrName) {
+                                'tests' { $parsedAttrV -ne $actCases }
+                                'failures' { ($parsedAttrV -gt $actFailElems) -or ($parsedAttrV -lt $actFailCases) }
+                                'errors' { ($parsedAttrV -gt ($actErrElems + $actWarnElems)) -or ($parsedAttrV -lt $actErrCases) }
+                                'warnings' { ($parsedAttrV -gt $actWarnElems) -or ($parsedAttrV -lt $actWarnCases) }
+                                'skipped' { $parsedAttrV -ne $actSkipCases }
+                            }
+                            if ($attrMismatch) {
+                                $suiteNodesInvalid = $true
+                                break
+                            }
+                        }
+                    }
+                    if ($suiteNodesInvalid) { break }
+                }
+                if ($suiteNodesInvalid) {
                     continue
                 }
                 $tcNodes = @($doc.SelectNodes("//*[local-name()='testcase']"))
                 if ($tcNodes.Count -eq 0) {
                     continue
                 }
+                $hasInvalidTcTime = $false
+                $docDistinctKeys = [System.Collections.Generic.List[string]]::new()
                 foreach ($tc in $tcNodes) {
+                    if ($tc.Attributes['time']) {
+                        $rawTcT = ([string]$tc.Attributes['time'].Value).Trim()
+                        if ($rawTcT -ne '') {
+                            $parsedTcT = 0.0
+                            if (-not ([double]::TryParse($rawTcT, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTcT) -and [double]::IsFinite($parsedTcT) -and $parsedTcT -ge 0.0)) {
+                                $hasInvalidTcTime = $true
+                                break
+                            }
+                        }
+                    }
                     $k = if ($tc.Attributes['file'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['file'].Value)) {
                         [string]$tc.Attributes['file'].Value
                     }
                     elseif ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) {
                         [string]$tc.Attributes['classname'].Value
                     }
+                    elseif ($tc.Attributes['class'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['class'].Value)) {
+                        [string]$tc.Attributes['class'].Value
+                    }
                     else {
                         ''
                     }
                     if (-not [string]::IsNullOrWhiteSpace($k)) {
-                        $null = $groupDistinctKeys.Add($k)
+                        $docDistinctKeys.Add($k)
                     }
+                }
+                if ($hasInvalidTcTime) {
+                    continue
+                }
+                foreach ($dk in $docDistinctKeys) {
+                    $null = $groupDistinctKeys.Add($dk)
                 }
                 $validInGroup.Add($f)
             }
@@ -3164,10 +3239,71 @@ function Get-QaJunitFileTimings {
                 $warnings.Add("Skipped baseline JUnit file '$jf' containing <testcase> with conflicting <skipped> and fault children.")
                 continue
             }
+            if (@($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning' or local-name()='skipped'][not(parent::*[local-name()='testcase'])]")).Count -gt 0) {
+                $warnings.Add("Skipped baseline JUnit file '$jf' containing suite-level or orphan <error>/<failure>/<warning>/<skipped> element(s) outside <testcase>.")
+                continue
+            }
+
+            $suiteValidationErr = $null
+            $suiteNodesCheck = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
+            if ([string]::Equals([string]$doc.DocumentElement.LocalName, 'testsuites', [System.StringComparison]::Ordinal)) {
+                $suiteNodesCheck.Add($doc.DocumentElement)
+            }
+            foreach ($tsNode in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
+                if ($null -ne $tsNode) { $suiteNodesCheck.Add($tsNode) }
+            }
+            foreach ($tsNode in $suiteNodesCheck) {
+                $tsLbl = if ($tsNode.Attributes -and $tsNode.Attributes['name']) { [string]$tsNode.Attributes['name'].Value } else { $tsNode.LocalName }
+                if ($tsNode.Attributes -and $tsNode.Attributes['time']) {
+                    $rawTsT = ([string]$tsNode.Attributes['time'].Value).Trim()
+                    if ($rawTsT -ne '') {
+                        $parsedTsT = 0.0
+                        if (-not ([double]::TryParse($rawTsT, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTsT) -and [double]::IsFinite($parsedTsT) -and $parsedTsT -ge 0.0)) {
+                            $suiteValidationErr = "suite '$tsLbl' has invalid non-finite or negative time='$rawTsT'"
+                            break
+                        }
+                    }
+                }
+                $actCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']")).Count
+                $actFailElems = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
+                $actFailCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
+                $actErrElems = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']/*[local-name()='error']")).Count
+                $actErrCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='error']]")).Count
+                $actWarnElems = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase']/*[local-name()='warning']")).Count
+                $actWarnCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='warning']]")).Count
+                $actSkipCases = [long]@($tsNode.SelectNodes(".//*[local-name()='testcase'][*[local-name()='skipped']]")).Count
+                foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
+                    if ($tsNode.Attributes -and $tsNode.Attributes[$attrName]) {
+                        $rawAttrV = ([string]$tsNode.Attributes[$attrName].Value).Trim()
+                        $parsedAttrV = [long]0
+                        if (-not [long]::TryParse($rawAttrV, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedAttrV)) {
+                            $suiteValidationErr = "suite '$tsLbl' has invalid $attrName='$rawAttrV'"
+                            break
+                        }
+                        $attrMismatch = switch ($attrName) {
+                            'tests' { $parsedAttrV -ne $actCases }
+                            'failures' { ($parsedAttrV -gt $actFailElems) -or ($parsedAttrV -lt $actFailCases) }
+                            'errors' { ($parsedAttrV -gt ($actErrElems + $actWarnElems)) -or ($parsedAttrV -lt $actErrCases) }
+                            'warnings' { ($parsedAttrV -gt $actWarnElems) -or ($parsedAttrV -lt $actWarnCases) }
+                            'skipped' { $parsedAttrV -ne $actSkipCases }
+                        }
+                        if ($attrMismatch) {
+                            $suiteValidationErr = "suite '$tsLbl' attribute $attrName=$parsedAttrV mismatches descendant counts"
+                            break
+                        }
+                    }
+                }
+                if ($null -ne $suiteValidationErr) { break }
+            }
+            if ($null -ne $suiteValidationErr) {
+                $warnings.Add("Skipped baseline JUnit file '$jf' ($suiteValidationErr).")
+                continue
+            }
 
             $fileTimingsInThisDoc = @{}
             $overflowedKeysInThisDoc = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             $tcNodes = @($doc.SelectNodes("//*[local-name()='testcase']"))
+            $docInvalidTimeErr = $null
             foreach ($tc in $tcNodes) {
                 $tcTime = 0.0
                 if ($tc.Attributes['time']) {
@@ -3184,19 +3320,29 @@ function Get-QaJunitFileTimings {
                         $tcTime = $parsedTcTime
                     }
                     elseif ($rawTcTime -ne '') {
-                        $warnings.Add("Ignored non-finite or negative testcase time='$rawTcTime' in '$jf'.")
+                        $docInvalidTimeErr = "invalid non-finite or negative testcase time='$rawTcTime'"
+                        break
                     }
                 }
 
                 $relKey = ''
+                $tcClassVal = if ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) {
+                    [string]$tc.Attributes['classname'].Value
+                }
+                elseif ($tc.Attributes['class'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['class'].Value)) {
+                    [string]$tc.Attributes['class'].Value
+                }
+                else {
+                    ''
+                }
                 if ($tc.Attributes['file'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['file'].Value)) {
                     $relKey = ConvertTo-QaRelativePathKey -FilePath ([string]$tc.Attributes['file'].Value) -RepoRoot $RepoRoot
                 }
                 elseif ($null -ne $tc.ParentNode -and $tc.ParentNode.Attributes -and $tc.ParentNode.Attributes['file'] -and -not [string]::IsNullOrWhiteSpace($tc.ParentNode.Attributes['file'].Value)) {
                     $relKey = ConvertTo-QaRelativePathKey -FilePath ([string]$tc.ParentNode.Attributes['file'].Value) -RepoRoot $RepoRoot
                 }
-                elseif ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) {
-                    $clsPath = ([string]$tc.Attributes['classname'].Value).Replace('.', '/').Replace('\', '/').TrimStart('/')
+                elseif (-not [string]::IsNullOrWhiteSpace($tcClassVal)) {
+                    $clsPath = $tcClassVal.Replace('.', '/').Replace('\', '/').TrimStart('/')
                     if ($clsPath.StartsWith('integration/', [System.StringComparison]::OrdinalIgnoreCase)) {
                         $clsPath = "tests/$clsPath"
                     }
@@ -3219,6 +3365,10 @@ function Get-QaJunitFileTimings {
                         $fileTimingsInThisDoc[$relKey] = $tcTime
                     }
                 }
+            }
+            if ($null -ne $docInvalidTimeErr) {
+                $warnings.Add("Skipped baseline JUnit file '$jf' ($docInvalidTimeErr).")
+                continue
             }
 
             foreach ($k in $fileTimingsInThisDoc.Keys) {

@@ -5340,7 +5340,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -10843,7 +10843,8 @@ $finPdf    = $extractFinallyBlocks($fnPdf);
 $httpRetryOk = ($fnHttp !== '')
     && str_contains($fnHttp, '->isRunning()')
     && str_contains($fnHttp, 'for ($attempt = 1')
-    && $anyFinallyHasAll($finHttp, ['->stop(', 'unlink(', 'putenv('], ['NO_PROXY']);
+    && str_contains($fnHttp, 'NO_PROXY')
+    && $anyFinallyHasAll($finHttp, ['->stop(', 'unlink(', 'putenv(', '$_SERVER', '$_ENV'], ['$prevProxyEnv']);
 
 $attOk = $httpRetryOk
     && ($fnSetCur !== '') && str_contains($fnSetCur, "'BTC'") && str_contains($fnSetCur, 'SettingsService::class')
@@ -23414,6 +23415,288 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T95-COMMIT-D' -Name 'COMMIT-D regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T96: AUDIT-5601 Q56-01..Q56-05 (AttachmentAndSettingsSecurityRegressionTest full putenv/$_SERVER/$_ENV proxy isolation; http-smoke RFC 1738 %7E, JS encodeURIComponent !*'(), HTML entities & JSON \u002f O(N) redaction; common.ps1 timing parser suite-fault/count-consistency/invalid-time rejection + all-5 JUnit <testcase class="..."> fallback; check-env.php qaValidatePemCaBundleFile multi-block & BEGIN/END parity; check-env.ps1 MariaDB Admin Tool check + QA/WINDOWS docs)
+try {
+    $t96Dir = Join-Path $tmpRoot ("qa-harness-t96-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t96Dir -Force | Out-Null
+    try {
+        $q5601Fail = [System.Collections.Generic.List[string]]::new()
+        $attTestPath96 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AttachmentAndSettingsSecurityRegressionTest.php'
+        $attSrc96 = Get-Content -LiteralPath $attTestPath96 -Raw -Encoding UTF8
+        $mHttp96 = [regex]::Match($attSrc96, '(?s)function\s+testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects\s*\([^)]*\).*?(?=public\s+function\s+testSettingsCurrencyListIso4217AndBtcRoundTrip)')
+        if (-not $mHttp96.Success) {
+            $q5601Fail.Add('missing-httpClient-test-method')
+        }
+        else {
+            $httpBody96 = $mHttp96.Value
+            foreach ($k96 in @('NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy')) {
+                if ($httpBody96 -notmatch [regex]::Escape($k96)) { $q5601Fail.Add("missing-proxy-key:$k96") }
+            }
+            if ($httpBody96 -notmatch 'array_key_exists\s*\(\s*\$proxyKey\s*,\s*\$_SERVER\s*\)') { $q5601Fail.Add('missing-save-$_SERVER-exists') }
+            if ($httpBody96 -notmatch 'array_key_exists\s*\(\s*\$proxyKey\s*,\s*\$_ENV\s*\)') { $q5601Fail.Add('missing-save-$_ENV-exists') }
+            $finHttpM96 = [regex]::Match($httpBody96, '(?s)\bfinally\s*\{(?<body>.*?)\r?\n\s{8}\}\r?\n\s{4}\}')
+            if (-not $finHttpM96.Success) {
+                $q5601Fail.Add('missing-finally-block')
+            }
+            else {
+                $finBody96 = $finHttpM96.Groups['body'].Value
+                if ($finBody96 -notmatch 'putenv\s*\(') { $q5601Fail.Add('finally-missing-putenv-restore') }
+                if ($finBody96 -notmatch '\$_SERVER\s*\[\s*\$proxyKey\s*\]\s*=') { $q5601Fail.Add('finally-missing-$_SERVER-restore') }
+                if ($finBody96 -notmatch 'unset\s*\(\s*\$_SERVER\s*\[\s*\$proxyKey\s*\]\s*\)') { $q5601Fail.Add('finally-missing-$_SERVER-unset') }
+                if ($finBody96 -notmatch '\$_ENV\s*\[\s*\$proxyKey\s*\]\s*=') { $q5601Fail.Add('finally-missing-$_ENV-restore') }
+                if ($finBody96 -notmatch 'unset\s*\(\s*\$_ENV\s*\[\s*\$proxyKey\s*\]\s*\)') { $q5601Fail.Add('finally-missing-$_ENV-unset') }
+            }
+        }
+        $q5601Ok = ($q5601Fail.Count -eq 0)
+
+        # Q56-02: http-smoke.ps1 Protect-QaSecretText RFC 1738 %7E, JS encodeURIComponent !*'(), HTML entities, JSON \u002f (O(N))
+        $q5602Fail = [System.Collections.Generic.List[string]]::new()
+        $hsPath96 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $hsRegFn96 = Get-AstFunctionDefinition -ScriptPath $hsPath96 -FunctionName 'Register-QaSecretValue'
+        $hsProFn96 = Get-AstFunctionDefinition -ScriptPath $hsPath96 -FunctionName 'Protect-QaSecretText'
+        if ($null -eq $hsRegFn96 -or $null -eq $hsProFn96) {
+            $q5602Fail.Add('missing-http-smoke-redaction-fns')
+        }
+        else {
+            $hsEval96 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $hsRegFn96.Extent.Text
+                Invoke-Expression $hsProFn96.Extent.Text
+                $f96 = [System.Collections.Generic.List[string]]::new()
+
+                $sTilde = 'tilde~sp val'
+                $sJs    = "js!*'(<a)>"
+                $sHtml  = "h<a'b&c>d`""
+                $sSlash = 'tok/path/99'
+                $sShort = 's~!'
+                $sShortJs = '!<a'
+                Register-QaSecretValue -Value $sTilde -MinLength 4
+                Register-QaSecretValue -Value $sJs    -MinLength 4
+                Register-QaSecretValue -Value $sHtml  -MinLength 4
+                Register-QaSecretValue -Value $sSlash -MinLength 4
+                Register-QaSecretValue -Value $sShort -MinLength 1
+                Register-QaSecretValue -Value $sShortJs -MinLength 1
+
+                $vectors96 = @(
+                    @{ Tag = 'rfc1738-tilde-upper'; Text = 'q=tilde%7Esp+val'; Leak = 'tilde%7Esp+val' },
+                    @{ Tag = 'rfc1738-tilde-lower'; Text = 'q=tilde%7esp+val'; Leak = 'tilde%7esp+val' },
+                    @{ Tag = 'rfc1738-tilde-pct20'; Text = 'q=tilde%7Esp%20val'; Leak = 'tilde%7Esp%20val' },
+                    @{ Tag = 'js-encodeURIComponent-upper'; Text = "u=js!*'(%3Ca)%3E"; Leak = "js!*'(%3Ca)%3E" },
+                    @{ Tag = 'js-encodeURIComponent-lower'; Text = "u=js!*'(%3ca)%3e"; Leak = "js!*'(%3ca)%3e" },
+                    @{ Tag = 'html-ent-quotes-039'; Text = '<p>h&lt;a&#039;b&amp;c&gt;d&quot;</p>'; Leak = 'h&lt;a&#039;b&amp;c&gt;d&quot;' },
+                    @{ Tag = 'html-ent-quotes-39'; Text = '<p>h&lt;a&#39;b&amp;c&gt;d&quot;</p>'; Leak = 'h&lt;a&#39;b&amp;c&gt;d&quot;' },
+                    @{ Tag = 'html-ent-apos'; Text = '<p>h&lt;a&apos;b&amp;c&gt;d&quot;</p>'; Leak = 'h&lt;a&apos;b&amp;c&gt;d&quot;' },
+                    @{ Tag = 'html-ent-compat'; Text = "<p>h&lt;a'b&amp;c&gt;d&quot;</p>"; Leak = "h&lt;a'b&amp;c&gt;d&quot;" },
+                    @{ Tag = 'html-ent-noquotes'; Text = "<p>h&lt;a'b&amp;c&gt;d`"</p>"; Leak = "h&lt;a'b&amp;c&gt;d`"" },
+                    @{ Tag = 'json-u002f-lower'; Text = '{"k":"tok\u002fpath\u002f99"}'; Leak = 'tok\u002fpath\u002f99' },
+                    @{ Tag = 'json-u002F-upper'; Text = '{"k":"tok\u002Fpath\u002F99"}'; Leak = 'tok\u002Fpath\u002F99' },
+                    @{ Tag = 'json-u002f-dbl'; Text = '{"k":"tok\\u002fpath\\u002f99"}'; Leak = 'tok\\u002fpath\\u002f99' },
+                    @{ Tag = 'json-u002f-mixed'; Text = '{"k":"tok/path\u002f99"}'; Leak = 'tok/path\u002f99' },
+                    @{ Tag = 'short-rfc1738-tilde'; Text = 'token=s%7E%21&ok=1'; Leak = 's%7E%21' },
+                    @{ Tag = 'short-js-enc'; Text = 'token=!%3Ca&ok=1'; Leak = '!%3Ca' },
+                    @{ Tag = 'short-js-enc-lower'; Text = 'token=!%3ca&ok=1'; Leak = '!%3ca' }
+                )
+                foreach ($v96 in $vectors96) {
+                    $res96 = Protect-QaSecretText -Text $v96.Text
+                    if ($res96.Contains($v96.Leak) -or (-not $res96.Contains('[REDACTED]'))) {
+                        $f96.Add("leak:$($v96.Tag):got=$res96")
+                    }
+                }
+                # Positive control: unrelated benign HTML/URL text untouched
+                $benign96 = 'status=200&msg=hello%20world&tag=&lt;ok&gt;'
+                if ((Protect-QaSecretText -Text $benign96) -cne $benign96) {
+                    $f96.Add('corrupted-benign-text')
+                }
+                # O(N) latency check on 80k adversarial input
+                $big96 = ('h&lt;a' * 13333) + 'tail'
+                $sw96 = [System.Diagnostics.Stopwatch]::StartNew()
+                $null = Protect-QaSecretText -Text $big96
+                $sw96.Stop()
+                if ($sw96.ElapsedMilliseconds -gt 2000) {
+                    $f96.Add("slow-perf:$($sw96.ElapsedMilliseconds)ms")
+                }
+                return @($f96)
+            }
+            foreach ($x in $hsEval96) { $q5602Fail.Add($x) }
+        }
+        $q5602Ok = ($q5602Fail.Count -eq 0)
+
+        # Q56-03: common.ps1 timing parsers (suite/orphan faults, suite count consistency, invalid/negative time rejection) + <testcase class="..."> fallback across all 5 parsers (6 functions)
+        $q5603Fail = [System.Collections.Generic.List[string]]::new()
+        $vrPath96 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $rrPath96 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vcPath96 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $grPath96 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $vrFn96 = Get-AstFunctionDefinition -ScriptPath $vrPath96 -FunctionName 'Parse-QaJunitFile'
+        $rrFn96 = Get-AstFunctionDefinition -ScriptPath $rrPath96 -FunctionName 'Get-JunitSummary'
+        $vcFn96 = Get-AstFunctionDefinition -ScriptPath $vcPath96 -FunctionName 'Parse-VcJunitXml'
+        if ($null -eq $vrFn96 -or $null -eq $rrFn96 -or $null -eq $vcFn96) {
+            $q5603Fail.Add('missing-junit-parser-fns')
+        }
+        else {
+            $jpEval96 = & {
+                Invoke-Expression $vrFn96.Extent.Text
+                Invoke-Expression $rrFn96.Extent.Text
+                Invoke-Expression $vcFn96.Extent.Text
+                $f96 = [System.Collections.Generic.List[string]]::new()
+
+                $badTimingXmls = @(
+                    @{ Tag = 'suite-error'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1" failures="0" errors="0"><error type="Boom">crash</error><testcase classname="tests.integration.Espo.FooTest" name="testA" time="1.0"/></testsuite></testsuites>' },
+                    @{ Tag = 'suite-failure'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1" failures="0" errors="0"><failure type="Fail">boom</failure><testcase classname="tests.integration.Espo.FooTest" name="testA" time="1.0"/></testsuite></testsuites>' },
+                    @{ Tag = 'orphan-fault'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1"><custom><error>orphan</error></custom><testcase classname="tests.integration.Espo.FooTest" name="testA" time="1.0"/></testsuite></testsuites>' },
+                    @{ Tag = 'tests-count-mismatch'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="5" failures="0" errors="0"><testcase classname="tests.integration.Espo.FooTest" name="testA" time="1.0"/></testsuite></testsuites>' },
+                    @{ Tag = 'failures-count-mismatch'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1" failures="1" errors="0"><testcase classname="tests.integration.Espo.FooTest" name="testA" time="1.0"/></testsuite></testsuites>' },
+                    @{ Tag = 'nonint-tests-attr'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="abc"><testcase classname="tests.integration.Espo.FooTest" name="testA" time="1.0"/></testsuite></testsuites>' },
+                    @{ Tag = 'neg-time'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1"><testcase classname="tests.integration.Espo.FooTest" name="testA" time="-0.5"/></testsuite></testsuites>' },
+                    @{ Tag = 'nan-time'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1"><testcase classname="tests.integration.Espo.FooTest" name="testA" time="NaN"/></testsuite></testsuites>' },
+                    @{ Tag = 'alpha-time'; Xml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="1"><testcase classname="tests.integration.Espo.FooTest" name="testA" time="fast"/></testsuite></testsuites>' }
+                )
+                foreach ($bx in $badTimingXmls) {
+                    $subD = Join-Path $t96Dir ("bad-" + $bx.Tag)
+                    New-Item -ItemType Directory -Path $subD -Force | Out-Null
+                    $fp = Join-Path $subD 'junit-integration.xml'
+                    [System.IO.File]::WriteAllText($fp, $bx.Xml, [System.Text.UTF8Encoding]::new($false))
+                    $resList = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot $subD)
+                    if ($resList.Count -ne 0) { $f96.Add("resolve-accepted:$($bx.Tag)") }
+                    $timObj = Get-QaJunitFileTimings -JunitFiles @($fp) -RepoRoot $repoRoot
+                    if ($timObj.SourceFiles.Count -ne 0 -or $timObj.Timings.Count -ne 0) { $f96.Add("timings-accepted:$($bx.Tag)") }
+                }
+
+                # Positive control & <testcase class="..."> fallback (no file, no classname / blank classname)
+                $classOnlyXml = '<?xml version="1.0"?><testsuites><testsuite name="S" tests="2" failures="1" errors="0" skipped="0"><testcase class="tests.integration.Espo.QaRegression.AlphaTest" name="testPass" time="1.25"/><testcase classname="   " class="tests.integration.Espo.QaRegression.BetaTest" name="testFail" time="2.50"><failure type="Assert">boom</failure></testcase></testsuite></testsuites>'
+                $okSubD = Join-Path $t96Dir 'class-fallback-ok'
+                New-Item -ItemType Directory -Path $okSubD -Force | Out-Null
+                $okFp = Join-Path $okSubD 'junit-integration.xml'
+                [System.IO.File]::WriteAllText($okFp, $classOnlyXml, [System.Text.UTF8Encoding]::new($false))
+
+                $resOk = @(Resolve-QaLatestTimingBaselineJunit -RunsRoot $okSubD)
+                if ($resOk.Count -ne 1) { $f96.Add('resolve-rejected-valid-class-fallback') }
+                $timOk = Get-QaJunitFileTimings -JunitFiles @($okFp) -RepoRoot $repoRoot
+                if ($timOk.SourceFiles.Count -ne 1 -or (-not $timOk.Timings.ContainsKey('tests/integration/espo/qaregression/alphatest.php')) -or (-not $timOk.Timings.ContainsKey('tests/integration/espo/qaregression/betatest.php'))) {
+                    $f96.Add("timings-missing-class-fallback:keys=$(($timOk.Timings.Keys -join ','))")
+                }
+
+                $vrRes = Parse-QaJunitFile -JunitFile $okFp
+                if ($vrRes.ParseError -or $vrRes.Signature -notmatch 'tests\.integration\.Espo\.QaRegression\.AlphaTest::testPass=P' -or $vrRes.Signature -notmatch 'tests\.integration\.Espo\.QaRegression\.BetaTest::testFail=F') {
+                    $f96.Add("vr-missing-class-fallback:sig=$($vrRes.Signature)")
+                }
+                $rrRes = Get-JunitSummary -JunitFile $okFp
+                if ($rrRes.ParseError -or $rrRes.Signature -notmatch 'tests\.integration\.Espo\.QaRegression\.AlphaTest::testPass=P' -or $rrRes.Signature -notmatch 'tests\.integration\.Espo\.QaRegression\.BetaTest::testFail=F') {
+                    $f96.Add("rr-missing-class-fallback:sig=$($rrRes.Signature)")
+                }
+                $vcRes = Parse-VcJunitXml -Path $okFp
+                if ($vcRes.ParseError -or (@($vcRes.Failures | Where-Object { $_.test -eq 'tests.integration.Espo.QaRegression.BetaTest::testFail' }).Count -ne 1)) {
+                    $f96.Add("vc-missing-class-fallback:tests=$((@($vcRes.Failures | ForEach-Object { $_.test }) -join ','))")
+                }
+
+                # Also verify generate-report.ps1 handles blank classname="" + non-blank class="..."
+                $grOutMd = Join-Path $t96Dir 'gr-class-fallback.md'
+                & $grPath96 -JunitFiles @($okFp) -OutputPath $grOutMd -GitSha 'abc1234' -PhpVersion '8.4' -MariaDbVersion '11.4' 2>&1 | Out-Null
+                $grMdTxt = if (Test-Path -LiteralPath $grOutMd) { Get-Content -LiteralPath $grOutMd -Raw -Encoding UTF8 } else { '' }
+                if ($grMdTxt -notmatch 'tests\.integration\.Espo\.QaRegression\.BetaTest::testFail') {
+                    $f96.Add('gr-missing-blank-classname-fallback')
+                }
+                return @($f96)
+            }
+            foreach ($x in $jpEval96) { $q5603Fail.Add($x) }
+        }
+        $q5603Ok = ($q5603Fail.Count -eq 0)
+
+        # Q56-04: check-env.php qaValidatePemCaBundleFile() validates ALL PEM blocks and BEGIN/END parity
+        $q5604Fail = [System.Collections.Generic.List[string]]::new()
+        $cePhpPath96 = (Join-Path $PSScriptRoot 'check-env.php').Replace('\', '/')
+        $phpProbe96 = @'
+define('QA_CHECK_ENV_LIB_ONLY', true);
+require '__CE_PHP__';
+$tmpDir = '__TMP_DIR__';
+$cfg = ['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA];
+$cfgFile = $tmpDir . '/openssl.cnf';
+file_put_contents($cfgFile, "[req]\ndistinguished_name=dn\n[dn]\nCN=qa-test\n");
+$cfg['config'] = $cfgFile;
+$key = openssl_pkey_new($cfg);
+$csr = openssl_csr_new(['commonName' => 'qa-t96-cert'], $key, $cfg);
+$x509 = openssl_csr_sign($csr, null, $key, 1, $cfg);
+$pem1 = '';
+openssl_x509_export($x509, $pem1);
+$fValid2 = $tmpDir . '/valid2.pem';
+file_put_contents($fValid2, $pem1 . "\n" . $pem1);
+$fBad2 = $tmpDir . '/bad2.pem';
+file_put_contents($fBad2, $pem1 . "\n-----BEGIN CERTIFICATE-----\nNOT_VALID_BASE64\n-----END CERTIFICATE-----\n");
+$fTrunc = $tmpDir . '/trunc.pem';
+file_put_contents($fTrunc, $pem1 . "\n-----BEGIN CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEF");
+$fStrayEnd = $tmpDir . '/strayend.pem';
+file_put_contents($fStrayEnd, $pem1 . "\n-----END CERTIFICATE-----\n");
+$fEmpty2 = $tmpDir . '/empty2.pem';
+file_put_contents($fEmpty2, $pem1 . "\n-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n");
+echo json_encode([
+    'valid2'   => qaValidatePemCaBundleFile($fValid2),
+    'bad2'     => qaValidatePemCaBundleFile($fBad2),
+    'trunc'    => qaValidatePemCaBundleFile($fTrunc),
+    'strayEnd' => qaValidatePemCaBundleFile($fStrayEnd),
+    'empty2'   => qaValidatePemCaBundleFile($fEmpty2),
+]);
+'@
+        $phpProbe96 = $phpProbe96.Replace('__CE_PHP__', $cePhpPath96).Replace('__TMP_DIR__', $t96Dir.Replace('\', '/'))
+        $probeScript96 = Join-Path $t96Dir 'probe96.php'
+        [System.IO.File]::WriteAllText($probeScript96, "<?php`n$phpProbe96", [System.Text.UTF8Encoding]::new($false))
+        $probeRaw96 = (& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probeScript96 2>&1 | Out-String).Trim()
+        try {
+            $pObj96 = $probeRaw96 | ConvertFrom-Json
+            if ($null -ne $pObj96.valid2) { $q5604Fail.Add("valid2-rejected:$($pObj96.valid2)") }
+            if ([string]::IsNullOrWhiteSpace([string]$pObj96.bad2)) { $q5604Fail.Add('bad2-accepted') }
+            if ([string]::IsNullOrWhiteSpace([string]$pObj96.trunc)) { $q5604Fail.Add('trunc-accepted') }
+            if ([string]::IsNullOrWhiteSpace([string]$pObj96.strayEnd)) { $q5604Fail.Add('strayEnd-accepted') }
+            if ([string]::IsNullOrWhiteSpace([string]$pObj96.empty2)) { $q5604Fail.Add('empty2-accepted') }
+        }
+        catch {
+            $q5604Fail.Add("php-probe-parse-err:$probeRaw96")
+        }
+        $q5604Ok = ($q5604Fail.Count -eq 0)
+
+        # Q56-05: check-env.ps1 MariaDB Admin Tool check + docs/QA.md & docs/WINDOWS.md proxy + mariadb-admin/mariadb-dump fallback docs + T96 parity
+        $q5605Fail = [System.Collections.Generic.List[string]]::new()
+        $cePsSrc96 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'check-env.ps1') -Raw -Encoding UTF8
+        if ($cePsSrc96 -notmatch "MariaDB Admin Tool") { $q5605Fail.Add('check-env-missing-mariadb-admin-check') }
+        if ($cePsSrc96 -notmatch '\$toolchain\.MariaDbAdmin') { $q5605Fail.Add('check-env-not-checking-MariaDbAdmin') }
+        $ceLiveRaw96 = (& (Join-Path $PSScriptRoot 'check-env.ps1') -Json 2>&1 | Out-String)
+        $ceLiveJson96 = $null
+        try {
+            $jStart96 = $ceLiveRaw96.IndexOf('{')
+            if ($jStart96 -ge 0) { $ceLiveJson96 = $ceLiveRaw96.Substring($jStart96) | ConvertFrom-Json }
+        }
+        catch {}
+        if ($null -eq $ceLiveJson96 -or (@($ceLiveJson96.checks | Where-Object { $_.name -eq 'MariaDB Admin Tool' }).Count -ne 1)) {
+            $q5605Fail.Add('live-check-env-missing-MariaDB-Admin-Tool')
+        }
+        if ($null -eq $ceLiveJson96 -or (@($ceLiveJson96.checks | Where-Object { $_.name -eq 'MariaDB Dump Tool' }).Count -ne 1)) {
+            $q5605Fail.Add('live-check-env-missing-MariaDB-Dump-Tool')
+        }
+        $qaDoc96  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc96 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($qaDoc96 -notmatch 'mariadb-admin' -or $qaDoc96 -notmatch 'mariadb-dump') { $q5605Fail.Add('qa-doc-missing-mariadb-admin-dump') }
+        if ($winDoc96 -notmatch 'mariadb-admin' -or $winDoc96 -notmatch 'mariadb-dump') { $q5605Fail.Add('win-doc-missing-mariadb-admin-dump') }
+        if ($qaDoc96 -notmatch 'ALL_PROXY' -or $qaDoc96 -notmatch '\$_SERVER' -or $qaDoc96 -notmatch 'verify-live-bugs\.php') { $q5605Fail.Add('qa-doc-missing-proxy-server-env-vlb') }
+        if ($winDoc96 -notmatch 'ALL_PROXY' -or $winDoc96 -notmatch '\$_SERVER' -or $winDoc96 -notmatch 'verify-live-bugs\.php') { $q5605Fail.Add('win-doc-missing-proxy-server-env-vlb') }
+        if ($qaDoc96 -notmatch '(?:9[6-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:9[6-9]|1[0-9]{2})`?') { $q5605Fail.Add('qa-doc-missing-96-count') }
+        if ($winDoc96 -notmatch '72c934225f' -or $winDoc96 -notmatch 'hasLinkMultipleField' -or $winDoc96 -notmatch 'duplicateIgnore') { $q5605Fail.Add('win-doc-missing-72c934225f-pitfalls') }
+        $q5605Ok = ($q5605Fail.Count -eq 0)
+
+        $ok96 = $q5601Ok -and $q5602Ok -and $q5603Ok -and $q5604Ok -and $q5605Ok
+        Add-HarnessTestResult `
+            -Id 'T96-AUDIT-5601' `
+            -Name 'AUDIT-5601 Q56-01..Q56-05 (full putenv/$_SERVER/$_ENV proxy isolation in AttachmentAndSettingsSecurityRegressionTest; O(N) RFC 1738 %7E/JS encodeURIComponent/HTML entity/JSON \u002f redaction; timing parser suite-fault/count/time guards & all-5 JUnit class fallback; multi-block PEM & BEGIN/END parity; check-env MariaDB Admin Tool & docs96)' `
+            -Passed $ok96 `
+            -Detail "q5601=$q5601Ok([$($q5601Fail -join ';')]), q5602=$q5602Ok([$($q5602Fail -join ';')]), q5603=$q5603Ok([$($q5603Fail -join ';')]), q5604=$q5604Ok([$($q5604Fail -join ';')]), q5605=$q5605Ok([$($q5605Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t96Dir) { Remove-Item -LiteralPath $t96Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T96-AUDIT-5601' -Name 'AUDIT-5601 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

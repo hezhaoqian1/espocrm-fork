@@ -310,13 +310,42 @@ function Protect-QaSecretText {
         param([System.Collections.Generic.HashSet[string]]$TargetSet, [string]$Val)
         $null = $TargetSet.Add($Val)
         $uriEsc = [System.Uri]::EscapeDataString($Val)
+        $urlForms = [System.Collections.Generic.List[string]]::new()
         if (-not [string]::IsNullOrEmpty($uriEsc) -and (-not [string]::Equals($uriEsc, $Val, [System.StringComparison]::Ordinal))) {
-            $null = $TargetSet.Add($uriEsc)
-            $null = $TargetSet.Add([regex]::Replace($uriEsc, '%[0-9A-F]{2}', { param($m) $m.Value.ToLowerInvariant() }))
+            $urlForms.Add($uriEsc)
             if ($Val.Contains(' ')) {
-                $plusEsc = $uriEsc.Replace('%20', '+')
-                $null = $TargetSet.Add($plusEsc)
-                $null = $TargetSet.Add([regex]::Replace($plusEsc, '%[0-9A-F]{2}', { param($m) $m.Value.ToLowerInvariant() }))
+                $urlForms.Add($uriEsc.Replace('%20', '+'))
+            }
+            # JS encodeURIComponent leaves ! ' ( ) * unencoded (unlike RFC 3986 Uri::EscapeDataString)
+            $jsUriEsc = $uriEsc.Replace('%21', '!').Replace('%27', "'").Replace('%28', '(').Replace('%29', ')').Replace('%2A', '*')
+            if (-not [string]::Equals($jsUriEsc, $uriEsc, [System.StringComparison]::Ordinal) -and (-not [string]::Equals($jsUriEsc, $Val, [System.StringComparison]::Ordinal))) {
+                $urlForms.Add($jsUriEsc)
+            }
+        }
+        # PHP RFC 1738 urlencode() encodes '~' -> '%7E' and ' ' -> '+'
+        if ($Val.Contains('~')) {
+            $rfc1738Esc = $uriEsc.Replace('~', '%7E')
+            $urlForms.Add($rfc1738Esc)
+            if ($Val.Contains(' ')) {
+                $urlForms.Add($rfc1738Esc.Replace('%20', '+'))
+            }
+        }
+        foreach ($uf in $urlForms) {
+            if ([string]::IsNullOrEmpty($uf)) { continue }
+            $null = $TargetSet.Add($uf)
+            $null = $TargetSet.Add([regex]::Replace($uf, '%[0-9A-F]{2}', { param($m) $m.Value.ToLowerInvariant() }))
+        }
+        if ($Val.IndexOfAny([char[]]@('&', '<', '>', '"', "'")) -ge 0) {
+            $htmlNoQuotes = $Val.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
+            $htmlCompat = $htmlNoQuotes.Replace('"', '&quot;')
+            $htmlQuotes039 = $htmlCompat.Replace("'", '&#039;')
+            $htmlQuotes39 = $htmlCompat.Replace("'", '&#39;')
+            $htmlQuotesApos = $htmlCompat.Replace("'", '&apos;')
+            foreach ($hv in @($htmlNoQuotes, $htmlCompat, $htmlQuotes039, $htmlQuotes39, $htmlQuotesApos)) {
+                if (-not [string]::IsNullOrEmpty($hv)) {
+                    $null = $TargetSet.Add($hv)
+                    $null = $TargetSet.Add((& $escapeJsonInner $hv))
+                }
             }
         }
         foreach ($v1 in @((& $escapeJsonInner $Val), (& $escapeJsonAscii $Val), (& $escapeJsonAsciiUpper $Val), (& $escapeJsonHtmlHex $Val))) {
@@ -343,16 +372,16 @@ function Protect-QaSecretText {
             }
         }
         if (-not $needsPat) { return $null }
-        $sb = [System.Text.StringBuilder]::new($Val.Length * 12)
+        $sb = [System.Text.StringBuilder]::new($Val.Length * 16)
         foreach ($ch in $Val.ToCharArray()) {
             $cp = [int]$ch
             if ($ch -eq '\') { [void]$sb.Append('(?:\\{2,4})') }
-            elseif ($ch -eq '"') { [void]$sb.Append('(?:\\{1,3}"|\\{1,3}u0022)') }
-            elseif ($ch -eq "'") { [void]$sb.Append("(?:'|\\{1,2}u0027)") }
-            elseif ($ch -eq '&') { [void]$sb.Append('(?:&|\\{1,2}u0026)') }
-            elseif ($ch -eq '<') { [void]$sb.Append('(?:<|\\{1,2}u003[cC])') }
-            elseif ($ch -eq '>') { [void]$sb.Append('(?:>|\\{1,2}u003[eE])') }
-            elseif ($ch -eq '/') { [void]$sb.Append('(?:/|\\{1,3}/)') }
+            elseif ($ch -eq '"') { [void]$sb.Append('(?:&quot;|\\{1,3}"|\\{1,3}u0022)') }
+            elseif ($ch -eq "'") { [void]$sb.Append("(?:'|&#0?39;|&apos;|\\{1,2}u0027)") }
+            elseif ($ch -eq '&') { [void]$sb.Append('(?:&amp;|&|\\{1,2}u0026)') }
+            elseif ($ch -eq '<') { [void]$sb.Append('(?:&lt;|<|\\{1,2}u003[cC])') }
+            elseif ($ch -eq '>') { [void]$sb.Append('(?:&gt;|>|\\{1,2}u003[eE])') }
+            elseif ($ch -eq '/') { [void]$sb.Append('(?:/|\\{1,3}/|\\{1,2}u002[fF])') }
             elseif ($cp -eq 0x08) { [void]$sb.Append('(?:\\{1,2}b|\\{1,2}u0008)') }
             elseif ($cp -eq 0x0C) { [void]$sb.Append('(?:\\{1,2}f|\\{1,2}u000[cC])') }
             elseif ($cp -eq 0x0D) { [void]$sb.Append('(?:\\{1,2}r|\\{1,2}u000[dD])') }

@@ -114,7 +114,7 @@ function Add-TestCasesFromNode {
     }
     foreach ($tc in $tcNodes) {
         $tcName = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '(unnamed)' }
-        $tcClass = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } elseif ($tc.Attributes['class']) { [string]$tc.Attributes['class'].Value } else { '' }
+        $tcClass = if ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) { [string]$tc.Attributes['classname'].Value } elseif ($tc.Attributes['class'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['class'].Value)) { [string]$tc.Attributes['class'].Value } else { '' }
         $tcFile = if ($tc.Attributes['file']) { [string]$tc.Attributes['file'].Value } else { '' }
         $tcLine = if ($tc.Attributes['line']) { [string]$tc.Attributes['line'].Value } else { '' }
 
