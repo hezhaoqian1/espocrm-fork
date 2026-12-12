@@ -46,9 +46,11 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\UserRecordService;
 use PDO;
 use RuntimeException;
@@ -159,6 +161,23 @@ class ReactionStreamService
 
         $updatedNotes = $this->userRecordService->find($userId, $searchParams);
 
+        /** @var list<Note> $postNotes */
+        $postNotes = [];
+
+        foreach ($updatedNotes->getCollection() as $note) {
+            if ($note->getType() !== Note::TYPE_POST) {
+                continue;
+            }
+
+            $postNotes[] = $note;
+        }
+
+        if ($postNotes === []) {
+            return [];
+        }
+
+        $preloadedEntities = $this->preloadNoteReferenceEntities($postNotes);
+
         /** @var array<string, bool> $parentAccessCache */
         $parentAccessCache = [];
         /** @var array<string, bool> $relatedAccessCache */
@@ -166,12 +185,8 @@ class ReactionStreamService
 
         $result = [];
 
-        foreach ($updatedNotes->getCollection() as $note) {
-            if ($note->getType() !== Note::TYPE_POST) {
-                continue;
-            }
-
-            if (!$this->canAccessNote($note, $parentAccessCache, $relatedAccessCache)) {
+        foreach ($postNotes as $note) {
+            if (!$this->canAccessNote($note, $parentAccessCache, $relatedAccessCache, $preloadedEntities)) {
                 continue;
             }
 
@@ -355,13 +370,126 @@ class ReactionStreamService
     }
 
     /**
+     * @param list<Note> $notes
+     * @return array<string, array<string, ?Entity>>
+     */
+    private function preloadNoteReferenceEntities(array $notes): array
+    {
+        if ($this->acl->checkAdmin() || !$this->acl->tryCheck(Note::ENTITY_TYPE, Table::ACTION_READ)) {
+            return [];
+        }
+
+        $isPortal = $this->user->isPortal();
+
+        /** @var array<string, bool> $relatedScopeCache */
+        $relatedScopeCache = [];
+        /** @var array<string, bool> $parentScopeCache */
+        $parentScopeCache = [];
+        /** @var array<string, array<string, true>> $idSetsByType */
+        $idSetsByType = [];
+        /** @var array<string, list<string>> $idsByType */
+        $idsByType = [];
+
+        foreach ($notes as $note) {
+            if ($isPortal && $note->isInternal()) {
+                continue;
+            }
+
+            $parentType = $note->getParentType();
+            $parentId = $note->getParentId();
+            $relatedType = $note->getRelatedType();
+            $relatedId = $note->getRelatedId();
+
+            $hasParentType = $parentType !== null && $parentType !== '';
+            $hasParentId = $parentId !== null && $parentId !== '';
+            $hasRelatedType = $relatedType !== null && $relatedType !== '';
+            $hasRelatedId = $relatedId !== null && $relatedId !== '';
+
+            if ($hasParentType !== $hasParentId || $hasRelatedType !== $hasRelatedId) {
+                continue;
+            }
+
+            if ($hasRelatedType && $hasRelatedId) {
+                if (!array_key_exists($relatedType, $relatedScopeCache)) {
+                    $relatedScopeCache[$relatedType] =
+                        $this->entityManager->hasRepository($relatedType) &&
+                        $this->acl->tryCheck($relatedType, Table::ACTION_READ);
+                }
+
+                if ($relatedScopeCache[$relatedType]) {
+                    $idKey = 'k:' . $relatedId;
+
+                    if (!isset($idSetsByType[$relatedType][$idKey])) {
+                        $idSetsByType[$relatedType][$idKey] = true;
+                        $idsByType[$relatedType][] = $relatedId;
+                    }
+                }
+            }
+
+            if ($hasParentType && $hasParentId) {
+                if (!array_key_exists($parentType, $parentScopeCache)) {
+                    $parentScopeCache[$parentType] =
+                        (bool) $this->metadata->get(['scopes', $parentType, 'stream']) &&
+                        $this->entityManager->hasRepository($parentType) &&
+                        $this->acl->tryCheck($parentType, Table::ACTION_READ) &&
+                        $this->acl->tryCheck($parentType, Table::ACTION_STREAM);
+                }
+
+                if ($parentScopeCache[$parentType]) {
+                    $idKey = 'k:' . $parentId;
+
+                    if (!isset($idSetsByType[$parentType][$idKey])) {
+                        $idSetsByType[$parentType][$idKey] = true;
+                        $idsByType[$parentType][] = $parentId;
+                    }
+                }
+            }
+        }
+
+        /** @var array<string, array<string, ?Entity>> $preloaded */
+        $preloaded = [];
+
+        foreach ($idsByType as $entityType => $ids) {
+            if (!$this->entityManager->hasRepository($entityType)) {
+                continue;
+            }
+
+            $repository = $this->entityManager->getRepository($entityType);
+
+            if (!$repository instanceof RDBRepository) {
+                continue;
+            }
+
+            foreach (array_chunk($ids, self::USER_VISIBILITY_CHUNK_SIZE) as $chunk) {
+                foreach ($chunk as $id) {
+                    $preloaded[$entityType]['k:' . $id] = null;
+                }
+
+                $collection = $repository
+                    ->where([Attribute::ID => $chunk])
+                    ->find();
+
+                foreach ($collection as $entity) {
+                    if ($entity->hasId()) {
+                        $preloaded[$entityType]['k:' . $entity->getId()] = $entity;
+                    }
+                }
+            }
+        }
+
+        return $preloaded;
+    }
+
+    /**
      * @param array<string, bool> $parentAccessCache
      * @param array<string, bool> $relatedAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
      */
     private function canAccessNote(
         Note $note,
         array &$parentAccessCache,
         array &$relatedAccessCache,
+        array $preloadedEntities = [],
     ): bool {
         if ($this->user->isPortal() && $note->isInternal()) {
             return false;
@@ -399,7 +527,11 @@ class ReactionStreamService
                     $this->entityManager->hasRepository($relatedType) &&
                     $this->acl->tryCheck($relatedType, Table::ACTION_READ)
                 ) {
-                    $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+                    $idKey = 'k:' . $relatedId;
+                    $related = array_key_exists($relatedType, $preloadedEntities) &&
+                        array_key_exists($idKey, $preloadedEntities[$relatedType])
+                        ? $preloadedEntities[$relatedType][$idKey]
+                        : $this->entityManager->getEntityById($relatedType, $relatedId);
                     $relatedAllowed = $related !== null && $this->acl->tryCheck($related, Table::ACTION_READ);
                 }
 
@@ -423,7 +555,11 @@ class ReactionStreamService
                     $this->acl->tryCheck($parentType, Table::ACTION_READ) &&
                     $this->acl->tryCheck($parentType, Table::ACTION_STREAM)
                 ) {
-                    $parent = $this->entityManager->getEntityById($parentType, $parentId);
+                    $idKey = 'k:' . $parentId;
+                    $parent = array_key_exists($parentType, $preloadedEntities) &&
+                        array_key_exists($idKey, $preloadedEntities[$parentType])
+                        ? $preloadedEntities[$parentType][$idKey]
+                        : $this->entityManager->getEntityById($parentType, $parentId);
                     $parentAllowed =
                         $parent !== null &&
                         $this->acl->tryCheck($parent, Table::ACTION_READ) &&

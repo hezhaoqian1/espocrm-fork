@@ -235,20 +235,20 @@ class Stream
             throw new Forbidden("Too many note IDs.");
         }
 
-        $parts = explode(',', $rawNoteIds, $maxCount + 1);
+        $maxRawLength = max(1024, $maxCount * 64);
 
-        if (
-            count($parts) > $maxCount &&
-            isset($parts[$maxCount]) &&
-            str_contains($parts[$maxCount], ',')
-        ) {
+        if (strlen($rawNoteIds) > $maxRawLength) {
             throw new Forbidden("Too many note IDs.");
         }
 
-        $noteIds = array_values(array_filter(
-            $parts,
+        $noteIds = array_values(array_unique(array_filter(
+            explode(',', $rawNoteIds),
             static fn (string $noteId): bool => $noteId !== '',
-        ));
+        )));
+
+        if (count($noteIds) > $maxCount) {
+            throw new Forbidden("Too many note IDs.");
+        }
 
         if ($noteIds === []) {
             return [];

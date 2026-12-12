@@ -56,9 +56,11 @@ use Espo\Entities\Notification;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
@@ -639,6 +641,220 @@ class UserReactionSecurityTest extends TestCase
         $result = $service->getReactionUpdates(DateTime::createNow(), ['note-1'], 'user-1');
 
         $this->assertSame([], $result);
+    }
+
+    public function testStreamControllerAllowsEmptyCommaSegmentsWhenEffectiveNoteIdsWithinMaxCount(): void
+    {
+        $recordService = $this->createMock(RecordService::class);
+        $userRecordService = $this->createMock(UserRecordService::class);
+        $searchParamsFetcher = $this->createMock(SearchParamsFetcher::class);
+        $entityManager = $this->createMock(EntityManager::class);
+        $user = $this->createUserMock('user-1');
+        $config = $this->createMock(Config::class);
+        $acl = $this->createMock(Acl::class);
+        $metadata = $this->createMock(Metadata::class);
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+
+        $config->method('get')->willReturnCallback(
+            static fn (string $key): mixed => match ($key) {
+                'streamReactionsCheckMaxSize' => 2,
+                'availableReactions' => ['Like'],
+                default => null,
+            }
+        );
+
+        $this->configureAllowAllReactionFields($acl);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(false);
+
+        $capturedQuery = null;
+        $this->stubQueryExecutor($entityManager, $capturedQuery, []);
+
+        $reactionStreamService = new ReactionStreamService(
+            $entityManager,
+            $userRecordService,
+            $user,
+            $config,
+            $acl,
+            $metadata,
+            $selectBuilderFactory,
+        );
+
+        $searchParamsFetcher->method('fetch')->willReturn(SearchParams::create());
+        $userRecordService->expects($this->once())->method('find')->willReturn(
+            RecordCollection::createNoCount(new EntityCollection([], Note::ENTITY_TYPE), null)
+        );
+
+        // 2 effective unique IDs with empty comma segments must NOT trigger a false 403 Forbidden.
+        $request = $this->createStreamListRequest('2026-12-11 10:00:00', 'id1,,id2,');
+
+        $controller = new StreamController(
+            $recordService,
+            $userRecordService,
+            $searchParamsFetcher,
+            $reactionStreamService,
+        );
+
+        $output = $controller->getActionList($request);
+
+        $this->assertSame([], $output->updatedReactions);
+        $this->assertInstanceOf(Select::class, $capturedQuery);
+        $where = $this->extractWhereRaw($capturedQuery);
+        $this->assertSame(['id1', 'id2'], $where['parentId'] ?? null);
+    }
+
+    public function testReactionStreamBatchPreloadsParentAndRelatedEntitiesWithoutPerNoteGetEntityByIdNPlusOne(): void
+    {
+        $entityManager = $this->createMock(EntityManager::class);
+        $userRecordService = $this->createMock(UserRecordService::class);
+        $user = $this->createUserMock('user-1');
+        $config = $this->createMock(Config::class);
+        $acl = $this->createMock(Acl::class);
+        $metadata = $this->createMock(Metadata::class);
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+
+        $config->method('get')->willReturnCallback(
+            static fn (string $key): mixed => match ($key) {
+                'streamReactionsCheckMaxSize' => 50,
+                'availableReactions' => ['Like'],
+                default => null,
+            }
+        );
+
+        $this->configureAllowAllReactionFields($acl);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('checkScope')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(true);
+        $acl->method('getLevel')->with(User::ENTITY_TYPE, Table::ACTION_READ)->willReturn(Table::LEVEL_ALL);
+
+        $this->stubVisibleUserSelectBuilder($selectBuilderFactory, $user);
+        $this->stubQueryExecutorSequence($entityManager, [
+            [
+                ['parentId' => 'n-1', 'userId' => 'user-2'],
+                ['parentId' => 'n-2', 'userId' => 'user-2'],
+                ['parentId' => 'n-3', 'userId' => 'user-2'],
+            ],
+            [['id' => 'user-2']],
+        ]);
+
+        $note1 = $this->createNoteEntity([
+            'id' => 'n-1',
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-1',
+            'relatedType' => 'Case',
+            'relatedId' => 'case-1',
+            'isInternal' => false,
+            'myReactions' => ['Like'],
+            'reactionCounts' => ['Like' => 1],
+        ]);
+        $note2 = $this->createNoteEntity([
+            'id' => 'n-2',
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-2',
+            'relatedType' => 'Case',
+            'relatedId' => 'case-2',
+            'isInternal' => false,
+            'myReactions' => [],
+            'reactionCounts' => ['Like' => 2],
+        ]);
+        $note3 = $this->createNoteEntity([
+            'id' => 'n-3',
+            'type' => Note::TYPE_POST,
+            'parentType' => 'Account',
+            'parentId' => 'acc-missing',
+            'isInternal' => false,
+            'myReactions' => [],
+            'reactionCounts' => ['Like' => 1],
+        ]);
+
+        $userRecordService->expects($this->once())
+            ->method('find')
+            ->willReturn(RecordCollection::createNoCount(new EntityCollection([$note1, $note2, $note3], Note::ENTITY_TYPE), null));
+
+        $acc1 = $this->createGenericEntity('Account', 'acc-1', 'Account 1');
+        $acc2 = $this->createGenericEntity('Account', 'acc-2', 'Account 2');
+        $case1 = $this->createGenericEntity('Case', 'case-1', 'Case 1');
+        $case2 = $this->createGenericEntity('Case', 'case-2', 'Case 2');
+
+        $batchFindCalls = ['Account' => 0, 'Case' => 0];
+
+        $makeRdbRepo = function (string $scope, array $entities) use (&$batchFindCalls): RDBRepository {
+            /** @var RDBRepository<Entity>&MockObject $repo */
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('where')->willReturnCallback(
+                function (array $where) use ($scope, $entities, &$batchFindCalls): RDBSelectBuilder {
+                    $ids = is_array($where[Attribute::ID] ?? null) ? array_map('strval', $where[Attribute::ID]) : [];
+                    /** @var RDBSelectBuilder<Entity>&MockObject $builder */
+                    $builder = $this->createMock(RDBSelectBuilder::class);
+                    $builder->method('find')->willReturnCallback(
+                        static function () use ($scope, $entities, $ids, &$batchFindCalls): EntityCollection {
+                            $batchFindCalls[$scope]++;
+                            $matched = [];
+
+                            foreach ($entities as $e) {
+                                if (in_array($e->getId(), $ids, true)) {
+                                    $matched[] = $e;
+                                }
+                            }
+
+                            return new EntityCollection($matched, $scope);
+                        }
+                    );
+
+                    return $builder;
+                }
+            );
+
+            return $repo;
+        };
+
+        $accountRepo = $makeRdbRepo('Account', [$acc1, $acc2]);
+        $caseRepo = $makeRdbRepo('Case', [$case1, $case2]);
+
+        $metadata->method('get')->willReturnCallback(
+            static fn (mixed $key): mixed => $key === ['scopes', 'Account', 'stream'] ? true : null
+        );
+        $entityManager->method('hasRepository')->willReturnCallback(
+            static fn (string $scope): bool => in_array($scope, ['Account', 'Case'], true)
+        );
+        $entityManager->method('getRepository')->willReturnCallback(
+            static fn (string $scope): RDBRepository => match ($scope) {
+                'Account' => $accountRepo,
+                'Case' => $caseRepo,
+                default => throw new \RuntimeException("Unexpected scope: $scope"),
+            }
+        );
+        // Must NEVER perform per-note single-row getEntityById() lookups for RDB entities!
+        $entityManager->expects($this->never())->method('getEntityById');
+
+        $acl->method('tryCheck')->willReturnCallback(
+            static function (mixed $subject, ?string $action = null) use ($case2): bool {
+                if ($subject === $case2) {
+                    return false;
+                }
+
+                return $action === Table::ACTION_READ || $action === Table::ACTION_STREAM;
+            }
+        );
+
+        $service = new ReactionStreamService(
+            $entityManager,
+            $userRecordService,
+            $user,
+            $config,
+            $acl,
+            $metadata,
+            $selectBuilderFactory,
+        );
+
+        $result = $service->getReactionUpdates(DateTime::createNow(), ['n-1', 'n-2', 'n-3'], 'user-1');
+
+        // 1 batched query per entity type (not 5 single-row getEntityById queries).
+        $this->assertSame(1, $batchFindCalls['Account']);
+        $this->assertSame(1, $batchFindCalls['Case']);
+        // Only n-1 survives (n-2 has denied related Case case-2; n-3 has missing parent acc-missing).
+        $this->assertCount(1, $result);
+        $this->assertSame('n-1', $result[0]->id);
     }
 
     public function testReactionStreamFiltersOwnStreamNoteWhenParentPermissionRevokedOrInternalForPortal(): void
