@@ -769,6 +769,17 @@ class UserRecordService
             return false;
         }
 
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $hasParentType = is_string($parentType) && $parentType !== '';
+        $hasParentId = is_string($parentId) && $parentId !== '';
+
+        if ($hasParentType !== $hasParentId) {
+            return false;
+        }
+
+        $hasValidParent = $hasParentType && $hasParentId;
+
         $emailIds = $this->extractNoteEmailIds($note);
         $relatedType = $note->getRelatedType();
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
@@ -777,14 +788,20 @@ class UserRecordService
             $relatedType === Email::ENTITY_TYPE;
 
         if ($emailIds === []) {
-            if ($isExplicitEmailNote && !$canReadAllEmail) {
+            $allowIdlessExplicitEmail =
+                $canReadAllEmail &&
+                $this->user->isEffectiveAdmin() &&
+                !$isPortalCaller &&
+                $this->acl->checkAdmin();
+
+            if ($isExplicitEmailNote && !$allowIdlessExplicitEmail) {
                 return false;
             }
 
             if (
                 $hasRelatedType &&
                 $relatedType !== Email::ENTITY_TYPE &&
-                $note->getParentId() === null
+                !$hasValidParent
             ) {
                 return $this->acl->tryCheck($note, Table::ACTION_READ);
             }
@@ -807,7 +824,7 @@ class UserRecordService
         if (
             $hasRelatedType &&
             $relatedType !== Email::ENTITY_TYPE &&
-            $note->getParentId() === null
+            !$hasValidParent
         ) {
             return $this->acl->tryCheck($note, Table::ACTION_READ);
         }
