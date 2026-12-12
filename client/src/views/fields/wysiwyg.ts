@@ -662,7 +662,7 @@ class WysiwygFieldView <
 
         // The same sanitizing in the email body field.
         this.$summernote.find('style').remove();
-        this.$summernote.find('link[ref="stylesheet"]').remove();
+        this.$summernote.find('link[rel="stylesheet"]').remove();
 
         const keyMap = Utils.cloneDeep(summernote.options.keyMap);
 

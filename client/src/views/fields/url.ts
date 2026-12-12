@@ -152,7 +152,8 @@ class UrlFieldView<
                 return value;
             }
 
-            value = encodeURI(value);
+            value = encodeURI(value)
+                .replace(/^(https?:\/\/)%5B([0-9a-fA-F:.]+)%5D/i, '$1[$2]');
         } catch (e) {
             console.warn(`Malformed URI ${value}.`);
 
@@ -172,11 +173,37 @@ class UrlFieldView<
         return value;
     }
 
+    private hasAllowedProtocol(value: string): boolean {
+        if (!value || value !== value.trim() || /[\x00-\x1F\x7F]/.test(value)) {
+            return false;
+        }
+
+        if (value.startsWith('//')) {
+            return false;
+        }
+
+        const schemeMatch = value.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*):\/\//);
+
+        if (schemeMatch) {
+            return /^https?$/i.test(schemeMatch[1]);
+        }
+
+        if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:/.test(value)) {
+            return /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[/?#].*)?$/.test(value);
+        }
+
+        return true;
+    }
+
     protected getUrl(): string {
         let url = this.model.get(this.name);
 
         if (url && url !== '') {
-            if (url.indexOf('//') === -1) {
+            if (!this.hasAllowedProtocol(url)) {
+                return '';
+            }
+
+            if (!/^https?:\/\//i.test(url)) {
                 url = this.defaultProtocol + '//' + url;
             }
 
@@ -206,7 +233,15 @@ class UrlFieldView<
     }
 
     private isValid(value: string): boolean {
+        if (!this.hasAllowedProtocol(value)) {
+            return false;
+        }
+
         if (!this.optionalProtocol) {
+            if (!/^https?:\/\//i.test(value)) {
+                return false;
+            }
+
             try {
                 new URL(value);
 

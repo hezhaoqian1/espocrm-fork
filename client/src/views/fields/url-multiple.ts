@@ -34,6 +34,10 @@ export interface UrlMultipleParams extends ArrayParams {
      * Strip.
      */
     strip?: boolean
+    /**
+     * Require protocol.
+     */
+    protocolRequired?: boolean
 }
 
 export interface UrlMultipleOptions extends ArrayOptions {}
@@ -65,8 +69,38 @@ class UrlMultipleFieldView<
         }
     }
 
+    private hasAllowedProtocol(value: string): boolean {
+        if (!value || value !== value.trim() || /[\x00-\x1F\x7F]/.test(value)) {
+            return false;
+        }
+
+        if (value.startsWith('//')) {
+            return false;
+        }
+
+        const schemeMatch = value.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*):\/\//);
+
+        if (schemeMatch) {
+            return /^https?$/i.test(schemeMatch[1]);
+        }
+
+        if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:/.test(value)) {
+            return /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[/?#].*)?$/.test(value);
+        }
+
+        return true;
+    }
+
     private isValidUrl(value: string): boolean {
+        if (!this.hasAllowedProtocol(value)) {
+            return false;
+        }
+
         if (!this.optionalProtocol) {
+            if (!/^https?:\/\//i.test(value)) {
+                return false;
+            }
+
             try {
                 new URL(value);
 
@@ -96,16 +130,24 @@ class UrlMultipleFieldView<
     protected addValueFromUi(value: string) {
         value = value.trim();
 
-        if (this.params.strip) {
+        if (/[\x00-\x1F\x7F]/.test(value)) {
+            const message = this.translate('fieldNotMatchingPattern$uriOptionalProtocol', 'messages')
+                .replace('{field}', this.getLabelText());
+
+            setTimeout(() => this.showValidationMessage(message, 'input.select'), 10);
+
+            return;
+        }
+
+        if (this.params.strip && !this.params.protocolRequired) {
             value = this.strip(value);
         }
 
         try {
-            if (decodeURIComponent(value) !== value) {
-                return value;
+            if (decodeURIComponent(value) === value) {
+                value = encodeURI(value)
+                    .replace(/^(https?:\/\/)%5B([0-9a-fA-F:.]+)%5D/i, '$1[$2]');
             }
-
-            value = encodeURI(value);
         } catch (e) {
             console.warn(`Malformed URI ${value}.`);
         }
@@ -118,7 +160,6 @@ class UrlMultipleFieldView<
 
             return;
         }
-
 
         super.addValueFromUi(value);
     }
@@ -144,7 +185,11 @@ class UrlMultipleFieldView<
     }
 
     private prepareUrl(url: string): string {
-        if (url.indexOf('//') === -1) {
+        if (!this.hasAllowedProtocol(url)) {
+            return '';
+        }
+
+        if (!/^https?:\/\//i.test(url)) {
             url = this.defaultProtocol + '//' + url;
         }
 
@@ -153,10 +198,18 @@ class UrlMultipleFieldView<
 
     protected getValueForDisplay(): string {
         const $list = this.selected.map(value => {
+            const href = this.prepareUrl(value);
+            const displayText = this.decodeURI(value);
+
+            if (!href) {
+                return $('<span>').text(displayText);
+            }
+
             return $('<a>')
-                .attr('href', this.prepareUrl(value))
+                .attr('href', href)
                 .attr('target', '_blank')
-                .text(this.decodeURI(value));
+                .attr('rel', 'noopener noreferrer')
+                .text(displayText);
         });
 
         return $list
@@ -173,13 +226,22 @@ class UrlMultipleFieldView<
         const html = super.getItemHtml(value);
 
         const $item = $(html);
+        const href = this.prepareUrl(value);
+        const displayText = this.decodeURI(value);
+
+        if (!href) {
+            $item.find('span.text').text(displayText);
+
+            return $item.get(0)?.outerHTML as string;
+        }
 
         $item.find('span.text').html(
             $('<a>')
-                .attr('href', this.prepareUrl(value))
+                .attr('href', href)
                 .css('user-drag', 'none')
                 .attr('target', '_blank')
-                .text(this.decodeURI(value)) as any
+                .attr('rel', 'noopener noreferrer')
+                .text(displayText) as any
         );
 
         return $item.get(0)?.outerHTML as string;
