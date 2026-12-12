@@ -1872,4 +1872,124 @@ class RecordTest extends BaseTestCase
         $this->assertTrue($portalAcl->checkEntityRead($reloadedHdAccNote), 'Wave #172 Defect 4 positive control: Portal Note ACL allows hard-deleted non-mandatory Account when READ=all.');
         $this->assertTrue($portalAcl->checkEntityRead($reloadedHdAccAtt), 'Wave #172 Defect 4 positive control: Portal Attachment ACL allows hard-deleted non-mandatory Account when READ=all.');
     }
+
+    public function testWave174EmailReadAllSoftDeletedAndUpdateNoteAndDualLinkedAttachment(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser([
+            'userName' => 'wave174_reader',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                User::ENTITY_TYPE => false,
+            ],
+            'fieldData' => [
+                Email::ENTITY_TYPE => ['from' => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO]],
+                \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE => ['file' => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO]],
+            ],
+        ]);
+
+        $authorUser = $this->createUser([
+            'userName' => 'wave174_author',
+        ], []);
+
+        $acc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'W174 Account'], [SaveOption::SILENT => true]);
+        $doc = $em->createEntity(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, ['name' => 'W174 Doc'], [SaveOption::SILENT => true]);
+
+        $deletedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W174 Deleted Email',
+            'status' => Email::STATUS_ARCHIVED,
+        ], [SaveOption::SILENT => true]);
+        $em->removeEntity($deletedEmail, [SaveOption::SILENT => true]);
+
+        $liveEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'W174 Live Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'ceo@w174-secret.test',
+        ], [SaveOption::SILENT => true]);
+
+        // 1. Soft-deleted relatedType='Email' with data=NULL under Email READ=all (QA #172 HIGH-1)
+        $deletedNullDataNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Linked to deleted email with NULL data',
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $deletedEmail->getId(),
+            'data' => null,
+            'isInternal' => false,
+        ], [SaveOption::SILENT => true]);
+
+        // 2. TYPE_UPDATE with data->emailId + fromString + non-system createdById (Defect 3)
+        $updateEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_UPDATE,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acc->getId(),
+            'data' => (object) [
+                'fields' => ['name'],
+                'emailId' => $liveEmail->getId(),
+                'fromString' => 'ceo@w174-secret.test',
+            ],
+            'isInternal' => false,
+        ], [SaveOption::SILENT => true, SaveOption::CREATED_BY_ID => $authorUser->getId()]);
+
+        // 3. Dual-linked Attachment (parent=Email, related=Document, field='file', role=Attachment) (Defect 2)
+        $dualAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'w174-dual.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $liveEmail->getId(),
+            'relatedType' => \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE,
+            'relatedId' => $doc->getId(),
+        ], [SaveOption::SILENT => true]);
+
+        $this->authenticate('wave174_reader');
+
+        $streamSvc = $this->getInjectableFactory()->create(RecordService::class);
+        $res = $streamSvc->find(Account::ENTITY_TYPE, $acc->getId(), SearchParams::create()->withMaxSize(20));
+        $notesById = [];
+        foreach ($res->getCollection() as $n) {
+            $notesById[$n->getId()] = $n;
+        }
+
+        $this->assertArrayNotHasKey(
+            $deletedNullDataNote->getId(),
+            $notesById,
+            'Wave #174 (QA #172 HIGH-1): Stream::find() under Email READ=all must exclude soft-deleted relatedType=Email note even with data=NULL.'
+        );
+        $this->assertArrayHasKey(
+            $updateEmailNote->getId(),
+            $notesById,
+            'Wave #174 positive control: readable TYPE_UPDATE note with live data->emailId remains in stream.'
+        );
+        $scrubbedUpdateNote = $notesById[$updateEmailNote->getId()];
+        $this->assertFalse(
+            property_exists($scrubbedUpdateNote->getData(), 'fromString'),
+            'Wave #174 Defect 3: NoteAccessControl must scrub fromString on TYPE_UPDATE note carrying data->emailId when Email.from=no.'
+        );
+        $this->assertNull(
+            $scrubbedUpdateNote->get('createdById'),
+            'Wave #174 Defect 3: NoteAccessControl must scrub non-system createdById on email-backed TYPE_UPDATE note when sender scrubbed.'
+        );
+
+        $acl = $this->getContainer()->getByClass(\Espo\Core\Acl::class);
+        $reloadedDualAtt = $em->getEntityById(Attachment::ENTITY_TYPE, $dualAtt->getId());
+        $this->assertNotNull($reloadedDualAtt);
+        $this->assertFalse(
+            $acl->checkEntityRead($reloadedDualAtt),
+            'Wave #174 Defect 2: Dual-linked Attachment (parent=Email, related=Document, field=file) must enforce Document.file field ACL.'
+        );
+    }
 }

@@ -35,7 +35,6 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error\Body;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
-use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item as WhereItem;
@@ -121,6 +120,20 @@ class InboxService
             return;
         }
 
+        if ($folderId !== null && $folderId !== '') {
+            $personalFolder = $this->entityManager
+                ->getRDBRepositoryByClass(EmailFolder::class)
+                ->where([
+                    'id' => $folderId,
+                    'assignedUserId' => $userId,
+                ])
+                ->findOne();
+
+            if (!$personalFolder) {
+                throw new Forbidden("No access to folder.");
+            }
+        }
+
         if ($email->getGroupFolder()) {
             if (!$this->aclManager->checkEntityEdit($user, $email)) {
                 throw Forbidden::createWithBody(
@@ -163,11 +176,7 @@ class InboxService
      */
     private function moveToGroupFolder(Email $email, string $folderId, User $user): void
     {
-        $folder = $this->getGroupFolder($folderId);
-
-        if (!$this->aclManager->checkEntityRead($user, $folder)) {
-            throw new Forbidden("Cannot move to group folder. No access to folder.");
-        }
+        $folder = $this->getGroupFolderForUser($folderId, $user);
 
         if (!$this->aclManager->checkEntityEdit($user, $email)) {
             throw Forbidden::createWithBody(
@@ -245,9 +254,9 @@ class InboxService
         $email = $this->getEmailForUser($id, $user);
 
         if ($email->getGroupFolder()) {
-            $folder = $this->getGroupFolder($email->getGroupFolder()->getId());
-
-            if (!$this->aclManager->checkEntityRead($user, $folder)) {
+            try {
+                $this->getGroupFolderForUser($email->getGroupFolder()->getId(), $user);
+            } catch (Forbidden) {
                 throw Forbidden::createWithBody(
                     "Cannot move email from group folder to trash. No access to group folder.",
                     Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
@@ -298,19 +307,19 @@ class InboxService
         $email = $this->getEmailForUser($id, $user);
 
         if ($email->getGroupFolder()) {
-            $folder = $this->getGroupFolder($email->getGroupFolder()->getId());
+            try {
+                $this->getGroupFolderForUser($email->getGroupFolder()->getId(), $user);
+            } catch (Forbidden) {
+                throw Forbidden::createWithBody(
+                    "Cannot retrieve group folder email from trash. No access to group folder.",
+                    Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
+                );
+            }
 
             if (!$this->aclManager->checkEntityEdit($user, $email)) {
                 throw Forbidden::createWithBody(
                     "Cannot retrieve group folder email from trash. No edit to email.",
                     Body::create()->withMessageTranslation('notEditAccess', 'Email')
-                );
-            }
-
-            if (!$this->aclManager->checkEntityRead($user, $folder)) {
-                throw Forbidden::createWithBody(
-                    "Cannot retrieve group folder email from trash. No access to group folder.",
-                    Body::create()->withMessageTranslation('groupFolderNoAccess', 'Email')
                 );
             }
 
@@ -561,19 +570,26 @@ class InboxService
             $folderIdList[] = $folder->getId();
         }
 
-        $groupFolderList = $this->entityManager
-            ->getRDBRepositoryByClass(GroupEmailFolder::class)
-            ->distinct()
-            ->leftJoin(Field::TEAMS)
-            ->where(
-                $this->user->isEffectiveAdmin() ?
-                    ['id!=' => null] :
-                    ['teams.id' => $this->user->getTeamIdList()]
-            )
-            ->find();
+        if ($this->aclManager->checkScope($this->user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+            try {
+                $groupFolderQuery = $this->selectBuilderFactory
+                    ->create()
+                    ->from(GroupEmailFolder::ENTITY_TYPE)
+                    ->withAccessControlFilter()
+                    ->build();
 
-        foreach ($groupFolderList as $folder) {
-            $folderIdList[] = 'group:' . $folder->getId();
+                $groupFolderList = $this->entityManager
+                    ->getRDBRepositoryByClass(GroupEmailFolder::class)
+                    ->clone($groupFolderQuery)
+                    ->find();
+
+                foreach ($groupFolderList as $folder) {
+                    $folderIdList[] = 'group:' . $folder->getId();
+                }
+            } catch (Forbidden) {
+            } catch (BadRequest $e) {
+                throw new RuntimeException($e->getMessage(), 0, $e);
+            }
         }
 
         foreach ($folderIdList as $folderId) {
@@ -616,6 +632,8 @@ class InboxService
         }
 
         if ($email->getGroupFolder()) {
+            $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
+
             if (!$this->aclManager->checkEntityEdit($user, $email)) {
                 throw Forbidden::createWithBody(
                     "Cannot move from group folder to Archive. No edit access to email.",
@@ -650,8 +668,30 @@ class InboxService
         $this->entityManager->getQueryExecutor()->execute($update);
     }
 
+    /**
+     * @throws Forbidden
+     */
     public function retrieveFromArchive(Email $email, User $user): void
     {
+        if (!$this->aclManager->checkEntityRead($user, $email)) {
+            throw new Forbidden("No read access to email.");
+        }
+
+        if ($email->getGroupFolder()) {
+            $this->checkCurrentGroupFolder($email->getGroupFolder()->getId(), $user);
+
+            if ($email->getGroupStatusFolder() === Email::GROUP_STATUS_FOLDER_ARCHIVE) {
+                if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                    throw new Forbidden("Cannot retrieve group folder email from archive. No edit access to email.");
+                }
+
+                $email->setGroupStatusFolder(null);
+                $this->entityManager->saveEntity($email, [
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
+            }
+        }
+
         $update = $this->entityManager
             ->getQueryBuilder()
             ->update()
@@ -675,9 +715,21 @@ class InboxService
      */
     private function checkCurrentGroupFolder(string $folderId, User $user): void
     {
+        if (!$this->aclManager->checkScope($user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No access to current group folder.");
+        }
+
         $folder = $this->entityManager->getEntityById(GroupEmailFolder::ENTITY_TYPE, $folderId);
 
-        if ($folder && !$this->aclManager->checkEntityRead($user, $folder)) {
+        if (!$folder) {
+            if (!$this->aclManager->checkReadAll($user, GroupEmailFolder::ENTITY_TYPE)) {
+                throw new Forbidden("No access to current group folder.");
+            }
+
+            return;
+        }
+
+        if (!$this->aclManager->checkEntityRead($user, $folder)) {
             throw new Forbidden("No access to current group folder.");
         }
     }
@@ -726,14 +778,27 @@ class InboxService
     }
 
     /**
+     * @throws Forbidden
      * @throws NotFound
      */
-    private function getGroupFolder(string $folderId): GroupEmailFolder
+    private function getGroupFolderForUser(string $folderId, User $user): GroupEmailFolder
     {
+        if (!$this->aclManager->checkScope($user, GroupEmailFolder::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("Cannot move to group folder. No access to folder.");
+        }
+
         $folder = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class)->getById($folderId);
 
         if (!$folder) {
+            if (!$this->aclManager->checkReadAll($user, GroupEmailFolder::ENTITY_TYPE)) {
+                throw new Forbidden("Cannot move to group folder. No access to folder.");
+            }
+
             throw new NotFound("Group folder not found.");
+        }
+
+        if (!$this->aclManager->checkEntityRead($user, $folder)) {
+            throw new Forbidden("Cannot move to group folder. No access to folder.");
         }
 
         return $folder;

@@ -42,6 +42,11 @@ class TransactionManager
 {
     private int $level = 0;
 
+    private int $nextFrameToken = 0;
+
+    /** @var array<int, int> */
+    private array $frameTokenByLevel = [];
+
     /** @var array<int, list<Closure(): void>> */
     private array $afterCommitCallbacks = [];
 
@@ -102,6 +107,14 @@ class TransactionManager
     }
 
     /**
+     * Get the monotonic frame token active at a given nesting level, or null if none.
+     */
+    public function getFrameTokenAtLevel(int $level): ?int
+    {
+        return $this->frameTokenByLevel[$level] ?? null;
+    }
+
+    /**
      * Run a function in a transaction. Commits if success, rolls back if an exception occurs.
      *
      * @return mixed A function result.
@@ -135,6 +148,7 @@ class TransactionManager
 
             if ($this->level > $startLevel) {
                 $this->level = $startLevel;
+                $this->pruneFrameTokensAboveLevel($startLevel);
             }
 
             if (!$isOutermost) {
@@ -178,6 +192,7 @@ class TransactionManager
             $this->createSavepoint();
 
             $this->level++;
+            $this->frameTokenByLevel[$this->level] = ++$this->nextFrameToken;
 
             return;
         }
@@ -185,6 +200,7 @@ class TransactionManager
         $this->pdo->beginTransaction();
 
         $this->level++;
+        $this->frameTokenByLevel[$this->level] = ++$this->nextFrameToken;
     }
 
     /**
@@ -222,6 +238,7 @@ class TransactionManager
             unset($this->afterRollbackCallbacks[$completedLevel]);
 
             $this->level = $targetLevel;
+            unset($this->frameTokenByLevel[$completedLevel]);
 
             foreach ($commitCallbacks as $callback) {
                 $this->afterCommitCallbacks[$this->level][] = $callback;
@@ -242,6 +259,7 @@ class TransactionManager
             $rollbackCallbacks = $this->drainAllAfterRollbackCallbacks();
             $this->afterCommitCallbacks = [];
             $this->level = 0;
+            $this->frameTokenByLevel = [];
 
             if ($this->pdo->inTransaction()) {
                 try {
@@ -255,6 +273,7 @@ class TransactionManager
         }
 
         $this->level = 0;
+        $this->frameTokenByLevel = [];
         $this->afterCommitCallbacks = [];
         $this->afterRollbackCallbacks = [];
 
@@ -358,6 +377,7 @@ class TransactionManager
         unset($this->afterCommitCallbacks[$abortedLevel]);
 
         $this->level--;
+        $this->pruneFrameTokensAboveLevel($this->level);
 
         if ($this->level > 0) {
             $rollbackCallbacks = $this->afterRollbackCallbacks[$abortedLevel] ?? [];
@@ -413,6 +433,7 @@ class TransactionManager
         $rollbackCallbacks = $this->drainAllAfterRollbackCallbacks();
         $this->afterCommitCallbacks = [];
         $this->level = 0;
+        $this->frameTokenByLevel = [];
 
         try {
             if ($this->pdo->inTransaction()) {
@@ -421,5 +442,20 @@ class TransactionManager
         } catch (PDOException) {}
 
         $this->executeAfterRollbackCallbacks($rollbackCallbacks);
+    }
+
+    private function pruneFrameTokensAboveLevel(int $level): void
+    {
+        if ($level <= 0) {
+            $this->frameTokenByLevel = [];
+
+            return;
+        }
+
+        foreach (array_keys($this->frameTokenByLevel) as $frameLevel) {
+            if ($frameLevel > $level) {
+                unset($this->frameTokenByLevel[$frameLevel]);
+            }
+        }
     }
 }

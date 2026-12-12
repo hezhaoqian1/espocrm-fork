@@ -174,7 +174,7 @@ class Step2ImportView extends View {
 
             if (this.formData.headerRow) {
                 $cell = $('<td>')
-                    .text(d.name);
+                    .text(d.name ?? '');
 
                 $row.append($cell);
             }

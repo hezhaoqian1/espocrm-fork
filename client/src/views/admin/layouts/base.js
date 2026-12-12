@@ -231,12 +231,14 @@ class LayoutBaseView extends View {
             this.listenToOnce(view, 'after:save', attributes => {
                 this.trigger('update-item', name, attributes);
 
-                const $li = $("#layout ul > li[data-name='" + name + "']");
+                const $li = $("#layout ul > li[data-name='" + CSS.escape(name) + "']");
 
                 for (const key in attributes) {
-                    $li.attr('data-' + key, attributes[key]);
-                    $li.data(key, attributes[key]);
-                    $li.find('.' + key + '-value').text(attributes[key]);
+                    const domKey = Espo.Utils.toDom(key);
+
+                    $li.attr('data-' + domKey, attributes[key] ?? null);
+                    $li.data(key, attributes[key] ?? null);
+                    $li.find('.' + CSS.escape(key) + '-value').text(attributes[key] ?? '');
                 }
 
                 view.close();

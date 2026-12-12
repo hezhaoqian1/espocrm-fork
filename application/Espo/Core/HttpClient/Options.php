@@ -31,6 +31,7 @@ namespace Espo\Core\HttpClient;
 
 use Espo\Core\HttpClient\Options\InternalHostRestriction;
 use Espo\Core\HttpClient\Options\Redirect;
+use InvalidArgumentException;
 
 readonly class Options
 {
@@ -40,6 +41,7 @@ readonly class Options
      *
      * @param Protocol[] $protocols
      * @param bool $stream To stream the response body. As of v10.0.12.
+     * @param ?int $maxResponseSize Max response body size in bytes.
      */
     public function __construct(
         public array $protocols = [Protocol::https, Protocol::http],
@@ -48,5 +50,28 @@ readonly class Options
         public ?int $connectTimeout = null,
         public InternalHostRestriction $internalHostRestriction = new InternalHostRestriction(),
         public bool $stream = false,
-    ) {}
+        public ?int $maxResponseSize = null,
+    ) {
+        if ($this->maxResponseSize !== null && $this->maxResponseSize <= 0) {
+            throw new InvalidArgumentException("Max response size must be a positive integer.");
+        }
+    }
+
+    public function getMaxResponseSize(): ?int
+    {
+        return $this->maxResponseSize;
+    }
+
+    public function withMaxResponseSize(?int $maxResponseSize): self
+    {
+        return new self(
+            protocols: $this->protocols,
+            redirect: $this->redirect,
+            timeout: $this->timeout,
+            connectTimeout: $this->connectTimeout,
+            internalHostRestriction: $this->internalHostRestriction,
+            stream: $this->stream,
+            maxResponseSize: $maxResponseSize,
+        );
+    }
 }

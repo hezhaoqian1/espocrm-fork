@@ -1,4 +1,6 @@
 {
+    "accessCheckerClassName": "Espo\\Classes\\Acl\\Notification\\AccessChecker",
     "ownershipCheckerClassName": "Espo\\Classes\\Acl\\Notification\\OwnershipChecker",
+    "portalAccessCheckerClassName": "Espo\\Classes\\AclPortal\\Notification\\AccessChecker",
     "portalOwnershipCheckerClassName": "Espo\\Classes\\AclPortal\\Notification\\OwnershipChecker"
 }

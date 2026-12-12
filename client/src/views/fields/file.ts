@@ -411,7 +411,10 @@ class FileFieldView<
 
     protected getDetailPreview(name: string, type: string, id: string): string {
         if (!this.previewTypeList.includes(type)) {
-            return name;
+            return $('<span>')
+                .text(name ?? '')
+                .get(0)
+                ?.outerHTML as string;
         }
 
         let previewSize = this.previewSize;
@@ -431,7 +434,7 @@ class FileFieldView<
         // noinspection HtmlRequiredAltAttribute,RequiredAttributes
         const $img = $('<img>')
             .attr('src', src)
-            .attr('alt', name)
+            .attr('alt', name ?? '')
             .addClass('image-preview')
             .css({
                 maxWidth: (this.imageSizes[previewSize] || {})[0],
@@ -451,7 +454,7 @@ class FileFieldView<
         return $('<a>')
             .attr('data-action', 'showImagePreview')
             .attr('data-id', id)
-            .attr('title', name)
+            .attr('title', name ?? '')
             .attr('href', this.getImageUrl(id))
             .append($img)
             .get(0)
@@ -466,8 +469,8 @@ class FileFieldView<
         // noinspection HtmlRequiredAltAttribute,RequiredAttributes
         return $('<img>')
             .attr('src', this.getImageUrl(id, 'small'))
-            .attr('title', name)
-            .attr('alt', name)
+            .attr('title', name ?? '')
+            .attr('alt', name ?? '')
             .attr('draggable', 'false')
             .css({
                 maxWidth: (this.imageSizes[this.previewSize] || {})[0],
@@ -537,7 +540,7 @@ class FileFieldView<
             (() => {
                 const a = document.createElement('a');
                 a.target = '_blank';
-                a.textContent = name;
+                a.textContent = name ?? '';
                 a.href = this.getDownloadUrl(id);
 
                 return a;
@@ -729,7 +732,7 @@ class FileFieldView<
     }
 
     private getBoxPreviewHtml(name: string, type: string, id?: string) {
-        const $text = $('<span>').text(name);
+        const $text = $('<span>').text(name ?? '');
 
         if (!id) {
             return $text.get(0)?.outerHTML as string;
@@ -748,7 +751,7 @@ class FileFieldView<
         return $('<a>')
             .attr('href', url)
             .attr('target', '_BLANK')
-            .text(name)
+            .text(name ?? '')
             .get(0)?.outerHTML as string;
     }
 

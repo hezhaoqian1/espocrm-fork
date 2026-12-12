@@ -526,13 +526,17 @@ class UserRecordService
         }
 
         $canReadEmailScope = false;
+        $canReadAllEmail = false;
         $hasValidEmailRepo = false;
 
         if ($needsEmailDataFilter) {
             try {
                 $canReadEmailScope = $this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ);
+                $canReadAllEmail = $canReadEmailScope &&
+                    $this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
             } catch (AclNotImplemented) {
                 $canReadEmailScope = false;
+                $canReadAllEmail = false;
             }
 
             $hasValidEmailRepo = $this->queryHelper->isValidRdbEntityType(Email::ENTITY_TYPE);
@@ -622,6 +626,7 @@ class UserRecordService
                         $e,
                         $isPortalCaller,
                         $canReadEmailScope,
+                        $canReadAllEmail,
                         $hasValidEmailRepo,
                         $batchEmailMap
                     );
@@ -756,6 +761,7 @@ class UserRecordService
         Note $note,
         bool $isPortalCaller,
         bool $canReadEmailScope,
+        bool $canReadAllEmail,
         bool $hasValidEmailRepo,
         array $batchEmailMap,
     ): bool {
@@ -763,9 +769,43 @@ class UserRecordService
             return false;
         }
 
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $hasParentType = is_string($parentType) && $parentType !== '';
+        $hasParentId = is_string($parentId) && $parentId !== '';
+
+        if ($hasParentType !== $hasParentId) {
+            return false;
+        }
+
+        $hasValidParent = $hasParentType && $hasParentId;
+
         $emailIds = $this->extractNoteEmailIds($note);
+        $relatedType = $note->getRelatedType();
+        $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+        $isExplicitEmailNote =
+            in_array($note->getType(), [Note::TYPE_EMAIL_RECEIVED, Note::TYPE_EMAIL_SENT], true) ||
+            $relatedType === Email::ENTITY_TYPE;
 
         if ($emailIds === []) {
+            $allowIdlessExplicitEmail =
+                $canReadAllEmail &&
+                $this->user->isEffectiveAdmin() &&
+                !$isPortalCaller &&
+                $this->acl->checkAdmin();
+
+            if ($isExplicitEmailNote && !$allowIdlessExplicitEmail) {
+                return false;
+            }
+
+            if (
+                $hasRelatedType &&
+                $relatedType !== Email::ENTITY_TYPE &&
+                !$hasValidParent
+            ) {
+                return $this->acl->tryCheck($note, Table::ACTION_READ);
+            }
+
             return true;
         }
 
@@ -779,6 +819,14 @@ class UserRecordService
             if (!$email instanceof Entity || !$this->acl->tryCheck($email, Table::ACTION_READ)) {
                 return false;
             }
+        }
+
+        if (
+            $hasRelatedType &&
+            $relatedType !== Email::ENTITY_TYPE &&
+            !$hasValidParent
+        ) {
+            return $this->acl->tryCheck($note, Table::ACTION_READ);
         }
 
         return true;
