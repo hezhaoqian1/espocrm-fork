@@ -60,7 +60,9 @@ use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use PDOException;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
@@ -82,11 +84,19 @@ class ImportBug61SecurityTest extends TestCase
         ?RecordServiceContainer $recordServiceContainer = null,
         ?SystemRestriction $systemRestriction = null,
         ?SelectBuilderFactory $selectBuilderFactory = null,
+        ?InjectableFactory $injectableFactory = null,
+        ?AssignmentCheckerManager $assignmentCheckerManager = null,
     ): Import {
         $sysRestriction = $systemRestriction ?? $this->createMock(SystemRestriction::class);
 
         if ($systemRestriction === null) {
             $sysRestriction->method('checkEntityTypeWrite')->willReturn(true);
+        }
+
+        $assignmentMgr = $assignmentCheckerManager ?? $this->createMock(AssignmentCheckerManager::class);
+
+        if ($assignmentCheckerManager === null) {
+            $assignmentMgr->method('check')->willReturn(true);
         }
 
         return new Import(
@@ -102,9 +112,9 @@ class ImportBug61SecurityTest extends TestCase
             $this->createMock(PhoneNumberSanitizer::class),
             $this->createMock(CurrencyConfig::class),
             $sysRestriction,
-            $this->createMock(AssignmentCheckerManager::class),
+            $assignmentMgr,
             $this->createMock(AssignmentCheckerHelper::class),
-            $this->createMock(InjectableFactory::class),
+            $injectableFactory ?? $this->createMock(InjectableFactory::class),
             $selectBuilderFactory ?? $this->createMock(SelectBuilderFactory::class),
         );
     }
@@ -718,5 +728,426 @@ class ImportBug61SecurityTest extends TestCase
         $processRowItem->invoke($import, $newEntity, 'name', 'ShouldNotWrite', (object) ['name' => 'ShouldNotWrite'], ['name']);
 
         $this->assertFalse($newEntity->has('name'), 'Edit-forbidden updateBy-only attribute must not be written onto new entities.');
+    }
+
+    public function testF4RejectsMismatchedDotCommaDecimalsMixedSeparatorsAndSupportsApostropheThousands(): void
+    {
+        $ratioField = $this->createMock(FieldDefs::class);
+        $ratioField->method('getType')->willReturn(FieldType::FLOAT);
+
+        $amountField = $this->createMock(FieldDefs::class);
+        $amountField->method('getType')->willReturn(FieldType::CURRENCY);
+        $amountField->method('getParam')->willReturnCallback(
+            static fn (string $param): mixed => $param === 'decimal' ? true : null
+        );
+
+        $countField = $this->createMock(FieldDefs::class);
+        $countField->method('getType')->willReturn(FieldType::INT);
+
+        $entityDefs = $this->createMock(EntityDefs::class);
+        $entityDefs->method('tryGetField')->willReturnCallback(
+            static fn (string $field): ?FieldDefs => match ($field) {
+                'ratio' => $ratioField,
+                'amount' => $amountField,
+                'count' => $countField,
+                default => null,
+            }
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+
+        $entity = $this->createEntityWithDefs('Account', [
+            'attributes' => [
+                'ratio' => ['type' => AttributeType::FLOAT],
+                'amount' => ['type' => AttributeType::VARCHAR],
+                'count' => ['type' => AttributeType::INT],
+            ],
+        ]);
+
+        $parseValue = new ReflectionMethod(Import::class, 'parseValue');
+
+        $importComma = $this->createImport(entityManager: $em)
+            ->setEntityType('Account')
+            ->setParams(Params::create()->withDecimalMark(','));
+
+        foreach (['12.5', '99.95', '0.125', '0.500', '1 234.567', '1.2.3,45'] as $bad) {
+            foreach (['ratio', 'amount', 'count'] as $attr) {
+                $caught = false;
+
+                try {
+                    $parseValue->invoke($importComma, $entity, $attr, $bad);
+                } catch (ValidationError) {
+                    $caught = true;
+                }
+
+                $this->assertTrue(
+                    $caught,
+                    "F4: decimalMark=',' must reject malformed {$attr} '{$bad}' instead of 10x-100x corruption."
+                );
+            }
+        }
+
+        $importDot = $this->createImport(entityManager: $em)
+            ->setEntityType('Account')
+            ->setParams(Params::create()->withDecimalMark('.'));
+
+        foreach (['12,5', '1,2,3.45', '1 234,567'] as $bad) {
+            foreach (['ratio', 'amount', 'count'] as $attr) {
+                $caught = false;
+
+                try {
+                    $parseValue->invoke($importDot, $entity, $attr, $bad);
+                } catch (ValidationError) {
+                    $caught = true;
+                }
+
+                $this->assertTrue(
+                    $caught,
+                    "F4: decimalMark='.' must reject malformed {$attr} '{$bad}' instead of silent corruption."
+                );
+            }
+        }
+
+        // Swiss apostrophe thousands separator must remain supported.
+        $this->assertSame(1234.56, $parseValue->invoke($importDot, $entity, 'ratio', "1'234.56"));
+        $this->assertSame(1234.56, $parseValue->invoke($importComma, $entity, 'ratio', "1'234,56"));
+        $this->assertSame(1234, $parseValue->invoke($importDot, $entity, 'count', "1'234"));
+        $this->assertSame(1234, $parseValue->invoke($importComma, $entity, 'count', "1'234"));
+    }
+
+    public function testF5NonAdminCannotSetCallerIdOrTriggerDeleteFromDbInCreateOrCreateAndUpdate(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-regular');
+        $user->method('hasId')->willReturn(true);
+        $user->method('isPortal')->willReturn(false);
+        $user->method('isSystem')->willReturn(false);
+
+        $idAttr = $this->createMock(AttributeDefs::class);
+        $idAttr->method('getType')->willReturn(AttributeType::ID);
+        $idAttr->method('isNotStorable')->willReturn(false);
+
+        $nameAttr = $this->createMock(AttributeDefs::class);
+        $nameAttr->method('getType')->willReturn(AttributeType::VARCHAR);
+        $nameAttr->method('isNotStorable')->willReturn(false);
+
+        $entityDefs = $this->createMock(EntityDefs::class);
+        $entityDefs->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => in_array($a, ['id', 'name'], true)
+        );
+        $entityDefs->method('getAttribute')->willReturnCallback(
+            static fn (string $a): AttributeDefs => $a === 'id' ? $idAttr : $nameAttr
+        );
+        $entityDefs->method('getFieldList')->willReturn([]);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $scopedQuery = Select::fromRaw(['from' => 'Account']);
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('forUser')->willReturnSelf();
+        $selectBuilder->method('from')->willReturnSelf();
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($scopedQuery);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($selectBuilder);
+
+        $rdbSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $rdbSelectBuilder->method('where')->willReturnSelf();
+        $rdbSelectBuilder->method('findOne')->willReturn(null);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('clone')->willReturn($rdbSelectBuilder);
+        $accountRepo->expects($this->never())->method('deleteFromDb');
+
+        $newEntity = $this->createEntityWithDefs('Account', [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+            ],
+        ]);
+
+        $savedEntity = null;
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
+        $em->method('getNewEntity')->with('Account')->willReturn($newEntity);
+        $em->expects($this->once())->method('saveEntity')->willReturnCallback(
+            function (Entity $e) use (&$savedEntity): void {
+                $savedEntity = $e;
+            }
+        );
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->method('checkIsDuplicate')->willReturn(false);
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Account')->willReturn($recordService);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkAdmin')->with($user)->willReturn(false);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('getPermissionLevel')->willReturn(Table::LEVEL_ALL);
+
+        $fieldValidationManager = $this->createMock(FieldValidationManager::class);
+        $fieldValidationManager->method('processAll')->willReturn([]);
+        $linkCheck = $this->createMock(\Espo\Core\Record\Access\LinkCheck::class);
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            static fn (string $class): object => $class === FieldValidationManager::class
+                ? $fieldValidationManager
+                : $linkCheck
+        );
+
+        $import = $this->createImport(
+            aclManager: $aclManager,
+            user: $user,
+            entityManager: $em,
+            recordServiceContainer: $recordServiceContainer,
+            injectableFactory: $injectableFactory,
+            selectBuilderFactory: $selectBuilderFactory,
+        )
+            ->setEntityType('Account')
+            ->setParams(
+                Params::create()
+                    ->withAction(Params::ACTION_CREATE_AND_UPDATE)
+                    ->withUpdateBy([0])
+                    ->withSkipDuplicateChecking()
+            );
+
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-f5-id');
+        $errorIndex = 1;
+
+        $importRow = new ReflectionMethod(Import::class, 'importRow');
+        $importRow->invokeArgs($import, [
+            ['id', 'name'],
+            ['victim-soft-deleted-id', 'Hijack Attempt'],
+            1,
+            $importEntity,
+            &$errorIndex,
+        ]);
+
+        $this->assertNotNull($savedEntity);
+        $this->assertFalse($savedEntity->hasId(), 'F5: non-admin CREATE_AND_UPDATE must NOT copy caller-supplied ID onto new entity.');
+
+        // ACTION_CREATE processRowItem also refuses explicit ID for non-admin, while allowing admin.
+        $createEntity = $this->createEntityWithDefs('Account', [
+            'attributes' => ['id' => ['type' => AttributeType::ID]],
+        ]);
+        $importCreate = $this->createImport(aclManager: $aclManager, user: $user, entityManager: $em)
+            ->setEntityType('Account')
+            ->setParams(Params::create()->withAction(Params::ACTION_CREATE));
+
+        $processRowItem = new ReflectionMethod(Import::class, 'processRowItem');
+        $processRowItem->invoke($importCreate, $createEntity, 'id', 'victim-id', (object) ['id' => 'victim-id'], []);
+        $this->assertFalse($createEntity->hasId(), 'F5: non-admin ACTION_CREATE must NOT assign explicit ID.');
+
+        $adminAcl = $this->createMock(AclManager::class);
+        $adminAcl->method('checkAdmin')->willReturn(true);
+        $adminCreateEntity = $this->createEntityWithDefs('Account', [
+            'attributes' => ['id' => ['type' => AttributeType::ID]],
+        ]);
+        $importAdmin = $this->createImport(aclManager: $adminAcl, user: $user, entityManager: $em)
+            ->setEntityType('Account')
+            ->setParams(Params::create()->withAction(Params::ACTION_CREATE));
+        $processRowItem->invoke($importAdmin, $adminCreateEntity, 'id', 'explicit-admin-id', (object) ['id' => 'explicit-admin-id'], []);
+        $this->assertSame('explicit-admin-id', $adminCreateEntity->getId());
+    }
+
+    public function testF5HoistsSelectBuilderHandlesPgSqlstate23505PdoLookupErrorAndForeignShadowing(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+        $user->method('hasId')->willReturn(true);
+
+        $nameAttr = $this->createMock(AttributeDefs::class);
+        $nameAttr->method('getType')->willReturn(AttributeType::VARCHAR);
+        $nameAttr->method('isNotStorable')->willReturn(false);
+
+        $foreignAttr = $this->createMock(AttributeDefs::class);
+        $foreignAttr->method('getType')->willReturn(AttributeType::FOREIGN);
+        $foreignAttr->method('isNotStorable')->willReturn(true);
+        $foreignAttr->method('getParam')->willReturnCallback(
+            static fn (string $p): mixed => $p === 'relation' ? 'account' : null
+        );
+
+        $accountRelation = $this->createMock(RelationDefs::class);
+        $accountRelation->method('hasForeignEntityType')->willReturn(true);
+        $accountRelation->method('getForeignEntityType')->willReturn('Account');
+        $accountRelation->method('getKey')->willReturn('accountId');
+
+        $entityDefs = $this->createMock(EntityDefs::class);
+        $entityDefs->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => in_array($a, ['name', 'accountName'], true)
+        );
+        $entityDefs->method('getAttribute')->willReturnCallback(
+            static fn (string $a): AttributeDefs => $a === 'accountName' ? $foreignAttr : $nameAttr
+        );
+        $entityDefs->method('hasRelation')->with('account')->willReturn(true);
+        $entityDefs->method('getRelation')->with('account')->willReturn($accountRelation);
+        $entityDefs->method('getFieldList')->willReturn([]);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Contact')->willReturn($entityDefs);
+
+        $scopedQuery = Select::fromRaw(['from' => 'Contact']);
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('forUser')->willReturnSelf();
+        $selectBuilder->method('from')->willReturnSelf();
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($scopedQuery);
+
+        // 1. SelectBuilderFactory::create() must be hoisted (invoked ONCE across multiple rows!).
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->expects($this->once())->method('create')->willReturn($selectBuilder);
+
+        $capturedErrors = [];
+        $cloneIdx = 0;
+
+        // Row 1: PDOException during updateBy lookup must be caught cleanly (no batch crash).
+        $pdoErrorSb = $this->createMock(RDBSelectBuilder::class);
+        $pdoErrorSb->method('where')->willReturnSelf();
+        $pdoErrorSb->method('findOne')->willThrowException(new PDOException('invalid input syntax', 0));
+
+        // Row 2: Foreign updateBy shadowing — candidate 1 has unreadable foreign Account, candidate 2 has readable Account.
+        $contact1 = $this->createEntityWithDefs('Contact', [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'accountId' => ['type' => AttributeType::FOREIGN_ID],
+            ],
+        ]);
+        $contact1->setMultiple(['id' => 'c-1', 'name' => 'Shadowed', 'accountId' => 'acc-secret']);
+        $contact1->setAsNotNew();
+        $contact1->setAsFetched();
+
+        $contact2 = $this->createEntityWithDefs('Contact', [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'accountId' => ['type' => AttributeType::FOREIGN_ID],
+            ],
+        ]);
+        $contact2->setMultiple(['id' => 'c-2', 'name' => 'Readable', 'accountId' => 'acc-ok']);
+        $contact2->setAsNotNew();
+        $contact2->setAsFetched();
+
+        $foreignSb = $this->createMock(RDBSelectBuilder::class);
+        $foreignSb->method('where')->willReturnSelf();
+        $foreignSb->method('limit')->willReturnSelf();
+        $foreignSb->method('find')->willReturn(new EntityCollection([$contact1, $contact2], 'Contact'));
+        $foreignSb->method('findOne')->willReturn($contact1);
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('clone')->willReturnCallback(
+            function () use (&$cloneIdx, $pdoErrorSb, $foreignSb): RDBSelectBuilder {
+                $cloneIdx++;
+
+                return $cloneIdx === 1 ? $pdoErrorSb : $foreignSb;
+            }
+        );
+
+        $secretAccount = $this->createMock(Entity::class);
+        $okAccount = $this->createMock(Entity::class);
+
+        // Save on row 2 throws PostgreSQL unique violation SQLSTATE '23505'.
+        $pgEx = new PDOException('SQLSTATE[23505]: Unique violation');
+        $codeProp = new \ReflectionProperty(\Exception::class, 'code');
+        $codeProp->setValue($pgEx, '23505');
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+        $em->method('getEntityById')->willReturnCallback(
+            static fn (string $t, string $id): ?Entity => match ($id) {
+                'acc-secret' => $secretAccount,
+                'acc-ok' => $okAccount,
+                default => null,
+            }
+        );
+        $em->method('saveEntity')->willThrowException($pgEx);
+        $em->method('createEntity')->willReturnCallback(
+            function (string $type, array $data) use (&$capturedErrors): Entity {
+                if ($type === ImportError::ENTITY_TYPE) {
+                    $capturedErrors[] = $data['type'] ?? null;
+                }
+
+                return $this->createMock(Entity::class);
+            }
+        );
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Contact')->willReturn($this->createMock(RecordService::class));
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static fn (User $u, string|Entity $target, ?string $action = null): bool => $target !== $secretAccount
+        );
+        $aclManager->method('checkEntityEdit')->willReturn(true);
+        $aclManager->method('getPermissionLevel')->willReturn(Table::LEVEL_ALL);
+
+        $fieldValidationManager = $this->createMock(FieldValidationManager::class);
+        $fieldValidationManager->method('processAll')->willReturn([]);
+        $linkCheck = $this->createMock(\Espo\Core\Record\Access\LinkCheck::class);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            static fn (string $class): object => $class === FieldValidationManager::class
+                ? $fieldValidationManager
+                : $linkCheck
+        );
+
+        $import = $this->createImport(
+            aclManager: $aclManager,
+            user: $user,
+            entityManager: $em,
+            recordServiceContainer: $recordServiceContainer,
+            injectableFactory: $injectableFactory,
+            selectBuilderFactory: $selectBuilderFactory,
+        )
+            ->setEntityType('Contact')
+            ->setParams(
+                Params::create()
+                    ->withAction(Params::ACTION_UPDATE)
+                    ->withUpdateBy([0])
+            );
+
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-f5-pg');
+        $errorIndex = 1;
+
+        $importRow = new ReflectionMethod(Import::class, 'importRow');
+
+        // Row 1: PDO lookup error caught cleanly as row error.
+        $res1 = $importRow->invokeArgs($import, [
+            ['name'],
+            ['Bad'],
+            1,
+            $importEntity,
+            &$errorIndex,
+        ]);
+        $this->assertSame(['isError' => true], $res1);
+
+        // Row 2: Foreign shadowing bypassed -> matches $contact2 -> saveEntity throws PG 23505 -> TYPE_INTEGRITY_CONSTRAINT_VIOLATION!
+        $res2 = $importRow->invokeArgs($import, [
+            ['accountName', 'name'],
+            ['Acme', 'Updated'],
+            2,
+            $importEntity,
+            &$errorIndex,
+        ]);
+        $this->assertSame(['isError' => true], $res2);
+        $this->assertSame(
+            ImportError::TYPE_INTEGRITY_CONSTRAINT_VIOLATION,
+            $capturedErrors[1] ?? null,
+            'F5: foreign updateBy must find candidate #2 and classify PostgreSQL SQLSTATE 23505 as TYPE_INTEGRITY_CONSTRAINT_VIOLATION.'
+        );
     }
 }

@@ -71,6 +71,7 @@ use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Select;
 use Espo\Entities\User;
 use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\ImportEntity as ImportEntityEntity;
@@ -91,6 +92,7 @@ class Import
     private const string DEFAULT_TIME_FORMAT = 'HH:mm';
 
     public const string FILE_ROLE = 'Import File';
+    private const int UPDATE_BY_FOREIGN_CANDIDATE_LIMIT = 100;
 
     /** @var string[] */
     private const array SYSTEM_RESTRICTED_ATTRIBUTE_LIST = [
@@ -120,6 +122,8 @@ class Import
     private array $updateByOnlyIndices = [];
     /** @var array<string, true> */
     private array $updateByOnlyAttributeMap = [];
+    private ?Select $cachedUpdateBySelectQuery = null;
+    private ?string $cachedUpdateBySelectKey = null;
 
     public function __construct(
         private AclManager $aclManager,
@@ -153,6 +157,8 @@ class Import
         $this->customAssignmentCheckerCache = [];
         $this->updateByOnlyIndices = [];
         $this->updateByOnlyAttributeMap = [];
+        $this->cachedUpdateBySelectQuery = null;
+        $this->cachedUpdateBySelectKey = null;
 
         return $this;
     }
@@ -486,6 +492,7 @@ class Import
 
         $updateByAttributeList = [];
         $whereClause = [];
+        $hasForeignUpdateBy = false;
 
         if (in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE], true)) {
             $updateBy = $params->getUpdateBy();
@@ -507,9 +514,30 @@ class Import
                             continue;
                         }
 
+                        $attrDefs = $entityDefs->getAttribute($attr);
+
+                        if ($attrDefs->getType() === AttributeType::FOREIGN) {
+                            $hasForeignUpdateBy = true;
+                        }
+
+                        try {
+                            $parsedLookupValue = $this->parseUpdateByLookupValue($attrDefs, $attr, $row[$i], $params);
+                        } catch (ValidationError $e) {
+                            $this->createError(
+                                type: ImportError::TYPE_VALIDATION,
+                                index: $index,
+                                row: $row,
+                                import: $import,
+                                errorIndex: $errorIndex,
+                                failureList: [$e->getFailure()],
+                            );
+
+                            return ['isError' => true];
+                        }
+
                         $updateByAttributeList[] = $attr;
 
-                        $whereClause[$attr] = $row[$i];
+                        $whereClause[$attr] = $parsedLookupValue;
                     }
                 }
             }
@@ -528,28 +556,54 @@ class Import
             $entity = null;
 
             try {
-                $selectQuery = $this->selectBuilderFactory
-                    ->create()
-                    ->forUser($this->user)
-                    ->from($this->entityType)
-                    ->withAccessControlFilter()
-                    ->build();
-
-                $entity = $this->entityManager
+                $selectQuery = $this->getUpdateBySelectQuery($this->entityType);
+                $queryBuilder = $this->entityManager
                     ->getRDBRepository($this->entityType)
                     ->clone($selectQuery)
-                    ->where($whereClause)
-                    ->findOne();
+                    ->where($whereClause);
+
+                if ($hasForeignUpdateBy) {
+                    $candidates = $queryBuilder
+                        ->limit(0, self::UPDATE_BY_FOREIGN_CANDIDATE_LIMIT)
+                        ->find();
+
+                    foreach ($candidates as $candidate) {
+                        if (
+                            $this->aclManager->tryCheck($this->user, $candidate, Table::ACTION_READ) &&
+                            $this->checkUpdateByForeignEntityAccess($candidate, $updateByAttributeList)
+                        ) {
+                            $entity = $candidate;
+
+                            break;
+                        }
+                    }
+                } else {
+                    $candidate = $queryBuilder->findOne();
+
+                    if (
+                        $candidate &&
+                        $this->aclManager->tryCheck($this->user, $candidate, Table::ACTION_READ) &&
+                        $this->checkUpdateByForeignEntityAccess($candidate, $updateByAttributeList)
+                    ) {
+                        $entity = $candidate;
+                    }
+                }
             } catch (Forbidden) {
                 $entity = null;
-            }
+            } catch (PDOException $e) {
+                $this->log->error("Import updateBy lookup: " . $e->getMessage());
 
-            if ($entity && !$this->aclManager->tryCheck($this->user, $entity, Table::ACTION_READ)) {
-                $entity = null;
-            }
+                $this->createError(
+                    type: str_starts_with((string) $e->getCode(), '23')
+                        ? ImportError::TYPE_INTEGRITY_CONSTRAINT_VIOLATION
+                        : null,
+                    index: $index,
+                    row: $row,
+                    import: $import,
+                    errorIndex: $errorIndex,
+                );
 
-            if ($entity && !$this->checkUpdateByForeignEntityAccess($entity, $updateByAttributeList)) {
-                $entity = null;
+                return ['isError' => true];
             }
 
             if (
@@ -582,7 +636,12 @@ class Import
             if (!$entity) {
                 $entity = $this->entityManager->getNewEntity($this->entityType);
 
-                if (array_key_exists(Attribute::ID, $whereClause) && $whereClause[Attribute::ID] !== '') {
+                if (
+                    $this->canAssignExplicitId() &&
+                    array_key_exists(Attribute::ID, $whereClause) &&
+                    is_string($whereClause[Attribute::ID]) &&
+                    $whereClause[Attribute::ID] !== ''
+                ) {
                     $entity->set(Attribute::ID, $whereClause[Attribute::ID]);
                 }
             }
@@ -737,8 +796,8 @@ class Import
                 }
             }
 
-            if ($entity->hasId()) {
-                // A trade-off. Users with access to the Import scope are considered privileged.
+            if ($isNew && $entity->hasId() && $this->canAssignExplicitId()) {
+                // Only privileged admins/system users may overwrite/purge soft-deleted IDs.
                 $this->entityManager
                     ->getRDBRepository($entity->getEntityType())
                     ->deleteFromDb($entity->getId(), true);
@@ -777,7 +836,7 @@ class Import
         } catch (Exception $e) {
             $errorType = null;
 
-            if ((int) $e->getCode() === 23000 && $e instanceof PDOException) {
+            if ($e instanceof PDOException && str_starts_with((string) $e->getCode(), '23')) {
                 $errorType = ImportError::TYPE_INTEGRITY_CONSTRAINT_VIOLATION;
             }
 
@@ -947,7 +1006,7 @@ class Import
         }
 
         if ($attribute === Attribute::ID) {
-            if ($action === Params::ACTION_CREATE && $value !== '') {
+            if ($action === Params::ACTION_CREATE && $value !== '' && $this->canAssignExplicitId()) {
                 $entity->set(Attribute::ID, $value);
             }
 
@@ -1372,25 +1431,9 @@ class Import
             $left = substr($left, 1);
         }
 
-        $thousandsMark = $decimalMark === '.' ? ',' : '.';
+        $leftDigits = $this->normalizeGroupedIntegerPart($decimalMark, $left);
 
-        if (
-            $left === '' ||
-            str_starts_with($left, ' ') ||
-            str_ends_with($left, ' ') ||
-            str_starts_with($left, $thousandsMark) ||
-            str_ends_with($left, $thousandsMark) ||
-            str_contains($left, '  ') ||
-            str_contains($left, $thousandsMark . $thousandsMark) ||
-            str_contains($left, ' ' . $thousandsMark) ||
-            str_contains($left, $thousandsMark . ' ')
-        ) {
-            return null;
-        }
-
-        $leftDigits = str_replace([' ', $thousandsMark], '', $left);
-
-        if (preg_match('/\A[0-9]+\z/', $leftDigits) !== 1) {
+        if ($leftDigits === null) {
             return null;
         }
 
@@ -1431,31 +1474,123 @@ class Import
             $value = substr($value, 1);
         }
 
-        $thousandsMark = $decimalMark === '.' ? ',' : '.';
+        $digits = $this->normalizeGroupedIntegerPart($decimalMark, $value);
 
-        if (
-            $value === '' ||
-            str_starts_with($value, ' ') ||
-            str_ends_with($value, ' ') ||
-            str_starts_with($value, $thousandsMark) ||
-            str_ends_with($value, $thousandsMark) ||
-            str_contains($value, '  ') ||
-            str_contains($value, $thousandsMark . $thousandsMark) ||
-            str_contains($value, ' ' . $thousandsMark) ||
-            str_contains($value, $thousandsMark . ' ')
-        ) {
-            return null;
-        }
-
-        $digits = str_replace([' ', $thousandsMark], '', $value);
-
-        if (preg_match('/\A[0-9]+\z/', $digits) !== 1) {
+        if ($digits === null) {
             return null;
         }
 
         $parsed = filter_var($sign . $digits, FILTER_VALIDATE_INT);
 
         return is_int($parsed) ? $parsed : null;
+    }
+
+    /**
+     * Strictly parses either plain digits or 3-digit thousands-grouped digits using one consistent separator
+     * (space, comma, dot, or apostrophe) that does not collide with the active decimal mark.
+     *
+     * @param non-empty-string $decimalMark
+     */
+    private function normalizeGroupedIntegerPart(string $decimalMark, string $raw): ?string
+    {
+        if ($raw === '') {
+            return null;
+        }
+
+        if (preg_match('/\A[0-9]+\z/', $raw) === 1) {
+            return $raw;
+        }
+
+        if (preg_match("/\\A[1-9][0-9]{0,2}([ ,.'])[0-9]{3}(?:\\1[0-9]{3})*\\z/", $raw, $matches) !== 1) {
+            return null;
+        }
+
+        $separator = $matches[1];
+
+        if ($separator === $decimalMark) {
+            return null;
+        }
+
+        return str_replace($separator, '', $raw);
+    }
+
+    private function canAssignExplicitId(): bool
+    {
+        return (!$this->user->isPortal() && $this->aclManager->checkAdmin($this->user)) ||
+            $this->user->isSystem();
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function getUpdateBySelectQuery(string $entityType): Select
+    {
+        $userId = $this->user->hasId() ? $this->user->getId() : '';
+        $cacheKey = $entityType . ':' . $userId;
+
+        if ($this->cachedUpdateBySelectQuery !== null && $this->cachedUpdateBySelectKey === $cacheKey) {
+            return $this->cachedUpdateBySelectQuery;
+        }
+
+        $this->cachedUpdateBySelectQuery = $this->selectBuilderFactory
+            ->create()
+            ->forUser($this->user)
+            ->from($entityType)
+            ->withAccessControlFilter()
+            ->build();
+        $this->cachedUpdateBySelectKey = $cacheKey;
+
+        return $this->cachedUpdateBySelectQuery;
+    }
+
+    /**
+     * @throws ValidationError
+     */
+    private function parseUpdateByLookupValue(
+        \Espo\ORM\Defs\AttributeDefs $attributeDefs,
+        string $attribute,
+        string $rawValue,
+        Params $params,
+    ): mixed {
+        $type = $attributeDefs->getType();
+
+        if ($type === AttributeType::INT) {
+            $decimalMark = $params->getDecimalMark();
+
+            if (!is_string($decimalMark) || $decimalMark === '') {
+                $decimalMark = self::DEFAULT_DECIMAL_MARK;
+            }
+
+            $parsed = $this->transformIntString($decimalMark, $rawValue);
+
+            if ($parsed === null) {
+                throw ValidationError::create(
+                    new Failure($this->entityType ?? '', $attribute, 'int')
+                );
+            }
+
+            return $parsed;
+        }
+
+        if ($type === AttributeType::FLOAT) {
+            $decimalMark = $params->getDecimalMark();
+
+            if (!is_string($decimalMark) || $decimalMark === '') {
+                $decimalMark = self::DEFAULT_DECIMAL_MARK;
+            }
+
+            $parsed = $this->transformFloatString($decimalMark, $rawValue);
+
+            if ($parsed === null || !is_finite((float) $parsed)) {
+                throw ValidationError::create(
+                    new Failure($this->entityType ?? '', $attribute, 'float')
+                );
+            }
+
+            return (float) $parsed;
+        }
+
+        return $rawValue;
     }
 
     private function getFieldType(string $entityType, string $field): ?string
@@ -2138,6 +2273,8 @@ class Import
 
         $this->updateByOnlyIndices = [];
         $this->updateByOnlyAttributeMap = [];
+        $this->cachedUpdateBySelectQuery = null;
+        $this->cachedUpdateBySelectKey = null;
 
         $action = $this->params->getAction() ?? self::DEFAULT_ACTION;
         $isUpdateAction = in_array($action, [Params::ACTION_CREATE_AND_UPDATE, Params::ACTION_UPDATE], true);
