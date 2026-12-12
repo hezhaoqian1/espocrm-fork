@@ -31,6 +31,8 @@ namespace Espo\Tools\Notification;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Permission;
+use Espo\Core\Acl\Table;
+use Espo\Core\Name\Field;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
 use Espo\Entities\Note;
@@ -60,10 +62,15 @@ class NoteMentionHookProcessor
     {
         $mentionData = (object) [];
 
-        $previousMentionList = [];
+        /** @var array<string, mixed> $previousMentions */
+        $previousMentions = [];
 
         if (!$note->isNew()) {
-            $previousMentionList = array_keys(get_object_vars($note->getData()->mentions ?? (object) []));
+            $rawPrevious = $note->getData()->mentions ?? null;
+
+            if (is_object($rawPrevious)) {
+                $previousMentions = get_object_vars($rawPrevious);
+            }
         }
 
         $matches = null;
@@ -73,7 +80,7 @@ class NoteMentionHookProcessor
         $mentionCount = 0;
 
         if (!empty($matches[0]) && is_array($matches[0])) {
-            $mentionCount = $this->processMatches($matches[0], $note, $mentionData, $previousMentionList);
+            $mentionCount = $this->processMatches($matches[0], $note, $mentionData, $previousMentions);
         }
 
         $data = $note->getData();
@@ -89,19 +96,57 @@ class NoteMentionHookProcessor
 
     /**
      * @param string[] $matchList
-     * @param string[] $previousMentionList
+     * @param array<string, mixed> $previousMentions
      */
     private function processMatches(
         array $matchList,
         Note $note,
         stdClass $mentionData,
-        array $previousMentionList
+        array $previousMentions
     ): int {
 
         $mentionCount = 0;
+        /** @var array<string, true> $seen */
+        $seen = [];
+        /** @var string[] $newMatchList */
+        $newMatchList = [];
+
+        foreach ($matchList as $item) {
+            if (isset($seen[$item])) {
+                continue;
+            }
+
+            $seen[$item] = true;
+
+            if (array_key_exists($item, $previousMentions)) {
+                $mentionData->$item = $previousMentions[$item];
+                $mentionCount++;
+
+                continue;
+            }
+
+            $newMatchList[] = $item;
+        }
+
+        if ($newMatchList === []) {
+            return $mentionCount;
+        }
+
+        $forbiddenUserAttrs = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE);
+        $canReadUserIdentity =
+            $this->acl->checkField(User::ENTITY_TYPE, Field::NAME) &&
+            !in_array(Field::NAME, $forbiddenUserAttrs, true) &&
+            !in_array('firstName', $forbiddenUserAttrs, true) &&
+            !in_array('lastName', $forbiddenUserAttrs, true) &&
+            $this->acl->checkField(User::ENTITY_TYPE, User::FIELD_USER_NAME) &&
+            !in_array(User::FIELD_USER_NAME, $forbiddenUserAttrs, true);
+
+        if (!$canReadUserIdentity) {
+            return $mentionCount;
+        }
 
         try {
-            foreach ($matchList as $item) {
+            foreach ($newMatchList as $item) {
                 $userName = substr($item, 1);
 
                 $user = $this->entityManager
@@ -116,7 +161,15 @@ class NoteMentionHookProcessor
                     continue;
                 }
 
+                if ($user->isPortal() || $user->isSystem() || $user->isApi()) {
+                    continue;
+                }
+
                 if (!$this->acl->checkUserPermission($user, Permission::MENTION)) {
+                    continue;
+                }
+
+                if (!$this->acl->tryCheck($user, Table::ACTION_READ)) {
                     continue;
                 }
 
@@ -129,15 +182,7 @@ class NoteMentionHookProcessor
 
                 $mentionCount++;
 
-                if (in_array($item, $previousMentionList)) {
-                    continue;
-                }
-
                 if ($user->getId() === $this->user->getId()) {
-                    continue;
-                }
-
-                if ($user->isPortal()) {
                     continue;
                 }
 

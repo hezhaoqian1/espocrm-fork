@@ -91,6 +91,11 @@ class AclManager extends InternalAclManager
         $this->portal = $portal;
     }
 
+    public function getInternalAclManager(): InternalAclManager
+    {
+        return $this->internalAclManager;
+    }
+
     protected function getPortal(): Portal
     {
         if (!$this->portal) {

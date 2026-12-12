@@ -88,6 +88,10 @@ class DeleteNotePin implements Action
         $note = $this->entityManager->getRDBRepositoryByClass(Note::class)->getById($id);
 
         if (!$note) {
+            if (!$this->user->isEffectiveAdmin()) {
+                throw new Forbidden("No read access.");
+            }
+
             throw new NotFound();
         }
 
@@ -141,10 +145,7 @@ class DeleteNotePin implements Action
             throw new Forbidden("No parent edit access.");
         }
 
-        if (
-            $this->user->isEffectiveAdmin() &&
-            !$this->acl->tryCheck($parent, Table::ACTION_STREAM)
-        ) {
+        if (!$this->acl->tryCheck($parent, Table::ACTION_STREAM)) {
             throw new Forbidden("No parent stream access.");
         }
     }
