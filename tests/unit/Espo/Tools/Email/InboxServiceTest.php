@@ -1188,7 +1188,33 @@ class InboxServiceTest extends TestCase
         ?callable $checkEntityRead = null,
         ?callable $checkEntityEdit = null,
         ?callable $onGroupFolderApply = null,
+        bool $simulateCiPadSpace = false,
     ): array {
+        $lookupByCollation = static function (array $map, string $id) use ($simulateCiPadSpace): mixed {
+            if (array_key_exists($id, $map)) {
+                return $map[$id];
+            }
+
+            if (!$simulateCiPadSpace) {
+                return null;
+            }
+
+            $normalizeUca = static function (string $value): string {
+                $stripped = preg_replace('/[\x00-\x08\x0E-\x1F\x7F]/', '', $value) ?? $value;
+
+                return mb_strtolower(rtrim($stripped, ' '), 'UTF-8');
+            };
+
+            $needle = $normalizeUca($id);
+
+            foreach ($map as $key => $value) {
+                if ($normalizeUca((string) $key) === $needle) {
+                    return $value;
+                }
+            }
+
+            return null;
+        };
         $state = [
             'executedQueries' => [],
             'selectQueries' => [],
@@ -1207,7 +1233,7 @@ class InboxServiceTest extends TestCase
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')->willReturnCallback(
-            function (Query $query) use (&$state, $emailsById, $updateRowCountResolver): PDOStatement {
+            function (Query $query) use (&$state, $emailsById, $updateRowCountResolver, $lookupByCollation): PDOStatement {
                 $state['executedQueries'][] = $query;
 
                 if ($query instanceof Select) {
@@ -1216,18 +1242,22 @@ class InboxServiceTest extends TestCase
                     $where = $query->getRaw()['whereClause'] ?? [];
                     $idFilter = self::findWhereValue($where, Attribute::ID);
                     $rows = [];
+                    $seen = [];
 
-                    if (is_array($idFilter)) {
-                        foreach ($idFilter as $id) {
-                            $idStr = (string) $id;
+                    $idsToCheck = is_array($idFilter)
+                        ? $idFilter
+                        : (is_string($idFilter) || is_int($idFilter) ? [$idFilter] : []);
 
-                            if (array_key_exists($idStr, $emailsById)) {
-                                $email = $emailsById[$idStr];
-                                $rows[] = [
-                                    Attribute::ID => $email->getId(),
-                                    'groupFolderId' => $email->getGroupFolder()?->getId(),
-                                ];
-                            }
+                    foreach ($idsToCheck as $id) {
+                        $idStr = (string) $id;
+                        $email = $lookupByCollation($emailsById, $idStr);
+
+                        if ($email instanceof Email && !isset($seen["\0" . $email->getId()])) {
+                            $seen["\0" . $email->getId()] = true;
+                            $rows[] = [
+                                Attribute::ID => $email->getId(),
+                                'groupFolderId' => $email->getGroupFolder()?->getId(),
+                            ];
                         }
                     }
 
@@ -1248,24 +1278,28 @@ class InboxServiceTest extends TestCase
 
         $emailRepo = $this->createMock(RDBRepository::class);
         $emailRepo->method('getById')->willReturnCallback(
-            static function (string $id) use (&$state, $emailsById): ?Email {
+            static function (string $id) use (&$state, $emailsById, $lookupByCollation): ?Email {
                 $state['emailGetByIdCalls'][] = $id;
+                $found = $lookupByCollation($emailsById, $id);
 
-                return $emailsById[$id] ?? null;
+                return $found instanceof Email ? $found : null;
             }
         );
         $emailRepo->method('where')->willReturnCallback(
-            function (mixed $where) use (&$state, $emailsById): RDBSelectBuilder {
+            function (mixed $where) use (&$state, $emailsById, $lookupByCollation): RDBSelectBuilder {
                 $state['emailBatchWhereCalls'][] = $where;
 
                 $items = [];
+                $seen = [];
 
                 if (is_array($where) && isset($where[Attribute::ID]) && is_array($where[Attribute::ID])) {
                     foreach ($where[Attribute::ID] as $id) {
                         $idStr = (string) $id;
+                        $found = $lookupByCollation($emailsById, $idStr);
 
-                        if (array_key_exists($idStr, $emailsById)) {
-                            $items[] = $emailsById[$idStr];
+                        if ($found instanceof Email && !isset($seen["\0" . $found->getId()])) {
+                            $seen["\0" . $found->getId()] = true;
+                            $items[] = $found;
                         }
                     }
                 }
@@ -1279,24 +1313,28 @@ class InboxServiceTest extends TestCase
 
         $groupFolderRepo = $this->createMock(RDBRepository::class);
         $groupFolderRepo->method('getById')->willReturnCallback(
-            static function (string $id) use (&$state, $groupFoldersById): ?GroupEmailFolder {
+            static function (string $id) use (&$state, $groupFoldersById, $lookupByCollation): ?GroupEmailFolder {
                 $state['groupFolderGetByIdCalls'][] = $id;
+                $found = $lookupByCollation($groupFoldersById, $id);
 
-                return $groupFoldersById[$id] ?? null;
+                return $found instanceof GroupEmailFolder ? $found : null;
             }
         );
         $groupFolderRepo->method('where')->willReturnCallback(
-            function (mixed $where) use (&$state, $groupFoldersById): RDBSelectBuilder {
+            function (mixed $where) use (&$state, $groupFoldersById, $lookupByCollation): RDBSelectBuilder {
                 $state['groupFolderBatchWhereCalls'][] = $where;
 
                 $items = [];
+                $seen = [];
 
                 if (is_array($where) && isset($where[Attribute::ID]) && is_array($where[Attribute::ID])) {
                     foreach ($where[Attribute::ID] as $id) {
                         $idStr = (string) $id;
+                        $found = $lookupByCollation($groupFoldersById, $idStr);
 
-                        if (array_key_exists($idStr, $groupFoldersById)) {
-                            $items[] = $groupFoldersById[$idStr];
+                        if ($found instanceof GroupEmailFolder && !isset($seen["\0" . $found->getId()])) {
+                            $seen["\0" . $found->getId()] = true;
+                            $items[] = $found;
                         }
                     }
                 }
@@ -2233,5 +2271,159 @@ class InboxServiceTest extends TestCase
             'user-1',
         );
         $this->assertSame(3, $groupCount);
+    }
+
+    public function testBulkMoveEnforcesGroupFolderAclAndCollationFallbackUnderMariaDbCiPadSpace(): void
+    {
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('user-1');
+
+        $gfDenied = $this->createMock(GroupEmailFolder::class);
+        $gfDenied->method('getId')->willReturn('gf-denied');
+
+        $gfAllowed = $this->createMock(GroupEmailFolder::class);
+        $gfAllowed->method('getId')->willReturn('gf-allowed');
+
+        $gfTarget = $this->createMock(GroupEmailFolder::class);
+        $gfTarget->method('getId')->willReturn('gf-target');
+
+        $checkRead = static fn (User $u, Entity $e): bool => $e->getId() !== 'gf-denied';
+
+        // 1. Personal folder move: MUST NOT bypass GroupEmailFolder ACL when FK case/padding differs from PK.
+        $personalHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-case' => $this->createBulkEmailMock('e-case', 'GF-DENIED'),
+                'e-pad' => $this->createBulkEmailMock('e-pad', 'gf-denied '),
+            ],
+            groupFoldersById: ['gf-denied' => $gfDenied],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: true,
+        );
+        $this->assertSame(
+            0,
+            $personalHarness['service']->moveToFolderIdListWithCount(['e-case', 'e-pad'], 'pf-personal'),
+            'Must not bypass restricted GroupEmailFolder read ACL under MariaDB CI/PAD-SPACE on personal move'
+        );
+        $this->assertSame([], $personalHarness['state']['savedEmailIds']);
+
+        // 2. Archive move: MUST NOT bypass GroupEmailFolder ACL under MariaDB CI/PAD-SPACE.
+        $archiveHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-case' => $this->createBulkEmailMock('e-case', 'GF-DENIED'),
+                'e-pad' => $this->createBulkEmailMock('e-pad', 'gf-denied '),
+            ],
+            groupFoldersById: ['gf-denied' => $gfDenied],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: true,
+        );
+        $this->assertSame(
+            0,
+            $archiveHarness['service']->moveToFolderIdListWithCount(['e-case', 'e-pad'], Folder::ARCHIVE),
+            'Must not bypass restricted GroupEmailFolder read ACL under MariaDB CI/PAD-SPACE on archive move'
+        );
+        $this->assertSame([], $archiveHarness['state']['savedEmailIds']);
+
+        // 3. Group folder move: MUST NOT bypass current GroupEmailFolder ACL under MariaDB CI/PAD-SPACE.
+        $groupHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-case' => $this->createBulkEmailMock('e-case', 'GF-DENIED'),
+                'e-pad' => $this->createBulkEmailMock('e-pad', 'gf-denied '),
+            ],
+            groupFoldersById: [
+                'gf-denied' => $gfDenied,
+                'gf-target' => $gfTarget,
+            ],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: true,
+        );
+        $this->assertSame(
+            0,
+            $groupHarness['service']->moveToFolderIdListWithCount(['e-case', 'e-pad'], 'group:gf-target'),
+            'Must not bypass restricted GroupEmailFolder read ACL under MariaDB CI/PAD-SPACE on group move'
+        );
+        $this->assertSame([], $groupHarness['state']['savedEmailIds']);
+
+        // 4. Case/padding-variant Email IDs and readable GroupEmailFolder IDs must NOT be silently dropped.
+        $allowedMutations = [];
+        $allowedHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-allow' => $this->createBulkEmailMock('e-allow', 'GF-ALLOWED', $allowedMutations),
+                'e-pers' => $this->createBulkEmailMock('e-pers', null, $allowedMutations),
+            ],
+            groupFoldersById: ['gf-allowed' => $gfAllowed],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: true,
+        );
+        $this->assertSame(
+            2,
+            $allowedHarness['service']->moveToFolderIdListWithCount(['E-ALLOW', 'e-pers '], 'pf-personal'),
+            'Case/padding-variant Email IDs must resolve via DB-native fallback instead of being dropped'
+        );
+        $this->assertSame(['e-allow'], $allowedHarness['state']['savedEmailIds']);
+
+        // 5. Trash & retrieve from trash also respect CI/PAD-SPACE GroupEmailFolder & Email IDs.
+        $trashMutations = [];
+        $trashHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-allow' => $this->createBulkEmailMock('e-allow', 'GF-ALLOWED', $trashMutations),
+                'e-denied' => $this->createBulkEmailMock('e-denied', 'GF-DENIED', $trashMutations),
+            ],
+            groupFoldersById: [
+                'gf-allowed' => $gfAllowed,
+                'gf-denied' => $gfDenied,
+            ],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: true,
+        );
+        $trashHarness['service']->moveToTrashIdList(['E-ALLOW', 'E-DENIED']);
+        $this->assertSame(['e-allow'], $trashHarness['state']['savedEmailIds']);
+
+        // 6. UCA-ignorable ASCII control byte in same chunk as canonical 'gf-denied' must NOT bypass ACL!
+        $ucaControlHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-exact-denied' => $this->createBulkEmailMock('e-exact-denied', 'gf-denied'),
+                'e-ctrl-denied' => $this->createBulkEmailMock('e-ctrl-denied', "gf-denied\x01"),
+            ],
+            groupFoldersById: ['gf-denied' => $gfDenied],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: true,
+        );
+        $this->assertSame(
+            0,
+            $ucaControlHarness['service']->moveToFolderIdListWithCount(['e-exact-denied', 'e-ctrl-denied'], 'pf-personal'),
+            'Must not bypass GroupEmailFolder ACL when UCA-ignorable control byte shares chunk with exact canonical ID'
+        );
+        $this->assertSame([], $ucaControlHarness['state']['savedEmailIds']);
+
+        // 7. PostgreSQL CS safety: requesting both 'gf-denied' and missing 'GF-DENIED' must NOT cross-contaminate.
+        $pgCsHarness = $this->buildBulkHarness(
+            currentUser: $user,
+            emailsById: [
+                'e-existing-denied' => $this->createBulkEmailMock('e-existing-denied', 'gf-denied'),
+                'e-orphan-upper' => $this->createBulkEmailMock('e-orphan-upper', 'GF-DENIED'),
+            ],
+            groupFoldersById: ['gf-denied' => $gfDenied],
+            checkEntityRead: $checkRead,
+            checkEntityEdit: static fn (): bool => true,
+            simulateCiPadSpace: false,
+        );
+        $this->assertSame(
+            1,
+            $pgCsHarness['service']->moveToFolderIdListWithCount(['e-existing-denied', 'e-orphan-upper'], 'pf-personal'),
+            'On case-sensitive DB, missing GF-DENIED must not be cross-matched to gf-denied'
+        );
+        $this->assertSame(['e-orphan-upper'], $pgCsHarness['state']['savedEmailIds']);
     }
 }

@@ -247,17 +247,10 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware, Di\MetadataAware
                     continue;
                 }
 
-                $foreignDefs = $defs->getEntity($foreignEntityType);
-                $hasNameAttr = $foreignDefs->hasAttribute(Field::NAME);
-                $canSelectNameOnly = false;
-
-                if ($hasNameAttr) {
-                    $nameAttr = $foreignDefs->getAttribute(Field::NAME);
-                    $canSelectNameOnly =
-                        !$nameAttr->isNotStorable() ||
-                        $nameAttr->getType() === Entity::FOREIGN ||
-                        (bool) $nameAttr->getParam('select');
-                }
+                [$hasNameAttr, $canSelectNameOnly] = $this->resolveForeignNameSelectCapabilities(
+                    $defs,
+                    $foreignEntityType,
+                );
 
                 // Only narrow SELECT when READ level is ALL and scope uses DefaultAccessChecker;
                 // non-ALL levels and custom AccessChecker scopes may inspect additional columns during tryCheck().
@@ -421,14 +414,24 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware, Di\MetadataAware
             return;
         }
 
+        $defs = $this->entityManager->getDefs();
+        $hasForeignDefs = $defs->hasEntity($foreignEntityType);
+        [$hasNameAttr, $canSelectNameOnly] = $hasForeignDefs
+            ? $this->resolveForeignNameSelectCapabilities($defs, $foreignEntityType)
+            : [true, false];
+
         $builder = $this->entityManager
             ->getRDBRepository($foreignEntityType)
             ->where([Attribute::ID => $ids]);
 
         // Only narrow SELECT when READ level is ALL and scope uses DefaultAccessChecker;
         // non-ALL levels and custom AccessChecker scopes may inspect additional columns during tryCheck().
-        if ($this->canNarrowSelectUnderLevelAll($effectiveAcl, $foreignEntityType)) {
-            $builder->select([Attribute::ID, Field::NAME]);
+        if ($hasForeignDefs && $this->canNarrowSelectUnderLevelAll($effectiveAcl, $foreignEntityType)) {
+            if ($hasNameAttr && $canSelectNameOnly) {
+                $builder->select([Attribute::ID, Field::NAME]);
+            } elseif (!$hasNameAttr) {
+                $builder->select([Attribute::ID]);
+            }
         }
 
         $collection = $builder->find();
@@ -438,7 +441,9 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware, Di\MetadataAware
                 continue;
             }
 
-            $names->{$entity->getId()} = $entity->get(Field::NAME);
+            $names->{$entity->getId()} = $hasNameAttr
+                ? $entity->get(Field::NAME)
+                : null;
         }
 
         $was->{$field . 'Names'} = $names;
@@ -503,15 +508,39 @@ class NoteHelper implements Di\AclAware, Di\ConfigAware, Di\MetadataAware
         /** @var ?Metadata $metadata */
         $metadata = $this->metadata;
 
-        if ($metadata instanceof Metadata) {
-            if (
-                $metadata->get(['aclDefs', $entityType, 'accessCheckerClassName']) ||
-                $metadata->get(['aclPortalDefs', $entityType, 'accessCheckerClassName'])
-            ) {
-                return false;
-            }
+        if (!$metadata instanceof Metadata) {
+            return false;
+        }
+
+        if (
+            $metadata->get(['aclDefs', $entityType, 'accessCheckerClassName']) ||
+            $metadata->get(['aclPortalDefs', $entityType, 'accessCheckerClassName'])
+        ) {
+            return false;
         }
 
         return true;
+    }
+
+    /**
+     * @return array{bool, bool} [hasNameAttr, canSelectNameOnly]
+     */
+    private function resolveForeignNameSelectCapabilities(
+        \Espo\ORM\Defs\Defs $defs,
+        string $foreignEntityType,
+    ): array {
+        $foreignDefs = $defs->getEntity($foreignEntityType);
+        $hasNameAttr = $foreignDefs->hasAttribute(Field::NAME);
+        $canSelectNameOnly = false;
+
+        if ($hasNameAttr) {
+            $nameAttr = $foreignDefs->getAttribute(Field::NAME);
+            $canSelectNameOnly =
+                !$nameAttr->isNotStorable() ||
+                $nameAttr->getType() === Entity::FOREIGN ||
+                (bool) $nameAttr->getParam('select');
+        }
+
+        return [$hasNameAttr, $canSelectNameOnly];
     }
 }

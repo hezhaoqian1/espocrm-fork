@@ -492,11 +492,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     ): array {
         /** @var array<string, bool> $recordAccessCache */
         $recordAccessCache = [];
+        /** @var array<string, 'system'|'readable'|'denied'> $userActorAccessCache */
+        $userActorAccessCache = [];
 
         /** @var array<string, array<string, string>> $preloadLiveIdsByType */
         $preloadLiveIdsByType = [];
         /** @var array<string, array<string, string>> $preloadWithDeletedIdsByType */
         $preloadWithDeletedIdsByType = [];
+        /** @var array<string, string> $preloadUserIds */
+        $preloadUserIds = [];
 
         foreach ($entities as $entity) {
             $type = $entity->getType();
@@ -521,7 +525,9 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 }
 
                 if ($relatedParentId !== null) {
-                    if ($includeDeleted) {
+                    if ($relatedParentType === User::ENTITY_TYPE) {
+                        $preloadUserIds["\0" . $relatedParentId] = $relatedParentId;
+                    } elseif ($includeDeleted) {
                         $preloadWithDeletedIdsByType[$relatedParentType]["\0" . $relatedParentId] = $relatedParentId;
                     } else {
                         $preloadLiveIdsByType[$relatedParentType]["\0" . $relatedParentId] = $relatedParentId;
@@ -529,15 +535,18 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 }
             }
 
+            $data = $entity->getData();
+
             if (in_array($type, [
                 Notification::TYPE_NOTE,
                 Notification::TYPE_MENTION_IN_POST,
                 Notification::TYPE_USER_REACTION,
             ], true)) {
+                $this->collectNotificationUserActorIds($entity, $data, $preloadUserIds);
+
                 continue;
             }
 
-            $data = $entity->getData();
             $related = $entity->getRelated();
             $relatedType = $related?->getEntityType() ?? $entity->get(Notification::ATTR_RELATED_TYPE);
             $relatedId = $related?->getId() ?? $entity->get(Notification::ATTR_RELATED_ID);
@@ -566,23 +575,45 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 if (is_string($rawEmailId) && $rawEmailId !== '') {
                     $preloadLiveIdsByType[Email::ENTITY_TYPE]["\0" . $rawEmailId] = $rawEmailId;
                 }
+
+                $pType = $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
+                $pId = $data->{Note::DATA_ATTR_PERSON_ID} ?? null;
+
+                if (
+                    is_string($pType) &&
+                    $pType !== '' &&
+                    is_string($pId) &&
+                    $pId !== '' &&
+                    $this->canReadScope($pType)
+                ) {
+                    if ($pType === User::ENTITY_TYPE) {
+                        $preloadUserIds["\0" . $pId] = $pId;
+                    } else {
+                        $preloadLiveIdsByType[$pType]["\0" . $pId] = $pId;
+                    }
+                }
             } elseif ($relatedType !== null && $relatedType !== Note::ENTITY_TYPE) {
                 if (!$this->canReadScope($relatedType)) {
                     continue;
                 }
 
                 if ($relatedId !== null) {
-                    if ($includeDeleted) {
+                    if ($relatedType === User::ENTITY_TYPE) {
+                        $preloadUserIds["\0" . $relatedId] = $relatedId;
+                    } elseif ($includeDeleted) {
                         $preloadWithDeletedIdsByType[$relatedType]["\0" . $relatedId] = $relatedId;
                     } else {
                         $preloadLiveIdsByType[$relatedType]["\0" . $relatedId] = $relatedId;
                     }
                 }
             }
+
+            $this->collectNotificationUserActorIds($entity, $data, $preloadUserIds);
         }
 
         $this->preloadRecordsForChunk($preloadLiveIdsByType, false, $preloadedEntities, $preloadedAbsent, true);
-        $this->preloadRecordsForChunk($preloadWithDeletedIdsByType, true, $preloadedEntities, $preloadedAbsent);
+        $this->preloadRecordsForChunk($preloadWithDeletedIdsByType, true, $preloadedEntities, $preloadedAbsent, true);
+        $this->preloadUsersForChunk($preloadUserIds, $preloadedEntities, $preloadedAbsent);
 
         /** @var array<int, string> $noteIdByIndex */
         $noteIdByIndex = [];
@@ -623,6 +654,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                         $type === Notification::TYPE_ENTITY_REMOVED,
                         $recordAccessCache,
                         $preloadedEntities,
+                        $preloadedAbsent,
+                        $userActorAccessCache,
                     )
                 ) {
                     continue;
@@ -702,6 +735,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                             false,
                             $recordAccessCache,
                             $preloadedEntities,
+                            $preloadedAbsent,
+                            $userActorAccessCache,
                         )
                     ) {
                         $emailAllowed = false;
@@ -727,16 +762,34 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                         $type === Notification::TYPE_ENTITY_REMOVED,
                         $recordAccessCache,
                         $preloadedEntities,
+                        $preloadedAbsent,
+                        $userActorAccessCache,
                     )
                 ) {
                     continue;
                 }
             }
 
-            $this->prepareSetFields($entity, $relatedType, $user);
+            $this->prepareSetFields(
+                $entity,
+                $relatedType,
+                $user,
+                $userActorAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                true,
+            );
 
             if ($type === Notification::TYPE_EMAIL_RECEIVED) {
-                $this->scrubEmailReceivedNotification($entity, $user);
+                $this->scrubEmailReceivedNotification(
+                    $entity,
+                    $user,
+                    $recordAccessCache,
+                    $userActorAccessCache,
+                    $preloadedEntities,
+                    $preloadedAbsent,
+                    true,
+                );
             }
 
             $nonNoteByIndex[$index] = $entity;
@@ -861,7 +914,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             $noteHadCreatedBy = is_string($note->get('createdById')) && $note->get('createdById') !== '';
             $noteHadPerson = $this->dataHasPersonAttributes($note->getData());
 
-            $this->prepareSetFields($entity, $outerRelatedType, $user);
+            $this->prepareSetFields(
+                $entity,
+                $outerRelatedType,
+                $user,
+                $userActorAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                true,
+            );
 
             $keptEntities[] = $entity;
             $preparedNoteItems[] = [$entity, $note, $relatedParentType, $noteHadCreatedBy, $noteHadPerson];
@@ -954,7 +1015,16 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         if ($noteRelatedIdsToPreload !== []) {
-            $this->preloadRecordsForChunk($noteRelatedIdsToPreload, false, $preloadedEntities, $preloadedAbsent, true);
+            $noteRelatedUserIds = $noteRelatedIdsToPreload[User::ENTITY_TYPE] ?? [];
+            unset($noteRelatedIdsToPreload[User::ENTITY_TYPE]);
+
+            if ($noteRelatedIdsToPreload !== []) {
+                $this->preloadRecordsForChunk($noteRelatedIdsToPreload, false, $preloadedEntities, $preloadedAbsent, true);
+            }
+
+            if ($noteRelatedUserIds !== []) {
+                $this->preloadUsersForChunk($noteRelatedUserIds, $preloadedEntities, $preloadedAbsent);
+            }
         }
 
         foreach ($pendingNoteRelatedChecks as [$note, $relatedType, $relatedId]) {
@@ -965,6 +1035,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 false,
                 $recordAccessCache,
                 $preloadedEntities,
+                $preloadedAbsent,
+                $userActorAccessCache,
             );
 
             if ($canReadRelated && $this->canReadEntityName($relatedType)) {
@@ -987,6 +1059,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Note::FIELD_ATTACHMENTS,
                 Attachment::ENTITY_TYPE,
                 $preloadedEntities,
+                $preloadedAbsent,
             );
 
             foreach ($attachmentNotes as $note) {
@@ -998,6 +1071,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     $recordAccessCache,
                     $preloadedEntities,
                     true,
+                    $preloadedAbsent,
+                    $userActorAccessCache,
                 );
             }
         }
@@ -1009,6 +1084,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Note::LINK_USERS,
                 User::ENTITY_TYPE,
                 $preloadedEntities,
+                $preloadedAbsent,
             );
 
             foreach ($usersNotes as $note) {
@@ -1020,6 +1096,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     $recordAccessCache,
                     $preloadedEntities,
                     true,
+                    $preloadedAbsent,
+                    $userActorAccessCache,
                 );
             }
         }
@@ -1031,6 +1109,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Field::TEAMS,
                 Team::ENTITY_TYPE,
                 $preloadedEntities,
+                $preloadedAbsent,
             );
 
             foreach ($teamsNotes as $note) {
@@ -1042,6 +1121,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     $recordAccessCache,
                     $preloadedEntities,
                     true,
+                    $preloadedAbsent,
+                    $userActorAccessCache,
                 );
             }
         }
@@ -1053,6 +1134,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 Note::LINK_PORTALS,
                 Portal::ENTITY_TYPE,
                 $preloadedEntities,
+                $preloadedAbsent,
             );
 
             foreach ($portalsNotes as $note) {
@@ -1064,15 +1146,87 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     $recordAccessCache,
                     $preloadedEntities,
                     true,
+                    $preloadedAbsent,
+                    $userActorAccessCache,
                 );
             }
         }
 
+        /** @var array<string, string> $noteAuthorUserIds */
+        $noteAuthorUserIds = [];
+        /** @var array<string, array<string, string>> $noteExtraLiveIdsByType */
+        $noteExtraLiveIdsByType = [];
+
+        foreach ($preparedNoteItems as [$entity, $note]) {
+            $rawNoteCreatedById = $note->get('createdById');
+
+            if (is_string($rawNoteCreatedById) && $rawNoteCreatedById !== '') {
+                $noteAuthorUserIds["\0" . $rawNoteCreatedById] = $rawNoteCreatedById;
+            }
+
+            $rawNoteModifiedById = $note->get('modifiedById');
+
+            if (is_string($rawNoteModifiedById) && $rawNoteModifiedById !== '') {
+                $noteAuthorUserIds["\0" . $rawNoteModifiedById] = $rawNoteModifiedById;
+            }
+
+            if (in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true)) {
+                if ($this->canReadScope(Email::ENTITY_TYPE)) {
+                    $rawWrappedEmailId = $note->getData()->emailId ?? null;
+
+                    if (is_string($rawWrappedEmailId) && $rawWrappedEmailId !== '') {
+                        $noteExtraLiveIdsByType[Email::ENTITY_TYPE]["\0" . $rawWrappedEmailId] = $rawWrappedEmailId;
+                    }
+                }
+
+                $outerData = $entity->getData();
+                $pType = $outerData->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
+                $pId = $outerData->{Note::DATA_ATTR_PERSON_ID} ?? null;
+
+                if (
+                    is_string($pType) &&
+                    $pType !== '' &&
+                    is_string($pId) &&
+                    $pId !== '' &&
+                    $this->canReadScope($pType)
+                ) {
+                    if ($pType === User::ENTITY_TYPE) {
+                        $noteAuthorUserIds["\0" . $pId] = $pId;
+                    } else {
+                        $noteExtraLiveIdsByType[$pType]["\0" . $pId] = $pId;
+                    }
+                }
+            }
+        }
+
+        if ($noteExtraLiveIdsByType !== []) {
+            $this->preloadRecordsForChunk($noteExtraLiveIdsByType, false, $preloadedEntities, $preloadedAbsent, true);
+        }
+
+        if ($noteAuthorUserIds !== []) {
+            $this->preloadUsersForChunk($noteAuthorUserIds, $preloadedEntities, $preloadedAbsent);
+        }
+
         foreach ($preparedNoteItems as [$entity, $note, $relatedParentType, $noteHadCreatedBy, $noteHadPerson]) {
-            $this->scrubNoteAuthorFields($note, $user);
+            $this->scrubNoteAuthorFields(
+                $note,
+                $user,
+                $userActorAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                true,
+            );
 
             $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
-            $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote($note, $user);
+            $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote(
+                $note,
+                $user,
+                $recordAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                $userActorAccessCache,
+                true,
+            );
 
             $this->noteAccessControl->apply($note, $user);
 
@@ -1082,14 +1236,47 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $notePersonWasScrubbed = $noteHadPerson && !$this->dataHasPersonAttributes($note->getData());
 
                 if ($emailFromDenied) {
-                    $this->scrubOuterEmailFromFields($entity, $user, scrubFromString: true);
+                    $this->scrubOuterEmailFromFields(
+                        $entity,
+                        $user,
+                        scrubFromString: true,
+                        userActorAccessCache: $userActorAccessCache,
+                        preloadedEntities: $preloadedEntities,
+                        preloadedAbsent: $preloadedAbsent,
+                        useChunkCache: true,
+                    );
                 } elseif (
                     $noteSenderWasScrubbed ||
                     $notePersonWasScrubbed ||
-                    $this->outerNotificationHasUnreadablePerson($entity, $user) ||
-                    $this->outerEmailNotificationHasUnreadableSender($entity, $user, $note->getData())
+                    $this->outerNotificationHasUnreadablePerson(
+                        $entity,
+                        $user,
+                        $recordAccessCache,
+                        $userActorAccessCache,
+                        $preloadedEntities,
+                        $preloadedAbsent,
+                        true,
+                    ) ||
+                    $this->outerEmailNotificationHasUnreadableSender(
+                        $entity,
+                        $user,
+                        $note->getData(),
+                        $recordAccessCache,
+                        $userActorAccessCache,
+                        $preloadedEntities,
+                        $preloadedAbsent,
+                        true,
+                    )
                 ) {
-                    $this->scrubOuterEmailFromFields($entity, $user, scrubFromString: false);
+                    $this->scrubOuterEmailFromFields(
+                        $entity,
+                        $user,
+                        scrubFromString: false,
+                        userActorAccessCache: $userActorAccessCache,
+                        preloadedEntities: $preloadedEntities,
+                        preloadedAbsent: $preloadedAbsent,
+                        useChunkCache: true,
+                    );
                 }
             }
 
@@ -1231,6 +1418,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $pending[] = [$entity, $field, $nameAttribute, $parentType, $parentIdStr, $toSetFetched];
 
                 $liveBucketKey = "\0" . $parentType . "\0" . '0';
+                $withDeletedBucketKey = "\0" . $parentType . "\0" . '1';
                 $idKey = "\0" . $parentIdStr;
                 $preloadedEntity = $preloadedEntities[$liveBucketKey][$idKey] ?? null;
 
@@ -1242,7 +1430,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
                         continue;
                     }
-                } elseif (isset($preloadedAbsent[$liveBucketKey][$idKey])) {
+                } elseif (
+                    isset($preloadedAbsent[$liveBucketKey][$idKey]) ||
+                    isset($preloadedAbsent[$withDeletedBucketKey][$idKey])
+                ) {
                     $nameMap[$parentType][$parentIdStr] = null;
 
                     continue;
@@ -2562,6 +2753,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     /**
      * @param array<string, bool> $recordAccessCache
      * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
      */
     private function filterNoteLinkMultipleField(
         Note $note,
@@ -2571,6 +2764,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         array &$recordAccessCache = [],
         array &$preloadedEntities = [],
         bool $useChunkCache = false,
+        array $preloadedAbsent = [],
+        array &$userActorAccessCache = [],
     ): void {
         $rawIds = $note->get($field . 'Ids');
 
@@ -2600,6 +2795,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     false,
                     $recordAccessCache,
                     $preloadedEntities,
+                    $preloadedAbsent,
+                    $userActorAccessCache,
                 )
                 : $this->canReadRecord($targetEntityType, $id, $viewer);
 
@@ -2653,19 +2850,63 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
     }
 
-    private function scrubNoteAuthorFields(Note $note, ?User $viewer = null): void
-    {
-        $this->scrubNoteCreatedByFields($note, $viewer);
-        $this->scrubNoteModifiedByFields($note, $viewer);
+    /**
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function scrubNoteAuthorFields(
+        Note $note,
+        ?User $viewer = null,
+        array &$userActorAccessCache = [],
+        array $preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
+    ): void {
+        $this->scrubNoteCreatedByFields(
+            $note,
+            $viewer,
+            $userActorAccessCache,
+            $preloadedEntities,
+            $preloadedAbsent,
+            $useChunkCache,
+        );
+        $this->scrubNoteModifiedByFields(
+            $note,
+            $viewer,
+            $userActorAccessCache,
+            $preloadedEntities,
+            $preloadedAbsent,
+            $useChunkCache,
+        );
     }
 
-    private function scrubNoteCreatedByFields(Note $note, ?User $viewer = null): void
-    {
+    /**
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function scrubNoteCreatedByFields(
+        Note $note,
+        ?User $viewer = null,
+        array &$userActorAccessCache = [],
+        array $preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
+    ): void {
         $rawCreatedById = $note->get('createdById');
         $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
 
         if ($createdById !== null) {
-            $actorAccess = $this->resolveUserActorAccess($createdById, $viewer);
+            $actorAccess = $useChunkCache
+                ? $this->resolveUserActorAccessInChunk(
+                    $createdById,
+                    $viewer,
+                    $userActorAccessCache,
+                    $preloadedEntities,
+                    $preloadedAbsent,
+                )
+                : $this->resolveUserActorAccess($createdById, $viewer);
 
             if ($actorAccess === 'system') {
                 return;
@@ -2695,13 +2936,32 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
     }
 
-    private function scrubNoteModifiedByFields(Note $note, ?User $viewer = null): void
-    {
+    /**
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function scrubNoteModifiedByFields(
+        Note $note,
+        ?User $viewer = null,
+        array &$userActorAccessCache = [],
+        array $preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
+    ): void {
         $rawModifiedById = $note->get('modifiedById');
         $modifiedById = is_string($rawModifiedById) && $rawModifiedById !== '' ? $rawModifiedById : null;
 
         if ($modifiedById !== null) {
-            $actorAccess = $this->resolveUserActorAccess($modifiedById, $viewer);
+            $actorAccess = $useChunkCache
+                ? $this->resolveUserActorAccessInChunk(
+                    $modifiedById,
+                    $viewer,
+                    $userActorAccessCache,
+                    $preloadedEntities,
+                    $preloadedAbsent,
+                )
+                : $this->resolveUserActorAccess($modifiedById, $viewer);
 
             if ($actorAccess === 'system') {
                 return;
@@ -2818,10 +3078,19 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         return (bool) ($this->config->get('notificationGrouping') ?? true);
     }
 
+    /**
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
     private function prepareSetFields(
         Notification $entity,
         ?string $relatedType = null,
         ?User $viewer = null,
+        array &$userActorAccessCache = [],
+        array $preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
     ): void {
         $data = $entity->getData();
         $relatedName = $data->relatedName ?? null;
@@ -2864,9 +3133,35 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         $dataUserId = is_string($rawDataUserId) && $rawDataUserId !== '' ? $rawDataUserId : null;
 
         $canReadUserName = $this->canReadEntityName(User::ENTITY_TYPE);
-        $createdByAccess = $createdById !== null ? $this->resolveUserActorAccess($createdById, $viewer) : 'none';
+        $createdByAccess = $createdById !== null
+            ? (
+                $useChunkCache
+                    ? $this->resolveUserActorAccessInChunk(
+                        $createdById,
+                        $viewer,
+                        $userActorAccessCache,
+                        $preloadedEntities,
+                        $preloadedAbsent,
+                    )
+                    : $this->resolveUserActorAccess($createdById, $viewer)
+            )
+            : 'none';
         $dataUserAccess = $dataUserId !== null
-            ? ($dataUserId === $createdById ? $createdByAccess : $this->resolveUserActorAccess($dataUserId, $viewer))
+            ? (
+                $dataUserId === $createdById
+                    ? $createdByAccess
+                    : (
+                        $useChunkCache
+                            ? $this->resolveUserActorAccessInChunk(
+                                $dataUserId,
+                                $viewer,
+                                $userActorAccessCache,
+                                $preloadedEntities,
+                                $preloadedAbsent,
+                            )
+                            : $this->resolveUserActorAccess($dataUserId, $viewer)
+                    )
+            )
             : 'none';
 
         if ($createdByAccess === 'denied') {
@@ -4452,14 +4747,37 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     }
 
     /**
+     * @param array<string, string> $preloadUserIds
+     */
+    private function collectNotificationUserActorIds(
+        Notification $entity,
+        ?stdClass $data,
+        array &$preloadUserIds,
+    ): void {
+        $rawCreatedById = $entity->getCreatedBy()?->getId() ?? $entity->get('createdById');
+
+        if (is_string($rawCreatedById) && $rawCreatedById !== '') {
+            $preloadUserIds["\0" . $rawCreatedById] = $rawCreatedById;
+        }
+
+        $rawDataUserId = $data->userId ?? null;
+
+        if (is_string($rawDataUserId) && $rawDataUserId !== '') {
+            $preloadUserIds["\0" . $rawDataUserId] = $rawDataUserId;
+        }
+    }
+
+    /**
      * @param Note[] $notes
      * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
      */
     private function preloadNoteLinkMultipleRecords(
         array $notes,
         string $field,
         string $targetEntityType,
         array &$preloadedEntities,
+        array &$preloadedAbsent = [],
     ): void {
         /** @var array<string, string> $ids */
         $ids = [];
@@ -4479,7 +4797,79 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         if ($ids !== []) {
-            $this->preloadRecordsForChunk([$targetEntityType => $ids], false, $preloadedEntities);
+            if ($targetEntityType === User::ENTITY_TYPE) {
+                $this->preloadUsersForChunk($ids, $preloadedEntities, $preloadedAbsent);
+            } else {
+                $this->preloadRecordsForChunk([$targetEntityType => $ids], false, $preloadedEntities, $preloadedAbsent, true);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, string> $userIdMap
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function preloadUsersForChunk(
+        array $userIdMap,
+        array &$preloadedEntities,
+        array &$preloadedAbsent,
+    ): void {
+        if ($userIdMap === []) {
+            return;
+        }
+
+        $systemUserId = $this->config->get('systemUserId');
+        /** @var array<string, string> $filteredUserIdMap */
+        $filteredUserIdMap = [];
+
+        foreach ($userIdMap as $key => $userId) {
+            if (is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId) {
+                continue;
+            }
+
+            $filteredUserIdMap[$key] = $userId;
+        }
+
+        if ($filteredUserIdMap === []) {
+            return;
+        }
+
+        $this->preloadRecordsForChunk(
+            [User::ENTITY_TYPE => $filteredUserIdMap],
+            false,
+            $preloadedEntities,
+            $preloadedAbsent,
+            true,
+        );
+
+        $liveBucketKey = "\0" . User::ENTITY_TYPE . "\0" . '0';
+        $withDeletedBucketKey = "\0" . User::ENTITY_TYPE . "\0" . '1';
+        /** @var array<string, string> $missingLiveUserIdMap */
+        $missingLiveUserIdMap = [];
+
+        foreach ($filteredUserIdMap as $key => $userId) {
+            $idKey = "\0" . $userId;
+
+            if (
+                isset($preloadedEntities[$liveBucketKey][$idKey]) ||
+                isset($preloadedEntities[$withDeletedBucketKey][$idKey]) ||
+                isset($preloadedAbsent[$withDeletedBucketKey][$idKey])
+            ) {
+                continue;
+            }
+
+            $missingLiveUserIdMap[$key] = $userId;
+        }
+
+        if ($missingLiveUserIdMap !== []) {
+            $this->preloadRecordsForChunk(
+                [User::ENTITY_TYPE => $missingLiveUserIdMap],
+                true,
+                $preloadedEntities,
+                $preloadedAbsent,
+                true,
+            );
         }
     }
 
@@ -4508,6 +4898,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             $bucketKey = "\0" . $entityType . "\0" . ($includeDeleted ? '1' : '0');
             $liveBucketKey = "\0" . $entityType . "\0" . '0';
+            $withDeletedBucketKey = "\0" . $entityType . "\0" . '1';
 
             /** @var string[] $idsToLoad */
             $idsToLoad = [];
@@ -4520,6 +4911,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 }
 
                 if ($includeDeleted && isset($preloadedEntities[$liveBucketKey][$idKey])) {
+                    continue;
+                }
+
+                if (isset($preloadedAbsent[$bucketKey][$idKey])) {
+                    continue;
+                }
+
+                if (!$includeDeleted && isset($preloadedAbsent[$withDeletedBucketKey][$idKey])) {
                     continue;
                 }
 
@@ -4579,18 +4978,19 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     }
                 }
 
-                if (!$includeDeleted && $trackAbsent && ($returnedNormalizedIds === [] || (!$hasUnmatchedReturnedId && !$hasNonAsciiReturnedId))) {
+                if (
+                    $trackAbsent &&
+                    ($returnedNormalizedIds === [] || (!$hasUnmatchedReturnedId && !$hasNonAsciiReturnedId))
+                ) {
                     foreach ($chunk as $requestedId) {
                         $requestedIdKey = "\0" . $requestedId;
 
                         if (
                             !isset($preloadedEntities[$bucketKey][$requestedIdKey]) &&
+                            preg_match('/[^\x20-\x7E]/', $requestedId) !== 1 &&
                             (
                                 $returnedNormalizedIds === [] ||
-                                (
-                                    !isset($returnedNormalizedIds["\0" . strtolower(rtrim($requestedId, ' '))]) &&
-                                    preg_match('/[^\x20-\x7E]/', $requestedId) !== 1
-                                )
+                                !isset($returnedNormalizedIds["\0" . strtolower(rtrim($requestedId, ' '))])
                             )
                         ) {
                             $preloadedAbsent[$bucketKey][$requestedIdKey] = true;
@@ -4604,6 +5004,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     /**
      * @param array<string, bool> $recordAccessCache
      * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
      */
     private function canReadRecordInChunk(
         string $entityType,
@@ -4612,6 +5014,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         bool $includeDeleted,
         array &$recordAccessCache,
         array &$preloadedEntities,
+        array $preloadedAbsent = [],
+        array &$userActorAccessCache = [],
     ): bool {
         $cacheKey = "\0" . $entityType . "\0" . $id . "\0" . ($includeDeleted ? '1' : '0');
 
@@ -4620,17 +5024,21 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         if ($entityType === User::ENTITY_TYPE) {
-            $systemUserId = $this->config->get('systemUserId');
+            $allowed = $this->resolveUserActorAccessInChunk(
+                $id,
+                $user,
+                $userActorAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+            ) === 'readable';
+            $recordAccessCache[$cacheKey] = $allowed;
 
-            if (is_string($systemUserId) && $systemUserId !== '' && $id === $systemUserId) {
-                $recordAccessCache[$cacheKey] = false;
-
-                return false;
-            }
+            return $allowed;
         }
 
         $idKey = "\0" . $id;
         $bucketKey = "\0" . $entityType . "\0" . ($includeDeleted ? '1' : '0');
+        $withDeletedBucketKey = "\0" . $entityType . "\0" . '1';
         $preloadedEntity = $preloadedEntities[$bucketKey][$idKey] ?? null;
 
         if ($preloadedEntity === null && $includeDeleted) {
@@ -4638,18 +5046,17 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         if ($preloadedEntity instanceof Entity) {
-            if ($entityType === User::ENTITY_TYPE) {
-                if (
-                    ($preloadedEntity instanceof User && $preloadedEntity->isSystem()) ||
-                    !$this->canReadScope(User::ENTITY_TYPE)
-                ) {
-                    $recordAccessCache[$cacheKey] = false;
-
-                    return false;
-                }
-            }
-
             $allowed = $this->getAcl()->tryCheck($preloadedEntity, Table::ACTION_READ);
+            $recordAccessCache[$cacheKey] = $allowed;
+
+            return $allowed;
+        }
+
+        if (
+            isset($preloadedAbsent[$bucketKey][$idKey]) ||
+            (!$includeDeleted && isset($preloadedAbsent[$withDeletedBucketKey][$idKey]))
+        ) {
+            $allowed = $this->canReadMissingRecord($entityType);
             $recordAccessCache[$cacheKey] = $allowed;
 
             return $allowed;
@@ -4989,9 +5396,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return $acl->tryCheck($record, Table::ACTION_READ) ? 'readable' : 'denied';
         }
 
+        return $this->canReadMissingUserActor($viewer) ? 'readable' : 'denied';
+    }
+
+    private function canReadMissingUserActor(?User $viewer = null): bool
+    {
+        $acl = $this->getAcl();
         $hasAllUsersLevel = $acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
 
-        $isEffectiveSuperAdmin = $viewer !== null
+        return $viewer !== null
             ? (
                 $viewer->isSuperAdmin() &&
                 $viewer->isEffectiveAdmin() &&
@@ -5010,8 +5423,77 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $acl->checkAdmin() &&
                 $hasAllUsersLevel
             );
+    }
 
-        return $isEffectiveSuperAdmin ? 'readable' : 'denied';
+    /**
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     * @return 'system'|'readable'|'denied'
+     */
+    private function resolveUserActorAccessInChunk(
+        string $userId,
+        ?User $viewer,
+        array &$userActorAccessCache,
+        array $preloadedEntities,
+        array $preloadedAbsent = [],
+    ): string {
+        $idKey = "\0" . $userId;
+
+        if (isset($userActorAccessCache[$idKey])) {
+            return $userActorAccessCache[$idKey];
+        }
+
+        $systemUserId = $this->config->get('systemUserId');
+
+        if (is_string($systemUserId) && $systemUserId !== '' && $userId === $systemUserId) {
+            $userActorAccessCache[$idKey] = 'system';
+
+            return 'system';
+        }
+
+        $liveBucketKey = "\0" . User::ENTITY_TYPE . "\0" . '0';
+        $withDeletedBucketKey = "\0" . User::ENTITY_TYPE . "\0" . '1';
+        $preloadedEntity = $preloadedEntities[$liveBucketKey][$idKey]
+            ?? $preloadedEntities[$withDeletedBucketKey][$idKey]
+            ?? null;
+
+        if ($preloadedEntity instanceof Entity) {
+            if ($preloadedEntity instanceof User && $preloadedEntity->isSystem()) {
+                $userActorAccessCache[$idKey] = 'system';
+
+                return 'system';
+            }
+
+            if (!$this->canReadScope(User::ENTITY_TYPE)) {
+                $userActorAccessCache[$idKey] = 'denied';
+
+                return 'denied';
+            }
+
+            $access = $this->getAcl()->tryCheck($preloadedEntity, Table::ACTION_READ) ? 'readable' : 'denied';
+            $userActorAccessCache[$idKey] = $access;
+
+            return $access;
+        }
+
+        if (isset($preloadedAbsent[$withDeletedBucketKey][$idKey])) {
+            if (!$this->canReadScope(User::ENTITY_TYPE)) {
+                $userActorAccessCache[$idKey] = 'denied';
+
+                return 'denied';
+            }
+
+            $access = $this->canReadMissingUserActor($viewer) ? 'readable' : 'denied';
+            $userActorAccessCache[$idKey] = $access;
+
+            return $access;
+        }
+
+        $access = $this->resolveUserActorAccess($userId, $viewer);
+        $userActorAccessCache[$idKey] = $access;
+
+        return $access;
     }
 
     private function canReadUserGender(): bool
@@ -5030,9 +5512,40 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         return $acl->checkField(User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
     }
 
-    private function canReadPersonEntity(string $entityType, string $id, ?User $viewer = null): bool
-    {
-        if (!$this->canReadScope($entityType) || !$this->canReadRecord($entityType, $id, $viewer)) {
+    /**
+     * @param array<string, bool> $recordAccessCache
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function canReadPersonEntity(
+        string $entityType,
+        string $id,
+        ?User $viewer = null,
+        array &$recordAccessCache = [],
+        array &$userActorAccessCache = [],
+        array &$preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
+    ): bool {
+        if (!$this->canReadScope($entityType)) {
+            return false;
+        }
+
+        $canRead = $useChunkCache && $viewer !== null
+            ? $this->canReadRecordInChunk(
+                $entityType,
+                $id,
+                $viewer,
+                false,
+                $recordAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                $userActorAccessCache,
+            )
+            : $this->canReadRecord($entityType, $id, $viewer);
+
+        if (!$canRead) {
             return false;
         }
 
@@ -5107,8 +5620,21 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         return strcmp($a, $b) < 0;
     }
 
-    private function canReadWrappedEmailNote(Note $note, ?User $viewer = null): bool
-    {
+    /**
+     * @param array<string, bool> $recordAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     */
+    private function canReadWrappedEmailNote(
+        Note $note,
+        ?User $viewer = null,
+        array &$recordAccessCache = [],
+        array &$preloadedEntities = [],
+        array $preloadedAbsent = [],
+        array &$userActorAccessCache = [],
+        bool $useChunkCache = false,
+    ): bool {
         if (!$this->canReadScope(Email::ENTITY_TYPE)) {
             return false;
         }
@@ -5134,7 +5660,20 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         foreach ($emailIdList as $emailId) {
-            if (!$this->canReadRecord(Email::ENTITY_TYPE, $emailId, $viewer)) {
+            $canReadEmail = $useChunkCache && $viewer !== null
+                ? $this->canReadRecordInChunk(
+                    Email::ENTITY_TYPE,
+                    $emailId,
+                    $viewer,
+                    false,
+                    $recordAccessCache,
+                    $preloadedEntities,
+                    $preloadedAbsent,
+                    $userActorAccessCache,
+                )
+                : $this->canReadRecord(Email::ENTITY_TYPE, $emailId, $viewer);
+
+            if (!$canReadEmail) {
                 return false;
             }
         }
@@ -5153,10 +5692,21 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             property_exists($data, Note::DATA_ATTR_PERSON_NAME);
     }
 
+    /**
+     * @param array<string, bool> $recordAccessCache
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
     private function outerEmailNotificationHasUnreadableSender(
         Notification $entity,
         ?User $viewer = null,
         ?stdClass $noteData = null,
+        array &$recordAccessCache = [],
+        array &$userActorAccessCache = [],
+        array &$preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
     ): bool {
         $data = $entity->getData();
         $hasFromString =
@@ -5184,11 +5734,24 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         }
 
         foreach ($candidateIds as $uid) {
-            if ($this->resolveUserActorAccess($uid, $viewer) === 'system') {
+            $actorAccess = $useChunkCache
+                ? $this->resolveUserActorAccessInChunk($uid, $viewer, $userActorAccessCache, $preloadedEntities, $preloadedAbsent)
+                : $this->resolveUserActorAccess($uid, $viewer);
+
+            if ($actorAccess === 'system') {
                 continue;
             }
 
-            if (!$this->canReadPersonEntity(User::ENTITY_TYPE, $uid, $viewer)) {
+            if (!$this->canReadPersonEntity(
+                User::ENTITY_TYPE,
+                $uid,
+                $viewer,
+                $recordAccessCache,
+                $userActorAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                $useChunkCache,
+            )) {
                 return true;
             }
         }
@@ -5196,8 +5759,21 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         return false;
     }
 
-    private function outerNotificationHasUnreadablePerson(Notification $entity, ?User $viewer = null): bool
-    {
+    /**
+     * @param array<string, bool> $recordAccessCache
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function outerNotificationHasUnreadablePerson(
+        Notification $entity,
+        ?User $viewer = null,
+        array &$recordAccessCache = [],
+        array &$userActorAccessCache = [],
+        array &$preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
+    ): bool {
         $data = $entity->getData();
 
         if (!$data instanceof stdClass) {
@@ -5219,13 +5795,31 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             $pType === '' ||
             !is_string($pId) ||
             $pId === '' ||
-            !$this->canReadPersonEntity($pType, $pId, $viewer);
+            !$this->canReadPersonEntity(
+                $pType,
+                $pId,
+                $viewer,
+                $recordAccessCache,
+                $userActorAccessCache,
+                $preloadedEntities,
+                $preloadedAbsent,
+                $useChunkCache,
+            );
     }
 
+    /**
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
     private function scrubOuterEmailFromFields(
         Notification $entity,
         ?User $viewer = null,
         bool $scrubFromString = true,
+        array &$userActorAccessCache = [],
+        array $preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
     ): void {
         $data = $entity->getData();
 
@@ -5261,14 +5855,35 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
         $rawCreatedById = $entity->get('createdById');
         $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
 
-        if ($createdById === null || $this->resolveUserActorAccess($createdById, $viewer) !== 'system') {
+        $createdByAccess = $createdById === null
+            ? 'none'
+            : (
+                $useChunkCache
+                    ? $this->resolveUserActorAccessInChunk($createdById, $viewer, $userActorAccessCache, $preloadedEntities, $preloadedAbsent)
+                    : $this->resolveUserActorAccess($createdById, $viewer)
+            );
+
+        if ($createdByAccess !== 'system') {
             $entity->clear('createdById');
             $entity->clear('createdByName');
         }
     }
 
-    private function scrubEmailReceivedNotification(Notification $entity, ?User $viewer = null): void
-    {
+    /**
+     * @param array<string, bool> $recordAccessCache
+     * @param array<string, 'system'|'readable'|'denied'> $userActorAccessCache
+     * @param array<string, array<string, ?Entity>> $preloadedEntities
+     * @param array<string, array<string, true>> $preloadedAbsent
+     */
+    private function scrubEmailReceivedNotification(
+        Notification $entity,
+        ?User $viewer = null,
+        array &$recordAccessCache = [],
+        array &$userActorAccessCache = [],
+        array &$preloadedEntities = [],
+        array $preloadedAbsent = [],
+        bool $useChunkCache = false,
+    ): void {
         $data = $entity->getData();
         $cloned = $data instanceof stdClass ? clone $data : null;
         $changed = false;
@@ -5307,7 +5922,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             $rawCreatedById = $entity->get('createdById');
             $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
 
-            if ($createdById === null || $this->resolveUserActorAccess($createdById, $viewer) !== 'system') {
+            $createdByAccess = $createdById === null
+                ? 'none'
+                : (
+                    $useChunkCache
+                        ? $this->resolveUserActorAccessInChunk($createdById, $viewer, $userActorAccessCache, $preloadedEntities, $preloadedAbsent)
+                        : $this->resolveUserActorAccess($createdById, $viewer)
+                );
+
+            if ($createdByAccess !== 'system') {
                 $entity->clear('createdById');
                 $entity->clear('createdByName');
             }
@@ -5324,12 +5947,33 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $pType === '' ||
                 !is_string($pId) ||
                 $pId === '' ||
-                !$this->canReadPersonEntity($pType, $pId, $viewer)
+                !$this->canReadPersonEntity(
+                    $pType,
+                    $pId,
+                    $viewer,
+                    $recordAccessCache,
+                    $userActorAccessCache,
+                    $preloadedEntities,
+                    $preloadedAbsent,
+                    $useChunkCache,
+                )
             );
 
             if (
                 $personUnreadable ||
-                (!$hasPerson && $this->outerEmailNotificationHasUnreadableSender($entity, $viewer, $cloned))
+                (
+                    !$hasPerson &&
+                    $this->outerEmailNotificationHasUnreadableSender(
+                        $entity,
+                        $viewer,
+                        $cloned,
+                        $recordAccessCache,
+                        $userActorAccessCache,
+                        $preloadedEntities,
+                        $preloadedAbsent,
+                        $useChunkCache,
+                    )
+                )
             ) {
                 foreach ([
                     'userId',
@@ -5348,7 +5992,15 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 $rawCreatedById = $entity->get('createdById');
                 $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
 
-                if ($createdById === null || $this->resolveUserActorAccess($createdById, $viewer) !== 'system') {
+                $createdByAccess = $createdById === null
+                    ? 'none'
+                    : (
+                        $useChunkCache
+                            ? $this->resolveUserActorAccessInChunk($createdById, $viewer, $userActorAccessCache, $preloadedEntities, $preloadedAbsent)
+                            : $this->resolveUserActorAccess($createdById, $viewer)
+                    );
+
+                if ($createdByAccess !== 'system') {
                     $entity->clear('createdById');
                     $entity->clear('createdByName');
                 }

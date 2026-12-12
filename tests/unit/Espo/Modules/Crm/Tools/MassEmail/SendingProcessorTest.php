@@ -1086,6 +1086,107 @@ class SendingProcessorTest extends TestCase
         $processor->process($massEmail, true);
     }
 
+    public function testPreloadTargetsResolvesCaseAndPadSpaceMismatchedIdsViaDbNativeGetById(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-ci',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $qCaseDiff = $this->createQueueItem('qi-ci', 'me-ci', 'Contact', 'CONTACT1');
+        $qExactSameChunk = $this->createQueueItem('qi-exact', 'me-ci', 'Contact', 'contact1');
+        $qPadSpace = $this->createQueueItem('qi-pad', 'me-ci', 'Contact', 'contact2   ');
+        $qOptedOutCaseDiff = $this->createQueueItem('qi-optout', 'me-ci', 'Contact', 'CONTACT3');
+        $qMissing = $this->createQueueItem('qi-missing', 'me-ci', 'Contact', 'c-missing');
+
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$qCaseDiff, $qExactSameChunk, $qPadSpace, $qOptedOutCaseDiff, $qMissing],
+            targetsByType: [
+                'Contact' => [
+                    "\0contact1" => $this->createTarget('Contact', 'contact1', 'alice@example.com'),
+                    "\0contact2" => $this->createTarget('Contact', 'contact2', 'bob@example.com'),
+                    "\0contact3" => $this->createTarget('Contact', 'contact3', 'opted@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'alice@example.com' => [['lower' => 'alice@example.com', 'invalid' => 0, 'optOut' => 0]],
+                'bob@example.com' => [['lower' => 'bob@example.com', 'invalid' => 0, 'optOut' => 0]],
+                'opted@example.com' => [['lower' => 'opted@example.com', 'invalid' => 0, 'optOut' => 1]],
+            ],
+            state: $state,
+            caseInsensitivePadSpaceTargets: true,
+        );
+
+        $processor->process($massEmail);
+
+        // MariaDB CI/PAD-SPACE mismatched IDs must resolve via DB-native getById() and send, not fail!
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qCaseDiff->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qExactSameChunk->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qPadSpace->getStatus());
+        // Opted-out target resolved via fallback must also be included in preloadEmailAddressStatusMap().
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qOptedOutCaseDiff->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qMissing->getStatus());
+
+        $this->assertSame(0, $state['getByAddressCalls']);
+        $this->assertCount(3, $state['sentEmails']);
+        $this->assertSame(
+            ['alice@example.com', 'alice@example.com', 'bob@example.com'],
+            array_map(static fn (Email $e): mixed => $e->get('to'), $state['sentEmails']),
+        );
+        $this->assertContains(['Contact', 'CONTACT1'], $state['targetRepoGetByIdIds']);
+        $this->assertContains(['Contact', 'contact2   '], $state['targetRepoGetByIdIds']);
+        $this->assertContains(['Contact', 'CONTACT3'], $state['targetRepoGetByIdIds']);
+        $this->assertNotContains(['Contact', 'contact1'], $state['targetRepoGetByIdIds']);
+    }
+
+    public function testPreloadTargetsPreservesPostgresqlCaseSensitiveSafetyWithoutCrossContamination(): void
+    {
+        $campaignCalls = 0;
+        $massEmail = $this->createMassEmail(
+            id: 'me-pg-cs',
+            campaign: null,
+            emailTemplate: $this->createEmailTemplate(),
+            campaignCallCounter: $campaignCalls,
+        );
+
+        $qExact = $this->createQueueItem('qi-exact', 'me-pg-cs', 'Contact', 'contact1');
+        $qUpper = $this->createQueueItem('qi-upper', 'me-pg-cs', 'Contact', 'CONTACT1');
+        $qPadded = $this->createQueueItem('qi-pad', 'me-pg-cs', 'Contact', 'contact1 ');
+
+        $state = [];
+        $processor = $this->createProcessor(
+            queueItems: [$qExact, $qUpper, $qPadded],
+            targetsByType: [
+                'Contact' => [
+                    "\0contact1" => $this->createTarget('Contact', 'contact1', 'alice@example.com'),
+                ],
+            ],
+            emailAddressRowsByLower: [
+                'alice@example.com' => [['lower' => 'alice@example.com', 'invalid' => 'f', 'optOut' => 'f']],
+            ],
+            state: $state,
+            caseInsensitivePadSpaceTargets: false,
+        );
+
+        $processor->process($massEmail);
+
+        // Under PG CS, only exact 'contact1' sends; 'CONTACT1' and 'contact1 ' must consult DB getById()
+        // and fail without cross-contaminating 'contact1'!
+        $this->assertSame(EmailQueueItem::STATUS_SENT, $qExact->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qUpper->getStatus());
+        $this->assertSame(EmailQueueItem::STATUS_FAILED, $qPadded->getStatus());
+        $this->assertCount(1, $state['sentEmails']);
+        $this->assertSame('alice@example.com', $state['sentEmails'][0]->get('to'));
+        $this->assertSame(
+            [['Contact', 'CONTACT1'], ['Contact', 'contact1 ']],
+            $state['targetRepoGetByIdIds'],
+        );
+    }
+
     private function createCampaign(
         string $id,
         string $type,
@@ -1246,10 +1347,12 @@ class SendingProcessorTest extends TestCase
         ?array $chunkPendingIds = null,
         bool $actingUserActive = true,
         ?callable $canReadEntityCallback = null,
+        bool $caseInsensitivePadSpaceTargets = false,
     ): SendingProcessor {
         $state = [
             'trackingUrlFindCalls' => 0,
             'targetGetByIdCalls' => 0,
+            'targetRepoGetByIdIds' => [],
             'targetBatchQueries' => [],
             'getByAddressCalls' => 0,
             'pendingCheckQueries' => [],
@@ -1555,26 +1658,55 @@ class SendingProcessorTest extends TestCase
             static fn (): Email => new Email(Email::ENTITY_TYPE, $emailDefs)
         );
 
-        $createTargetRdbRepo = function (string $entityType) use ($targetsByType, &$state): RDBRepository {
+        $createTargetRdbRepo = function (string $entityType) use ($targetsByType, $caseInsensitivePadSpaceTargets, &$state): RDBRepository {
+            $findTargetById = static function (string $id) use ($entityType, $targetsByType, $caseInsensitivePadSpaceTargets): ?Entity {
+                if (!$caseInsensitivePadSpaceTargets) {
+                    return $targetsByType[$entityType]["\0" . $id] ?? null;
+                }
+
+                $needle = strtolower(rtrim($id, ' '));
+
+                foreach ($targetsByType[$entityType] ?? [] as $entity) {
+                    if (strtolower(rtrim($entity->getId(), ' ')) === $needle) {
+                        return $entity;
+                    }
+                }
+
+                return null;
+            };
+
             $repo = $this->createMock(RDBRepository::class);
             $repo->method('where')->willReturnCallback(
-                function (array $where) use ($entityType, $targetsByType, &$state): RDBSelectBuilder {
+                function (array $where) use ($entityType, $findTargetById, &$state): RDBSelectBuilder {
                     $ids = $where[Attribute::ID] ?? [];
                     $this->assertIsArray($ids);
                     $state['targetBatchQueries'][$entityType][] = $ids;
 
-                    $found = [];
+                    $foundByStoredId = [];
 
                     foreach ($ids as $id) {
-                        if (is_string($id) && isset($targetsByType[$entityType]["\0" . $id])) {
-                            $found[] = $targetsByType[$entityType]["\0" . $id];
+                        if (!is_string($id)) {
+                            continue;
+                        }
+
+                        $entity = $findTargetById($id);
+
+                        if ($entity !== null) {
+                            $foundByStoredId["\0" . $entity->getId()] = $entity;
                         }
                     }
 
                     $sb = $this->createMock(RDBSelectBuilder::class);
-                    $sb->method('find')->willReturn(new EntityCollection($found, $entityType));
+                    $sb->method('find')->willReturn(new EntityCollection(array_values($foundByStoredId), $entityType));
 
                     return $sb;
+                }
+            );
+            $repo->method('getById')->willReturnCallback(
+                static function (string $id) use ($entityType, $findTargetById, &$state): ?Entity {
+                    $state['targetRepoGetByIdIds'][] = [$entityType, $id];
+
+                    return $findTargetById($id);
                 }
             );
 

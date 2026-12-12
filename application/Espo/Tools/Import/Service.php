@@ -379,26 +379,78 @@ class Service
 
             /** @var array<string, Entity> $foundById */
             $foundById = [];
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
 
             foreach ($entityList as $entity) {
                 if (!$entity->hasId()) {
                     continue;
                 }
 
-                $foundById["\0" . $entity->getId()] = $entity;
+                $canonicalId = $entity->getId();
+                $exactKey = "\0" . $canonicalId;
+                $foundById[$exactKey] = $entity;
+                $returnedCount++;
+
+                if (!array_key_exists($exactKey, $entityIdMap)) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $canonicalId) === 1) {
+                    $hasNonAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($canonicalId, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($canonicalId, ' '), 'UTF-8')] = true;
             }
 
             /** @var list<Entity> $foundEntities */
             $foundEntities = [];
+            /** @var array<string, true> $seenCanonicalKeys */
+            $seenCanonicalKeys = [];
+            /** @var array<string, list<string>> $requestedIdsByCanonicalKey */
+            $requestedIdsByCanonicalKey = [];
 
             foreach ($uniqueIds as $entityId) {
                 $idKey = "\0" . $entityId;
+                $entity = $foundById[$idKey] ?? null;
 
-                if (!isset($foundById[$idKey])) {
+                if (
+                    $entity === null &&
+                    $returnedCount > 0 &&
+                    $this->shouldFallbackCollationLookup(
+                        $entityId,
+                        $unmatchedReturnedCount,
+                        $hasNonAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    $fallbackEntity = $repository->getById($entityId);
+
+                    if ($fallbackEntity instanceof Entity && $fallbackEntity->hasId()) {
+                        $entity = $fallbackEntity;
+                    }
+                }
+
+                if ($entity === null) {
                     continue;
                 }
 
-                $foundEntities[] = $foundById[$idKey];
+                $canonicalKey = "\0" . $entity->getId();
+                $requestedIdsByCanonicalKey[$canonicalKey][] = $entityId;
+
+                if (isset($seenCanonicalKeys[$canonicalKey])) {
+                    continue;
+                }
+
+                $seenCanonicalKeys[$canonicalKey] = true;
+                $foundEntities[] = $entity;
             }
 
             if ($foundEntities === []) {
@@ -407,6 +459,8 @@ class Service
 
             /** @var list<string> $removedIds */
             $removedIds = [];
+            /** @var array<string, string> $removedImportEntityIdMap */
+            $removedImportEntityIdMap = [];
 
             try {
                 foreach ($foundEntities as $entity) {
@@ -423,7 +477,15 @@ class Service
                         SaveOption::IMPORT => true,
                     ]);
 
-                    $removedIds[] = $entity->getId();
+                    $canonicalId = $entity->getId();
+                    $canonicalKey = "\0" . $canonicalId;
+                    $removedIds[] = $canonicalId;
+                    $removedImportEntityIdMap[$canonicalKey] = $canonicalId;
+
+                    foreach ($requestedIdsByCanonicalKey[$canonicalKey] ?? [] as $requestedId) {
+                        $removedImportEntityIdMap["\0" . $requestedId] = $requestedId;
+                    }
+
                     $deletedCount++;
                 }
             } finally {
@@ -438,10 +500,44 @@ class Service
                         );
                     }
 
-                    $this->deleteImportEntityRecords($importId, $entityType, $removedIds);
+                    $removedImportEntityIds = array_values($removedImportEntityIdMap);
+
+                    if ($removedImportEntityIds !== []) {
+                        $this->deleteImportEntityRecords($importId, $entityType, $removedImportEntityIds);
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * Conservative guard for triggering DB-native single-ID fallback when a batch IN() query
+     * returned rows that did not match a requested ID by exact binary key (e.g. MariaDB
+     * CI/AI/PAD-SPACE collations). Never guesses in PHP so PostgreSQL CS isolation is preserved.
+     *
+     * @param array<string, true> $returnedFoldedSet
+     * @param array<string, true> $returnedTrimmedSet
+     */
+    private function shouldFallbackCollationLookup(
+        string $requestedId,
+        int $unmatchedReturnedCount,
+        bool $hasNonAsciiReturned,
+        array $returnedFoldedSet,
+        array $returnedTrimmedSet,
+    ): bool {
+        if ($unmatchedReturnedCount > 0 || $hasNonAsciiReturned) {
+            return true;
+        }
+
+        if (preg_match('/[^\x20-\x7E]/', $requestedId) === 1) {
+            return true;
+        }
+
+        if (isset($returnedFoldedSet["\0" . mb_strtolower($requestedId, 'UTF-8')])) {
+            return true;
+        }
+
+        return isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($requestedId, ' '), 'UTF-8')]);
     }
 
     /**

@@ -3203,4 +3203,906 @@ class RecordServiceTest extends TestCase
         // Only genuinely missing notifications deleted; 'notif-upper' preserved; 'notif-pg-missing' NEVER cross-contaminated with 'pgnote'!
         $this->assertSame(['notif-pg-missing', 'notif-unrelated-missing'], $removedIds);
     }
+
+    /**
+     * @param array<string, CoreEntity> $liveRecordsById
+     * @param array<string, CoreEntity> $deletedRecordsById
+     * @param array<string, mixed> $stats
+     * @param-out array{
+     *   findCalls: int,
+     *   withDeletedFindCalls: int,
+     *   findOneCalls: int,
+     *   getByIdCalls: int,
+     *   whereIdBatches: array<int, string[]>,
+     *   withDeletedWhereIdBatches: array<int, string[]>,
+     * } $stats
+     * @return RDBRepository<CoreEntity>&MockObject
+     */
+    private function createRecordRepositoryWithDeleted(
+        string $entityType,
+        array $liveRecordsById,
+        array $deletedRecordsById,
+        array &$stats,
+    ): RDBRepository {
+        $stats = [
+            'findCalls' => 0,
+            'withDeletedFindCalls' => 0,
+            'findOneCalls' => 0,
+            'getByIdCalls' => 0,
+            'whereIdBatches' => [],
+            'withDeletedWhereIdBatches' => [],
+        ];
+
+        $allRecordsById = $liveRecordsById + $deletedRecordsById;
+
+        /** @var RDBRepository<CoreEntity>&MockObject $repo */
+        $repo = $this->createMock(RDBRepository::class);
+
+        $repo->method('getById')
+            ->willReturnCallback(static function (string $id) use ($liveRecordsById, &$stats): ?CoreEntity {
+                $stats['getByIdCalls']++;
+
+                return $liveRecordsById[$id] ?? null;
+            });
+
+        $createBuilder = function (
+            ?array $initialWhere = null,
+            bool $withDeleted = false,
+        ) use ($entityType, $liveRecordsById, $allRecordsById, &$stats): RDBSelectBuilder {
+            $whereIds = [];
+
+            if (is_array($initialWhere) && array_key_exists(Attribute::ID, $initialWhere)) {
+                $rawIds = $initialWhere[Attribute::ID];
+                $whereIds = is_array($rawIds) ? $rawIds : [$rawIds];
+            }
+
+            /** @var RDBSelectBuilder<CoreEntity>&MockObject $builder */
+            $builder = $this->createMock(RDBSelectBuilder::class);
+
+            $builder->method('select')->willReturnSelf();
+            $builder->method('sth')->willReturnSelf();
+
+            $builder->method('where')
+                ->willReturnCallback(static function (mixed $clause) use (&$whereIds, $builder): RDBSelectBuilder {
+                    if (is_array($clause) && array_key_exists(Attribute::ID, $clause)) {
+                        $rawIds = $clause[Attribute::ID];
+                        $whereIds = is_array($rawIds) ? $rawIds : [$rawIds];
+                    }
+
+                    return $builder;
+                });
+
+            $builder->method('find')
+                ->willReturnCallback(static function () use (
+                    $entityType,
+                    $liveRecordsById,
+                    $allRecordsById,
+                    $withDeleted,
+                    &$whereIds,
+                    &$stats,
+                ): EntityCollection {
+                    $ids = array_values(array_map('strval', $whereIds));
+
+                    if ($withDeleted) {
+                        $stats['withDeletedFindCalls']++;
+                        $stats['withDeletedWhereIdBatches'][] = $ids;
+                    } else {
+                        $stats['findCalls']++;
+                        $stats['whereIdBatches'][] = $ids;
+                    }
+
+                    $pool = $withDeleted ? $allRecordsById : $liveRecordsById;
+                    $matched = [];
+
+                    foreach ($ids as $id) {
+                        if (isset($pool[$id])) {
+                            $matched[] = $pool[$id];
+                        }
+                    }
+
+                    return new EntityCollection($matched, $entityType);
+                });
+
+            $builder->method('findOne')
+                ->willReturnCallback(static function () use (
+                    $liveRecordsById,
+                    $allRecordsById,
+                    $withDeleted,
+                    &$whereIds,
+                    &$stats,
+                ): ?CoreEntity {
+                    $stats['findOneCalls']++;
+                    $pool = $withDeleted ? $allRecordsById : $liveRecordsById;
+
+                    foreach ($whereIds as $id) {
+                        $idStr = (string) $id;
+
+                        if (isset($pool[$idStr])) {
+                            return $pool[$idStr];
+                        }
+                    }
+
+                    return null;
+                });
+
+            return $builder;
+        };
+
+        $repo->method('select')
+            ->willReturnCallback(static fn (): RDBSelectBuilder => $createBuilder(null, false));
+
+        $repo->method('where')
+            ->willReturnCallback(static fn (mixed $clause): RDBSelectBuilder => $createBuilder(
+                is_array($clause) ? $clause : null,
+                false,
+            ));
+
+        $repo->method('clone')
+            ->willReturnCallback(static function (Select $query) use ($createBuilder): RDBSelectBuilder {
+                $raw = $query->getRaw();
+                $where = is_array($raw['whereClause'] ?? null) ? $raw['whereClause'] : null;
+                $withDeleted = !empty($raw['withDeleted']);
+
+                return $createBuilder($where, $withDeleted);
+            });
+
+        return $repo;
+    }
+
+    public function testPrepareCollectionAvoidsMissingRecordNPlusOneForDeletedCasesAndNoteLinkMultipleAttachments(): void
+    {
+        foreach ([Table::LEVEL_ALL, Table::LEVEL_TEAM] as $aclLevel) {
+            $viewer = $this->createUser('u-missing-' . $aclLevel);
+            $notesById = [];
+            $notifications = [];
+
+            // 10 TYPE_ASSIGN notifications referencing 10 distinct deleted Cases + 10 TYPE_NOTE notifications
+            // referencing 10 distinct deleted Cases (both relatedParent and note related) + 10 deleted Attachments,
+            // plus 1 TYPE_ENTITY_REMOVED referencing a completely-missing (hard-deleted) Case.
+            for ($i = 1; $i <= 10; $i++) {
+                $notifications[] = $this->createNotification('notif-assign-del-' . $i, [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'case-del-assign-' . $i,
+                ]);
+            }
+
+            for ($i = 1; $i <= 10; $i++) {
+                $noteId = 'note-del-case-' . $i;
+                $notesById[$noteId] = $this->createNote($noteId, [
+                    'type' => Note::TYPE_POST,
+                    'isGlobal' => false,
+                    'parentType' => 'Case',
+                    'parentId' => 'case-del-parent-' . $i,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'case-del-rel-' . $i,
+                ]);
+
+                $notifications[] = $this->createNotification('notif-note-del-' . $i, [
+                    'type' => Notification::TYPE_NOTE,
+                    'relatedType' => Note::ENTITY_TYPE,
+                    'relatedId' => $noteId,
+                    'relatedParentType' => 'Case',
+                    'relatedParentId' => 'case-del-parent-' . $i,
+                ]);
+            }
+
+            $notifications[] = $this->createNotification('notif-removed-hard-del', [
+                'type' => Notification::TYPE_ENTITY_REMOVED,
+                'relatedType' => 'Case',
+                'relatedId' => 'case-hard-deleted-1',
+            ]);
+
+            $noteStats = [];
+            $caseStats = [];
+            $attachmentStats = [];
+            $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, $notesById, $noteStats);
+            $caseRepo = $this->createRecordRepositoryWithDeleted('Case', [], [], $caseStats);
+            $attachmentRepo = $this->createRecordRepositoryWithDeleted(Attachment::ENTITY_TYPE, [], [], $attachmentStats);
+
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->method('execute')->willReturnCallback(function (Query $query): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+
+                if ($query->getFrom() === Attachment::ENTITY_TYPE) {
+                    $rows = [];
+
+                    for ($i = 1; $i <= 10; $i++) {
+                        $rows[] = [
+                            'id' => 'att-del-' . $i,
+                            'name' => 'deleted-' . $i . '.pdf',
+                            'type' => 'application/pdf',
+                            '__ownerId' => 'note-del-case-' . $i,
+                        ];
+                    }
+
+                    return $this->createStatementFromRows($rows);
+                }
+
+                return $this->createStatementFromRows([]);
+            });
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getDefs')->willReturn($this->ormDefs);
+            $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
+            $em->method('getEntityFactory')->willReturn($this->entityFactory);
+            $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+            $em->method('hasRepository')->willReturn(true);
+            $em->method('getRepository')->willReturnCallback(
+                static fn (string $type): RDBRepository => match ($type) {
+                    'Case' => $caseRepo,
+                    Attachment::ENTITY_TYPE => $attachmentRepo,
+                    default => throw new \RuntimeException("Unexpected repository $type"),
+                }
+            );
+            // ZERO N+1 getEntityById() calls for any deleted Case or deleted Attachment!
+            $em->expects($this->never())->method('getEntityById');
+
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkScope')->willReturn(true);
+            $acl->method('tryCheck')->willReturn(true);
+            $acl->method('checkField')->willReturn(true);
+            $acl->method('getLevel')->willReturn($aclLevel);
+            $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+            $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+            $acl->method('checkAdmin')->willReturn(false);
+
+            $service = new RecordService(
+                $em,
+                $acl,
+                $this->metadata,
+                $this->noteAccessControl,
+                $this->selectBuilderFactory,
+                $this->config,
+                $this->preferencesProvider,
+            );
+
+            $result = $service->prepareCollection(
+                new EntityCollection($notifications, Notification::ENTITY_TYPE),
+                $viewer,
+            );
+
+            $items = [...$result];
+
+            $this->assertSame(0, $caseStats['findOneCalls'], 'No single-row withDeleted()->findOne() fallback for missing Cases');
+            $this->assertSame(1, $caseStats['withDeletedFindCalls'], 'TYPE_ENTITY_REMOVED preloads missing Case in 1 batch');
+
+            if ($aclLevel === Table::LEVEL_ALL) {
+                $this->assertCount(21, $items, 'LEVEL_ALL canReadMissingRecord() keeps missing-record notifications');
+                $this->assertSame(2, $caseStats['findCalls'], '1 preload for notification Cases + 1 preload for note related Cases, 0 duplicate parentName re-query');
+                $this->assertSame(1, $attachmentStats['findCalls'], 'All 10 deleted Attachments preloaded in 1 batch query');
+
+                /** @var stdClass $noteData */
+                $noteData = $items[10]->get('noteData');
+                $this->assertSame(['att-del-1'], $noteData->attachmentsIds);
+                $this->assertNull($noteData->parentName ?? null);
+                $this->assertNull($noteData->relatedName ?? null);
+            } else {
+                $this->assertCount(0, $items, 'LEVEL_TEAM canReadMissingRecord() denies all missing-record notifications');
+                $this->assertSame(1, $caseStats['findCalls'], 'All 20 notification Cases checked in 1 batch query');
+                $this->assertSame(0, $attachmentStats['findCalls']);
+            }
+        }
+    }
+
+    public function testPrepareCollectionAvoidsDeletedUserActorNPlusOneAndPreservesSoftDeletedVsMissingSemantics(): void
+    {
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['createdById'] = ['type' => AttributeType::FOREIGN_ID];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['createdByName'] = ['type' => AttributeType::VARCHAR];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['createdByGender'] = ['type' => AttributeType::VARCHAR];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['modifiedById'] = ['type' => AttributeType::FOREIGN_ID];
+        $this->rawDefsMap[Note::ENTITY_TYPE]['attributes']['modifiedByName'] = ['type' => AttributeType::VARCHAR];
+        $this->rebuildDefs();
+
+        $softDeletedAllowed = $this->createUser('u-soft-ok');
+        $softDeletedAllowed->set('deleted', true);
+        $softDeletedDenied = $this->createUser('u-soft-denied');
+        $softDeletedDenied->set('deleted', true);
+        $softDeletedSystem = $this->createUser('u-soft-system');
+        $softDeletedSystem->set('type', User::TYPE_SYSTEM);
+        $softDeletedSystem->set('deleted', true);
+
+        $liveCase = $this->createGenericEntity('Case', 'case-live-1', ['name' => 'Live Case']);
+
+        $scenarios = [
+            'regular' => [
+                'viewerType' => User::TYPE_REGULAR,
+                'checkAdmin' => false,
+                'expectMissingReadable' => false,
+            ],
+            'non_super_admin' => [
+                'viewerType' => User::TYPE_ADMIN,
+                'checkAdmin' => true,
+                'expectMissingReadable' => false,
+            ],
+            'super_admin' => [
+                'viewerType' => User::TYPE_SUPER_ADMIN,
+                'checkAdmin' => true,
+                'expectMissingReadable' => true,
+            ],
+        ];
+
+        foreach ($scenarios as $scenarioName => $cfg) {
+            $viewer = $this->createUser('u-viewer-' . $scenarioName);
+            $viewer->set('type', $cfg['viewerType']);
+
+            $noteSoftOk = $this->createNote('note-u-soft-ok', [
+                'type' => Note::TYPE_POST,
+                'isGlobal' => false,
+                'targetType' => Note::TARGET_USERS,
+                'createdById' => 'u-soft-ok',
+                'createdByName' => 'Soft OK',
+                'modifiedById' => 'u-missing-actor',
+                'modifiedByName' => 'Missing Mod',
+            ]);
+            $noteSoftSys = $this->createNote('note-u-soft-sys', [
+                'type' => Note::TYPE_POST,
+                'isGlobal' => true,
+                'createdById' => 'u-soft-system',
+                'createdByName' => 'System Bot',
+            ]);
+
+            $notifications = [
+                // Soft-deleted readable User actor
+                $this->createNotification('n-soft-ok', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'case-live-1',
+                    'createdById' => 'u-soft-ok',
+                    'data' => (object) [
+                        'userId' => 'u-soft-ok',
+                        'userName' => 'Soft OK',
+                        'createdByName' => 'Soft OK',
+                    ],
+                ]),
+                // Soft-deleted denied User actor (MUST be denied even for super-admin when tryCheck denies!)
+                $this->createNotification('n-soft-denied', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'case-live-1',
+                    'createdById' => 'u-soft-denied',
+                    'data' => (object) [
+                        'userId' => 'u-soft-denied',
+                        'userName' => 'Soft Denied',
+                        'createdByName' => 'Soft Denied',
+                    ],
+                ]),
+                // Soft-deleted system User actor (MUST resolve to 'system' -> preserved for ALL viewers!)
+                $this->createNotification('n-soft-sys', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'case-live-1',
+                    'createdById' => 'u-soft-system',
+                    'data' => (object) [
+                        'userId' => 'u-soft-system',
+                        'userName' => 'System Bot',
+                        'createdByName' => 'System Bot',
+                    ],
+                ]),
+                // Completely-missing (hard-deleted) User actor
+                $this->createNotification('n-hard-missing', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'case-live-1',
+                    'createdById' => 'u-missing-actor',
+                    'data' => (object) [
+                        'userId' => 'u-missing-actor',
+                        'userName' => 'Ghost User',
+                        'createdByName' => 'Ghost User',
+                    ],
+                ]),
+                // Related User record notifications (soft-deleted vs completely-missing)
+                $this->createNotification('n-rel-user-soft-ok', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => User::ENTITY_TYPE,
+                    'relatedId' => 'u-soft-ok',
+                ]),
+                $this->createNotification('n-rel-user-missing', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => User::ENTITY_TYPE,
+                    'relatedId' => 'u-missing-rel',
+                ]),
+                // Notes with deleted User authors + deleted User link-multiple targets
+                $this->createNotification('n-note-soft-ok', [
+                    'type' => Notification::TYPE_NOTE,
+                    'relatedType' => Note::ENTITY_TYPE,
+                    'relatedId' => 'note-u-soft-ok',
+                ]),
+                $this->createNotification('n-note-soft-sys', [
+                    'type' => Notification::TYPE_NOTE,
+                    'relatedType' => Note::ENTITY_TYPE,
+                    'relatedId' => 'note-u-soft-sys',
+                ]),
+            ];
+
+            $noteStats = [];
+            $caseStats = [];
+            $userStats = [];
+            $noteRepo = $this->createRecordRepository(Note::ENTITY_TYPE, [
+                'note-u-soft-ok' => $noteSoftOk,
+                'note-u-soft-sys' => $noteSoftSys,
+            ], $noteStats);
+            $caseRepo = $this->createRecordRepositoryWithDeleted('Case', ['case-live-1' => $liveCase], [], $caseStats);
+            $userRepo = $this->createRecordRepositoryWithDeleted(
+                User::ENTITY_TYPE,
+                [],
+                [
+                    'u-soft-ok' => $softDeletedAllowed,
+                    'u-soft-denied' => $softDeletedDenied,
+                    'u-soft-system' => $softDeletedSystem,
+                ],
+                $userStats,
+            );
+
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->method('execute')->willReturnCallback(function (Query $query): PDOStatement {
+                $this->assertInstanceOf(Select::class, $query);
+
+                if ($query->getFrom() === User::ENTITY_TYPE) {
+                    return $this->createStatementFromRows([
+                        ['id' => 'u-soft-ok', 'name' => 'Soft OK', 'userName' => 'softok', '__ownerId' => 'note-u-soft-ok'],
+                        ['id' => 'u-soft-denied', 'name' => 'Soft Denied', 'userName' => 'softden', '__ownerId' => 'note-u-soft-ok'],
+                        ['id' => 'u-soft-system', 'name' => 'System Bot', 'userName' => 'sysbot', '__ownerId' => 'note-u-soft-ok'],
+                        ['id' => 'u-missing-link', 'name' => 'Missing Link', 'userName' => 'missinglink', '__ownerId' => 'note-u-soft-ok'],
+                    ]);
+                }
+
+                return $this->createStatementFromRows([]);
+            });
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getDefs')->willReturn($this->ormDefs);
+            $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
+            $em->method('getEntityFactory')->willReturn($this->entityFactory);
+            $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+            $em->method('hasRepository')->willReturn(true);
+            $em->method('getRepository')->willReturnCallback(
+                static fn (string $type): RDBRepository => match ($type) {
+                    'Case' => $caseRepo,
+                    User::ENTITY_TYPE => $userRepo,
+                    Attachment::ENTITY_TYPE => $caseRepo,
+                    default => throw new \RuntimeException("Unexpected repository $type"),
+                }
+            );
+
+            // MUST NOT trigger any N+1 getEntityById() or 2N+1 withDeleted()->findOne() calls!
+            $em->expects($this->never())->method('getEntityById');
+
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkScope')->willReturn(true);
+            $acl->method('checkField')->willReturn(true);
+            $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+            $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+            $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+            $acl->method('checkAdmin')->willReturn($cfg['checkAdmin']);
+            $acl->method('tryCheck')->willReturnCallback(
+                static fn (mixed $subject): bool => !($subject instanceof Entity && $subject->getId() === 'u-soft-denied')
+            );
+
+            $service = new RecordService(
+                $em,
+                $acl,
+                $this->metadata,
+                $this->noteAccessControl,
+                $this->selectBuilderFactory,
+                $this->config,
+                $this->preferencesProvider,
+            );
+            $service->setUser($viewer);
+
+            $result = $service->prepareCollection(
+                new EntityCollection($notifications, Notification::ENTITY_TYPE),
+                $viewer,
+            );
+
+            $byId = [];
+
+            foreach ($result as $item) {
+                $byId[$item->getId()] = $item;
+            }
+
+            $this->assertSame(0, $userStats['findOneCalls'], "[$scenarioName] Must not run per-user withDeleted()->findOne()");
+            $this->assertLessThanOrEqual(2, $userStats['findCalls'], "[$scenarioName] Batched live User preloads only");
+            $this->assertLessThanOrEqual(2, $userStats['withDeletedFindCalls'], "[$scenarioName] Batched withDeleted User preloads only");
+
+            // 1. Soft-deleted readable User actor -> readable for ALL viewers (regular, admin, super-admin).
+            $this->assertSame('u-soft-ok', $byId['n-soft-ok']->get('createdById'), "[$scenarioName] Soft-deleted readable User preserved");
+            $this->assertSame('Soft OK', $byId['n-soft-ok']->get('createdByName'), "[$scenarioName] Soft-deleted readable User name preserved");
+            $this->assertSame('u-soft-ok', $byId['n-soft-ok']->getData()->userId ?? null);
+
+            // 2. Soft-deleted denied User actor -> denied for ALL viewers (including super-admin!).
+            $this->assertNull($byId['n-soft-denied']->get('createdById'), "[$scenarioName] Soft-deleted denied User scrubbed");
+            $this->assertObjectNotHasProperty('userId', $byId['n-soft-denied']->getData());
+
+            // 3. Soft-deleted system User actor -> 'system' for ALL viewers!
+            $this->assertSame('u-soft-system', $byId['n-soft-sys']->get('createdById'), "[$scenarioName] Soft-deleted system User preserved");
+            $this->assertSame('u-soft-system', $byId['n-soft-sys']->getData()->userId ?? null);
+
+            // 4. Completely-missing User actor -> readable ONLY for effective super-admin!
+            if ($cfg['expectMissingReadable']) {
+                $this->assertSame('u-missing-actor', $byId['n-hard-missing']->get('createdById'), "[$scenarioName] Super-admin keeps missing User actor");
+                $this->assertSame('u-missing-actor', $byId['n-hard-missing']->getData()->userId ?? null);
+                $this->assertArrayHasKey('n-rel-user-missing', $byId, "[$scenarioName] Super-admin keeps missing related User notification");
+            } else {
+                $this->assertNull($byId['n-hard-missing']->get('createdById'), "[$scenarioName] Non-super-admin scrubs missing User actor");
+                $this->assertObjectNotHasProperty('userId', $byId['n-hard-missing']->getData());
+                $this->assertArrayNotHasKey('n-rel-user-missing', $byId, "[$scenarioName] Non-super-admin drops missing related User notification");
+            }
+
+            // 5. Soft-deleted readable related User notification -> kept for ALL viewers!
+            $this->assertArrayHasKey('n-rel-user-soft-ok', $byId, "[$scenarioName] Soft-deleted readable related User kept");
+
+            // 6. Note link-multiple usersIds & note author scrubbing match exact resolveUserActorAccess() semantics!
+            /** @var stdClass $noteDataOk */
+            $noteDataOk = $byId['n-note-soft-ok']->get('noteData');
+            $this->assertSame('u-soft-ok', $noteDataOk->createdById ?? null, "[$scenarioName] Note soft-deleted author kept");
+
+            if ($cfg['expectMissingReadable']) {
+                $this->assertSame('u-missing-actor', $noteDataOk->modifiedById ?? null);
+                $this->assertSame(['u-soft-ok', 'u-missing-link'], $noteDataOk->usersIds);
+            } else {
+                $this->assertObjectNotHasProperty('modifiedById', $noteDataOk);
+                $this->assertSame(['u-soft-ok'], $noteDataOk->usersIds);
+            }
+
+            /** @var stdClass $noteDataSys */
+            $noteDataSys = $byId['n-note-soft-sys']->get('noteData');
+            $this->assertSame('u-soft-system', $noteDataSys->createdById ?? null, "[$scenarioName] Note soft-deleted system author kept");
+        }
+    }
+
+    public function testPrepareCollectionCollationGuardDoesNotBlindlyTrustPreloadedAbsentForUnmatchedOrNonAsciiIds(): void
+    {
+        $viewer = $this->createUser('u-collation');
+
+        // Sub-case A: Unmatched returned row (MariaDB CI: requested 'CASE-CI', batch returned 'case-ci') ->
+        // neither 'CASE-CI' nor 'case-other-missing' in that batch may be marked absent; DB-native fallback MUST run.
+        $caseCi = $this->createGenericEntity('Case', 'case-ci', ['name' => 'Case CI']);
+        $caseExact = $this->createGenericEntity('Case', 'case-1', ['name' => 'Case One']);
+        $caseAccent = $this->createGenericEntity('Case', 'cafe', ['name' => 'Cafe Case']);
+        $caseRemovedAccent = $this->createGenericEntity('Case', 'cafe-del', ['name' => 'Cafe Deleted']);
+
+        $caseRepo = $this->createMock(RDBRepository::class);
+        $caseRepo->method('where')->willReturnCallback(function (mixed $clause) use ($caseCi, $caseExact): RDBSelectBuilder {
+            $ids = is_array($clause) && is_array($clause[Attribute::ID] ?? null) ? $clause[Attribute::ID] : [];
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('find')->willReturnCallback(static function () use ($ids, $caseCi, $caseExact): EntityCollection {
+                $matched = [];
+
+                if (in_array('CASE-CI', $ids, true)) {
+                    $matched[] = $caseCi; // Unmatched lowercase row triggers $hasUnmatchedReturnedId!
+                }
+
+                if (in_array('case-1', $ids, true)) {
+                    $matched[] = $caseExact;
+                }
+
+                return new EntityCollection($matched, 'Case');
+            });
+
+            return $sb;
+        });
+
+        $withDeletedFindOneIds = [];
+        $caseRepo->method('clone')->willReturnCallback(function (Select $query) use ($caseRemovedAccent, &$withDeletedFindOneIds): RDBSelectBuilder {
+            $raw = $query->getRaw();
+            $idClause = $raw['whereClause'][Attribute::ID] ?? null;
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            // Batch withDeleted()->find() returns empty for non-ASCII 'café-del' (simulating driver/accent edge).
+            $sb->method('find')->willReturn(new EntityCollection([], 'Case'));
+            // DB-native fallback findOne() resolves 'café-del' to $caseRemovedAccent!
+            $sb->method('findOne')->willReturnCallback(static function () use ($idClause, $caseRemovedAccent, &$withDeletedFindOneIds): ?CoreEntity {
+                $idStr = is_string($idClause) ? $idClause : '';
+                $withDeletedFindOneIds[] = $idStr;
+
+                return $idStr === 'café-del' ? $caseRemovedAccent : null;
+            });
+
+            return $sb;
+        });
+
+        // Batch 1: unmatched returned ID ('CASE-CI' -> returns 'case-ci') -> DB-native fallback MUST run!
+        $fallbackLookupsA = [];
+        $emA = $this->createMock(EntityManager::class);
+        $emA->method('getDefs')->willReturn($this->ormDefs);
+        $emA->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $emA->method('getQueryExecutor')->willReturn($this->queryExecutor);
+        $emA->method('getEntityFactory')->willReturn($this->entityFactory);
+        $emA->method('hasRepository')->willReturn(true);
+        $emA->method('getRepository')->willReturn($caseRepo);
+        $emA->method('getEntityById')->willReturnCallback(static function (string $t, string $id) use (&$fallbackLookupsA, $caseCi): ?Entity {
+            $fallbackLookupsA[] = [$t, $id];
+
+            return $t === 'Case' && $id === 'CASE-CI' ? $caseCi : null;
+        });
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_TEAM);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('checkAdmin')->willReturn(false);
+
+        $serviceA = new RecordService(
+            $emA,
+            $acl,
+            $this->metadata,
+            $this->noteAccessControl,
+            $this->selectBuilderFactory,
+            $this->config,
+            $this->preferencesProvider,
+        );
+
+        $resA = $serviceA->prepareCollection(
+            new EntityCollection([
+                $this->createNotification('n-ci', [
+                    'type' => Notification::TYPE_ASSIGN,
+                    'relatedType' => 'Case',
+                    'relatedId' => 'CASE-CI',
+                ]),
+            ], Notification::ENTITY_TYPE),
+            $viewer,
+        );
+
+        $this->assertCount(1, $resA, 'Unmatched CI row must NOT be falsely marked absent');
+        $this->assertSame([['Case', 'CASE-CI']], $fallbackLookupsA);
+
+        // Batch 2: exact returned 'case-1' + case-colliding 'CASE-1' + non-ASCII 'café' + clean ASCII 'case-truly-absent'
+        // + TYPE_ENTITY_REMOVED with non-ASCII 'café-del' and clean ASCII 'case-hard-absent'.
+        $fallbackLookupsB = [];
+        $emB = $this->createMock(EntityManager::class);
+        $emB->method('getDefs')->willReturn($this->ormDefs);
+        $emB->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $emB->method('getQueryExecutor')->willReturn($this->queryExecutor);
+        $emB->method('getEntityFactory')->willReturn($this->entityFactory);
+        $emB->method('hasRepository')->willReturn(true);
+        $emB->method('getRepository')->willReturn($caseRepo);
+        $emB->method('getEntityById')->willReturnCallback(static function (string $t, string $id) use (
+            &$fallbackLookupsB,
+            $caseExact,
+            $caseAccent,
+        ): ?Entity {
+            $fallbackLookupsB[] = [$t, $id];
+
+            if ($t === 'Case' && $id === 'CASE-1') {
+                return $caseExact; // MariaDB CI match
+            }
+
+            if ($t === 'Case' && $id === 'café') {
+                return $caseAccent; // MariaDB AI match
+            }
+
+            return null;
+        });
+
+        $serviceB = new RecordService(
+            $emB,
+            $acl,
+            $this->metadata,
+            $this->noteAccessControl,
+            $this->selectBuilderFactory,
+            $this->config,
+            $this->preferencesProvider,
+        );
+
+        $resB = $serviceB->prepareCollection(
+            new EntityCollection([
+                $this->createNotification('n-exact', ['type' => Notification::TYPE_ASSIGN, 'relatedType' => 'Case', 'relatedId' => 'case-1']),
+                $this->createNotification('n-case-collide', ['type' => Notification::TYPE_ASSIGN, 'relatedType' => 'Case', 'relatedId' => 'CASE-1']),
+                $this->createNotification('n-non-ascii', ['type' => Notification::TYPE_ASSIGN, 'relatedType' => 'Case', 'relatedId' => 'café']),
+                $this->createNotification('n-clean-absent', ['type' => Notification::TYPE_ASSIGN, 'relatedType' => 'Case', 'relatedId' => 'case-truly-absent']),
+                $this->createNotification('n-rem-non-ascii', ['type' => Notification::TYPE_ENTITY_REMOVED, 'relatedType' => 'Case', 'relatedId' => 'café-del']),
+                $this->createNotification('n-rem-clean-absent', ['type' => Notification::TYPE_ENTITY_REMOVED, 'relatedType' => 'Case', 'relatedId' => 'case-hard-absent']),
+            ], Notification::ENTITY_TYPE),
+            $viewer,
+        );
+
+        $keptIdsB = array_map(static fn (Notification $n): string => $n->getId(), [...$resB]);
+        $this->assertSame(['n-exact', 'n-case-collide', 'n-non-ascii', 'n-rem-non-ascii'], $keptIdsB);
+
+        // DB-native fallback runs ONLY for 'CASE-1', 'café', and 'café-del' — NEVER for clean ASCII absent IDs!
+        $this->assertSame([
+            ['Case', 'CASE-1'],
+            ['Case', 'café'],
+            ['Case', 'café-del'],
+        ], $fallbackLookupsB);
+        $this->assertSame(['café-del'], $withDeletedFindOneIds);
+    }
+
+    public function testGetGroupedLookaheadSkipsAlreadyKnownPreloadedAbsentIdsAcrossBatches(): void
+    {
+        $viewer = $this->createUser('u-lookahead-absent');
+
+        $prefs = $this->createMock(Preferences::class);
+        $prefs->method('get')->with('notificationGrouping')->willReturn(true);
+        $this->preferencesProvider->method('tryGet')->with('u-lookahead-absent')->willReturn($prefs);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key): mixed => $key === 'notificationGrouping' ? true : null
+        );
+
+        $coreBuilder = $this->createMock(CoreSelectBuilder::class);
+        $coreBuilder->method('from')->willReturnSelf();
+        $coreBuilder->method('withSearchParams')->willReturnSelf();
+        $coreBuilder->method('withComplexExpressionsForbidden')->willReturnSelf();
+        $coreBuilder->method('buildQueryBuilder')
+            ->willReturnCallback(static fn (): SelectBuilder => SelectBuilder::create()->from(Notification::ENTITY_TYPE));
+        $this->selectBuilderFactory->method('create')->willReturn($coreBuilder);
+
+        $liveCase = $this->createGenericEntity('Case', 'case-live-ok', ['name' => 'Live Case OK']);
+
+        // Batch 1 (maxSize=2 -> fetchLimit=3): 3 rows all referencing missing 'case-gone-shared' + missing User 'u-gone-shared'.
+        // Under LEVEL_TEAM, all 3 are dropped -> triggers lookahead Batch 2!
+        $batch1Rows = [
+            [
+                'id' => 'n-b1-1',
+                'groupType' => null,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => 'case-gone-shared',
+                'relatedType' => 'Case',
+                'relatedId' => 'case-gone-shared',
+                'createdById' => 'u-gone-shared',
+                'number' => 100,
+                'read' => false,
+                'groupedUnreadCount' => 1,
+                'actionId' => null,
+                'type' => Notification::TYPE_ASSIGN,
+            ],
+            [
+                'id' => 'n-b1-2',
+                'groupType' => null,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => 'case-gone-shared',
+                'relatedType' => 'Case',
+                'relatedId' => 'case-gone-shared',
+                'createdById' => 'u-gone-shared',
+                'number' => 99,
+                'read' => false,
+                'groupedUnreadCount' => 1,
+                'actionId' => null,
+                'type' => Notification::TYPE_ASSIGN,
+            ],
+            [
+                'id' => 'n-b1-3',
+                'groupType' => null,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => 'case-gone-shared',
+                'relatedType' => 'Case',
+                'relatedId' => 'case-gone-shared',
+                'createdById' => 'u-gone-shared',
+                'number' => 98,
+                'read' => false,
+                'groupedUnreadCount' => 1,
+                'actionId' => null,
+                'type' => Notification::TYPE_ASSIGN,
+            ],
+        ];
+
+        // Batch 2: references the SAME missing 'case-gone-shared' & 'u-gone-shared' plus live 'case-live-ok'.
+        $batch2Rows = [
+            [
+                'id' => 'n-b2-1',
+                'groupType' => null,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => 'case-gone-shared',
+                'relatedType' => 'Case',
+                'relatedId' => 'case-gone-shared',
+                'createdById' => 'u-gone-shared',
+                'number' => 97,
+                'read' => false,
+                'groupedUnreadCount' => 1,
+                'actionId' => null,
+                'type' => Notification::TYPE_ASSIGN,
+            ],
+            [
+                'id' => 'n-b2-2',
+                'groupType' => Notification::GROUP_TYPE_RECORD,
+                'relatedParentType' => 'Case',
+                'relatedParentId' => 'case-live-ok',
+                'createdById' => 'u-gone-shared',
+                'number' => 96,
+                'read' => false,
+                'groupedUnreadCount' => 1,
+                'actionId' => null,
+                'type' => null,
+            ],
+        ];
+
+        $caseStats = [];
+        $userStats = [];
+        $caseRepo = $this->createRecordRepositoryWithDeleted('Case', ['case-live-ok' => $liveCase], [], $caseStats);
+        $userRepo = $this->createRecordRepositoryWithDeleted(User::ENTITY_TYPE, [], [], $userStats);
+
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory
+            ->method('create')
+            ->with(Notification::ENTITY_TYPE)
+            ->willReturnCallback(static fn (): EntityCollection => new EntityCollection([], Notification::ENTITY_TYPE));
+
+        $notifRepo = $this->createMock(RDBRepository::class);
+        $notifRepo
+            ->method('getNew')
+            ->willReturnCallback(fn (): Notification => new Notification(
+                Notification::ENTITY_TYPE,
+                $this->rawDefsMap[Notification::ENTITY_TYPE],
+                $this->entityManager,
+                $this->createNotificationValueAccessorFactory(),
+            ));
+
+        $unionBatch = 0;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturnCallback(function (Query $query) use (&$unionBatch, $batch1Rows, $batch2Rows): PDOStatement {
+            if ($query instanceof Union) {
+                $unionBatch++;
+
+                return $this->createStatementFromRows($unionBatch === 1 ? $batch1Rows : $batch2Rows);
+            }
+
+            return $this->createStatementFromRows([]);
+        });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($this->ormDefs);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+        $em->method('getEntityFactory')->willReturn($this->entityFactory);
+        $em->method('getCollectionFactory')->willReturn($collectionFactory);
+        $em->method('getRDBRepositoryByClass')->with(Notification::class)->willReturn($notifRepo);
+        $em->method('hasRepository')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, ['Case', User::ENTITY_TYPE], true)
+        );
+        $em->method('getRepository')->willReturnCallback(
+            static fn (string $type): RDBRepository => match ($type) {
+                'Case' => $caseRepo,
+                User::ENTITY_TYPE => $userRepo,
+                default => throw new \RuntimeException("Unexpected repository $type"),
+            }
+        );
+        $em->expects($this->never())->method('getEntityById');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_TEAM);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('checkAdmin')->willReturn(false);
+
+        $service = new RecordService(
+            $em,
+            $acl,
+            $this->metadata,
+            $this->noteAccessControl,
+            $this->selectBuilderFactory,
+            $this->config,
+            $this->preferencesProvider,
+        );
+
+        $recordCollection = $service->get($viewer, SearchParams::create()->withMaxSize(2));
+        $items = [...$recordCollection->getCollection()];
+
+        $this->assertSame(2, $unionBatch, 'Grouped lookahead must run 2 batches');
+        $this->assertCount(1, $items);
+        $this->assertSame('n-b2-2', $items[0]->getId());
+        $this->assertSame('Live Case OK', $items[0]->get('relatedParentName'));
+
+        // Batch 1 queries ['case-gone-shared']; Batch 2 MUST skip 'case-gone-shared' and query ONLY ['case-live-ok']!
+        $this->assertSame([
+            ['case-gone-shared'],
+            ['case-live-ok'],
+        ], $caseStats['whereIdBatches'], 'Grouped lookahead must NOT re-query already-known absent Case IDs');
+
+        // Batch 1 queries ['u-gone-shared'] once live + once withDeleted; Batch 2 MUST NOT re-query it!
+        $this->assertSame([['u-gone-shared']], $userStats['whereIdBatches']);
+        $this->assertSame([['u-gone-shared']], $userStats['withDeletedWhereIdBatches']);
+        $this->assertSame(0, $userStats['findOneCalls']);
+    }
 }

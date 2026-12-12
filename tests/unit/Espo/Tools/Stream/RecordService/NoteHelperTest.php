@@ -173,8 +173,12 @@ class NoteHelperTest extends TestCase
         $acl->method('getScopeForbiddenFieldList')->willReturn([]);
         $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
 
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn(null);
+
         $this->helper = new NoteHelper($this->entityManager, $this->fieldUtil);
         $this->helper->setAcl($acl);
+        $this->helper->setMetadata($metadata);
     }
 
     /**
@@ -795,5 +799,144 @@ class NoteHelperTest extends TestCase
         $this->assertObjectNotHasProperty('u-inactive', $was->assignedUsersNames);
         $this->assertSame('Alpha Team', $was->teamsNames->{'t-1'});
         $this->assertSame('Secret One', $was->customSecretsNames->{'cs-1'});
+    }
+
+    public function testPrepareSingleNoteRespectsNotStorableNamelessAndSqlSelectabilityUnderLevelAll(): void
+    {
+        $note = $this->createNote('n-single-1', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
+            'fields' => ['computedItems', 'sqlItems', 'namelessItems'],
+            'attributes' => (object) [
+                'was' => (object) [
+                    'computedItemsIds' => ['ci1'],
+                    'sqlItemsIds' => ['si1'],
+                    'namelessItemsIds' => ['nl1'],
+                ],
+            ],
+        ]);
+
+        $this->fieldUtil
+            ->method('getFieldType')
+            ->willReturnMap([
+                ['Account', 'computedItems', FieldType::LINK_MULTIPLE],
+                ['Account', 'sqlItems', FieldType::LINK_MULTIPLE],
+                ['Account', 'namelessItems', FieldType::LINK_MULTIPLE],
+            ]);
+
+        // ComputedItem has notStorable=true without select -> single-note prepare() MUST NOT call select(['id', 'name']).
+        $computedBuilder = $this->createMock(RDBSelectBuilder::class);
+        $computedBuilder->expects($this->never())->method('select');
+        $computedBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('ComputedItem', 'ci1', 'Computed Name'),
+        ]));
+
+        $computedRepo = $this->createMock(RDBRepository::class);
+        $computedRepo->expects($this->once())->method('where')->with(['id' => ['ci1']])->willReturn($computedBuilder);
+
+        // SqlItem has notStorable=true WITH select -> MAY narrow select(['id', 'name']).
+        $sqlBuilder = $this->createMock(RDBSelectBuilder::class);
+        $sqlBuilder->expects($this->once())->method('select')->with(['id', 'name'])->willReturnSelf();
+        $sqlBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('SqlItem', 'si1', 'SQL Name'),
+        ]));
+
+        $sqlRepo = $this->createMock(RDBRepository::class);
+        $sqlRepo->expects($this->once())->method('where')->with(['id' => ['si1']])->willReturn($sqlBuilder);
+
+        // NamelessItem has NO name attribute -> MUST select(['id']) only and assign null.
+        $namelessEntity = new CoreEntity('NamelessItem', [
+            'attributes' => ['id' => ['type' => AttributeType::ID]],
+        ]);
+        $namelessEntity->set('id', 'nl1');
+
+        $namelessBuilder = $this->createMock(RDBSelectBuilder::class);
+        $namelessBuilder->expects($this->once())->method('select')->with(['id'])->willReturnSelf();
+        $namelessBuilder->method('find')->willReturn(new EntityCollection([$namelessEntity]));
+
+        $namelessRepo = $this->createMock(RDBRepository::class);
+        $namelessRepo->expects($this->once())->method('where')->with(['id' => ['nl1']])->willReturn($namelessBuilder);
+
+        $this->entityManager
+            ->method('getRDBRepository')
+            ->willReturnMap([
+                ['ComputedItem', $computedRepo],
+                ['SqlItem', $sqlRepo],
+                ['NamelessItem', $namelessRepo],
+            ]);
+
+        $this->helper->prepare($note);
+
+        $was = $note->getData()->attributes->was;
+        $this->assertSame('Computed Name', $was->computedItemsNames->ci1);
+        $this->assertSame('SQL Name', $was->sqlItemsNames->si1);
+        $this->assertTrue(property_exists($was->namelessItemsNames, 'nl1'));
+        $this->assertNull($was->namelessItemsNames->nl1);
+    }
+
+    public function testCanNarrowSelectFailsClosedWhenMetadataNotInjected(): void
+    {
+        $batchNote = $this->createNote('n-no-meta-batch', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
+            'fields' => ['teams'],
+            'attributes' => (object) [
+                'was' => (object) [
+                    'teamsIds' => ['t1'],
+                ],
+            ],
+        ]);
+        $singleNote = $this->createNote('n-no-meta-single', Note::TYPE_UPDATE, 'Account', 'acc1', (object) [
+            'fields' => ['teams'],
+            'attributes' => (object) [
+                'was' => (object) [
+                    'teamsIds' => ['t1'],
+                ],
+            ],
+        ]);
+
+        $this->fieldUtil
+            ->method('getFieldType')
+            ->willReturnMap([
+                ['Account', 'teams', FieldType::LINK_MULTIPLE],
+                ['Team', 'name', FieldType::VARCHAR],
+            ]);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getLevel')->willReturn(Table::LEVEL_ALL);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $batchBuilder = $this->createMock(RDBSelectBuilder::class);
+        $batchBuilder->expects($this->never())->method('select');
+        $batchBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Team', 't1', 'Team One'),
+        ]));
+
+        $singleBuilder = $this->createMock(RDBSelectBuilder::class);
+        $singleBuilder->expects($this->never())->method('select');
+        $singleBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Team', 't1', 'Team One'),
+        ]));
+
+        $teamRepo = $this->createMock(RDBRepository::class);
+        $teamRepo->expects($this->never())->method('select');
+        $teamRepo
+            ->expects($this->exactly(2))
+            ->method('where')
+            ->with(['id' => ['t1']])
+            ->willReturnOnConsecutiveCalls($batchBuilder, $singleBuilder);
+
+        $this->entityManager->method('hasRepository')->willReturn(true);
+        $this->entityManager->method('getRepository')->with('Team')->willReturn($teamRepo);
+        $this->entityManager->method('getRDBRepository')->with('Team')->willReturn($teamRepo);
+
+        // Intentionally do NOT call setMetadata() -> must fail closed and skip narrow SELECT.
+        $helperWithoutMetadata = new NoteHelper($this->entityManager, $this->fieldUtil);
+        $helperWithoutMetadata->setAcl($acl);
+
+        $helperWithoutMetadata->prepareCollection([$batchNote]);
+        $helperWithoutMetadata->prepare($singleNote);
+
+        $this->assertSame('Team One', $batchNote->getData()->attributes->was->teamsNames->t1);
+        $this->assertSame('Team One', $singleNote->getData()->attributes->was->teamsNames->t1);
     }
 }

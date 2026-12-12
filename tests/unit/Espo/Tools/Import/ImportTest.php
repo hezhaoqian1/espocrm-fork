@@ -66,6 +66,7 @@ use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
+use Espo\ORM\EntityFactory;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Executor\QueryExecutor;
@@ -403,7 +404,7 @@ class ImportTest extends TestCase
             $this->assertSame('acc-acme', $contact->get('accountId'));
         }
 
-        // 3 lookups for missing "Ghost" -> only 1 DB call (negative cache).
+        // 3 lookups for missing "Ghost" -> MUST NOT negative-cache null (hooks still run under silentMode).
         for ($i = 0; $i < 3; $i++) {
             $contact = $makeContact('Ghost');
             $method->invoke($import, $contact, 'accountName');
@@ -428,7 +429,7 @@ class ImportTest extends TestCase
         $method->invoke($import, $contact123Again, 'accountName');
         $this->assertSame('acc-123', $contact123Again->get('accountId'));
 
-        $this->assertSame(['Acme', 'Ghost', '0123', '123'], $lookupCalls);
+        $this->assertSame(['Acme', 'Ghost', 'Ghost', 'Ghost', '0123', '123'], $lookupCalls);
     }
 
     public function testProcessForeignAttributeSkipsCacheForSelfReferentialEntity(): void
@@ -1142,6 +1143,184 @@ class ImportTest extends TestCase
         $this->assertSame(ImportEntity::STATUS_FAILED, $harness['state']->importRecord->get('status'));
     }
 
+    public function testSilentModeDoesNotNegativeCacheForeignLookupWhenAfterSaveHookCreatesRecord(): void
+    {
+        $dynamicAccounts = [];
+        $savedContacts = [];
+        $lookupCount = 0;
+
+        $harness = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: "lastName,accountName\nRow1,AutoCorp\nRow2,AutoCorp\nRow3,AutoCorp\n",
+            attributeList: ['lastName', 'accountName'],
+            onSaveContact: function (CoreEntity $entity) use (&$dynamicAccounts, &$savedContacts): void {
+                $savedContacts[] = clone $entity;
+
+                // Simulate an afterSave hook creating Account 'AutoCorp' on Row 1 even when SaveOption::SILENT is true
+                // (Database::afterSave only skips hooks on SaveOption::SKIP_HOOKS, NOT SaveOption::SILENT!).
+                if ($entity->get('lastName') === 'Row1') {
+                    $dynamicAccounts['AutoCorp'] = 'acc-autocorp-1';
+                }
+            },
+            foreignEntityLookup: static function (string $repoType, array $where) use (&$dynamicAccounts, &$lookupCount): ?string {
+                if ($repoType === 'Account' && isset($where['name']) && is_string($where['name'])) {
+                    $lookupCount++;
+
+                    return $dynamicAccounts[$where['name']] ?? null;
+                }
+
+                return null;
+            },
+        );
+
+        $result = $harness['import']
+            ->setParams(Params::create()->withHeaderRow()->withSilentMode()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(3, $result->getCountCreated());
+        $this->assertSame(0, $result->getCountError());
+        $this->assertCount(3, $savedContacts);
+        // Row 1 missed 'AutoCorp' (must NOT negative-cache null).
+        $this->assertNull($savedContacts[0]->get('accountId'));
+        // Row 2 MUST re-query and resolve 'acc-autocorp-1' created by Row 1's hook!
+        $this->assertSame('acc-autocorp-1', $savedContacts[1]->get('accountId'));
+        // Row 3 gets a positive cache hit from Row 2's committed resolution!
+        $this->assertSame('acc-autocorp-1', $savedContacts[2]->get('accountId'));
+        $this->assertSame(2, $lookupCount);
+    }
+
+    public function testSingleRowRollbackAndValidationFailureDoNotLeakForeignIdCache(): void
+    {
+        // Case A: Row 1 resolves 'RollbackCorp' -> 'acc-stale-1', then saveEntity throws PDOException (savepoint rollback).
+        // Row 2 MUST NOT read stale 'acc-stale-1' leaked by rolled-back Row 1; Row 3 hits cache committed by Row 2!
+        $savepointRolledBack = false;
+        $savedAfterSaveFail = [];
+        $saveFailLookups = 0;
+
+        $harnessSaveFail = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: "lastName,accountName\nBadSave,RollbackCorp\nGood1,RollbackCorp\nGood2,RollbackCorp\n",
+            attributeList: ['lastName', 'accountName'],
+            onSaveContact: function (CoreEntity $entity) use (&$savepointRolledBack, &$savedAfterSaveFail): void {
+                if ($entity->get('lastName') === 'BadSave') {
+                    $savepointRolledBack = true;
+
+                    throw new PDOException('Duplicate entry', 23000);
+                }
+
+                $savedAfterSaveFail[] = clone $entity;
+            },
+            foreignEntityLookup: static function (string $repoType, array $where) use (&$savepointRolledBack, &$saveFailLookups): ?string {
+                if ($repoType === 'Account' && ($where['name'] ?? null) === 'RollbackCorp') {
+                    $saveFailLookups++;
+
+                    return $savepointRolledBack ? 'acc-fresh-2' : 'acc-stale-1';
+                }
+
+                return null;
+            },
+        );
+
+        $resA = $harnessSaveFail['import']
+            ->setParams(Params::create()->withHeaderRow()->withSilentMode()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(2, $resA->getCountCreated());
+        $this->assertSame(1, $resA->getCountError());
+        $this->assertCount(2, $savedAfterSaveFail);
+        $this->assertSame('acc-fresh-2', $savedAfterSaveFail[0]->get('accountId'));
+        $this->assertSame('acc-fresh-2', $savedAfterSaveFail[1]->get('accountId'));
+        // 1 lookup on rolled-back Row 1 + 1 fresh lookup on Row 2; Row 3 hits committed cache!
+        $this->assertSame(2, $saveFailLookups);
+
+        // Case B: Row 1 resolves 'ValFailCorp' -> 'acc-val-1', then fails validation.
+        // Staged cache MUST be discarded so Row 2 re-queries fresh!
+        $valLookups = 0;
+        $savedAfterValFail = [];
+
+        $harnessValFail = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: "lastName,accountName\nBadVal,ValFailCorp\nGoodVal,ValFailCorp\n",
+            attributeList: ['lastName', 'accountName'],
+            onSaveContact: function (CoreEntity $entity) use (&$savedAfterValFail): void {
+                $savedAfterValFail[] = clone $entity;
+            },
+            onValidate: static function (CoreEntity $entity): array {
+                if ($entity->get('lastName') === 'BadVal') {
+                    return [new \Espo\Core\FieldValidation\Failure('Contact', 'lastName', 'valid')];
+                }
+
+                return [];
+            },
+            foreignEntityLookup: static function (string $repoType, array $where) use (&$valLookups): ?string {
+                if ($repoType === 'Account' && ($where['name'] ?? null) === 'ValFailCorp') {
+                    $valLookups++;
+
+                    return $valLookups === 1 ? 'acc-val-1' : 'acc-val-2';
+                }
+
+                return null;
+            },
+        );
+
+        $resB = $harnessValFail['import']
+            ->setParams(Params::create()->withHeaderRow()->withSilentMode()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(1, $resB->getCountCreated());
+        $this->assertSame(1, $resB->getCountError());
+        $this->assertCount(1, $savedAfterValFail);
+        $this->assertSame('acc-val-2', $savedAfterValFail[0]->get('accountId'));
+        $this->assertSame(2, $valLookups);
+    }
+
+    public function testDeleteSoftDeletedRecordCallsCustomRepositoryDeleteFromDbOverride(): void
+    {
+        $csv = "id,lastName\nrecycled-1,Recycled\nfresh-2,Fresh\n";
+
+        $harness = $this->buildRunHarness(
+            entityType: 'Contact',
+            csv: $csv,
+            attributeList: ['id', 'lastName'],
+            hasEmailAddressField: true,
+            hasPhoneNumberField: true,
+            softDeletedIds: ['recycled-1' => true],
+            customDeleteFromDb: true,
+        );
+
+        $result = $harness['import']
+            ->setParams(Params::create()->withHeaderRow()->withSkipDuplicateChecking())
+            ->run();
+
+        $this->assertSame(2, $result->getCountCreated());
+        $this->assertSame(0, $result->getCountError());
+        // Must NOT bypass custom deleteFromDb() with raw Delete on Contact,
+        // AND must still clean up stale EntityEmailAddress / EntityPhoneNumber rows ONLY for recycled-1!
+        $deleteFroms = array_map(static fn (Delete $q): string => $q->getFrom(), $harness['state']->deleteQueries);
+        $this->assertSame(
+            [
+                EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS,
+                PhoneNumber::RELATION_ENTITY_PHONE_NUMBER,
+            ],
+            $deleteFroms,
+        );
+        $this->assertSame(
+            ['entityId' => 'recycled-1', 'entityType' => 'Contact'],
+            $harness['state']->deleteQueries[0]->getWhere()?->getRaw(),
+        );
+        $this->assertSame(
+            ['entityId' => 'recycled-1', 'entityType' => 'Contact'],
+            $harness['state']->deleteQueries[1]->getWhere()?->getRaw(),
+        );
+        $this->assertSame(
+            [
+                ['id' => 'recycled-1', 'onlyDeleted' => true],
+                ['id' => 'fresh-2', 'onlyDeleted' => true],
+            ],
+            $harness['state']->deleteFromDbCallsDetail,
+        );
+    }
+
     /**
      * @param string[] $attributeList
      * @param ?array{id: string, entity: CoreEntity} $existingByWhere
@@ -1169,6 +1348,7 @@ class ImportTest extends TestCase
         ?Closure $onUpdateFindOne = null,
         ?Closure $onCreateError = null,
         bool $returnNonCoreEntity = false,
+        bool $customDeleteFromDb = false,
     ): array {
         $state = (object) [
             'outerTxCount' => 0,
@@ -1180,6 +1360,7 @@ class ImportTest extends TestCase
             'lastIndexUpdates' => [],
             'deleteQueries' => [],
             'deleteFromDbCalls' => 0,
+            'deleteFromDbCallsDetail' => [],
             'errors' => [],
             'nextId' => 1,
             'importRecord' => null,
@@ -1281,12 +1462,12 @@ class ImportTest extends TestCase
         $attachmentRepo = $this->createMock(RDBRepository::class);
         $attachmentRepo->method('getById')->with('att-1')->willReturn($attachment);
 
-        $targetRepo = $this->createMock(RDBRepository::class);
-        $targetRepo->method('deleteFromDb')->willReturnCallback(
-            function () use ($state): void {
-                $state->deleteFromDbCalls++;
-            }
-        );
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($txManager);
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+
+        $updateSelectBuilder = null;
 
         if ($existingByWhere !== null || $onUpdateFindOne !== null) {
             $capturedUpdateWhere = [];
@@ -1307,13 +1488,100 @@ class ImportTest extends TestCase
                     return $existingByWhere['entity'] ?? null;
                 }
             );
-            $targetRepo->method('where')->willReturnCallback(
-                function (array $where) use (&$capturedUpdateWhere, $selectBuilder): RDBSelectBuilder {
-                    $capturedUpdateWhere = $where;
+            $updateSelectBuilder = $selectBuilder;
+        }
 
-                    return $selectBuilder;
+        if ($customDeleteFromDb) {
+            $createFakeEntityFn = fn (string $t, string $id): CoreEntity => $this->createFakeEntity($t, $id, false);
+            $createSelectBuilderMockFn = fn (?CoreEntity $found): RDBSelectBuilder => (function () use ($found): RDBSelectBuilder {
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('findOne')->willReturn($found);
+
+                return $sb;
+            })();
+
+            $targetRepo = new class (
+                $entityType,
+                $entityManager,
+                $entityFactory,
+                $state,
+                $updateSelectBuilder,
+                $softDeletedIds,
+                $createFakeEntityFn,
+                $createSelectBuilderMockFn,
+            ) extends RDBRepository {
+                /**
+                 * @param array<string, bool> $softDeletedIds
+                 * @param Closure(string, string): CoreEntity $createFakeEntityFn
+                 * @param Closure(?CoreEntity): RDBSelectBuilder $createSelectBuilderMockFn
+                 */
+                public function __construct(
+                    string $entityType,
+                    EntityManager $entityManager,
+                    EntityFactory $entityFactory,
+                    private object $state,
+                    private ?RDBSelectBuilder $updateSelectBuilder,
+                    private array $softDeletedIds,
+                    private Closure $createFakeEntityFn,
+                    private Closure $createSelectBuilderMockFn,
+                ) {
+                    parent::__construct($entityType, $entityManager, $entityFactory);
                 }
-            );
+
+                public function deleteFromDb(string $id, bool $onlyDeleted = false): void
+                {
+                    $this->state->deleteFromDbCalls++;
+                    $this->state->deleteFromDbCallsDetail[] = [
+                        'id' => $id,
+                        'onlyDeleted' => $onlyDeleted,
+                    ];
+                }
+
+                public function clone(\Espo\ORM\Query\Select $query): RDBSelectBuilder
+                {
+                    $raw = $query->getRaw();
+                    $where = is_array($raw['whereClause'] ?? null) ? $raw['whereClause'] : [];
+                    $id = $where[Attribute::ID] ?? null;
+                    $deletedOnly = ($where[Attribute::DELETED] ?? false) === true && !empty($raw['withDeleted']);
+
+                    $found = ($deletedOnly && is_string($id) && ($this->softDeletedIds[$id] ?? false))
+                        ? ($this->createFakeEntityFn)($this->entityType, $id)
+                        : null;
+
+                    return ($this->createSelectBuilderMockFn)($found);
+                }
+
+                public function where($clause = [], $value = null): RDBSelectBuilder
+                {
+                    if ($this->updateSelectBuilder !== null) {
+                        return $this->updateSelectBuilder->where($clause, $value);
+                    }
+
+                    return parent::where($clause, $value);
+                }
+            };
+        } else {
+            // Subclass inheriting RDBRepository::deleteFromDb() & getMapper() without overriding them
+            // (mirrors Espo\Core\Repositories\Database and standard entity repositories).
+            $targetRepo = new class ($entityType, $entityManager, $entityFactory, $updateSelectBuilder) extends RDBRepository {
+                public function __construct(
+                    string $entityType,
+                    EntityManager $entityManager,
+                    EntityFactory $entityFactory,
+                    private ?RDBSelectBuilder $updateSelectBuilder,
+                ) {
+                    parent::__construct($entityType, $entityManager, $entityFactory);
+                }
+
+                public function where($clause = [], $value = null): RDBSelectBuilder
+                {
+                    if ($this->updateSelectBuilder !== null) {
+                        return $this->updateSelectBuilder->where($clause, $value);
+                    }
+
+                    return parent::where($clause, $value);
+                }
+            };
         }
 
         $emailFieldDefs = $this->createMock(FieldDefs::class);
@@ -1422,8 +1690,6 @@ class ImportTest extends TestCase
         $importRecord = $this->createFakeEntity(ImportEntity::ENTITY_TYPE, 'import-1', false);
         $state->importRecord = $importRecord;
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getTransactionManager')->willReturn($txManager);
         $entityManager->method('getMapper')->willReturn($mapper);
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getDefs')->willReturn($defs);

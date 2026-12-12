@@ -54,6 +54,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Delete;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
+use Espo\ORM\QueryBuilder;
 use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Relation\RelationsMap;
@@ -338,6 +339,10 @@ class ServiceTest extends TestCase
         ];
 
         $reverseSelectOrder = (bool) ($options['reverseSelectOrder'] ?? false);
+        /** @var list<string> $ciPadTables */
+        $ciPadTables = is_array($options['caseInsensitivePadSpaceTables'] ?? null)
+            ? $options['caseInsensitivePadSpaceTables']
+            : [];
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->method('execute')
@@ -346,6 +351,7 @@ class ServiceTest extends TestCase
                 $mysqlComposer,
                 $pgComposer,
                 $reverseSelectOrder,
+                $ciPadTables,
             ): PDOStatement {
                 $mysqlSql = $mysqlComposer->compose($query);
                 $pgSql = $pgComposer->compose($query);
@@ -369,7 +375,8 @@ class ServiceTest extends TestCase
                         $state['maxFetchedBeforeFirstBatchQuery'] = $state['importEntityRowsFetched'];
                     }
 
-                    $rows = $this->filterRows($state['tables'][$from] ?? [], $where, includeDeleted: false);
+                    $useCiPad = in_array($from, $ciPadTables, true);
+                    $rows = $this->filterRows($state['tables'][$from] ?? [], $where, includeDeleted: false, caseInsensitivePadSpace: $useCiPad);
 
                     if ($reverseSelectOrder && $from !== ImportEntityEntity::ENTITY_TYPE) {
                         $rows = array_reverse($rows);
@@ -426,10 +433,11 @@ class ServiceTest extends TestCase
                     $state['events'][] = "delete:{$from}";
 
                     if (isset($state['tables'][$from])) {
+                        $useCiPad = in_array($from, $ciPadTables, true);
                         $remaining = [];
 
                         foreach ($state['tables'][$from] as $row) {
-                            if (!$this->rowMatchesWhere($row, $where)) {
+                            if (!$this->rowMatchesWhere($row, $where, $useCiPad)) {
                                 $remaining[] = $row;
                             }
                         }
@@ -450,6 +458,7 @@ class ServiceTest extends TestCase
 
         $entityManager->method('getTransactionManager')->willReturn($transactionManager);
         $entityManager->method('getMapper')->willReturn($baseMapper);
+        $entityManager->method('getQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => new QueryBuilder());
         $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getCollectionFactory')->willReturn($collectionFactory);
         $entityManager->method('getEntityFactory')->willReturn($entityFactory);
@@ -633,8 +642,12 @@ class ServiceTest extends TestCase
      * @param array<int|string, mixed> $where
      * @return list<array<string, mixed>>
      */
-    private function filterRows(array $rows, array $where, bool $includeDeleted): array
-    {
+    private function filterRows(
+        array $rows,
+        array $where,
+        bool $includeDeleted,
+        bool $caseInsensitivePadSpace = false,
+    ): array {
         $matched = [];
 
         foreach ($rows as $row) {
@@ -642,7 +655,7 @@ class ServiceTest extends TestCase
                 continue;
             }
 
-            if ($this->rowMatchesWhere($row, $where)) {
+            if ($this->rowMatchesWhere($row, $where, $caseInsensitivePadSpace)) {
                 $matched[] = $row;
             }
         }
@@ -654,11 +667,11 @@ class ServiceTest extends TestCase
      * @param array<string, mixed> $row
      * @param array<int|string, mixed> $where
      */
-    private function rowMatchesWhere(array $row, array $where): bool
+    private function rowMatchesWhere(array $row, array $where, bool $caseInsensitivePadSpace = false): bool
     {
         foreach ($where as $key => $expected) {
             if (is_int($key) && is_array($expected)) {
-                if (!$this->rowMatchesWhere($row, $expected)) {
+                if (!$this->rowMatchesWhere($row, $expected, $caseInsensitivePadSpace)) {
                     return false;
                 }
 
@@ -672,19 +685,42 @@ class ServiceTest extends TestCase
             $actual = $row[$key] ?? null;
 
             if (is_array($expected)) {
-                if (!in_array($actual, $expected, true)) {
+                $matched = false;
+
+                foreach ($expected as $candidate) {
+                    if ($this->valuesMatch($actual, $candidate, $caseInsensitivePadSpace)) {
+                        $matched = true;
+
+                        break;
+                    }
+                }
+
+                if (!$matched) {
                     return false;
                 }
 
                 continue;
             }
 
-            if ($actual !== $expected) {
+            if (!$this->valuesMatch($actual, $expected, $caseInsensitivePadSpace)) {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private function valuesMatch(mixed $actual, mixed $expected, bool $caseInsensitivePadSpace): bool
+    {
+        if ($actual === $expected) {
+            return true;
+        }
+
+        if ($caseInsensitivePadSpace && is_string($actual) && is_string($expected)) {
+            return strtolower(rtrim($actual, ' ')) === strtolower(rtrim($expected, ' '));
+        }
+
+        return false;
     }
 
     public function testRevertRecentImportBatchesSelectsRelationsAndHardDeletes(): void
@@ -1467,5 +1503,140 @@ class ServiceTest extends TestCase
         );
         $this->assertSame(['Contact:c1', 'Import:imp-nonrdb'], $removedPairs);
         $this->assertSame([], $h['tables']['Contact']);
+    }
+
+    public function testRevertAndRemoveDuplicatesResolveCaseAndPadSpaceMismatchedIdsViaDbNativeGetById(): void
+    {
+        // Case A: revert() under MariaDB CI/PAD-SPACE where import_entity.entity_id differs in case/padding
+        // (and includes both 'acc3' and 'ACC3' pointing to the same canonical 'acc3').
+        $hRevert = $this->createHarness(
+            [
+                ImportEntityEntity::ENTITY_TYPE => [
+                    ['id' => 'ie-1', 'importId' => 'imp-ci', 'entityType' => 'Account', 'entityId' => 'ACC1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-2', 'importId' => 'imp-ci', 'entityType' => 'Account', 'entityId' => 'acc2  ', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-3', 'importId' => 'imp-ci', 'entityType' => 'Account', 'entityId' => 'acc3', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-4', 'importId' => 'imp-ci', 'entityType' => 'Account', 'entityId' => 'ACC3', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                ],
+                'Account' => [
+                    ['id' => 'acc1', 'name' => 'Acc 1', 'deleted' => false],
+                    ['id' => 'acc2', 'name' => 'Acc 2', 'deleted' => false],
+                    ['id' => 'acc3', 'name' => 'Acc 3', 'deleted' => false],
+                ],
+                'EntityTeam' => [
+                    ['id' => 'et-1', 'entityId' => 'acc1', 'teamId' => 't1', 'entityType' => 'Account', 'role' => null, 'deleted' => false],
+                    ['id' => 'et-2', 'entityId' => 'acc2', 'teamId' => 't1', 'entityType' => 'Account', 'role' => null, 'deleted' => false],
+                    ['id' => 'et-3', 'entityId' => 'acc3', 'teamId' => 't1', 'entityType' => 'Account', 'role' => null, 'deleted' => false],
+                ],
+            ],
+            [
+                'importId' => 'imp-ci',
+                'caseInsensitivePadSpaceTables' => ['Account'],
+            ],
+        );
+
+        $hRevert['service']->revert('imp-ci');
+
+        $removedPairs = array_map(
+            static fn (array $r): string => "{$r['entityType']}:{$r['id']}",
+            $hRevert['removedEntities'],
+        );
+        // Each canonical Account entity must be removed exactly ONCE, followed by Import.
+        $this->assertSame(['Account:acc1', 'Account:acc2', 'Account:acc3', 'Import:imp-ci'], $removedPairs);
+        $this->assertSame([], $hRevert['tables']['Account']);
+        $this->assertSame([], $hRevert['tables']['EntityTeam']);
+        $this->assertSame([], $hRevert['tables'][ImportEntityEntity::ENTITY_TYPE]);
+
+        $accountDeletes = array_values(array_filter(
+            $hRevert['queries'],
+            static fn (array $q): bool => $q['type'] === 'delete' && $q['from'] === 'Account',
+        ));
+        $entityTeamDeletes = array_values(array_filter(
+            $hRevert['queries'],
+            static fn (array $q): bool => $q['type'] === 'delete' && $q['from'] === 'EntityTeam',
+        ));
+        $importEntityDeletes = array_values(array_filter(
+            $hRevert['queries'],
+            static fn (array $q): bool => $q['type'] === 'delete' && $q['from'] === ImportEntityEntity::ENTITY_TYPE,
+        ));
+
+        $this->assertCount(1, $accountDeletes);
+        $this->assertSame(['acc1', 'acc2', 'acc3'], $accountDeletes[0]['where'][Attribute::ID]);
+        $this->assertCount(1, $entityTeamDeletes);
+        $this->assertSame(['acc1', 'acc2', 'acc3'], $entityTeamDeletes[0]['where']['entityId']);
+        $this->assertCount(1, $importEntityDeletes);
+        $deletedImportEntityIds = $importEntityDeletes[0]['where']['entityId'];
+        $this->assertIsArray($deletedImportEntityIds);
+        $this->assertContains('acc1', $deletedImportEntityIds);
+        $this->assertContains('ACC1', $deletedImportEntityIds);
+        $this->assertContains('acc2', $deletedImportEntityIds);
+        $this->assertContains('acc2  ', $deletedImportEntityIds);
+        $this->assertContains('acc3', $deletedImportEntityIds);
+        $this->assertContains('ACC3', $deletedImportEntityIds);
+
+        // Case B: removeDuplicates() under MariaDB CI/PAD-SPACE.
+        $hDup = $this->createHarness(
+            [
+                ImportEntityEntity::ENTITY_TYPE => [
+                    ['id' => 'ie-dup-1', 'importId' => 'imp-dup-ci', 'entityType' => 'Account', 'entityId' => 'ACC1', 'isImported' => false, 'isDuplicate' => true, 'deleted' => false],
+                ],
+                'Account' => [
+                    ['id' => 'acc1', 'name' => 'Acc 1', 'deleted' => false],
+                ],
+                'EntityTeam' => [
+                    ['id' => 'et-dup-1', 'entityId' => 'acc1', 'teamId' => 't1', 'entityType' => 'Account', 'role' => null, 'deleted' => false],
+                ],
+            ],
+            [
+                'importId' => 'imp-dup-ci',
+                'caseInsensitivePadSpaceTables' => ['Account'],
+            ],
+        );
+
+        $hDup['service']->removeDuplicates('imp-dup-ci');
+
+        $dupRemovedPairs = array_map(
+            static fn (array $r): string => "{$r['entityType']}:{$r['id']}",
+            $hDup['removedEntities'],
+        );
+        $this->assertSame(['Account:acc1'], $dupRemovedPairs);
+        $this->assertSame([], $hDup['tables']['Account']);
+        $this->assertSame([], $hDup['tables']['EntityTeam']);
+        $this->assertSame([], $hDup['tables'][ImportEntityEntity::ENTITY_TYPE]);
+    }
+
+    public function testRevertPreservesPostgresqlCaseSensitiveSafetyWithoutCrossContamination(): void
+    {
+        $h = $this->createHarness(
+            [
+                ImportEntityEntity::ENTITY_TYPE => [
+                    ['id' => 'ie-1', 'importId' => 'imp-pg-cs', 'entityType' => 'Account', 'entityId' => 'acc1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                    ['id' => 'ie-2', 'importId' => 'imp-pg-cs', 'entityType' => 'Account', 'entityId' => 'ACC1', 'isImported' => true, 'isDuplicate' => false, 'deleted' => false],
+                ],
+                'Account' => [
+                    ['id' => 'acc1', 'name' => 'Acc 1', 'deleted' => false],
+                ],
+            ],
+            [
+                'importId' => 'imp-pg-cs',
+            ],
+        );
+
+        $h['service']->revert('imp-pg-cs');
+
+        $removedPairs = array_map(
+            static fn (array $r): string => "{$r['entityType']}:{$r['id']}",
+            $h['removedEntities'],
+        );
+        $this->assertSame(['Account:acc1', 'Import:imp-pg-cs'], $removedPairs);
+        $this->assertSame([], $h['tables']['Account']);
+
+        $importEntityDeletes = array_values(array_filter(
+            $h['queries'],
+            static fn (array $q): bool => $q['type'] === 'delete' && $q['from'] === ImportEntityEntity::ENTITY_TYPE,
+        ));
+        $this->assertCount(1, $importEntityDeletes);
+        $this->assertSame(['acc1'], $importEntityDeletes[0]['where']['entityId']);
+        // Under PG CS, 'ACC1' did not match 'acc1', so its import_entity row was not cross-contaminated.
+        $this->assertSame(['ie-2'], array_column($h['tables'][ImportEntityEntity::ENTITY_TYPE], 'id'));
     }
 }

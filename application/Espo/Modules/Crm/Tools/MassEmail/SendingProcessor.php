@@ -412,16 +412,97 @@ class SendingProcessor implements InjectableFactoryAware
                 ->where([Attribute::ID => array_values($idMap)])
                 ->find();
 
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
+
             foreach ($collection as $entity) {
                 if (!$entity->hasId()) {
                     continue;
                 }
 
-                $targetMap[$targetType]["\0" . $entity->getId()] = $entity;
+                $canonicalId = $entity->getId();
+                $exactKey = "\0" . $canonicalId;
+                $targetMap[$targetType][$exactKey] = $entity;
+                $returnedCount++;
+
+                if (!array_key_exists($exactKey, $idMap)) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $canonicalId) === 1) {
+                    $hasNonAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($canonicalId, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($canonicalId, ' '), 'UTF-8')] = true;
+            }
+
+            if ($returnedCount === 0) {
+                continue;
+            }
+
+            foreach ($idMap as $requestedKey => $requestedId) {
+                if (isset($targetMap[$targetType][$requestedKey])) {
+                    continue;
+                }
+
+                if (
+                    !$this->shouldFallbackCollationLookup(
+                        $requestedId,
+                        $unmatchedReturnedCount,
+                        $hasNonAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    continue;
+                }
+
+                $fallbackEntity = $repository->getById($requestedId);
+
+                if ($fallbackEntity instanceof Entity && $fallbackEntity->hasId()) {
+                    $targetMap[$targetType][$requestedKey] = $fallbackEntity;
+                    $targetMap[$targetType]["\0" . $fallbackEntity->getId()] = $fallbackEntity;
+                }
             }
         }
 
         return [$targetMap, $preloadedTargetTypes];
+    }
+
+    /**
+     * Conservative guard for triggering DB-native single-ID fallback when a batch IN() query
+     * returned rows that did not match a requested ID by exact binary key (e.g. MariaDB
+     * CI/AI/PAD-SPACE collations). Never guesses in PHP so PostgreSQL CS isolation is preserved.
+     *
+     * @param array<string, true> $returnedFoldedSet
+     * @param array<string, true> $returnedTrimmedSet
+     */
+    private function shouldFallbackCollationLookup(
+        string $requestedId,
+        int $unmatchedReturnedCount,
+        bool $hasNonAsciiReturned,
+        array $returnedFoldedSet,
+        array $returnedTrimmedSet,
+    ): bool {
+        if ($unmatchedReturnedCount > 0 || $hasNonAsciiReturned) {
+            return true;
+        }
+
+        if (preg_match('/[^\x20-\x7E]/', $requestedId) === 1) {
+            return true;
+        }
+
+        if (isset($returnedFoldedSet["\0" . mb_strtolower($requestedId, 'UTF-8')])) {
+            return true;
+        }
+
+        return isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($requestedId, ' '), 'UTF-8')]);
     }
 
     /**

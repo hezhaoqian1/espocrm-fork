@@ -77,7 +77,9 @@ use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Query\DeleteBuilder;
+use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\ORM\Query\UpdateBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Entities\User;
 use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\ImportEntity as ImportEntityEntity;
@@ -88,6 +90,7 @@ use DateTimeZone;
 use Exception;
 use LogicException;
 use PDOException;
+use ReflectionMethod;
 
 
 class Import
@@ -126,12 +129,17 @@ class Import
     /** @var array<string, AssignmentChecker<Entity>> */
     private array $customAssignmentCheckerCache = [];
 
-    /** @var array<string, array<string, ?string>> */
+    /** @var array<string, array<string, string>> */
     private array $foreignIdCache = [];
     private int $foreignIdCacheSize = 0;
-    /** @var array<string, array<string, ?string>> */
+    /** @var array<string, array<string, string>> */
     private array $chunkForeignIdCache = [];
     private int $chunkForeignIdCacheSize = 0;
+    /** @var array<string, array<string, string>> */
+    private array $rowForeignIdCache = [];
+    private bool $stagingRowForeignIdCache = false;
+    /** @var array<string, bool> */
+    private array $defaultDeleteFromDbCache = [];
 
     public function __construct(
         private AclManager $aclManager,
@@ -167,6 +175,8 @@ class Import
         $this->foreignIdCacheSize = 0;
         $this->chunkForeignIdCache = [];
         $this->chunkForeignIdCacheSize = 0;
+        $this->rowForeignIdCache = [];
+        $this->stagingRowForeignIdCache = false;
 
         return $this;
     }
@@ -766,7 +776,13 @@ class Import
 
         $entityType = $this->entityType;
 
+        /** @var array<string, array<string, string>> $stagedRowForeignIdCache */
+        $stagedRowForeignIdCache = [];
+
         try {
+            $this->stagingRowForeignIdCache = true;
+            $this->rowForeignIdCache = [];
+
             /**
              * @var array{
              *   unsupportedEntity?: bool,
@@ -798,6 +814,8 @@ class Import
                     $hasEmailAddressField,
                     $hasPhoneNumberField,
                 ): array {
+                    $this->rowForeignIdCache = [];
+
                     if (
                         $action === Params::ACTION_CREATE_AND_UPDATE ||
                         $action === Params::ACTION_UPDATE
@@ -959,6 +977,8 @@ class Import
                     ];
                 }
             );
+
+            $stagedRowForeignIdCache = $this->rowForeignIdCache;
         } catch (DeadlockException $e) {
             throw $e;
         } catch (Exception $e) {
@@ -993,6 +1013,9 @@ class Import
             );
 
             return ['isError' => true];
+        } finally {
+            $this->rowForeignIdCache = [];
+            $this->stagingRowForeignIdCache = false;
         }
 
         if ($rowOutcome['unsupportedEntity'] ?? false) {
@@ -1010,6 +1033,10 @@ class Import
             );
 
             return ['isError' => true];
+        }
+
+        if ($stagedRowForeignIdCache !== []) {
+            $this->mergeRowForeignIdCacheIntoChunk($stagedRowForeignIdCache);
         }
 
         $result = [
@@ -1059,6 +1086,32 @@ class Import
         return false;
     }
 
+    /**
+     * @param array<string, array<string, string>> $stagedRowForeignIdCache
+     */
+    private function mergeRowForeignIdCacheIntoChunk(array $stagedRowForeignIdCache): void
+    {
+        foreach ($stagedRowForeignIdCache as $bucketKey => $entries) {
+            foreach ($entries as $valueKey => $cachedId) {
+                if (
+                    isset($this->chunkForeignIdCache[$bucketKey]) &&
+                    array_key_exists($valueKey, $this->chunkForeignIdCache[$bucketKey])
+                ) {
+                    $this->chunkForeignIdCache[$bucketKey][$valueKey] = $cachedId;
+
+                    continue;
+                }
+
+                if (($this->foreignIdCacheSize + $this->chunkForeignIdCacheSize) >= self::FOREIGN_CACHE_MAX_SIZE) {
+                    return;
+                }
+
+                $this->chunkForeignIdCache[$bucketKey][$valueKey] = $cachedId;
+                $this->chunkForeignIdCacheSize++;
+            }
+        }
+    }
+
     private function mergeChunkForeignIdCache(): void
     {
         foreach ($this->chunkForeignIdCache as $bucketKey => $entries) {
@@ -1088,19 +1141,52 @@ class Import
         bool $hasEmailAddressField,
         bool $hasPhoneNumberField,
     ): void {
-        // A trade-off. Users with access to the Import scope are considered privileged.
-        $deleteQuery = DeleteBuilder::create()
-            ->from($entityType)
-            ->where([
-                Attribute::ID => $id,
-                Attribute::DELETED => true,
-            ])
-            ->build();
+        $repository = $this->entityManager->getRDBRepository($entityType);
+        $repoClass = $repository::class;
 
-        $sth = $this->entityManager->getQueryExecutor()->execute($deleteQuery);
+        if (!array_key_exists($repoClass, $this->defaultDeleteFromDbCache)) {
+            $this->defaultDeleteFromDbCache[$repoClass] = $this->usesDefaultDeleteFromDb($repository);
+        }
 
-        if ($sth->rowCount() <= 0) {
-            return;
+        if (!$this->defaultDeleteFromDbCache[$repoClass]) {
+            $softDeletedExists = false;
+
+            if ($hasEmailAddressField || $hasPhoneNumberField) {
+                $softDeletedExists = $repository
+                    ->clone(
+                        OrmSelectBuilder::create()
+                            ->from($entityType)
+                            ->select([Attribute::ID])
+                            ->where([
+                                Attribute::ID => $id,
+                                Attribute::DELETED => true,
+                            ])
+                            ->withDeleted()
+                            ->build()
+                    )
+                    ->findOne() !== null;
+            }
+
+            $repository->deleteFromDb($id, true);
+
+            if (!$softDeletedExists) {
+                return;
+            }
+        } else {
+            // A trade-off. Users with access to the Import scope are considered privileged.
+            $deleteQuery = DeleteBuilder::create()
+                ->from($entityType)
+                ->where([
+                    Attribute::ID => $id,
+                    Attribute::DELETED => true,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($deleteQuery);
+
+            if ($sth->rowCount() <= 0) {
+                return;
+            }
         }
 
         if ($hasEmailAddressField) {
@@ -1126,6 +1212,18 @@ class Import
 
             $this->entityManager->getQueryExecutor()->execute($deletePhoneQuery);
         }
+    }
+
+    /**
+     * @param RDBRepository<Entity> $repository
+     */
+    private function usesDefaultDeleteFromDb(RDBRepository $repository): bool
+    {
+        $deleteFromDbMethod = new ReflectionMethod($repository, 'deleteFromDb');
+        $getMapperMethod = new ReflectionMethod($repository, 'getMapper');
+
+        return $deleteFromDbMethod->getDeclaringClass()->getName() === RDBRepository::class &&
+            $getMapperMethod->getDeclaringClass()->getName() === RDBRepository::class;
     }
 
     private function processForeignAttribute(CoreEntity $entity, string $attribute): void
@@ -1228,27 +1326,22 @@ class Import
 
         if ($useCache) {
             if (
-                isset($this->chunkForeignIdCache[$bucketKey]) &&
-                array_key_exists($valueKey, $this->chunkForeignIdCache[$bucketKey])
+                $this->stagingRowForeignIdCache &&
+                isset($this->rowForeignIdCache[$bucketKey][$valueKey])
             ) {
-                $cachedId = $this->chunkForeignIdCache[$bucketKey][$valueKey];
-
-                if ($cachedId !== null) {
-                    $entity->set($idAttribute, $cachedId);
-                }
+                $entity->set($idAttribute, $this->rowForeignIdCache[$bucketKey][$valueKey]);
 
                 return;
             }
 
-            if (
-                isset($this->foreignIdCache[$bucketKey]) &&
-                array_key_exists($valueKey, $this->foreignIdCache[$bucketKey])
-            ) {
-                $cachedId = $this->foreignIdCache[$bucketKey][$valueKey];
+            if (isset($this->chunkForeignIdCache[$bucketKey][$valueKey])) {
+                $entity->set($idAttribute, $this->chunkForeignIdCache[$bucketKey][$valueKey]);
 
-                if ($cachedId !== null) {
-                    $entity->set($idAttribute, $cachedId);
-                }
+                return;
+            }
+
+            if (isset($this->foreignIdCache[$bucketKey][$valueKey])) {
+                $entity->set($idAttribute, $this->foreignIdCache[$bucketKey][$valueKey]);
 
                 return;
             }
@@ -1282,12 +1375,15 @@ class Import
             }
         }
 
-        if (
-            $useCache &&
-            ($this->foreignIdCacheSize + $this->chunkForeignIdCacheSize) < self::FOREIGN_CACHE_MAX_SIZE
-        ) {
-            $this->chunkForeignIdCache[$bucketKey][$valueKey] = $foundId;
-            $this->chunkForeignIdCacheSize++;
+        // Only cache positive resolutions (SaveOption::SILENT does not disable beforeSave/afterSave hooks,
+        // which may create missing foreign records on earlier rows).
+        if ($useCache && $foundId !== null) {
+            if ($this->stagingRowForeignIdCache) {
+                $this->rowForeignIdCache[$bucketKey][$valueKey] = $foundId;
+            } elseif (($this->foreignIdCacheSize + $this->chunkForeignIdCacheSize) < self::FOREIGN_CACHE_MAX_SIZE) {
+                $this->chunkForeignIdCache[$bucketKey][$valueKey] = $foundId;
+                $this->chunkForeignIdCacheSize++;
+            }
         }
 
         if ($foundId !== null) {

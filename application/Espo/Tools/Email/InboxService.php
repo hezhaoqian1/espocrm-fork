@@ -1591,10 +1591,18 @@ class InboxService
 
         /** @var array<string, ?string> $groupFolderByKey */
         $groupFolderByKey = [];
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
 
         foreach (array_chunk($idList, self::BULK_ID_CHUNK_SIZE) as $chunk) {
-            $select = $this->entityManager
-                ->getQueryBuilder()
+            /** @var array<string, true> $requestedKeySet */
+            $requestedKeySet = [];
+
+            foreach ($chunk as $requestedId) {
+                $requestedKeySet["\0" . $requestedId] = true;
+            }
+
+            $select = $queryBuilder
                 ->select([Attribute::ID, 'groupFolderId'])
                 ->from(Email::ENTITY_TYPE)
                 ->where([
@@ -1603,7 +1611,15 @@ class InboxService
                 ])
                 ->build();
 
-            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+            $sth = $queryExecutor->execute($select);
+
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
 
             while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
                 $rawId = $row[Attribute::ID] ?? null;
@@ -1623,7 +1639,71 @@ class InboxService
                     ? (string) $rawGroupFolderId
                     : null;
 
-                $groupFolderByKey["\0" . $id] = ($groupFolderId !== null && $groupFolderId !== '')
+                $exactKey = "\0" . $id;
+                $groupFolderByKey[$exactKey] = ($groupFolderId !== null && $groupFolderId !== '')
+                    ? $groupFolderId
+                    : null;
+
+                $returnedCount++;
+
+                if (!isset($requestedKeySet[$exactKey])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $id) === 1) {
+                    $hasNonAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($id, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($id, ' '), 'UTF-8')] = true;
+            }
+
+            if ($returnedCount === 0) {
+                continue;
+            }
+
+            foreach ($chunk as $requestedId) {
+                $requestedKey = "\0" . $requestedId;
+
+                if (array_key_exists($requestedKey, $groupFolderByKey)) {
+                    continue;
+                }
+
+                if (
+                    !$this->shouldFallbackCollationLookup(
+                        $requestedId,
+                        $unmatchedReturnedCount,
+                        $hasNonAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    continue;
+                }
+
+                $singleSelect = $queryBuilder
+                    ->select([Attribute::ID, 'groupFolderId'])
+                    ->from(Email::ENTITY_TYPE)
+                    ->where([
+                        Attribute::DELETED => false,
+                        Attribute::ID => $requestedId,
+                    ])
+                    ->limit(0, 1)
+                    ->build();
+
+                $singleSth = $queryExecutor->execute($singleSelect);
+                $singleRow = $singleSth->fetch(PDO::FETCH_ASSOC);
+
+                if (!is_array($singleRow)) {
+                    continue;
+                }
+
+                $rawGroupFolderId = $singleRow['groupFolderId'] ?? null;
+                $groupFolderId = (is_string($rawGroupFolderId) || is_int($rawGroupFolderId))
+                    ? (string) $rawGroupFolderId
+                    : null;
+
+                $groupFolderByKey[$requestedKey] = ($groupFolderId !== null && $groupFolderId !== '')
                     ? $groupFolderId
                     : null;
             }
@@ -1661,16 +1741,74 @@ class InboxService
             return [];
         }
 
+        /** @var array<string, true> $requestedKeySet */
+        $requestedKeySet = [];
+
+        foreach ($chunk as $requestedId) {
+            $requestedKeySet["\0" . $requestedId] = true;
+        }
+
         /** @var array<string, Email> $map */
         $map = [];
 
-        $collection = $this->entityManager
-            ->getRDBRepositoryByClass(Email::class)
+        $repository = $this->entityManager->getRDBRepositoryByClass(Email::class);
+        $collection = $repository
             ->where([Attribute::ID => $chunk])
             ->find();
 
+        $returnedCount = 0;
+        $unmatchedReturnedCount = 0;
+        $hasNonAsciiReturned = false;
+        /** @var array<string, true> $returnedFoldedSet */
+        $returnedFoldedSet = [];
+        /** @var array<string, true> $returnedTrimmedSet */
+        $returnedTrimmedSet = [];
+
         foreach ($collection as $email) {
-            $map["\0" . $email->getId()] = $email;
+            $canonicalId = $email->getId();
+            $exactKey = "\0" . $canonicalId;
+            $map[$exactKey] = $email;
+            $returnedCount++;
+
+            if (!isset($requestedKeySet[$exactKey])) {
+                $unmatchedReturnedCount++;
+            }
+
+            if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $canonicalId) === 1) {
+                $hasNonAsciiReturned = true;
+            }
+
+            $returnedFoldedSet["\0" . mb_strtolower($canonicalId, 'UTF-8')] = true;
+            $returnedTrimmedSet["\0" . mb_strtolower(rtrim($canonicalId, ' '), 'UTF-8')] = true;
+        }
+
+        if ($returnedCount > 0) {
+            foreach ($chunk as $requestedId) {
+                $requestedKey = "\0" . $requestedId;
+
+                if (isset($map[$requestedKey])) {
+                    continue;
+                }
+
+                if (
+                    !$this->shouldFallbackCollationLookup(
+                        $requestedId,
+                        $unmatchedReturnedCount,
+                        $hasNonAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    continue;
+                }
+
+                $fallbackEmail = $repository->getById($requestedId);
+
+                if ($fallbackEmail instanceof Email) {
+                    $map[$requestedKey] = $fallbackEmail;
+                    $map["\0" . $fallbackEmail->getId()] = $fallbackEmail;
+                }
+            }
         }
 
         return $map;
@@ -1715,14 +1853,14 @@ class InboxService
             return;
         }
 
-        foreach ($this->fetchGroupFolderMapByIdList($missingFolderIdList) as $folderId => $folder) {
-            $folderCache["\0" . $folderId] = $folder;
+        foreach ($this->fetchGroupFolderMapByIdList($missingFolderIdList) as $folderKey => $folder) {
+            $folderCache[$folderKey] = $folder;
         }
     }
 
     /**
      * @param list<string> $folderIdList
-     * @return array<string, GroupEmailFolder>
+     * @return array<string, GroupEmailFolder> Keyed by "\0" . $id (canonical and matched requested IDs).
      */
     private function fetchGroupFolderMapByIdList(array $folderIdList): array
     {
@@ -1734,18 +1872,108 @@ class InboxService
 
         /** @var array<string, GroupEmailFolder> $map */
         $map = [];
+        $repository = $this->entityManager->getRDBRepositoryByClass(GroupEmailFolder::class);
 
         foreach (array_chunk($folderIdList, self::BULK_ID_CHUNK_SIZE) as $chunk) {
-            $collection = $this->entityManager
-                ->getRDBRepositoryByClass(GroupEmailFolder::class)
+            /** @var array<string, true> $requestedKeySet */
+            $requestedKeySet = [];
+
+            foreach ($chunk as $requestedId) {
+                $requestedKeySet["\0" . $requestedId] = true;
+            }
+
+            $collection = $repository
                 ->where([Attribute::ID => $chunk])
                 ->find();
 
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
+
             foreach ($collection as $folder) {
-                $map[$folder->getId()] = $folder;
+                $canonicalId = $folder->getId();
+                $exactKey = "\0" . $canonicalId;
+                $map[$exactKey] = $folder;
+                $returnedCount++;
+
+                if (!isset($requestedKeySet[$exactKey])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $canonicalId) === 1) {
+                    $hasNonAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($canonicalId, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($canonicalId, ' '), 'UTF-8')] = true;
+            }
+
+            if ($returnedCount === 0) {
+                continue;
+            }
+
+            foreach ($chunk as $requestedId) {
+                $requestedKey = "\0" . $requestedId;
+
+                if (isset($map[$requestedKey])) {
+                    continue;
+                }
+
+                if (
+                    !$this->shouldFallbackCollationLookup(
+                        $requestedId,
+                        $unmatchedReturnedCount,
+                        $hasNonAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    continue;
+                }
+
+                $fallbackFolder = $repository->getById($requestedId);
+
+                if ($fallbackFolder instanceof GroupEmailFolder) {
+                    $map[$requestedKey] = $fallbackFolder;
+                    $map["\0" . $fallbackFolder->getId()] = $fallbackFolder;
+                }
             }
         }
 
         return $map;
+    }
+
+    /**
+     * Conservative guard for triggering DB-native single-ID fallback when a batch IN() query
+     * returned rows that did not match a requested ID by exact binary key (e.g. MariaDB
+     * CI/AI/PAD-SPACE collations). Never guesses in PHP so PostgreSQL CS isolation is preserved.
+     *
+     * @param array<string, true> $returnedFoldedSet
+     * @param array<string, true> $returnedTrimmedSet
+     */
+    private function shouldFallbackCollationLookup(
+        string $requestedId,
+        int $unmatchedReturnedCount,
+        bool $hasNonAsciiReturned,
+        array $returnedFoldedSet,
+        array $returnedTrimmedSet,
+    ): bool {
+        if ($unmatchedReturnedCount > 0 || $hasNonAsciiReturned) {
+            return true;
+        }
+
+        if (preg_match('/[^\x20-\x7E]/', $requestedId) === 1) {
+            return true;
+        }
+
+        if (isset($returnedFoldedSet["\0" . mb_strtolower($requestedId, 'UTF-8')])) {
+            return true;
+        }
+
+        return isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($requestedId, ' '), 'UTF-8')]);
     }
 }
