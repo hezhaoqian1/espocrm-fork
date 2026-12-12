@@ -31,6 +31,7 @@ namespace Espo\Tools\ActionHistory;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\FieldProcessing\LinkMultiple\ListLoader as LinkMultipleListLoader;
 use Espo\Core\FieldProcessing\LinkParent\Loader as LinkParentLoader;
 use Espo\Core\FieldProcessing\LinkParent\TargetLoader;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
@@ -125,6 +126,8 @@ class Service
         for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
             $remainingNeeded = ($offset - $skipped) + ($maxSize + 1 - count($visiblePairs));
             $batchSize = max(self::MIN_BATCH_SIZE, min(self::MAX_BATCH_SIZE, $remainingNeeded));
+            $isLastIteration = $i === self::ITERATION_LIMIT - 1;
+            $queryLimit = $isLastIteration ? $batchSize + 1 : $batchSize;
 
             $batch = $this->entityManager
                 ->getRDBRepositoryByClass(ActionHistoryRecord::class)
@@ -142,7 +145,7 @@ class Service
                     ['MAX:createdAt', Field::CREATED_AT],
                 ])
                 ->group(['targetId', 'targetType'])
-                ->limit($dbOffset, $batchSize)
+                ->limit($dbOffset, $queryLimit)
                 ->find();
 
             /** @var list<ActionHistoryRecord> $rows */
@@ -150,6 +153,12 @@ class Service
 
             if ($rows === []) {
                 break;
+            }
+
+            $hasMoreAfterLastBatch = $isLastIteration && count($rows) > $batchSize;
+
+            if ($hasMoreAfterLastBatch) {
+                $rows = array_slice($rows, 0, $batchSize);
             }
 
             $dbOffset += count($rows);
@@ -187,25 +196,18 @@ class Service
                 }
             }
 
-            if (count($rows) < $batchSize) {
+            if ($hasMoreAfterLastBatch) {
+                $hitIterationLimit = true;
+
                 break;
             }
 
-            if ($i === self::ITERATION_LIMIT - 1) {
-                $hitIterationLimit = true;
+            if (count($rows) < $batchSize) {
+                break;
             }
         }
 
-        $recordLoaders = $this->metadata->get(['recordDefs', ActionHistoryRecord::ENTITY_TYPE, 'listLoaderClassNameList']);
-        $builtinTargetLoaders = [
-            TargetLoader::class,
-            LinkParentLoader::class,
-        ];
-        $hasCustomLoaders = is_array($recordLoaders) &&
-            array_filter(
-                $recordLoaders,
-                static fn (mixed $loader): bool => is_string($loader) && !in_array($loader, $builtinTargetLoaders, true),
-            ) !== [];
+        $hasCustomLoaders = $this->hasCustomListLoaders();
 
         /** @var list<ActionHistoryRecord> $visibleList */
         $visibleList = [];
@@ -230,7 +232,11 @@ class Service
 
                 if ($canReadNameCache[$targetType]) {
                     if (!$hasCustomLoaders || !$entity->has('targetName')) {
-                        $entity->set('targetName', $target->get(Field::NAME));
+                        $targetName = $target->get(Field::NAME);
+
+                        if ($targetName !== null && $targetName !== '') {
+                            $entity->set('targetName', $targetName);
+                        }
                     }
                 } else {
                     $entity->clear('targetName');
@@ -243,11 +249,49 @@ class Service
         /** @var EntityCollection<ActionHistoryRecord> $resultCollection */
         $resultCollection = new EntityCollection($visibleList, ActionHistoryRecord::ENTITY_TYPE);
 
-        if ($hitIterationLimit && count($visibleList) <= $maxSize) {
+        if ($hitIterationLimit && count($visibleList) > 0 && count($visibleList) <= $maxSize) {
             return RecordCollection::create($resultCollection, RecordCollection::TOTAL_HAS_MORE);
         }
 
         return RecordCollection::createNoCount($resultCollection, $maxSize);
+    }
+
+    private function hasCustomListLoaders(): bool
+    {
+        $builtinLoaders = [
+            TargetLoader::class,
+            LinkParentLoader::class,
+            LinkMultipleListLoader::class,
+        ];
+
+        foreach ([
+            $this->metadata->get(['app', 'fieldProcessing', 'listLoaderClassNameList']),
+            $this->metadata->get(['recordDefs', ActionHistoryRecord::ENTITY_TYPE, 'listLoaderClassNameList']),
+        ] as $loaderList) {
+            if (!is_array($loaderList)) {
+                continue;
+            }
+
+            foreach ($loaderList as $loader) {
+                if (is_string($loader) && $loader !== '' && !in_array($loader, $builtinLoaders, true)) {
+                    return true;
+                }
+            }
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if ($defs->hasEntity(ActionHistoryRecord::ENTITY_TYPE)) {
+            foreach ($defs->getEntity(ActionHistoryRecord::ENTITY_TYPE)->getFieldList() as $fieldDefs) {
+                $loader = $fieldDefs->getParam('loaderClassName');
+
+                if (is_string($loader) && $loader !== '' && !in_array($loader, $builtinLoaders, true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

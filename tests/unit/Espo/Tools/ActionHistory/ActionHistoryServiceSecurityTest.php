@@ -31,6 +31,8 @@ namespace tests\unit\Espo\Tools\ActionHistory;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\FieldProcessing\LinkMultiple\ListLoader as LinkMultipleListLoader;
+use Espo\Core\FieldProcessing\LinkParent\Loader as LinkParentLoader;
 use Espo\Core\FieldProcessing\LinkParent\TargetLoader;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\Name\Field;
@@ -43,6 +45,8 @@ use Espo\Entities\Email;
 use Espo\Entities\User;
 use Espo\ORM\CollectionFactory;
 use Espo\ORM\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\Name\Attribute;
@@ -100,7 +104,7 @@ class ActionHistoryServiceSecurityTest extends TestCase
     /**
      * @return Entity&MockObject
      */
-    private function createTargetEntity(string $entityType, string $id, string $name): Entity
+    private function createTargetEntity(string $entityType, string $id, ?string $name): Entity
     {
         $entity = $this->createMock(Entity::class);
         $entity->method('getEntityType')->willReturn($entityType);
@@ -122,6 +126,7 @@ class ActionHistoryServiceSecurityTest extends TestCase
         array $scopes,
         array $historyRows,
         array $targetsByType,
+        ?Defs $defs = null,
     ): array {
         $state = new \stdClass();
         $state->capturedHistoryWheres = [];
@@ -215,8 +220,10 @@ class ActionHistoryServiceSecurityTest extends TestCase
             static fn (string $entityType): EntityCollection => new EntityCollection([], $entityType)
         );
 
-        $defs = $this->createMock(Defs::class);
-        $defs->method('hasEntity')->willReturn(false);
+        if ($defs === null) {
+            $defs = $this->createMock(Defs::class);
+            $defs->method('hasEntity')->willReturn(false);
+        }
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')
@@ -241,6 +248,7 @@ class ActionHistoryServiceSecurityTest extends TestCase
      * @param array<string, array<string, mixed>> $scopes
      * @param array<string, array<string, mixed>> $entityDefs
      * @param array<string, array<string, mixed>> $recordDefs
+     * @param list<string> $appListLoaders
      * @return Metadata&MockObject
      */
     private function createMetadataMock(
@@ -251,12 +259,20 @@ class ActionHistoryServiceSecurityTest extends TestCase
                 'listLoaderClassNameList' => [TargetLoader::class],
             ],
         ],
+        array $appListLoaders = [
+            LinkParentLoader::class,
+            LinkMultipleListLoader::class,
+        ],
     ): Metadata {
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
-            static function (mixed $key, mixed $default = null) use ($scopes, $entityDefs, $recordDefs): mixed {
+            static function (mixed $key, mixed $default = null) use ($scopes, $entityDefs, $recordDefs, $appListLoaders): mixed {
                 if ($key === 'scopes') {
                     return $scopes;
+                }
+
+                if ($key === ['app', 'fieldProcessing', 'listLoaderClassNameList']) {
+                    return $appListLoaders;
                 }
 
                 if (is_array($key) && in_array($key[0] ?? null, ['entityDefs', 'recordDefs'], true)) {
@@ -732,67 +748,120 @@ class ActionHistoryServiceSecurityTest extends TestCase
         $this->assertSame('a-501', $items[0]->get('targetId'));
         $this->assertSame('Account Name 501', $items[0]->get('targetName'));
 
-        // Part 2: When scan budget (ITERATION_LIMIT) is exhausted on full batches with <= maxSize visible rows,
-        // service MUST return TOTAL_HAS_MORE (-1) rather than falsely claiming TOTAL_HAS_NO_MORE (-2).
-        $fullBatchHistoryRepo = $this->createMock(RDBRepository::class);
-        $fullBatchHistoryRepo->method('where')->willReturnCallback(
-            function (): RDBSelectBuilder {
-                $limitSize = 50;
-                /** @var RDBSelectBuilder<ActionHistoryRecord>&MockObject $builder */
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('order')->willReturnSelf();
-                $builder->method('select')->willReturnSelf();
-                $builder->method('group')->willReturnSelf();
-                $builder->method('limit')->willReturnCallback(
-                    static function (?int $offset, ?int $maxSize) use (&$limitSize, $builder): RDBSelectBuilder {
-                        $limitSize = $maxSize ?? 50;
+        // Part 2: Scan budget (ITERATION_LIMIT) edge cases:
+        // 2a. 20 full batches with 0 visible rows MUST NOT return TOTAL_HAS_MORE (prevents infinite offset=0 loop).
+        // 2b. 20 full batches with >=1 visible row and more rows in DB MUST return TOTAL_HAS_MORE.
+        // 2c. Exact multiple of 20 full batches (no 21st batch row in DB) MUST return TOTAL_HAS_NO_MORE.
+        $makeBudgetService = function (int $totalDbRows, array $visibleRowIndices) use ($metadata, $user, $listLoadProcessor): Service {
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('where')->willReturnCallback(
+                function () use ($totalDbRows): RDBSelectBuilder {
+                    $limitOffset = 0;
+                    $limitSize = 50;
+                    /** @var RDBSelectBuilder<ActionHistoryRecord>&MockObject $builder */
+                    $builder = $this->createMock(RDBSelectBuilder::class);
+                    $builder->method('order')->willReturnSelf();
+                    $builder->method('select')->willReturnSelf();
+                    $builder->method('group')->willReturnSelf();
+                    $builder->method('limit')->willReturnCallback(
+                        static function (?int $offset, ?int $maxSize) use (&$limitOffset, &$limitSize, $builder): RDBSelectBuilder {
+                            $limitOffset = $offset ?? 0;
+                            $limitSize = $maxSize ?? 50;
 
-                        return $builder;
-                    }
-                );
-                $builder->method('find')->willReturnCallback(
-                    function () use (&$limitSize): EntityCollection {
-                        $batch = [];
-
-                        for ($i = 0; $i < $limitSize; $i++) {
-                            $batch[] = $this->createHistoryRow('Account', 'revoked-' . $i);
+                            return $builder;
                         }
+                    );
+                    $builder->method('find')->willReturnCallback(
+                        function () use ($totalDbRows, &$limitOffset, &$limitSize): EntityCollection {
+                            $batch = [];
+                            $end = min($totalDbRows, $limitOffset + $limitSize);
 
-                        return new EntityCollection($batch, ActionHistoryRecord::ENTITY_TYPE);
+                            for ($i = $limitOffset; $i < $end; $i++) {
+                                $batch[] = $this->createHistoryRow('Account', 'row-' . $i);
+                            }
+
+                            return new EntityCollection($batch, ActionHistoryRecord::ENTITY_TYPE);
+                        }
+                    );
+
+                    return $builder;
+                }
+            );
+
+            $visibleLookup = array_fill_keys(
+                array_map(static fn (int $idx): string => 'row-' . $idx, $visibleRowIndices),
+                true
+            );
+
+            /** @var RDBRepository<Entity>&MockObject $accRepo */
+            $accRepo = $this->createMock(RDBRepository::class);
+            $accRepo->method('where')->willReturnCallback(
+                function (array $where) use ($visibleLookup): RDBSelectBuilder {
+                    $ids = is_array($where[Attribute::ID] ?? null) ? $where[Attribute::ID] : [];
+                    $matched = [];
+
+                    foreach ($ids as $id) {
+                        $idStr = (string) $id;
+
+                        if (isset($visibleLookup[$idStr])) {
+                            $matched[] = $this->createTargetEntity('Account', $idStr, 'Visible ' . $idStr);
+                        }
                     }
-                );
 
-                return $builder;
-            }
+                    /** @var RDBSelectBuilder<Entity>&MockObject $builder */
+                    $builder = $this->createMock(RDBSelectBuilder::class);
+                    $builder->method('find')->willReturn(new EntityCollection($matched, 'Account'));
+
+                    return $builder;
+                }
+            );
+
+            $defs = $this->createMock(Defs::class);
+            $defs->method('hasEntity')->willReturn(false);
+
+            $budgetEm = $this->createMock(EntityManager::class);
+            $budgetEm->method('getRDBRepositoryByClass')->with(ActionHistoryRecord::class)->willReturn($repo);
+            $budgetEm->method('hasRepository')->willReturn(true);
+            $budgetEm->method('getRepository')->willReturn($accRepo);
+            $budgetEm->method('getRDBRepository')->willReturn($accRepo);
+            $budgetEm->method('getDefs')->willReturn($defs);
+
+            $budgetAcl = $this->createMock(Acl::class);
+            $budgetAcl->method('tryCheck')->willReturn(true);
+            $budgetAcl->method('checkField')->willReturn(true);
+            $budgetAcl->method('getScopeForbiddenFieldList')->willReturn([]);
+            $budgetAcl->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $budgetAcl->method('getScopeForbiddenLinkList')->willReturn([]);
+
+            return new Service($metadata, $budgetEm, $user, $listLoadProcessor, $budgetAcl);
+        };
+
+        // 2a. 0 visible rows across 20 full batches (with 1500 DB rows) -> TOTAL_HAS_NO_MORE (prevents offset=0 infinite loop).
+        $zeroVisibleResult = $makeBudgetService(1500, [])->getLastViewed(20, 0);
+        $this->assertSame(
+            RecordCollection::TOTAL_HAS_NO_MORE,
+            $zeroVisibleResult->getTotal(),
+            'Exhausted budget with 0 visible rows must NOT return TOTAL_HAS_MORE (avoids infinite offset=0 loop).'
         );
+        $this->assertCount(0, [...$zeroVisibleResult->getCollection()]);
 
-        /** @var RDBRepository<Entity>&MockObject $emptyAccountRepo */
-        $emptyAccountRepo = $this->createMock(RDBRepository::class);
-        $emptyAccountRepo->method('where')->willReturnCallback(
-            function (): RDBSelectBuilder {
-                /** @var RDBSelectBuilder<Entity>&MockObject $builder */
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection([], 'Account'));
-
-                return $builder;
-            }
+        // 2b. 1 visible row found + 1500 total DB rows (more remain beyond batch 20) -> TOTAL_HAS_MORE.
+        $partialVisibleResult = $makeBudgetService(1500, [0])->getLastViewed(20, 0);
+        $this->assertSame(
+            RecordCollection::TOTAL_HAS_MORE,
+            $partialVisibleResult->getTotal(),
+            'Exhausted budget with >=1 visible row and more DB rows remaining must signal TOTAL_HAS_MORE.'
         );
+        $this->assertCount(1, [...$partialVisibleResult->getCollection()]);
 
-        $defs = $this->createMock(Defs::class);
-        $defs->method('hasEntity')->willReturn(false);
-
-        $budgetEm = $this->createMock(EntityManager::class);
-        $budgetEm->method('getRDBRepositoryByClass')->with(ActionHistoryRecord::class)->willReturn($fullBatchHistoryRepo);
-        $budgetEm->method('hasRepository')->willReturn(true);
-        $budgetEm->method('getRepository')->willReturn($emptyAccountRepo);
-        $budgetEm->method('getRDBRepository')->willReturn($emptyAccountRepo);
-        $budgetEm->method('getDefs')->willReturn($defs);
-
-        $budgetService = new Service($metadata, $budgetEm, $user, $listLoadProcessor, $acl);
-        $budgetResult = $budgetService->getLastViewed(20, 0);
-
-        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $budgetResult->getTotal());
-        $this->assertCount(0, [...$budgetResult->getCollection()]);
+        // 2c. Exact 1000 DB rows (20 * 50) with 1 visible row -> DB is exhausted, must return TOTAL_HAS_NO_MORE.
+        $exactBoundaryResult = $makeBudgetService(1000, [0])->getLastViewed(20, 0);
+        $this->assertSame(
+            RecordCollection::TOTAL_HAS_NO_MORE,
+            $exactBoundaryResult->getTotal(),
+            'Exact 20-batch DB boundary with no remaining rows must NOT falsely signal TOTAL_HAS_MORE.'
+        );
+        $this->assertCount(1, [...$exactBoundaryResult->getCollection()]);
     }
 
     public function testInvokesCustomRecordListLoaderWhileStillEnforcingTargetNameAclScrubbing(): void
@@ -843,5 +912,105 @@ class ActionHistoryServiceSecurityTest extends TestCase
         $this->assertCount(1, $items);
         $this->assertTrue($items[0]->get('customFlag'));
         $this->assertFalse($items[0]->has('targetName'));
+    }
+
+    public function testDetectsGlobalAndFieldLevelCustomListLoadersAndOmitsEmptyTargetName(): void
+    {
+        $scopes = ['Account' => ['object' => true]];
+        $namelessAccount = $this->createTargetEntity('Account', 'acc-empty', null);
+        $blankNameAccount = $this->createTargetEntity('Account', 'acc-blank', '');
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('u-1');
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        // 1. Default built-in loaders only (app: LinkParentLoader + LinkMultipleListLoader, recordDefs: TargetLoader)
+        //    must skip listLoadProcessor AND omit targetName when target->get('name') is null or empty string.
+        ['em' => $emDefault] = $this->createEntityManagerHarness(
+            $scopes,
+            [
+                $this->createHistoryRow('Account', 'acc-empty'),
+                $this->createHistoryRow('Account', 'acc-blank'),
+            ],
+            ['Account' => [$namelessAccount, $blankNameAccount]]
+        );
+        $defaultMetadata = $this->createMetadataMock($scopes);
+        $neverProcessor = $this->createMock(ListLoadProcessor::class);
+        $neverProcessor->expects($this->never())->method('process');
+
+        $defaultService = new Service($defaultMetadata, $emDefault, $user, $neverProcessor, $acl);
+        $defaultItems = [...$defaultService->getLastViewed(10, 0)->getCollection()];
+        $this->assertCount(2, $defaultItems);
+        $this->assertFalse($defaultItems[0]->has('targetName'), 'Null target name must not set targetName attribute.');
+        $this->assertFalse($defaultItems[1]->has('targetName'), 'Empty target name must not set targetName attribute.');
+
+        // 2. Custom global loader in app.fieldProcessing.listLoaderClassNameList MUST invoke listLoadProcessor.
+        ['em' => $emGlobal] = $this->createEntityManagerHarness(
+            $scopes,
+            [$this->createHistoryRow('Account', 'acc-empty')],
+            ['Account' => [$namelessAccount]]
+        );
+        $globalMetadata = $this->createMetadataMock(
+            $scopes,
+            appListLoaders: [
+                LinkParentLoader::class,
+                LinkMultipleListLoader::class,
+                'Espo\\Custom\\FieldProcessing\\GlobalListLoader',
+            ]
+        );
+        $globalProcessor = $this->createMock(ListLoadProcessor::class);
+        $globalProcessor->expects($this->once())->method('process')->willReturnCallback(
+            static function (Entity $entity): void {
+                $entity->set('globalLoaded', true);
+            }
+        );
+
+        $globalService = new Service($globalMetadata, $emGlobal, $user, $globalProcessor, $acl);
+        $globalItems = [...$globalService->getLastViewed(10, 0)->getCollection()];
+        $this->assertCount(1, $globalItems);
+        $this->assertTrue($globalItems[0]->get('globalLoaded'));
+
+        // 3. Custom field-level loaderClassName on ActionHistoryRecord defs MUST invoke listLoadProcessor.
+        $customFieldDefs = $this->createMock(FieldDefs::class);
+        $customFieldDefs->method('getParam')->willReturnCallback(
+            static fn (string $param): mixed => $param === 'loaderClassName'
+                ? 'Espo\\Custom\\FieldProcessing\\FieldLevelLoader'
+                : null
+        );
+        $ahEntityDefs = $this->createMock(EntityDefs::class);
+        $ahEntityDefs->method('getFieldList')->willReturn([$customFieldDefs]);
+
+        $defsWithFieldLoader = $this->createMock(Defs::class);
+        $defsWithFieldLoader->method('hasEntity')->willReturnCallback(
+            static fn (string $entityType): bool => $entityType === ActionHistoryRecord::ENTITY_TYPE
+        );
+        $defsWithFieldLoader->method('getEntity')
+            ->with(ActionHistoryRecord::ENTITY_TYPE)
+            ->willReturn($ahEntityDefs);
+
+        ['em' => $emFieldWithDefs] = $this->createEntityManagerHarness(
+            $scopes,
+            [$this->createHistoryRow('Account', 'acc-empty')],
+            ['Account' => [$namelessAccount]],
+            $defsWithFieldLoader,
+        );
+
+        $fieldProcessor = $this->createMock(ListLoadProcessor::class);
+        $fieldProcessor->expects($this->once())->method('process')->willReturnCallback(
+            static function (Entity $entity): void {
+                $entity->set('fieldLoaded', true);
+            }
+        );
+
+        $fieldService = new Service($defaultMetadata, $emFieldWithDefs, $user, $fieldProcessor, $acl);
+        $fieldItems = [...$fieldService->getLastViewed(10, 0)->getCollection()];
+        $this->assertCount(1, $fieldItems);
+        $this->assertTrue($fieldItems[0]->get('fieldLoaded'));
     }
 }
