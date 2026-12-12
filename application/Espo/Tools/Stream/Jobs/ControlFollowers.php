@@ -130,39 +130,97 @@ class ControlFollowers implements Job, InjectableFactoryAware
         }
 
         $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
-        /** @var array<string, true> $foundUserIdMap */
-        $foundUserIdMap = [];
+        /** @var array<string, bool> $shouldUnfollowByCanonicalKey */
+        $shouldUnfollowByCanonicalKey = [];
         /** @var list<string> $toUnfollowUserIdList */
         $toUnfollowUserIdList = [];
+        /** @var array<string, true> $toUnfollowKeySet */
+        $toUnfollowKeySet = [];
+
+        $evaluateUserShouldUnfollow = function (User $user) use ($entity, &$shouldUnfollowByCanonicalKey): bool {
+            $canonicalKey = "\0" . $user->getId();
+
+            if (array_key_exists($canonicalKey, $shouldUnfollowByCanonicalKey)) {
+                return $shouldUnfollowByCanonicalKey[$canonicalKey];
+            }
+
+            if (!$user->isActive()) {
+                return $shouldUnfollowByCanonicalKey[$canonicalKey] = true;
+            }
+
+            return $shouldUnfollowByCanonicalKey[$canonicalKey] = !$this->checkUserAccess($user, $entity);
+        };
 
         foreach (array_chunk($idList, self::BATCH_SIZE) as $idChunk) {
+            /** @var array<string, true> $requestedKeySet */
+            $requestedKeySet = [];
+
+            foreach ($idChunk as $requestedId) {
+                $requestedKeySet["\0" . $requestedId] = true;
+            }
+
             $userList = $userRepository
                 ->where([Attribute::ID => $idChunk])
                 ->find();
 
+            /** @var array<string, User> $chunkUserByExactKey */
+            $chunkUserByExactKey = [];
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
+
             foreach ($userList as $user) {
                 $userId = $user->getId();
-                $foundUserIdMap["\0" . $userId] = true;
+                $exactKey = "\0" . $userId;
+                $chunkUserByExactKey[$exactKey] = $user;
+                $returnedCount++;
 
-                if (!$user->isActive()) {
-                    $toUnfollowUserIdList[] = $userId;
-
-                    continue;
+                if (!isset($requestedKeySet[$exactKey])) {
+                    $unmatchedReturnedCount++;
                 }
 
-                $hasAccess = $this->checkUserAccess($user, $entity);
-
-                if ($hasAccess) {
-                    continue;
+                if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $userId) === 1) {
+                    $hasNonAsciiReturned = true;
                 }
 
-                $toUnfollowUserIdList[] = $userId;
+                $returnedFoldedSet["\0" . mb_strtolower($userId, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($userId, ' '), 'UTF-8')] = true;
             }
-        }
 
-        foreach ($idList as $followerId) {
-            if (!isset($foundUserIdMap["\0" . $followerId])) {
-                $toUnfollowUserIdList[] = $followerId;
+            foreach ($idChunk as $followerId) {
+                $followerKey = "\0" . $followerId;
+                $matchedUser = $chunkUserByExactKey[$followerKey] ?? null;
+
+                if (
+                    $matchedUser === null &&
+                    $returnedCount > 0 &&
+                    (
+                        $unmatchedReturnedCount > 0 ||
+                        $hasNonAsciiReturned ||
+                        preg_match('/[^\x20-\x7E]/', $followerId) === 1 ||
+                        isset($returnedFoldedSet["\0" . mb_strtolower($followerId, 'UTF-8')]) ||
+                        isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($followerId, ' '), 'UTF-8')])
+                    )
+                ) {
+                    $fallbackUser = $userRepository->getById($followerId);
+
+                    if ($fallbackUser instanceof User) {
+                        $matchedUser = $fallbackUser;
+                    }
+                }
+
+                if ($matchedUser !== null && !$evaluateUserShouldUnfollow($matchedUser)) {
+                    continue;
+                }
+
+                if (!isset($toUnfollowKeySet[$followerKey])) {
+                    $toUnfollowKeySet[$followerKey] = true;
+                    $toUnfollowUserIdList[] = $followerId;
+                }
             }
         }
 

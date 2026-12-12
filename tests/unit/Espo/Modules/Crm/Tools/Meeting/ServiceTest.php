@@ -247,6 +247,103 @@ class ServiceTest extends TestCase
         );
     }
 
+    public function testMassSetStatusHandlesMariaDbCiPadSpaceAndPreservesPgCsIsolation(): void
+    {
+        // Case A: MariaDB CI/PAD-SPACE — batch IN(['M1', 'm2 ']) returns Meeting('m1') and Meeting('m2').
+        // Must resolve via DB-native getEntityById() fallback and update/save both instead of dropping!
+        $m1 = $this->createMeetingEntity('m1', Meeting::STATUS_PLANNED);
+        $m2 = $this->createMeetingEntity('m2', Meeting::STATUS_PLANNED);
+        $savedCi = [];
+        $getByIdCallsCi = [];
+
+        $aclCi = $this->createMock(Acl::class);
+        $aclCi->method('checkScope')->willReturn(true);
+        $aclCi->method('checkField')->willReturn(true);
+        $aclCi->method('checkEntityEdit')->willReturn(true);
+
+        $emCi = $this->createMock(EntityManager::class);
+        $emCi->method('getRDBRepository')->willReturnCallback(function () use ($m1, $m2): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('find')->willReturn(new EntityCollection([$m1, $m2]));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('where')->willReturn($builder);
+
+            return $repo;
+        });
+        $emCi->method('getEntityById')->willReturnCallback(
+            static function (string $entityType, string $id) use ($m1, $m2, &$getByIdCallsCi): ?Entity {
+                $getByIdCallsCi[] = [$entityType, $id];
+
+                return match ($id) {
+                    'M1' => $m1,
+                    'm2 ' => $m2,
+                    default => null,
+                };
+            }
+        );
+        $emCi->method('saveEntity')->willReturnCallback(static function (Entity $e) use (&$savedCi): void {
+            $savedCi[] = ['id' => $e->getId(), 'status' => $e->get(Meeting::FIELD_STATUS)];
+        });
+
+        $serviceCi = new Service(
+            $this->createMock(User::class),
+            $emCi,
+            $this->createMock(HookManager::class),
+            $aclCi,
+            $this->createMock(Metadata::class),
+        );
+        $serviceCi->massSetHeld(Meeting::ENTITY_TYPE, ['M1', 'm2 ']);
+
+        $this->assertSame(
+            [
+                ['id' => 'm1', 'status' => Meeting::STATUS_HELD],
+                ['id' => 'm2', 'status' => Meeting::STATUS_HELD],
+            ],
+            $savedCi,
+        );
+        $this->assertSame([[Meeting::ENTITY_TYPE, 'M1'], [Meeting::ENTITY_TYPE, 'm2 ']], $getByIdCallsCi);
+
+        // Case B: PostgreSQL CS — ['m1', 'M1'] where DB only has 'm1' and getEntityById('M1') returns null.
+        // Only 'm1' is saved once; 'M1' is NOT cross-matched to 'm1'.
+        $m1Pg = $this->createMeetingEntity('m1', Meeting::STATUS_PLANNED);
+        $savedPg = [];
+        $getByIdCallsPg = [];
+
+        $emPg = $this->createMock(EntityManager::class);
+        $emPg->method('getRDBRepository')->willReturnCallback(function () use ($m1Pg): RDBRepository {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('find')->willReturn(new EntityCollection([$m1Pg]));
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('where')->willReturn($builder);
+
+            return $repo;
+        });
+        $emPg->method('getEntityById')->willReturnCallback(
+            static function (string $entityType, string $id) use (&$getByIdCallsPg): ?Entity {
+                $getByIdCallsPg[] = [$entityType, $id];
+
+                return null;
+            }
+        );
+        $emPg->method('saveEntity')->willReturnCallback(static function (Entity $e) use (&$savedPg): void {
+            $savedPg[] = ['id' => $e->getId(), 'status' => $e->get(Meeting::FIELD_STATUS)];
+        });
+
+        $servicePg = new Service(
+            $this->createMock(User::class),
+            $emPg,
+            $this->createMock(HookManager::class),
+            $aclCi,
+            $this->createMock(Metadata::class),
+        );
+        $servicePg->massSetHeld(Meeting::ENTITY_TYPE, ['m1', 'M1']);
+
+        $this->assertSame([['id' => 'm1', 'status' => Meeting::STATUS_HELD]], $savedPg);
+        $this->assertSame([[Meeting::ENTITY_TYPE, 'M1']], $getByIdCallsPg);
+    }
+
     /**
      * @param array<string, Entity> $entitiesById
      * @param string[] $editableIds

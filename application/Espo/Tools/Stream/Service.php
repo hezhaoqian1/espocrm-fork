@@ -162,8 +162,18 @@ class Service
             $userRepository = $this->entityManager->getRDBRepositoryByClass(User::class);
             /** @var list<string> $filteredUserIdList */
             $filteredUserIdList = [];
+            /** @var array<string, true> $seenCanonicalUserIds */
+            $seenCanonicalUserIds = [];
+            $systemUserId = $this->systemUser->getId();
 
             foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
+                /** @var array<string, true> $requestedKeySet */
+                $requestedKeySet = [];
+
+                foreach ($userIdChunk as $requestedId) {
+                    $requestedKeySet["\0" . $requestedId] = true;
+                }
+
                 $userCollection = $userRepository
                     ->where([
                         Attribute::ID => $userIdChunk,
@@ -171,18 +181,77 @@ class Service
                     ])
                     ->find();
 
+                /** @var array<string, User> $usersById */
                 $usersById = [];
+                $returnedCount = 0;
+                $unmatchedReturnedCount = 0;
+                $hasNonPrintableAsciiReturned = false;
+                /** @var array<string, true> $returnedFoldedSet */
+                $returnedFoldedSet = [];
+                /** @var array<string, true> $returnedTrimmedSet */
+                $returnedTrimmedSet = [];
 
                 foreach ($userCollection as $user) {
-                    $usersById["\0" . $user->getId()] = $user;
+                    $canonicalId = $user->getId();
+                    $exactKey = "\0" . $canonicalId;
+                    $usersById[$exactKey] = $user;
+                    $returnedCount++;
+
+                    if (!isset($requestedKeySet[$exactKey])) {
+                        $unmatchedReturnedCount++;
+                    }
+
+                    if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $canonicalId) === 1) {
+                        $hasNonPrintableAsciiReturned = true;
+                    }
+
+                    $returnedFoldedSet["\0" . mb_strtolower($canonicalId, 'UTF-8')] = true;
+                    $returnedTrimmedSet["\0" . mb_strtolower(rtrim($canonicalId, ' '), 'UTF-8')] = true;
                 }
 
                 foreach ($userIdChunk as $userId) {
                     $user = $usersById["\0" . $userId] ?? null;
 
+                    if (
+                        $user === null &&
+                        $returnedCount > 0 &&
+                        $this->shouldFallbackCollationLookup(
+                            $userId,
+                            $unmatchedReturnedCount,
+                            $hasNonPrintableAsciiReturned,
+                            $returnedFoldedSet,
+                            $returnedTrimmedSet,
+                        )
+                    ) {
+                        $fallbackUser = $userRepository
+                            ->where([
+                                Attribute::ID => $userId,
+                                User::ATTR_IS_ACTIVE => true,
+                            ])
+                            ->findOne();
+
+                        if ($fallbackUser instanceof User) {
+                            $user = $fallbackUser;
+                        }
+                    }
+
                     if (!$user) {
                         continue;
                     }
+
+                    $canonicalUserId = $user->getId();
+
+                    if ($canonicalUserId === $systemUserId) {
+                        continue;
+                    }
+
+                    $canonicalUserKey = "\0" . $canonicalUserId;
+
+                    if (isset($seenCanonicalUserIds[$canonicalUserKey])) {
+                        continue;
+                    }
+
+                    $seenCanonicalUserIds[$canonicalUserKey] = true;
 
                     $aclManager = $this->getUserAclManager($user);
 
@@ -198,7 +267,7 @@ class Service
                     }
 
                     if ($hasAccess) {
-                        $filteredUserIdList[] = $userId;
+                        $filteredUserIdList[] = $canonicalUserId;
                     }
                 }
             }
@@ -214,6 +283,13 @@ class Service
         $subscriptionRepository = $this->entityManager->getRDBRepository(StreamSubscription::ENTITY_TYPE);
 
         foreach (array_chunk($userIdList, self::BATCH_SIZE) as $userIdChunk) {
+            /** @var array<string, true> $requestedKeySet */
+            $requestedKeySet = [];
+
+            foreach ($userIdChunk as $requestedId) {
+                $requestedKeySet["\0" . $requestedId] = true;
+            }
+
             $existingCollection = $subscriptionRepository
                 ->select(['userId'])
                 ->where([
@@ -223,13 +299,35 @@ class Service
                 ])
                 ->find();
 
+            /** @var array<string, true> $existingSet */
             $existingSet = [];
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonPrintableAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
 
             foreach ($existingCollection as $existing) {
                 $existingUserId = $existing->get('userId');
 
                 if (is_string($existingUserId) || is_int($existingUserId)) {
-                    $existingSet["\0" . $existingUserId] = true;
+                    $existingStr = (string) $existingUserId;
+                    $exactKey = "\0" . $existingStr;
+                    $existingSet[$exactKey] = true;
+                    $returnedCount++;
+
+                    if (!isset($requestedKeySet[$exactKey])) {
+                        $unmatchedReturnedCount++;
+                    }
+
+                    if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $existingStr) === 1) {
+                        $hasNonPrintableAsciiReturned = true;
+                    }
+
+                    $returnedFoldedSet["\0" . mb_strtolower($existingStr, 'UTF-8')] = true;
+                    $returnedTrimmedSet["\0" . mb_strtolower(rtrim($existingStr, ' '), 'UTF-8')] = true;
                 }
             }
 
@@ -238,6 +336,29 @@ class Service
             foreach ($userIdChunk as $userId) {
                 if (isset($existingSet["\0" . $userId])) {
                     continue;
+                }
+
+                if (
+                    $returnedCount > 0 &&
+                    $this->shouldFallbackCollationLookup(
+                        $userId,
+                        $unmatchedReturnedCount,
+                        $hasNonPrintableAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    $existingSingle = $subscriptionRepository
+                        ->where([
+                            'entityType' => $entityType,
+                            'entityId' => $entityId,
+                            'userId' => $userId,
+                        ])
+                        ->findOne();
+
+                    if ($existingSingle !== null) {
+                        continue;
+                    }
                 }
 
                 $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
@@ -359,8 +480,15 @@ class Service
         array $entityIdChunk,
         string $userId
     ): void {
-        $existingCollection = $this->entityManager
-            ->getRDBRepository(StreamSubscription::ENTITY_TYPE)
+        /** @var array<string, true> $requestedKeySet */
+        $requestedKeySet = [];
+
+        foreach ($entityIdChunk as $requestedEntityId) {
+            $requestedKeySet["\0" . $requestedEntityId] = true;
+        }
+
+        $subscriptionRepository = $this->entityManager->getRDBRepository(StreamSubscription::ENTITY_TYPE);
+        $existingCollection = $subscriptionRepository
             ->select(['entityId'])
             ->where([
                 'userId' => $userId,
@@ -369,13 +497,35 @@ class Service
             ])
             ->find();
 
+        /** @var array<string, true> $existingSet */
         $existingSet = [];
+        $returnedCount = 0;
+        $unmatchedReturnedCount = 0;
+        $hasNonPrintableAsciiReturned = false;
+        /** @var array<string, true> $returnedFoldedSet */
+        $returnedFoldedSet = [];
+        /** @var array<string, true> $returnedTrimmedSet */
+        $returnedTrimmedSet = [];
 
         foreach ($existingCollection as $existing) {
             $existingEntityId = $existing->get('entityId');
 
             if (is_string($existingEntityId) || is_int($existingEntityId)) {
-                $existingSet["\0" . $existingEntityId] = true;
+                $existingStr = (string) $existingEntityId;
+                $exactKey = "\0" . $existingStr;
+                $existingSet[$exactKey] = true;
+                $returnedCount++;
+
+                if (!isset($requestedKeySet[$exactKey])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $existingStr) === 1) {
+                    $hasNonPrintableAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($existingStr, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($existingStr, ' '), 'UTF-8')] = true;
             }
         }
 
@@ -384,6 +534,29 @@ class Service
         foreach ($entityIdChunk as $entityId) {
             if (isset($existingSet["\0" . $entityId])) {
                 continue;
+            }
+
+            if (
+                $returnedCount > 0 &&
+                $this->shouldFallbackCollationLookup(
+                    $entityId,
+                    $unmatchedReturnedCount,
+                    $hasNonPrintableAsciiReturned,
+                    $returnedFoldedSet,
+                    $returnedTrimmedSet,
+                )
+            ) {
+                $existingSingle = $subscriptionRepository
+                    ->where([
+                        'userId' => $userId,
+                        'entityType' => $entityType,
+                        'entityId' => $entityId,
+                    ])
+                    ->findOne();
+
+                if ($existingSingle !== null) {
+                    continue;
+                }
             }
 
             $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
@@ -1658,5 +1831,35 @@ class Service
 
             $names[$id] = $user?->getName() ?? null;
         }
+    }
+
+    /**
+     * Conservative guard for triggering DB-native single-ID fallback when a batch IN() query
+     * returned rows that did not match a requested ID by exact binary key (e.g. MariaDB
+     * CI/AI/PAD-SPACE/UCA collations). Never guesses in PHP so PostgreSQL CS isolation is preserved.
+     *
+     * @param array<string, true> $returnedFoldedSet
+     * @param array<string, true> $returnedTrimmedSet
+     */
+    private function shouldFallbackCollationLookup(
+        string $requestedId,
+        int $unmatchedReturnedCount,
+        bool $hasNonPrintableAsciiReturned,
+        array $returnedFoldedSet,
+        array $returnedTrimmedSet,
+    ): bool {
+        if ($unmatchedReturnedCount > 0 || $hasNonPrintableAsciiReturned) {
+            return true;
+        }
+
+        if (preg_match('/[^\x20-\x7E]/', $requestedId) === 1) {
+            return true;
+        }
+
+        if (isset($returnedFoldedSet["\0" . mb_strtolower($requestedId, 'UTF-8')])) {
+            return true;
+        }
+
+        return isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($requestedId, ' '), 'UTF-8')]);
     }
 }

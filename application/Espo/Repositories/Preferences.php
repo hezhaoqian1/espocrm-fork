@@ -296,10 +296,18 @@ class Preferences implements Repository,
      */
     private function loadDataByIdList(array $idList): void
     {
-        foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
-            [$requestedIdSet, $lowerToRequestedIds] = $this->buildRequestedIdLookup($chunk);
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
 
-            $select = $this->entityManager->getQueryBuilder()
+        foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
+            /** @var array<string, true> $requestedIdSet */
+            $requestedIdSet = [];
+
+            foreach ($chunk as $requestedId) {
+                $requestedIdSet["\0" . $requestedId] = true;
+            }
+
+            $select = $queryBuilder
                 ->select()
                 ->from(PreferencesEntity::ENTITY_TYPE)
                 ->select([Attribute::ID, 'data'])
@@ -308,7 +316,17 @@ class Preferences implements Repository,
                 ])
                 ->build();
 
-            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+            $sth = $queryExecutor->execute($select);
+
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonPrintableAsciiReturned = false;
+            /** @var array<string, true> $exactMatchedIdSet */
+            $exactMatchedIdSet = [];
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
 
             while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
                 if (!is_array($row)) {
@@ -320,6 +338,26 @@ class Preferences implements Repository,
                 if ($rowId === '') {
                     continue;
                 }
+
+                $returnedCount++;
+                $exactKey = "\0" . $rowId;
+
+                if (!isset($requestedIdSet[$exactKey])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $rowId) === 1) {
+                    $hasNonPrintableAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($rowId, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($rowId, ' '), 'UTF-8')] = true;
+
+                if (!isset($requestedIdSet[$exactKey])) {
+                    continue;
+                }
+
+                $exactMatchedIdSet[$exactKey] = true;
 
                 $rawData = $row['data'] ?? null;
 
@@ -334,20 +372,34 @@ class Preferences implements Repository,
                 }
 
                 if ($data instanceof stdClass) {
-                    $targetIds = $this->resolveRequestedIds(
-                        $rowId,
-                        $requestedIdSet,
-                        $lowerToRequestedIds,
-                    );
                     $parsedData = get_object_vars($data);
                     unset($parsedData[Attribute::ID]);
-
-                    foreach ($targetIds as $index => $targetId) {
-                        $this->data[$targetId] = $index === 0
-                            ? $parsedData
-                            : $this->cloneDataArray($parsedData);
-                    }
+                    $this->data[$rowId] = $parsedData;
                 }
+            }
+
+            if ($returnedCount === 0) {
+                continue;
+            }
+
+            foreach ($chunk as $id) {
+                if (isset($this->data[$id]) || isset($exactMatchedIdSet["\0" . $id])) {
+                    continue;
+                }
+
+                if (
+                    !$this->shouldFallbackCollationLookup(
+                        $id,
+                        $unmatchedReturnedCount,
+                        $hasNonPrintableAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    continue;
+                }
+
+                $this->loadDataInternal($id, false);
             }
         }
 
@@ -367,37 +419,33 @@ class Preferences implements Repository,
     }
 
     /**
-     * @param string[] $idList
-     * @return array{array<string, true>, array<string, list<string>>}
+     * Conservative guard for triggering DB-native single-ID fallback when a batch IN() query
+     * returned rows that did not match a requested ID by exact binary key (e.g. MariaDB
+     * CI/AI/PAD-SPACE/UCA collations). Never guesses in PHP so PostgreSQL CS isolation is preserved.
+     *
+     * @param array<string, true> $returnedFoldedSet
+     * @param array<string, true> $returnedTrimmedSet
      */
-    private function buildRequestedIdLookup(array $idList): array
-    {
-        $requestedIdSet = [];
-        $lowerToRequestedIds = [];
-
-        foreach ($idList as $id) {
-            $requestedIdSet["\0" . $id] = true;
-            $lowerToRequestedIds["\0" . mb_strtolower($id, 'UTF-8')][] = $id;
+    private function shouldFallbackCollationLookup(
+        string $requestedId,
+        int $unmatchedReturnedCount,
+        bool $hasNonPrintableAsciiReturned,
+        array $returnedFoldedSet,
+        array $returnedTrimmedSet,
+    ): bool {
+        if ($unmatchedReturnedCount > 0 || $hasNonPrintableAsciiReturned) {
+            return true;
         }
 
-        return [$requestedIdSet, $lowerToRequestedIds];
-    }
-
-    /**
-     * @param array<string, true> $requestedIdSet
-     * @param array<string, list<string>> $lowerToRequestedIds
-     * @return list<string>
-     */
-    private function resolveRequestedIds(
-        string $rowId,
-        array $requestedIdSet,
-        array $lowerToRequestedIds,
-    ): array {
-        if (isset($requestedIdSet["\0" . $rowId])) {
-            return [$rowId];
+        if (preg_match('/[^\x20-\x7E]/', $requestedId) === 1) {
+            return true;
         }
 
-        return $lowerToRequestedIds["\0" . mb_strtolower($rowId, 'UTF-8')] ?? [];
+        if (isset($returnedFoldedSet["\0" . mb_strtolower($requestedId, 'UTF-8')])) {
+            return true;
+        }
+
+        return isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($requestedId, ' '), 'UTF-8')]);
     }
 
     /**
@@ -483,11 +531,18 @@ class Preferences implements Repository,
     private function fetchAutoFollowEntityTypeListMap(array $idList): array
     {
         $map = [];
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
 
         foreach (array_chunk($idList, self::BATCH_SIZE) as $chunk) {
-            [$requestedIdSet, $lowerToRequestedIds] = $this->buildRequestedIdLookup($chunk);
+            /** @var array<string, true> $requestedIdSet */
+            $requestedIdSet = [];
 
-            $select = $this->entityManager->getQueryBuilder()
+            foreach ($chunk as $requestedId) {
+                $requestedIdSet["\0" . $requestedId] = true;
+            }
+
+            $select = $queryBuilder
                 ->select()
                 ->from(Autofollow::ENTITY_TYPE)
                 ->select(['userId', 'entityType'])
@@ -497,7 +552,21 @@ class Preferences implements Repository,
                 ])
                 ->build();
 
-            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+            $sth = $queryExecutor->execute($select);
+
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonPrintableAsciiReturned = false;
+            /** @var array<string, true> $distinctReturnedExactKeys */
+            $distinctReturnedExactKeys = [];
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
+            /** @var array<string, array<string, true>> $returnedExactKeysByFolded */
+            $returnedExactKeysByFolded = [];
+            /** @var array<string, array<string, true>> $returnedExactKeysByTrimmed */
+            $returnedExactKeysByTrimmed = [];
 
             while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
                 if (!is_array($row)) {
@@ -511,8 +580,94 @@ class Preferences implements Repository,
                     continue;
                 }
 
-                foreach ($this->resolveRequestedIds($userId, $requestedIdSet, $lowerToRequestedIds) as $targetId) {
-                    $map[$targetId][] = $entityType;
+                $returnedCount++;
+                $exactKey = "\0" . $userId;
+                $foldedKey = "\0" . mb_strtolower($userId, 'UTF-8');
+                $trimmedKey = "\0" . mb_strtolower(rtrim($userId, ' '), 'UTF-8');
+
+                $distinctReturnedExactKeys[$exactKey] = true;
+
+                if (!isset($requestedIdSet[$exactKey])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $userId) === 1) {
+                    $hasNonPrintableAsciiReturned = true;
+                }
+
+                $returnedFoldedSet[$foldedKey] = true;
+                $returnedTrimmedSet[$trimmedKey] = true;
+                $returnedExactKeysByFolded[$foldedKey][$exactKey] = true;
+                $returnedExactKeysByTrimmed[$trimmedKey][$exactKey] = true;
+
+                if (isset($requestedIdSet[$exactKey])) {
+                    $map[$userId][] = $entityType;
+                }
+            }
+
+            if ($returnedCount === 0) {
+                continue;
+            }
+
+            $distinctReturnedExactCount = count($distinctReturnedExactKeys);
+
+            foreach ($chunk as $id) {
+                $foldedKey = "\0" . mb_strtolower($id, 'UTF-8');
+                $trimmedKey = "\0" . mb_strtolower(rtrim($id, ' '), 'UTF-8');
+
+                if (isset($map[$id])) {
+                    $couldCollideWithOtherReturnedRow =
+                        $unmatchedReturnedCount > 0 ||
+                        count($returnedExactKeysByFolded[$foldedKey] ?? []) > 1 ||
+                        count($returnedExactKeysByTrimmed[$trimmedKey] ?? []) > 1 ||
+                        (
+                            ($hasNonPrintableAsciiReturned || preg_match('/[^\x20-\x7E]/', $id) === 1) &&
+                            $distinctReturnedExactCount > 1
+                        );
+
+                    if (!$couldCollideWithOtherReturnedRow) {
+                        continue;
+                    }
+                } elseif (
+                    !$this->shouldFallbackCollationLookup(
+                        $id,
+                        $unmatchedReturnedCount,
+                        $hasNonPrintableAsciiReturned,
+                        $returnedFoldedSet,
+                        $returnedTrimmedSet,
+                    )
+                ) {
+                    continue;
+                }
+
+                $singleSelect = $queryBuilder
+                    ->select()
+                    ->from(Autofollow::ENTITY_TYPE)
+                    ->select(['entityType'])
+                    ->where([
+                        'userId' => $id,
+                        Attribute::DELETED => false,
+                    ])
+                    ->build();
+
+                $singleSth = $queryExecutor->execute($singleSelect);
+                /** @var list<string> $singleTypes */
+                $singleTypes = [];
+
+                while ($singleRow = $singleSth->fetch(PDO::FETCH_ASSOC)) {
+                    if (!is_array($singleRow)) {
+                        continue;
+                    }
+
+                    $entityType = $singleRow['entityType'] ?? null;
+
+                    if (is_string($entityType)) {
+                        $singleTypes[] = $entityType;
+                    }
+                }
+
+                if ($singleTypes !== []) {
+                    $map[$id] = $singleTypes;
                 }
             }
         }

@@ -478,6 +478,127 @@ class ControlFollowersTest extends TestCase
         ]));
     }
 
+    public function testMariaDbCiDoesNotUnfollowActiveAuthorizedFollowerWhilePgCsUnfollowsMissingVariant(): void
+    {
+        // Case A: MariaDB CI — subscription stores 'USER1' & 'user2 ', DB returns active authorized User('user1')
+        // and inactive User('user2'). 'USER1' MUST NOT be unfollowed; 'user2 ' MUST be unfollowed!
+        $entity = $this->createTargetEntity('Account', 'acc-ci');
+
+        $this->entityManager->method('hasRepository')->with('Account')->willReturn(true);
+        $this->entityManager->method('getEntityById')->with('Account', 'acc-ci')->willReturn($entity);
+
+        $subBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subBuilder->method('where')->willReturnSelf();
+        $subBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createSubscription('USER1'),
+            $this->createSubscription('user2 '),
+            $this->createSubscription('u-missing-pg'),
+        ]));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->willReturn($subBuilder);
+
+        $userActive = $this->createUser('user1', isActive: true, type: User::TYPE_REGULAR);
+        $userInactive = $this->createUser('user2', isActive: false, type: User::TYPE_REGULAR);
+
+        $userBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userBuilder->method('find')->willReturn(new EntityCollection([
+            $userActive,
+            $userInactive,
+        ]));
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('where')->willReturn($userBuilder);
+        $userRepo->method('getById')->willReturnCallback(
+            static fn (string $id): ?User => match ($id) {
+                'USER1' => $userActive,
+                'user2 ' => $userInactive,
+                default => null,
+            }
+        );
+
+        $this->entityManager->method('getRDBRepository')->with(StreamSubscription::ENTITY_TYPE)->willReturn($subRepo);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $this->aclManager->method('checkEntityStream')->willReturn(true);
+        $this->aclManager->method('checkEntityRead')->willReturn(true);
+
+        /** @var list<string> $unfollowed */
+        $unfollowed = [];
+        $this->streamService
+            ->expects($this->once())
+            ->method('unfollowEntityMass')
+            ->willReturnCallback(static function (Entity $e, array $ids) use (&$unfollowed): bool {
+                $unfollowed = $ids;
+
+                return true;
+            });
+
+        $this->createJob()->run(Data::create([
+            'entityType' => 'Account',
+            'entityId' => 'acc-ci',
+        ]));
+
+        $this->assertNotContains('USER1', $unfollowed, 'Active authorized follower USER1 must NOT be unfollowed under MariaDB CI');
+        $this->assertNotContains('user1', $unfollowed);
+        $this->assertContains('user2 ', $unfollowed);
+        $this->assertContains('u-missing-pg', $unfollowed);
+    }
+
+    public function testPgCsUnfollowsMissingCaseVariantWithoutCrossMatchingActiveLowercaseUser(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-pg');
+
+        $this->entityManager->method('hasRepository')->with('Account')->willReturn(true);
+        $this->entityManager->method('getEntityById')->with('Account', 'acc-pg')->willReturn($entity);
+
+        $subBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subBuilder->method('where')->willReturnSelf();
+        $subBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createSubscription('user1'),
+            $this->createSubscription('USER1'),
+        ]));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->willReturn($subBuilder);
+
+        $userActive = $this->createUser('user1', isActive: true, type: User::TYPE_REGULAR);
+
+        $userBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userBuilder->method('find')->willReturn(new EntityCollection([$userActive]));
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('where')->willReturn($userBuilder);
+        // Under PG CS, getById('USER1') returns null.
+        $userRepo->method('getById')->willReturnCallback(
+            static fn (string $id): ?User => $id === 'user1' ? $userActive : null
+        );
+
+        $this->entityManager->method('getRDBRepository')->with(StreamSubscription::ENTITY_TYPE)->willReturn($subRepo);
+        $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $this->aclManager->method('checkEntityStream')->willReturn(true);
+        $this->aclManager->method('checkEntityRead')->willReturn(true);
+
+        /** @var list<string> $unfollowed */
+        $unfollowed = [];
+        $this->streamService
+            ->expects($this->once())
+            ->method('unfollowEntityMass')
+            ->willReturnCallback(static function (Entity $e, array $ids) use (&$unfollowed): bool {
+                $unfollowed = $ids;
+
+                return true;
+            });
+
+        $this->createJob()->run(Data::create([
+            'entityType' => 'Account',
+            'entityId' => 'acc-pg',
+        ]));
+
+        $this->assertSame(['USER1'], $unfollowed);
+    }
+
     private function createSubscription(mixed $userId): StreamSubscription
     {
         $sub = $this->createMock(StreamSubscription::class);

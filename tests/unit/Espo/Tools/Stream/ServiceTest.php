@@ -1163,6 +1163,127 @@ class ServiceTest extends TestCase
         $this->assertSame(['u-1', 'u-3'], $service->getEntityFollowerIdList($entity, 200));
     }
 
+    public function testFollowEntityMassResolvesMariaDbCiUsersAndPreventsDuplicateSubscriptions(): void
+    {
+        $entity = $this->createTargetEntity('Account', 'acc-ci');
+        $u1 = $this->createActiveUser('user1');
+        $u2 = $this->createActiveUser('user2');
+        $uSystem = $this->createActiveUser('system');
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('where')->willReturnCallback(function (array $where) use ($u1, $u2, $uSystem): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $idClause = $where[Attribute::ID] ?? null;
+
+            if (is_array($idClause)) {
+                $builder->method('find')->willReturn(new EntityCollection([$u1, $u2, $uSystem]));
+            } else {
+                $builder->method('findOne')->willReturn(match ($idClause) {
+                    'USER1' => $u1,
+                    'SYSTEM' => $uSystem,
+                    default => null,
+                });
+            }
+
+            return $builder;
+        });
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->with(['userId'])->willReturnCallback(function () use ($entity): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('where')->willReturnSelf();
+            $builder->method('find')->willReturn(new EntityCollection([
+                $this->createSubscriptionEntity('USER2', 'Account', $entity->getId()),
+            ]));
+
+            return $builder;
+        });
+        $subRepo->method('where')->willReturnCallback(function (array $where): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $uid = $where['userId'] ?? null;
+            $builder->method('findOne')->willReturn(
+                $uid === 'user2' ? $this->createSubscriptionEntity('USER2', 'Account', 'acc-ci') : null
+            );
+
+            return $builder;
+        });
+
+        $this->entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+        $this->entityManager->method('getRDBRepository')->with(StreamSubscription::ENTITY_TYPE)->willReturn($subRepo);
+        $this->entityManager->method('getNewEntity')->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturnCallback(fn (): StreamSubscription => $this->createEmptySubscription());
+
+        $this->metadata->method('get')->willReturn(true);
+        $this->userAclManagerProvider->method('get')->willReturn($this->aclManager);
+        $this->aclManager->method('checkEntityStream')->willReturn(true);
+        $this->aclManager->method('checkEntityRead')->willReturn(true);
+
+        $insertedIds = [];
+        $mapper = $this->createMock(Mapper::class);
+        $mapper->expects($this->once())->method('massInsert')->willReturnCallback(
+            static function (Collection $collection) use (&$insertedIds): void {
+                foreach ($collection as $sub) {
+                    $insertedIds[] = (string) $sub->get('userId');
+                }
+            }
+        );
+        $this->entityManager->method('getMapper')->willReturn($mapper);
+
+        // 'user1' + 'USER1' must deduplicate to canonical 'user1'; 'SYSTEM' must be excluded; 'user2' already followed.
+        $this->createService()->followEntityMass($entity, ['user1', 'USER1', 'SYSTEM', 'user2']);
+
+        $this->assertSame(['user1'], $insertedIds);
+    }
+
+    public function testFollowEntityCollectionPreventsDuplicateSubscriptionUnderMariaDbCiPadSpace(): void
+    {
+        $acc1 = $this->createTargetEntity('Account', 'acc1');
+        $acc2 = $this->createTargetEntity('Account', 'acc2');
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->with(['entityId'])->willReturnCallback(function (): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('where')->willReturnSelf();
+            // MariaDB CI returns existing subscription with uppercase 'ACC1' when querying ['acc1', 'acc2'].
+            $builder->method('find')->willReturn(new EntityCollection([
+                $this->createSubscriptionEntity('user1', 'Account', 'ACC1'),
+            ]));
+
+            return $builder;
+        });
+        $subRepo->method('where')->willReturnCallback(function (array $where): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $eid = $where['entityId'] ?? null;
+            $builder->method('findOne')->willReturn(
+                $eid === 'acc1' ? $this->createSubscriptionEntity('user1', 'Account', 'ACC1') : null
+            );
+
+            return $builder;
+        });
+
+        $this->entityManager->method('getRDBRepository')->with(StreamSubscription::ENTITY_TYPE)->willReturn($subRepo);
+        $this->entityManager->method('getNewEntity')->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturnCallback(fn (): StreamSubscription => $this->createEmptySubscription());
+        $this->metadata->method('get')->willReturn(true);
+
+        $insertedEntityIds = [];
+        $mapper = $this->createMock(Mapper::class);
+        $mapper->expects($this->once())->method('massInsert')->willReturnCallback(
+            static function (Collection $collection) use (&$insertedEntityIds): void {
+                foreach ($collection as $sub) {
+                    $insertedEntityIds[] = (string) $sub->get('entityId');
+                }
+            }
+        );
+        $this->entityManager->method('getMapper')->willReturn($mapper);
+
+        $followed = $this->createService()->followEntityCollection('Account', [$acc1, $acc2], 'user1', true);
+
+        $this->assertSame(['acc1', 'acc2'], $followed);
+        // Only 'acc2' should be inserted; 'acc1' already has CI-matching subscription 'ACC1'!
+        $this->assertSame(['acc2'], $insertedEntityIds);
+    }
+
     private function createTargetEntity(string $entityType, string $id): BaseEntity
     {
         $defs = [

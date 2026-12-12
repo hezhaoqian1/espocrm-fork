@@ -544,10 +544,18 @@ class QueueCreator implements InjectableFactoryAware
 
         /** @var array<string, array{optOut: bool, invalid: bool}> $statusMap */
         $statusMap = [];
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
 
         foreach (array_chunk($lowerAddressList, self::BATCH_SIZE) as $chunk) {
-            $query = $this->entityManager
-                ->getQueryBuilder()
+            /** @var array<string, true> $requestedKeySet */
+            $requestedKeySet = [];
+
+            foreach ($chunk as $requestedLower) {
+                $requestedKeySet["\0" . mb_strtolower($requestedLower, 'UTF-8')] = true;
+            }
+
+            $query = $queryBuilder
                 ->select()
                 ->from(EmailAddress::ENTITY_TYPE)
                 ->select(['lower', 'optOut', 'invalid'])
@@ -557,7 +565,15 @@ class QueueCreator implements InjectableFactoryAware
                 ])
                 ->build();
 
-            $sth = $this->entityManager->getQueryExecutor()->execute($query);
+            $sth = $queryExecutor->execute($query);
+
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonAsciiReturned = false;
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
+            /** @var array<string, array<string, true>> $returnedKeysByTrimmed */
+            $returnedKeysByTrimmed = [];
 
             while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
                 $rowLower = $row['lower'] ?? null;
@@ -566,15 +582,30 @@ class QueueCreator implements InjectableFactoryAware
                     continue;
                 }
 
-                $lower = mb_strtolower((string) $rowLower, 'UTF-8');
+                $rawRowLower = (string) $rowLower;
+                $lower = mb_strtolower($rawRowLower, 'UTF-8');
 
                 if ($lower === '') {
                     continue;
                 }
 
                 $key = "\0" . $lower;
+                $trimmedKey = "\0" . rtrim($lower, ' ');
                 $optOut = self::normalizeBool($row['optOut'] ?? false);
                 $invalid = self::normalizeBool($row['invalid'] ?? false);
+
+                $returnedCount++;
+
+                if (!isset($requestedKeySet[$key])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonAsciiReturned && preg_match('/[^\x20-\x7E]/', $rawRowLower) === 1) {
+                    $hasNonAsciiReturned = true;
+                }
+
+                $returnedTrimmedSet[$trimmedKey] = true;
+                $returnedKeysByTrimmed[$trimmedKey][$key] = true;
 
                 if (array_key_exists($key, $statusMap)) {
                     $statusMap[$key]['optOut'] = $statusMap[$key]['optOut'] || $optOut;
@@ -587,6 +618,75 @@ class QueueCreator implements InjectableFactoryAware
                     'optOut' => $optOut,
                     'invalid' => $invalid,
                 ];
+            }
+
+            if ($returnedCount === 0) {
+                continue;
+            }
+
+            /** @var array<string, true> $checkedFallbackKeys */
+            $checkedFallbackKeys = [];
+
+            foreach ($chunk as $requestedLower) {
+                $requestedExactKey = "\0" . $requestedLower;
+                $foldedLower = mb_strtolower($requestedLower, 'UTF-8');
+                $requestedKey = "\0" . $foldedLower;
+                $trimmedRequestedKey = "\0" . rtrim($foldedLower, ' ');
+
+                if (isset($checkedFallbackKeys[$requestedExactKey])) {
+                    continue;
+                }
+
+                if (array_key_exists($requestedKey, $statusMap)) {
+                    if (
+                        ($statusMap[$requestedKey]['optOut'] && $statusMap[$requestedKey]['invalid']) ||
+                        ($unmatchedReturnedCount === 0 && count($returnedKeysByTrimmed[$trimmedRequestedKey] ?? []) <= 1)
+                    ) {
+                        continue;
+                    }
+                }
+
+                if (
+                    $unmatchedReturnedCount === 0 &&
+                    !$hasNonAsciiReturned &&
+                    preg_match('/[^\x20-\x7E]/', $requestedLower) !== 1 &&
+                    !isset($returnedTrimmedSet[$trimmedRequestedKey])
+                ) {
+                    continue;
+                }
+
+                $checkedFallbackKeys[$requestedExactKey] = true;
+
+                // Conservative DB-native fallback for MariaDB AI/PAD-SPACE/CS-PAD-SPACE equivalence
+                // without risking PostgreSQL CS cross-address false positives.
+                $fallbackQuery = $queryBuilder
+                    ->select()
+                    ->from(EmailAddress::ENTITY_TYPE)
+                    ->select(['lower', 'optOut', 'invalid'])
+                    ->where([
+                        'lower' => $requestedLower,
+                        Attribute::DELETED => false,
+                    ])
+                    ->build();
+
+                $fallbackSth = $queryExecutor->execute($fallbackQuery);
+
+                while (is_array($fallbackRow = $fallbackSth->fetch(PDO::FETCH_ASSOC))) {
+                    $optOut = self::normalizeBool($fallbackRow['optOut'] ?? false);
+                    $invalid = self::normalizeBool($fallbackRow['invalid'] ?? false);
+
+                    if (array_key_exists($requestedKey, $statusMap)) {
+                        $statusMap[$requestedKey]['optOut'] = $statusMap[$requestedKey]['optOut'] || $optOut;
+                        $statusMap[$requestedKey]['invalid'] = $statusMap[$requestedKey]['invalid'] || $invalid;
+
+                        continue;
+                    }
+
+                    $statusMap[$requestedKey] = [
+                        'optOut' => $optOut,
+                        'invalid' => $invalid,
+                    ];
+                }
             }
         }
 

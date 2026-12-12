@@ -755,6 +755,92 @@ class AutoFollowTest extends TestCase
         $this->assertStringContainsString("IN ('0','00123','123')", $pgComposer->composeSelect($subSelect));
     }
 
+    public function testMariaDbCiPadSpaceFallbackResolvesUsersAndPreventsDuplicateSubscriptions(): void
+    {
+        // Case A: MariaDB CI — requested ['USER1', 'user2'], DB returns User('user1') and User('user2').
+        // Subscription batch returns StreamSubscription(userId: 'USER2') for 'user2' -> 'user2' is ALREADY followed!
+        // Only 'USER1' should be passed to followEntityMass and notified!
+        $entity = $this->createTargetEntity('Account', 'acc-ci');
+        $u1 = $this->createUser('user1');
+        $u2 = $this->createUser('user2');
+
+        $this->streamService->method('checkIsEnabled')->with('Account')->willReturn(true);
+        $this->entityManager->method('hasRepository')->with('Account')->willReturn(true);
+        $this->entityManager->method('getEntityById')->with('Account', 'acc-ci')->willReturn($entity);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('where')->willReturnCallback(function (array $where) use ($u1, $u2): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $idClause = $where[Attribute::ID] ?? null;
+
+            if (is_array($idClause)) {
+                $builder->method('find')->willReturn(new EntityCollection([$u1, $u2]));
+            } else {
+                $builder->method('findOne')->willReturn($idClause === 'USER1' ? $u1 : null);
+            }
+
+            return $builder;
+        });
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->with(['userId'])->willReturnCallback(function () use ($entity): RDBSelectBuilder {
+            $builder = $this->createMock(RDBSelectBuilder::class);
+            $builder->method('where')->willReturnSelf();
+            $builder->method('find')->willReturn(new EntityCollection([
+                $this->createSubscription('USER2', 'Account', $entity->getId()),
+            ]));
+
+            return $builder;
+        });
+
+        $noteBuilder = $this->createMock(RDBSelectBuilder::class);
+        $noteBuilder->method('order')->willReturnSelf();
+        $noteBuilder->method('find')->willReturn(new EntityCollection([$this->createNote('note-1')]));
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('where')->willReturn($noteBuilder);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userRepo],
+            [Note::class, $noteRepo],
+        ]);
+        $this->entityManager->method('getRDBRepository')->with(StreamSubscription::ENTITY_TYPE)->willReturn($subRepo);
+
+        $this->aclManager->method('checkEntityStream')->willReturn(true);
+        $this->aclManager->method('checkEntityRead')->willReturn(true);
+
+        // DB-native checkIsFollowed() returns true for 'user2' (CI match against 'USER2') and false for 'USER1'.
+        $this->streamService->method('checkIsFollowed')->willReturnCallback(
+            static fn (Entity $e, string $uid): bool => $uid === 'user2'
+        );
+
+        $followedIds = [];
+        $this->streamService
+            ->expects($this->once())
+            ->method('followEntityMass')
+            ->willReturnCallback(static function (Entity $e, array $ids) use (&$followedIds): void {
+                $followedIds = $ids;
+            });
+
+        $notifiedIds = [];
+        $this->notificationService
+            ->expects($this->once())
+            ->method('notifyAboutNote')
+            ->willReturnCallback(static function (array $ids) use (&$notifiedIds): void {
+                $notifiedIds = $ids;
+            });
+
+        $this->createJob()->run(Data::create([
+            'entityType' => 'Account',
+            'entityId' => 'acc-ci',
+            'userIdList' => ['user1', 'USER1', 'user2'],
+        ]));
+
+        // Both 'user1' and 'USER1' resolve to canonical 'user1' -> deduplicated to ONE follow & ONE notification!
+        $this->assertSame(['user1'], $followedIds, 'Collation-equivalent user1/USER1 must deduplicate to canonical user1 and user2 must NOT get duplicate subscription');
+        $this->assertSame(['user1'], $notifiedIds);
+    }
+
     private function createTargetEntity(string $entityType, string $id): BaseEntity
     {
         $entity = new BaseEntity($entityType, [

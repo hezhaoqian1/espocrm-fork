@@ -556,6 +556,107 @@ class PreferencesTest extends TestCase
         $this->assertSame('UTC', $csMap['user1']->get('timeZone'));
         $this->assertSame(['Account'], $csMap['User1']->get('autoFollowEntityTypeList'));
         $this->assertSame(['Lead'], $csMap['user1']->get('autoFollowEntityTypeList'));
+
+        // Mixed exact + case-variant batch ['user1', 'USER1'] under MariaDB CI: BOTH must get stored prefs/autofollows!
+        $executedMixedCi = [];
+        $envMixedCi = $this->createHarness(
+            preferencesRows: [
+                'user1' => Json::encode((object) [
+                    'timeZone' => 'Asia/Seoul',
+                    'dashletsOptions' => (object) ['d1' => (object) ['title' => 'Real Pref']],
+                ]),
+            ],
+            autofollowRows: [
+                ['userId' => 'user1', 'entityType' => 'Opportunity'],
+            ],
+            executedQueries: $executedMixedCi,
+            caseInsensitiveDb: true,
+        );
+        $mixedCiMap = $envMixedCi['repository']->getByIdList(['user1', 'USER1', 'user1 ', 'üser1']);
+        $this->assertSame('Asia/Seoul', $mixedCiMap['user1']->get('timeZone'));
+        $this->assertSame('Asia/Seoul', $mixedCiMap['USER1']->get('timeZone'));
+        $this->assertSame('Asia/Seoul', $mixedCiMap['user1 ']->get('timeZone'));
+        $this->assertSame('Asia/Seoul', $mixedCiMap['üser1']->get('timeZone'));
+        $this->assertSame(['Opportunity'], $mixedCiMap['user1']->get('autoFollowEntityTypeList'));
+        $this->assertSame(['Opportunity'], $mixedCiMap['USER1']->get('autoFollowEntityTypeList'));
+        $this->assertSame(['Opportunity'], $mixedCiMap['user1 ']->get('autoFollowEntityTypeList'));
+        $this->assertSame(['Opportunity'], $mixedCiMap['üser1']->get('autoFollowEntityTypeList'));
+        $this->assertNotSame($mixedCiMap['user1']->get('dashletsOptions'), $mixedCiMap['USER1']->get('dashletsOptions'));
+
+        // Mixed exact + missing case-variant batch ['user1', 'USER1'] under PostgreSQL CS:
+        // 'USER1' MUST receive defaults, NEVER 'user1''s private preferences!
+        $executedMixedPg = [];
+        $envMixedPg = $this->createHarness(
+            preferencesRows: [
+                'user1' => Json::encode((object) ['timeZone' => 'Asia/Seoul']),
+            ],
+            autofollowRows: [
+                ['userId' => 'user1', 'entityType' => 'Opportunity'],
+            ],
+            executedQueries: $executedMixedPg,
+            configValues: [
+                'timeZone' => 'UTC',
+            ],
+            caseInsensitiveDb: false,
+        );
+        $mixedPgMap = $envMixedPg['repository']->getByIdList(['user1', 'USER1']);
+        $this->assertSame('Asia/Seoul', $mixedPgMap['user1']->get('timeZone'));
+        $this->assertNull($mixedPgMap['USER1']->get('timeZone'));
+        $this->assertSame(['Opportunity'], $mixedPgMap['user1']->get('autoFollowEntityTypeList'));
+        $this->assertSame([], $mixedPgMap['USER1']->get('autoFollowEntityTypeList'));
+
+        // F3-A: Mixed-casing Autofollow rows ('user1' -> Account, 'USER1' -> Case) under MariaDB CI:
+        // getByIdList(['user1']) AND getByIdList(['user1', 'USER1']) must BOTH return ['Account', 'Case'] (no truncation/duplicates)!
+        $executedAfMixed = [];
+        $envAfMixed = $this->createHarness(
+            preferencesRows: [
+                'user1' => Json::encode((object) ['timeZone' => 'UTC']),
+            ],
+            autofollowRows: [
+                ['userId' => 'user1', 'entityType' => 'Account'],
+                ['userId' => 'USER1', 'entityType' => 'Case'],
+            ],
+            executedQueries: $executedAfMixed,
+            caseInsensitiveDb: true,
+        );
+        $afSingleMap = $envAfMixed['repository']->getByIdList(['user1']);
+        $this->assertSame(['Account', 'Case'], $afSingleMap['user1']->get('autoFollowEntityTypeList'));
+
+        $executedAfBoth = [];
+        $envAfBoth = $this->createHarness(
+            preferencesRows: [
+                'user1' => Json::encode((object) ['timeZone' => 'UTC']),
+            ],
+            autofollowRows: [
+                ['userId' => 'user1', 'entityType' => 'Account'],
+                ['userId' => 'USER1', 'entityType' => 'Case'],
+            ],
+            executedQueries: $executedAfBoth,
+            caseInsensitiveDb: true,
+        );
+        $afBothMap = $envAfBoth['repository']->getByIdList(['user1', 'USER1']);
+        $this->assertSame(['Account', 'Case'], $afBothMap['user1']->get('autoFollowEntityTypeList'));
+        $this->assertSame(['Account', 'Case'], $afBothMap['USER1']->get('autoFollowEntityTypeList'));
+
+        // F3-B: Exact-matched Preferences rows with empty/corrupt data MUST NOT trigger N+1 loadDataInternal() fallback queries!
+        $executedEmptyData = [];
+        $envEmptyData = $this->createHarness(
+            preferencesRows: [
+                'u-empty' => '',
+                'u-bad-json' => '{not-json',
+            ],
+            autofollowRows: [],
+            executedQueries: $executedEmptyData,
+            caseInsensitiveDb: false,
+        );
+        $emptyDataMap = $envEmptyData['repository']->getByIdList(['u-empty', 'u-bad-json']);
+        $this->assertArrayHasKey('u-empty', $emptyDataMap);
+        $this->assertArrayHasKey('u-bad-json', $emptyDataMap);
+        $prefSelects = array_values(array_filter(
+            $executedEmptyData,
+            static fn (Query $q): bool => $q instanceof Select && $q->getFrom() === PreferencesEntity::ENTITY_TYPE,
+        ));
+        $this->assertCount(1, $prefSelects, 'Exact-matched empty/corrupt Preferences rows must not fire N+1 fallback SELECTs');
     }
 
     /**
@@ -597,16 +698,21 @@ class PreferencesTest extends TestCase
                         $ids = is_array($idFilter) ? $idFilter : [$idFilter];
 
                         if ($caseInsensitiveDb) {
+                            $normalizeAiPad = static fn (string $v): string => str_replace(
+                                ['ü', 'ä', 'ö'],
+                                ['u', 'a', 'o'],
+                                mb_strtolower(rtrim($v, ' '), 'UTF-8')
+                            );
                             $requestedLower = [];
 
                             foreach ($ids as $id) {
-                                $requestedLower[mb_strtolower((string) $id, 'UTF-8')] = true;
+                                $requestedLower[$normalizeAiPad((string) $id)] = true;
                             }
 
                             foreach ($preferencesRows as $storedKey => $storedData) {
                                 $storedId = (string) $storedKey;
 
-                                if (isset($requestedLower[mb_strtolower($storedId, 'UTF-8')])) {
+                                if (isset($requestedLower[$normalizeAiPad($storedId)])) {
                                     $rows[] = [
                                         Attribute::ID => $storedId,
                                         'data' => $storedData,
@@ -630,14 +736,19 @@ class PreferencesTest extends TestCase
                         $userIds = is_array($userIdFilter) ? $userIdFilter : [$userIdFilter];
 
                         if ($caseInsensitiveDb) {
+                            $normalizeAiPad = static fn (string $v): string => str_replace(
+                                ['ü', 'ä', 'ö'],
+                                ['u', 'a', 'o'],
+                                mb_strtolower(rtrim($v, ' '), 'UTF-8')
+                            );
                             $allowedLower = [];
 
                             foreach ($userIds as $userId) {
-                                $allowedLower[mb_strtolower((string) $userId, 'UTF-8')] = true;
+                                $allowedLower[$normalizeAiPad((string) $userId)] = true;
                             }
 
                             foreach ($autofollowRows as $row) {
-                                if (isset($allowedLower[mb_strtolower($row['userId'], 'UTF-8')])) {
+                                if (isset($allowedLower[$normalizeAiPad($row['userId'])])) {
                                     $rows[] = $row;
                                 }
                             }

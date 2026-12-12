@@ -1125,6 +1125,166 @@ class QueueCreatorTest extends TestCase
         $this->assertCount(0, $env['savedEntities']);
     }
 
+    public function testEnforcesOptOutAndInvalidUnderMariaDbAiPadSpaceCollationWithoutPgCsFalseBlocks(): void
+    {
+        $targetList = $this->createTargetList('tl-ai-pad');
+        $campaign = $this->createCampaign(Campaign::TYPE_EMAIL, Campaign::STATUS_ACTIVE);
+        $massEmail = $this->createMassEmail('me-ai-pad', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+
+        $targets = [
+            $this->createTargetEntity('Contact', 'c-accent', 'Müller@Example.com'),
+            $this->createTargetEntity('Contact', 'c-pad', 'alice@example.com'),
+            $this->createTargetEntity('Contact', 'c-clean', 'clean@example.com'),
+        ];
+
+        // Sequence 0: batch IN() query under MariaDB AI/PAD-SPACE returns 'muller@example.com' (optOut=1)
+        // and 'alice@example.com ' (invalid=1) instead of exact keys 'müller@example.com' and 'alice@example.com'.
+        // Subsequent single-address DB-native fallback queries:
+        // - 'müller@example.com' -> matches optOut=1 row
+        // - 'alice@example.com' -> matches invalid=1 row
+        // - 'clean@example.com' -> returns [] (allowed!)
+        $envMaria = $this->createEnvironment(
+            relationMap: ['tl-ai-pad:contacts' => $targets],
+            rawEmailAddressRowsSequence: [
+                [
+                    ['lower' => 'muller@example.com', 'optOut' => 1, 'invalid' => 0],
+                    ['lower' => 'alice@example.com ', 'optOut' => 0, 'invalid' => 1],
+                ],
+                [
+                    ['lower' => 'muller@example.com', 'optOut' => 1, 'invalid' => 0],
+                ],
+                [
+                    ['lower' => 'alice@example.com ', 'optOut' => 0, 'invalid' => 1],
+                ],
+                [],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creatorMaria = new QueueCreator(
+            $envMaria['entityManager'],
+            $envMaria['metadata'],
+            $envMaria['log'],
+            $envMaria['userAclManagerProvider'],
+            $envMaria['selectBuilderFactory'],
+            $envMaria['idGenerator'],
+        );
+        $creatorMaria->create($massEmail);
+
+        $queuedMaria = [];
+        foreach ($envMaria['massInsertBatches'] as $batch) {
+            foreach ($batch as $item) {
+                $queuedMaria[] = $item->get('targetId');
+            }
+        }
+
+        // Neither AI-matched opted-out 'c-accent' nor PAD-SPACE-matched invalid 'c-pad' may be queued!
+        $this->assertSame(['c-clean'], $queuedMaria);
+
+        // PostgreSQL CS counterpart: batch returned an exact row for 'muller@example.com' (optOut=1),
+        // while single-address DB-native fallback for 'müller@example.com' returns [] -> 'c-accent-pg' MUST NOT be falsely blocked!
+        $massEmailPg = $this->createMassEmail('me-pg-cs', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+        $envPg = $this->createEnvironment(
+            relationMap: [
+                'tl-ai-pad:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-ascii-optout', 'muller@example.com'),
+                    $this->createTargetEntity('Contact', 'c-accent-pg', 'müller@example.com'),
+                ],
+            ],
+            rawEmailAddressRowsSequence: [
+                [
+                    ['lower' => 'muller@example.com', 'optOut' => 1, 'invalid' => 0],
+                ],
+                [],
+            ],
+            targetLinkList: ['contacts'],
+        );
+
+        $creatorPg = new QueueCreator(
+            $envPg['entityManager'],
+            $envPg['metadata'],
+            $envPg['log'],
+            $envPg['userAclManagerProvider'],
+            $envPg['selectBuilderFactory'],
+            $envPg['idGenerator'],
+        );
+        $creatorPg->create($massEmailPg);
+
+        $queuedPg = [];
+        foreach ($envPg['massInsertBatches'] as $batch) {
+            foreach ($batch as $item) {
+                $queuedPg[] = $item->get('targetId');
+            }
+        }
+
+        $this->assertSame(['c-accent-pg'], $queuedPg);
+
+        // Case C (F1-A): CS + PAD-SPACE DB stores ASCII-lowercased 'Über@example.com ' (optOut=1).
+        // Batch returns 'Über@example.com '; fallback for 'über@example.com' misses,
+        // so fallback MUST still query raw 'Über@example.com' (NOT skip due to folded dedup)!
+        $massEmailCsPad = $this->createMassEmail('me-cs-pad', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+        $envCsPad = $this->createEnvironment(
+            relationMap: [
+                'tl-ai-pad:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-cs-pad-optout', 'ÜBER@example.com'),
+                ],
+            ],
+            rawEmailAddressRowsSequence: [
+                // 0: batch IN(['über@example.com', 'Über@example.com']) returns trailing-space row
+                [['lower' => 'Über@example.com ', 'optOut' => 1, 'invalid' => 0]],
+                // 1: fallback for 'über@example.com' misses on CS DB
+                [],
+                // 2: fallback for 'Über@example.com' hits 'Über@example.com ' (optOut=1)
+                [['lower' => 'Über@example.com ', 'optOut' => 1, 'invalid' => 0]],
+            ],
+            targetLinkList: ['contacts'],
+        );
+        $creatorCsPad = new QueueCreator(
+            $envCsPad['entityManager'],
+            $envCsPad['metadata'],
+            $envCsPad['log'],
+            $envCsPad['userAclManagerProvider'],
+            $envCsPad['selectBuilderFactory'],
+            $envCsPad['idGenerator'],
+        );
+        $creatorCsPad->create($massEmailCsPad);
+        $this->assertSame([], $envCsPad['massInsertBatches'], 'ASCII-lowercased fallback must not be skipped after mb_strtolower miss');
+
+        // Case D (F1-B): Exact clean row ('alice@example.com', optOut=0) AND collation-equivalent
+        // opted-out row ('alice@example.com ', optOut=1) coexist in DB -> MUST NOT bypass optOut!
+        $massEmailDup = $this->createMassEmail('me-dup-pad', MassEmail::STATUS_PENDING, $campaign, [$targetList]);
+        $envDup = $this->createEnvironment(
+            relationMap: [
+                'tl-ai-pad:contacts' => [
+                    $this->createTargetEntity('Contact', 'c-alice-dup', 'alice@example.com'),
+                ],
+            ],
+            rawEmailAddressRowsSequence: [
+                // 0: batch returns exact clean row + unmatched trailing-space optOut=1 row
+                [
+                    ['lower' => 'alice@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'alice@example.com ', 'optOut' => 1, 'invalid' => 0],
+                ],
+                // 1: fallback for 'alice@example.com' returns both rows under MariaDB PAD-SPACE
+                [
+                    ['lower' => 'alice@example.com', 'optOut' => 0, 'invalid' => 0],
+                    ['lower' => 'alice@example.com ', 'optOut' => 1, 'invalid' => 0],
+                ],
+            ],
+            targetLinkList: ['contacts'],
+        );
+        $creatorDup = new QueueCreator(
+            $envDup['entityManager'],
+            $envDup['metadata'],
+            $envDup['log'],
+            $envDup['userAclManagerProvider'],
+            $envDup['selectBuilderFactory'],
+            $envDup['idGenerator'],
+        );
+        $creatorDup->create($massEmailDup);
+        $this->assertSame([], $envDup['massInsertBatches'], 'Exact clean row must not mask collation-equivalent optOut=1 duplicate row');
+    }
+
     /**
      * @param array<string, list<Entity>> $relationMap Keyed by "{$targetListId}:{$link}".
      * @param array<string, array<string, mixed>> $emailAddressRows Keyed by lowercased email.

@@ -214,18 +214,65 @@ class Service
                 ])
                 ->find();
 
+            /** @var array<string, Entity> $entityMap */
             $entityMap = [];
+            $returnedCount = 0;
+            $unmatchedReturnedCount = 0;
+            $hasNonPrintableAsciiReturned = false;
+            /** @var array<string, true> $returnedFoldedSet */
+            $returnedFoldedSet = [];
+            /** @var array<string, true> $returnedTrimmedSet */
+            $returnedTrimmedSet = [];
 
             foreach ($collection as $entity) {
-                $entityMap["\0" . $entity->getId()] = $entity;
+                $canonicalId = $entity->getId();
+                $exactKey = "\0" . $canonicalId;
+                $entityMap[$exactKey] = $entity;
+                $returnedCount++;
+
+                if (!isset($seenMap[$exactKey])) {
+                    $unmatchedReturnedCount++;
+                }
+
+                if (!$hasNonPrintableAsciiReturned && preg_match('/[^\x20-\x7E]/', $canonicalId) === 1) {
+                    $hasNonPrintableAsciiReturned = true;
+                }
+
+                $returnedFoldedSet["\0" . mb_strtolower($canonicalId, 'UTF-8')] = true;
+                $returnedTrimmedSet["\0" . mb_strtolower(rtrim($canonicalId, ' '), 'UTF-8')] = true;
             }
+
+            /** @var array<string, true> $fallbackChecked */
+            $fallbackChecked = [];
 
             foreach ($idChunk as $id) {
                 if (!is_string($id) || $id === '') {
                     continue;
                 }
 
-                $entity = $entityMap["\0" . $id] ?? null;
+                $idKey = "\0" . $id;
+                $entity = $entityMap[$idKey] ?? null;
+
+                if (
+                    $entity === null &&
+                    $returnedCount > 0 &&
+                    !isset($fallbackChecked[$idKey]) &&
+                    (
+                        $unmatchedReturnedCount > 0 ||
+                        $hasNonPrintableAsciiReturned ||
+                        preg_match('/[^\x20-\x7E]/', $id) === 1 ||
+                        isset($returnedFoldedSet["\0" . mb_strtolower($id, 'UTF-8')]) ||
+                        isset($returnedTrimmedSet["\0" . mb_strtolower(rtrim($id, ' '), 'UTF-8')])
+                    )
+                ) {
+                    $fallbackChecked[$idKey] = true;
+                    $fallbackEntity = $this->entityManager->getEntityById($entityType, $id);
+
+                    if ($fallbackEntity instanceof Entity) {
+                        $entityMap[$idKey] = $fallbackEntity;
+                        $entity = $fallbackEntity;
+                    }
+                }
 
                 if (!$entity) {
                     continue;
