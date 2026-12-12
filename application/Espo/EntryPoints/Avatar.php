@@ -36,6 +36,7 @@ use Espo\Core\Api\Response;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Exceptions\NotFoundSilent;
+use Espo\Core\Name\Field;
 use Espo\Core\Utils\SystemUser;
 use Espo\Entities\Attachment;
 use Espo\Entities\User;
@@ -81,9 +82,12 @@ class Avatar extends Image
     private int $maxAge = 600;
     private int $staleWhileRevalidate = 864000;
 
-    private function getColor(User $user): string
-    {
-        if ($user->getUserName() === SystemUser::NAME) {
+    private function getColor(
+        User $user,
+        bool $canReadAvatarColor = true,
+        bool $canReadUserName = true,
+    ): string {
+        if ($user->isSystem() || ($canReadUserName && $user->getUserName() === SystemUser::NAME)) {
             return $this->metadata->get(['app', 'avatars', 'systemColor']) ?? $this->systemColor;
         }
 
@@ -91,7 +95,7 @@ class Avatar extends Image
             return $this->metadata->get(['app', 'avatars', 'portalColor']) ?? $this->portalColor;
         }
 
-        if ($user->getAvatarColor()) {
+        if ($canReadAvatarColor && $user->getAvatarColor()) {
             return $user->getAvatarColor();
         }
 
@@ -182,6 +186,10 @@ class Avatar extends Image
                 return;
             }
 
+            if ($attachment->isBeingUploaded()) {
+                throw new ForbiddenSilent("Attachment is being uploaded.");
+            }
+
             if ($this->processEtagMatch($request, $response, $avatarId)) {
                 return;
             }
@@ -201,13 +209,40 @@ class Avatar extends Image
             return;
         }
 
+        $canReadUserName = true;
+        $canReadAvatarColor = true;
+
+        if ($user->isSystem()) {
+            $name = $this->getName($user, $userId);
+        } else {
+            $forbiddenFields = $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE);
+            $forbiddenAttributes = $this->acl->getScopeForbiddenAttributeList(User::ENTITY_TYPE);
+
+            $canReadUserName = $this->isUserFieldReadable(
+                User::FIELD_USER_NAME,
+                $forbiddenFields,
+                $forbiddenAttributes,
+            );
+            $canReadAvatarColor = $this->isUserFieldReadable(
+                'avatarColor',
+                $forbiddenFields,
+                $forbiddenAttributes,
+            );
+
+            $name = $this->resolveInitialsName($user, $userId, $forbiddenFields, $forbiddenAttributes);
+
+            if ($name === null) {
+                $this->renderBlank($request, $response);
+
+                return;
+            }
+        }
+
         $textColors = $this->getTextColors();
 
         $width = $sizes[0];
-        $color = $this->getColor($user);
+        $color = $this->getColor($user, $canReadAvatarColor, $canReadUserName);
         $textColor = $this->isDark($color) ? $textColors[0] : $textColors[1];
-
-        $name = $this->getName($user, $userId);
 
         $etag = md5($color . $name);
 
@@ -217,8 +252,14 @@ class Avatar extends Image
 
         $avatar = (new InitialAvatar())->name($name);
 
-        if ($user->getName() && !self::isAllowedLanguage($avatar)) {
-            $avatar = $avatar->name($user->getUserName() ?? $userId);
+        if (!self::isAllowedLanguage($avatar)) {
+            $fallbackName = $canReadUserName ? ($user->getUserName() ?? $userId) : $userId;
+
+            if ($fallbackName === '' || $fallbackName === $name) {
+                $fallbackName = $userId;
+            }
+
+            $avatar = $avatar->name($fallbackName);
         }
 
         $image = $avatar
@@ -234,13 +275,107 @@ class Avatar extends Image
         $response
             ->setHeader('Cache-Control', $this->composeCacheControlHeader())
             ->setHeader('Content-Type', 'image/png')
-            ->setHeader('Etag', $etag);
+            ->setHeader('Etag', $etag)
+            ->setHeader('X-Content-Type-Options', 'nosniff');
 
         $pointer = $image->toPng()->toFilePointer();
 
         $stream = Utils::streamFor($pointer);
 
         $response->writeBody($stream);
+    }
+
+    /**
+     * @param string[] $forbiddenFields
+     * @param string[] $forbiddenAttributes
+     */
+    private function isUserFieldReadable(
+        string $field,
+        array $forbiddenFields,
+        array $forbiddenAttributes,
+    ): bool {
+        return !in_array($field, $forbiddenFields, true) &&
+            !in_array($field, $forbiddenAttributes, true);
+    }
+
+    /**
+     * @param string[] $forbiddenFields
+     * @param string[] $forbiddenAttributes
+     */
+    private function resolveInitialsName(
+        User $user,
+        string $userId,
+        array $forbiddenFields,
+        array $forbiddenAttributes,
+    ): ?string {
+        $canReadName = $this->isUserFieldReadable(Field::NAME, $forbiddenFields, $forbiddenAttributes);
+        $canReadFirstName = $this->isUserFieldReadable('firstName', $forbiddenFields, $forbiddenAttributes);
+        $canReadLastName = $this->isUserFieldReadable('lastName', $forbiddenFields, $forbiddenAttributes);
+        $canReadMiddleName = $this->isUserFieldReadable('middleName', $forbiddenFields, $forbiddenAttributes);
+        $canReadUserName = $this->isUserFieldReadable(User::FIELD_USER_NAME, $forbiddenFields, $forbiddenAttributes);
+
+        if ($canReadName) {
+            if ($canReadFirstName && $canReadLastName && $canReadMiddleName) {
+                $rawName = $user->getName();
+
+                if ($rawName !== null && $rawName !== '') {
+                    if (!$canReadUserName) {
+                        $userName = $user->getUserName();
+
+                        if (
+                            $userName !== null &&
+                            $userName !== '' &&
+                            $rawName === $userName &&
+                            !$user->getFirstName() &&
+                            !$user->getLastName() &&
+                            !$user->getMiddleName()
+                        ) {
+                            $rawName = null;
+                        }
+                    }
+
+                    if ($rawName !== null) {
+                        if ($canReadUserName && $user->getUserName() === SystemUser::NAME) {
+                            return SystemUser::NAME;
+                        }
+
+                        return $rawName;
+                    }
+                }
+            } else {
+                $parts = [];
+
+                if ($canReadFirstName && $user->getFirstName()) {
+                    $parts[] = $user->getFirstName();
+                }
+
+                if ($canReadMiddleName && $user->getMiddleName()) {
+                    $parts[] = $user->getMiddleName();
+                }
+
+                if ($canReadLastName && $user->getLastName()) {
+                    $parts[] = $user->getLastName();
+                }
+
+                if ($parts !== []) {
+                    return implode(' ', $parts);
+                }
+            }
+        }
+
+        if ($canReadUserName) {
+            $userName = $user->getUserName();
+
+            if ($userName !== null && $userName !== '') {
+                return $userName;
+            }
+
+            if ($canReadName && $canReadFirstName && $canReadLastName && $canReadMiddleName) {
+                return $userId;
+            }
+        }
+
+        return null;
     }
 
     private function composeCacheControlHeader(): string
@@ -259,40 +394,49 @@ class Avatar extends Image
             return;
         }
 
-        ob_start();
-
-        $img  = imagecreatetruecolor(14, 14);
+        $img = imagecreatetruecolor(14, 14);
 
         if ($img === false) {
             throw new Error();
         }
 
-        imagesavealpha($img, true);
+        try {
+            imagesavealpha($img, true);
 
-        $color = imagecolorallocatealpha($img, 127, 127, 127, 127);
+            $color = imagecolorallocatealpha($img, 127, 127, 127, 127);
 
-        if ($color === false) {
-            throw new Error();
+            if ($color === false) {
+                throw new Error();
+            }
+
+            imagefill($img, 0, 0, $color);
+
+            ob_start();
+
+            try {
+                if (!imagepng($img)) {
+                    throw new Error();
+                }
+
+                $contents = ob_get_contents();
+
+                if ($contents === false) {
+                    throw new Error();
+                }
+            } finally {
+                ob_end_clean();
+            }
+
+            imagecolordeallocate($img, $color);
+        } finally {
+            imagedestroy($img);
         }
-
-        imagefill($img, 0, 0, $color);
-        imagepng($img);
-        imagecolordeallocate($img, $color);
-
-        $contents = ob_get_contents();
-
-        if ($contents === false) {
-            throw new Error();
-        }
-
-        ob_end_clean();
-
-        imagedestroy($img);
 
         $response
             ->setHeader('Content-Type', 'image/png')
             ->setHeader('Cache-Control', $this->composeCacheControlHeader())
             ->setHeader('Etag', $etag)
+            ->setHeader('X-Content-Type-Options', 'nosniff')
             ->writeBody($contents);
     }
 

@@ -34,8 +34,6 @@ use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\EntryPoint\Traits\NoAuth;
 use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\Error;
-use Espo\Core\Exceptions\NotFound;
 use Espo\Core\HookManager;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
@@ -69,7 +67,6 @@ class EventConfirmation implements EntryPoint
 
     /**
      * @throws BadRequest
-     * @throws Error
      */
     public function run(Request $request, Response $response): void
     {
@@ -80,9 +77,11 @@ class EventConfirmation implements EntryPoint
             throw new BadRequest("No uid.");
         }
 
-        if (!in_array($action, [self::ACTION_ACCEPT, self::ACTION_DECLINE, self::ACTION_TENTATIVE])) {
+        if (!in_array($action, [self::ACTION_ACCEPT, self::ACTION_DECLINE, self::ACTION_TENTATIVE], true)) {
             throw new BadRequest("Bad action.");
         }
+
+        $this->setNoCacheHeaders($response);
 
         /** @var ?UniqueId $uniqueId */
         $uniqueId = $this->entityManager
@@ -91,7 +90,7 @@ class EventConfirmation implements EntryPoint
             ->findOne();
 
         if (!$uniqueId) {
-            $this->actionRenderer->write($response, ActionRenderer\Params::create('controllers/base', 'error404'));
+            $this->renderNotFound($response);
 
             return;
         }
@@ -105,40 +104,46 @@ class EventConfirmation implements EntryPoint
         $link = $data->link ?? null;
         $sentDateStart = $data->dateStart ?? null;
 
-        $toProcess =
-            $eventType &&
-            $eventId &&
-            $inviteeType &&
-            $inviteeId &&
-            $link;
+        if (
+            !self::isNonEmptyString($eventType) ||
+            !self::isNonEmptyString($eventId) ||
+            !self::isNonEmptyString($inviteeType) ||
+            !self::isNonEmptyString($inviteeId) ||
+            !self::isNonEmptyString($link) ||
+            ($sentDateStart !== null && !is_string($sentDateStart))
+        ) {
+            $this->renderNotFound($response);
 
-        if (!$toProcess) {
-            throw new Error("Bad data.");
+            return;
         }
 
-        if ($sentDateStart !== null && !is_string($sentDateStart)) {
-            throw new Error("No date in data.");
+        if (!$this->isValidConfirmationTarget($eventType, $inviteeType, $link)) {
+            $this->renderNotFound($response);
+
+            return;
         }
 
         $event = $this->entityManager->getEntityById($eventType, $eventId);
         $invitee = $this->entityManager->getEntityById($inviteeType, $inviteeId);
 
         if (!$event || !$invitee) {
-            $this->actionRenderer->write($response, ActionRenderer\Params::create('controllers/base', 'error404'));
+            $this->renderNotFound($response);
 
             return;
         }
 
-        $isRelated =  $this->entityManager
+        $isRelated = $this->entityManager
             ->getRDBRepository($eventType)
             ->getRelation($event, $link)
             ->isRelated($invitee);
 
-        $eventStatus = $event->get('status');
-
         if (!$isRelated) {
-            $eventStatus = Meeting::STATUS_NOT_HELD;
+            $this->renderNotFound($response);
+
+            return;
         }
+
+        $eventStatus = $event->get('status');
 
         if (in_array($eventStatus, [Meeting::STATUS_HELD, Meeting::STATUS_NOT_HELD])) {
             $actionData = [
@@ -157,11 +162,10 @@ class EventConfirmation implements EntryPoint
             return;
         }
 
-        $status = match($action) {
+        $status = match ($action) {
             self::ACTION_ACCEPT => Meeting::ATTENDEE_STATUS_ACCEPTED,
             self::ACTION_DECLINE => Meeting::ATTENDEE_STATUS_DECLINED,
             self::ACTION_TENTATIVE => Meeting::ATTENDEE_STATUS_TENTATIVE,
-            default => Meeting::ATTENDEE_STATUS_NONE,
         };
 
         $actionData = [
@@ -212,6 +216,67 @@ class EventConfirmation implements EntryPoint
             ActionRenderer\Params
                 ::create('crm:controllers/event-confirmation', 'confirmEvent', $actionData)
         );
+    }
+
+    private function setNoCacheHeaders(Response $response): void
+    {
+        $response
+            ->setHeader('Cache-Control', 'no-store')
+            ->setHeader('Pragma', 'no-cache');
+    }
+
+    private function renderNotFound(Response $response): void
+    {
+        $this->actionRenderer->write($response, ActionRenderer\Params::create('controllers/base', 'error404'));
+    }
+
+    /**
+     * @phpstan-assert-if-true non-empty-string $value
+     */
+    private static function isNonEmptyString(mixed $value): bool
+    {
+        return is_string($value) && trim($value) !== '';
+    }
+
+    private function isValidConfirmationTarget(string $eventType, string $inviteeType, string $link): bool
+    {
+        if (
+            !$this->entityManager->hasRepository($eventType) ||
+            !$this->entityManager->hasRepository($inviteeType)
+        ) {
+            return false;
+        }
+
+        if (
+            !$this->metadata->get(['scopes', $eventType, 'activity']) &&
+            !$this->metadata->get(['scopes', $eventType, 'calendar'])
+        ) {
+            return false;
+        }
+
+        if (!is_array($this->metadata->get(['entityDefs', $eventType, 'fields', 'status']))) {
+            return false;
+        }
+
+        $linkDefs = $this->metadata->get(['entityDefs', $eventType, 'links', $link]);
+
+        if (!is_array($linkDefs)) {
+            return false;
+        }
+
+        if (($linkDefs['entity'] ?? null) !== $inviteeType) {
+            return false;
+        }
+
+        if (($linkDefs['type'] ?? null) !== 'hasMany') {
+            return false;
+        }
+
+        if (!is_array($linkDefs['additionalColumns']['status'] ?? null)) {
+            return false;
+        }
+
+        return true;
     }
 
     private function createNote(Entity $entity, Entity $invitee, string $status): void
