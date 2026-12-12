@@ -33,6 +33,7 @@ use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Name\Field;
+use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\ObjectUtil;
@@ -105,7 +106,7 @@ class AccessChecker
         iterable $notifications,
         ?AclManager $aclManager = null,
     ): void {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return;
@@ -232,6 +233,16 @@ class AccessChecker
                 $this->collectEntityIdForPrefetch($noteRefIdsByType, $noteRelatedType, $noteRelatedId);
             }
 
+            $noteDataEmailId = $note->getData()->emailId ?? null;
+
+            if (
+                is_string($noteDataEmailId) &&
+                $noteDataEmailId !== '' &&
+                $this->checkScopeReadInternal($user, Email::ENTITY_TYPE, $aclManager)
+            ) {
+                $this->collectEntityIdForPrefetch($noteRefIdsByType, Email::ENTITY_TYPE, $noteDataEmailId);
+            }
+
             $noteParentType = $note->getParentType();
             $noteParentId = $note->getParentId();
 
@@ -260,7 +271,7 @@ class AccessChecker
         iterable $notifications,
         ?AclManager $aclManager = null,
     ): void {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return;
@@ -333,7 +344,7 @@ class AccessChecker
 
     public function check(User $user, Notification $notification, ?AclManager $aclManager = null): bool
     {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -352,7 +363,7 @@ class AccessChecker
 
     public function checkNote(User $user, Note $note, ?AclManager $aclManager = null): bool
     {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -367,7 +378,7 @@ class AccessChecker
         string $entityId,
         ?AclManager $aclManager = null,
     ): bool {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -378,7 +389,7 @@ class AccessChecker
 
     public function checkScopeRead(User $user, string $scope, ?AclManager $aclManager = null): bool
     {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -393,7 +404,7 @@ class AccessChecker
         string $field,
         ?AclManager $aclManager = null,
     ): bool {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -407,7 +418,7 @@ class AccessChecker
         string $scope,
         ?AclManager $aclManager = null,
     ): bool {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -421,7 +432,7 @@ class AccessChecker
         string $actorUserId,
         ?AclManager $aclManager = null,
     ): bool {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return false;
@@ -454,9 +465,13 @@ class AccessChecker
                 return false;
             }
 
+            if ($actor->getType() === User::TYPE_PORTAL) {
+                return $this->checkEntityReadInternal($user, User::ENTITY_TYPE, $actorUserId, $aclManager);
+            }
+
             return in_array(
                 $actor->getType(),
-                [User::TYPE_REGULAR, User::TYPE_ADMIN, User::TYPE_PORTAL],
+                [User::TYPE_REGULAR, User::TYPE_ADMIN],
                 true,
             );
         }
@@ -485,7 +500,7 @@ class AccessChecker
         string $scope,
         ?AclManager $aclManager = null,
     ): array {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             return [];
@@ -529,7 +544,7 @@ class AccessChecker
         User $user,
         ?AclManager $aclManager = null,
     ): void {
-        $aclManager ??= $this->getAclManager($user);
+        $aclManager = $this->resolveAclManager($user, $aclManager);
 
         if (!$aclManager) {
             $entity->set(Notification::FIELD_RELATED_PARENT . 'Name', null);
@@ -876,14 +891,28 @@ class AccessChecker
         }
 
         if (in_array($type, [Notification::TYPE_EMAIL_RECEIVED, 'EmailInbox'], true)) {
+            if (!$this->checkScopeReadInternal($user, Email::ENTITY_TYPE, $aclManager)) {
+                return false;
+            }
+
+            $checkedEmail =
+                $relatedType === Email::ENTITY_TYPE &&
+                is_string($relatedId) &&
+                $relatedId !== '';
+
             $dataEmailId = $data !== null ? ($data->emailId ?? null) : null;
 
             if (is_string($dataEmailId) && $dataEmailId !== '') {
                 $checkedAny = true;
+                $checkedEmail = true;
 
                 if (!$this->checkEntityReadInternal($user, Email::ENTITY_TYPE, $dataEmailId, $aclManager)) {
                     return false;
                 }
+            }
+
+            if (!$checkedEmail) {
+                return false;
             }
         }
 
@@ -936,30 +965,59 @@ class AccessChecker
 
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
+        $hasRelatedType = $relatedType !== null && $relatedType !== '';
+        $hasRelatedId = $relatedId !== null && $relatedId !== '';
 
-        if ($relatedType !== null && $relatedType !== '') {
-            if ($relatedId === null || $relatedId === '') {
+        if ($hasRelatedType !== $hasRelatedId) {
+            return false;
+        }
+
+        if ($hasRelatedType && $hasRelatedId) {
+            if (!$this->checkEntityReadInternal($user, $relatedType, $relatedId, $aclManager)) {
+                return false;
+            }
+        }
+
+        $noteType = $note->getType();
+        $isExplicitEmailType = in_array($noteType, [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
+        $dataEmailId = $note->getData()->emailId ?? null;
+        $hasDataEmailId = is_string($dataEmailId) && $dataEmailId !== '';
+
+        if ($hasDataEmailId) {
+            if (!$this->checkEntityReadInternal($user, Email::ENTITY_TYPE, $dataEmailId, $aclManager)) {
+                return false;
+            }
+        }
+
+        if ($isExplicitEmailType || $relatedType === Email::ENTITY_TYPE) {
+            if (!$this->checkScopeReadInternal($user, Email::ENTITY_TYPE, $aclManager)) {
                 return false;
             }
 
-            if (!$this->checkEntityReadInternal($user, $relatedType, $relatedId, $aclManager)) {
+            $hasVerifiedEmailId =
+                ($relatedType === Email::ENTITY_TYPE && $hasRelatedId) ||
+                $hasDataEmailId;
+
+            if (!$hasVerifiedEmailId && !($user->isEffectiveAdmin() && !$user->isPortal())) {
                 return false;
             }
         }
 
         $parentType = $note->getParentType();
         $parentId = $note->getParentId();
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
 
-        if ($parentType !== null && $parentType !== '') {
-            if ($parentId === null || $parentId === '') {
-                return false;
-            }
+        if ($hasParentType !== $hasParentId) {
+            return false;
+        }
 
+        if ($hasParentType && $hasParentId) {
             if (!$this->checkParentStreamInternal($user, $parentType, $parentId, $aclManager)) {
                 return false;
             }
 
-            // Parent stream & related read already verified using cached entities;
+            // Parent stream, related entity, and email-backed references already verified using cached entities;
             // checking scope-level Note read avoids redundant uncached $note->getParent()/$note->getRelated() queries.
             return $this->checkScopeReadInternal($user, Note::ENTITY_TYPE, $aclManager);
         }
@@ -1182,6 +1240,21 @@ class AccessChecker
                 }
             }
         }
+    }
+
+    private function resolveAclManager(User $user, ?AclManager $aclManager): ?AclManager
+    {
+        $resolved = $aclManager ?? $this->getAclManager($user);
+
+        if ($resolved === null) {
+            return null;
+        }
+
+        if ($user->isPortal() !== ($resolved instanceof PortalAclManager)) {
+            return null;
+        }
+
+        return $resolved;
     }
 
     private function getAclManager(User $user): ?AclManager

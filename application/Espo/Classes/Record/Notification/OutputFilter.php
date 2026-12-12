@@ -50,7 +50,7 @@ class OutputFilter implements Filter
 
     public function filter(Entity $entity): void
     {
-        $aclManager = $this->user->isPortal() && !$this->aclManager instanceof PortalAclManager ?
+        $aclManager = $this->user->isPortal() !== ($this->aclManager instanceof PortalAclManager) ?
             null :
             $this->aclManager;
 

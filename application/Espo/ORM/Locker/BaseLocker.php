@@ -38,12 +38,14 @@ use PDO;
 use PDOException;
 use RuntimeException;
 use Throwable;
+use WeakReference;
 
 class BaseLocker implements Locker
 {
     private bool $isLocked = false;
     private int $lockDepth = 0;
     private int $baseTransactionLevel = 0;
+    private bool $trackTransactionLevel = false;
 
     public function __construct(
         private PDO $pdo,
@@ -56,6 +58,8 @@ class BaseLocker implements Locker
      */
     public function isLocked(): bool
     {
+        $this->syncWithTransactionManager();
+
         return $this->isLocked;
     }
 
@@ -75,8 +79,30 @@ class BaseLocker implements Locker
         $this->lock($entityType, false);
     }
 
+    private function syncWithTransactionManager(): void
+    {
+        if ($this->lockDepth === 0 || !$this->trackTransactionLevel) {
+            return;
+        }
+
+        $currentLevel = $this->transactionManager->getLevel();
+
+        if ($currentLevel <= $this->baseTransactionLevel) {
+            $this->lockDepth = 0;
+            $this->baseTransactionLevel = 0;
+            $this->isLocked = false;
+            $this->trackTransactionLevel = false;
+
+            return;
+        }
+
+        $this->lockDepth = min($this->lockDepth, $currentLevel - $this->baseTransactionLevel);
+    }
+
     private function lock(string $entityType, bool $exclusive): void
     {
+        $this->syncWithTransactionManager();
+
         $builder = (new LockTableBuilder())->table($entityType);
 
         $query = $exclusive
@@ -85,11 +111,18 @@ class BaseLocker implements Locker
 
         $sql = $this->queryComposer->composeLockTable($query);
 
+        $levelBefore = $this->transactionManager->getLevel();
+
         if ($this->lockDepth === 0) {
-            $this->baseTransactionLevel = $this->transactionManager->getLevel();
+            $this->baseTransactionLevel = $levelBefore;
+            $this->trackTransactionLevel = false;
         }
 
         $this->transactionManager->start();
+
+        if ($this->transactionManager->getLevel() > $levelBefore) {
+            $this->trackTransactionLevel = true;
+        }
 
         try {
             if ($this->pdo->exec($sql) === false) {
@@ -102,7 +135,17 @@ class BaseLocker implements Locker
             }
 
             if ($this->lockDepth === 0) {
+                if ($this->baseTransactionLevel === 0 && !$this->transactionManager->isStarted()) {
+                    try {
+                        if ($this->pdo->inTransaction()) {
+                            $this->pdo->rollBack();
+                        }
+                    } catch (PDOException) {
+                    }
+                }
+
                 $this->baseTransactionLevel = 0;
+                $this->trackTransactionLevel = false;
             }
 
             if ($this->isDeadlockException($e)) {
@@ -114,6 +157,13 @@ class BaseLocker implements Locker
 
         $this->lockDepth++;
         $this->isLocked = true;
+
+        if ($this->trackTransactionLevel) {
+            $selfRef = WeakReference::create($this);
+            $this->transactionManager->addAfterRollbackCallback(static function () use ($selfRef): void {
+                $selfRef->get()?->syncWithTransactionManager();
+            });
+        }
     }
 
     private function isDeadlockException(Throwable $e): bool
@@ -140,14 +190,20 @@ class BaseLocker implements Locker
      */
     public function commit(): void
     {
+        $this->syncWithTransactionManager();
+
         if (!$this->isLocked) {
             throw new RuntimeException("Can't commit, it was not locked.");
         }
 
         $targetLevel = $this->baseTransactionLevel;
+        $trackLevel = $this->trackTransactionLevel;
 
         try {
-            while ($this->lockDepth > 0) {
+            while (
+                $this->lockDepth > 0 &&
+                (!$trackLevel || $this->transactionManager->getLevel() > $targetLevel)
+            ) {
                 $this->transactionManager->commit();
                 $this->lockDepth--;
             }
@@ -163,6 +219,7 @@ class BaseLocker implements Locker
             $this->lockDepth = 0;
             $this->baseTransactionLevel = 0;
             $this->isLocked = false;
+            $this->trackTransactionLevel = false;
         }
     }
 
@@ -171,15 +228,21 @@ class BaseLocker implements Locker
      */
     public function rollback(): void
     {
+        $this->syncWithTransactionManager();
+
         if (!$this->isLocked) {
             throw new RuntimeException("Can't rollback, it was not locked.");
         }
 
         $targetLevel = $this->baseTransactionLevel;
+        $trackLevel = $this->trackTransactionLevel;
         $firstException = null;
 
         try {
-            while ($this->lockDepth > 0) {
+            while (
+                $this->lockDepth > 0 &&
+                (!$trackLevel || $this->transactionManager->getLevel() > $targetLevel)
+            ) {
                 $this->lockDepth--;
 
                 try {
@@ -205,6 +268,7 @@ class BaseLocker implements Locker
             $this->lockDepth = 0;
             $this->baseTransactionLevel = 0;
             $this->isLocked = false;
+            $this->trackTransactionLevel = false;
         }
     }
 

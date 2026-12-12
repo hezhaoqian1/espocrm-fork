@@ -57,6 +57,10 @@ class AccessChecker implements AccessEntityCREDChecker
      */
     public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
     {
+        if ($user->isPortal()) {
+            return false;
+        }
+
         if (!$this->defaultAccessChecker->checkEntityRead($user, $entity, $data)) {
             return false;
         }
@@ -77,6 +81,10 @@ class AccessChecker implements AccessEntityCREDChecker
      */
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
+        if ($user->isPortal()) {
+            return false;
+        }
+
         if (!$this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)) {
             return false;
         }

@@ -301,6 +301,7 @@ class AccessCheckerTest extends TestCase
             ['Account', 'a1', $account],
         ]);
         $this->aclManager->method('tryCheck')->willReturnMap([
+            [$user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
             [$user, $email, Table::ACTION_READ, false],
             [$user, $account, Table::ACTION_READ, true],
         ]);
@@ -369,6 +370,7 @@ class AccessCheckerTest extends TestCase
         $this->assertTrue($aclChecker->checkEntityRead($user, $notification, $scopeData));
 
         // Portal ACL AccessChecker passes its portal-specific PortalAclManager!
+        $portalUser = $this->createUserStub('pu-1', isPortal: true, portalId: 'p-1');
         $portalDefaultChecker = $this->createMock(PortalDefaultAccessChecker::class);
         $portalDefaultChecker->method('checkEntityRead')->willReturn(true);
 
@@ -376,7 +378,7 @@ class AccessCheckerTest extends TestCase
         $portalAclManager->method('checkOwnershipOwn')->willReturn(true);
 
         $portalToolsChecker = $this->createMock(AccessChecker::class);
-        $portalToolsChecker->expects($this->once())->method('check')->with($user, $notification, $portalAclManager)->willReturn(false);
+        $portalToolsChecker->expects($this->once())->method('check')->with($portalUser, $notification, $portalAclManager)->willReturn(false);
         $portalToolsChecker->expects($this->once())->method('clearCache');
 
         $portalAclChecker = new AclPortalNotificationAccessChecker(
@@ -385,7 +387,7 @@ class AccessCheckerTest extends TestCase
             $portalToolsChecker,
         );
 
-        $this->assertFalse($portalAclChecker->checkEntityRead($user, $notification, $scopeData));
+        $this->assertFalse($portalAclChecker->checkEntityRead($portalUser, $notification, $scopeData));
     }
 
     public function testDirectAclNotificationAccessCheckersEnforceDeleteOwnershipAndDelegate(): void
@@ -419,6 +421,7 @@ class AccessCheckerTest extends TestCase
         $this->assertTrue($aclChecker->checkEntityDelete($user, $notification, $scopeData));
 
         // Portal ACL AccessChecker enforces delete with PortalAclManager and clears cache in finally.
+        $portalUser = $this->createUserStub('pu-1', isPortal: true, portalId: 'p-1');
         $portalDefaultChecker = $this->createMock(PortalDefaultAccessChecker::class);
         $portalDefaultChecker->method('checkEntityDelete')->willReturn(true);
 
@@ -428,7 +431,7 @@ class AccessCheckerTest extends TestCase
         $portalToolsChecker = $this->createMock(AccessChecker::class);
         $portalToolsChecker->expects($this->exactly(2))
             ->method('check')
-            ->with($user, $notification, $portalAclManager)
+            ->with($portalUser, $notification, $portalAclManager)
             ->willReturnOnConsecutiveCalls(false, true);
         $portalToolsChecker->expects($this->exactly(2))->method('clearCache');
 
@@ -438,9 +441,9 @@ class AccessCheckerTest extends TestCase
             $portalToolsChecker,
         );
 
-        $this->assertFalse($portalAclChecker->checkEntityDelete($user, $notification, $scopeData));
-        $this->assertFalse($portalAclChecker->checkEntityDelete($user, $notification, $scopeData));
-        $this->assertTrue($portalAclChecker->checkEntityDelete($user, $notification, $scopeData));
+        $this->assertFalse($portalAclChecker->checkEntityDelete($portalUser, $notification, $scopeData));
+        $this->assertFalse($portalAclChecker->checkEntityDelete($portalUser, $notification, $scopeData));
+        $this->assertTrue($portalAclChecker->checkEntityDelete($portalUser, $notification, $scopeData));
     }
 
     public function testEmailReceivedMissingRelatedTypeChecksDataEmailIdAndEntityBoundTypesFailClosed(): void
@@ -456,6 +459,7 @@ class AccessCheckerTest extends TestCase
             ['Account', 'acc-1', $account],
         ]);
         $this->aclManager->method('tryCheck')->willReturnMap([
+            [$user, Email::ENTITY_TYPE, Table::ACTION_READ, true],
             [$user, $email, Table::ACTION_READ, false],
             [$user, $account, Table::ACTION_READ, true],
         ]);
@@ -1067,7 +1071,8 @@ class AccessCheckerTest extends TestCase
             'relatedId' => 'n-pub',
         ]);
 
-        $this->userAclManagerProvider->method('get')->willReturn($this->aclManager);
+        $portalAclManager = $this->createMock(PortalAclManager::class);
+        $this->userAclManagerProvider->method('get')->willReturn($portalAclManager);
         $this->metadata->method('get')->with(['scopes', 'Case', 'stream'])->willReturn(true);
         $this->entityManager->method('hasRepository')->willReturn(true);
         $this->entityManager->expects($this->never())->method('getEntityById');
@@ -1091,7 +1096,7 @@ class AccessCheckerTest extends TestCase
             ['Contact', $contactRepo],
         ]);
 
-        $this->aclManager->method('tryCheck')->willReturnMap([
+        $portalAclManager->method('tryCheck')->willReturnMap([
             [$portalUser, Note::ENTITY_TYPE, Table::ACTION_READ, true],
             [$portalUser, 'Case', Table::ACTION_READ, true],
             [$portalUser, 'Contact', Table::ACTION_READ, true],
@@ -1219,6 +1224,7 @@ class AccessCheckerTest extends TestCase
         $portalAclDefault = $this->createMock(PortalAclManager::class);
         $portalAclDefault->method('tryCheck')->willReturnMap([
             [$portalUser, User::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$portalUser, $activePortal, Table::ACTION_READ, true],
         ]);
         $portalAclDefault->method('checkField')->willReturn(true);
         $portalAclDefault->method('getScopeForbiddenAttributeList')->willReturn([]);
@@ -1430,6 +1436,137 @@ class AccessCheckerTest extends TestCase
         $checkerNoPrefetch->sanitizeNotificationOutput($notifSkipAttr, $portalUser, $aclAttrDenied);
         $this->assertNull($notifSkipAttr->get('createdByName'));
         $this->assertFalse(property_exists($notifSkipAttr->getData() ?? (object) [], 'userName'));
+    }
+
+    public function testDevSec1IntakeAuditFixesEmailBackedNotesCrossTenantPortalActorsAndBidirectionalContextGuard(): void
+    {
+        // 1. Email-backed note on readable parent (data->emailId denied, ID-less EmailReceived, half-pair parent, EmailReceived with Account relatedType)
+        $crmUser = $this->createUserStub('u-crm-1', isPortal: false);
+        $account = $this->createEntityStub('acc-1');
+        $secretEmail = $this->createEntityStub('em-secret');
+
+        $postWithSecretEmail = $this->createMock(Note::class);
+        $postWithSecretEmail->method('hasId')->willReturn(true);
+        $postWithSecretEmail->method('getId')->willReturn('n-post-em');
+        $postWithSecretEmail->method('getType')->willReturn(Note::TYPE_POST);
+        $postWithSecretEmail->method('getParentType')->willReturn('Account');
+        $postWithSecretEmail->method('getParentId')->willReturn('acc-1');
+        $postWithSecretEmail->method('getRelatedType')->willReturn(null);
+        $postWithSecretEmail->method('getRelatedId')->willReturn(null);
+        $postWithSecretEmail->method('isInternal')->willReturn(false);
+        $postWithSecretEmail->method('getData')->willReturn((object) ['emailId' => 'em-secret']);
+
+        $idlessEmailNote = $this->createMock(Note::class);
+        $idlessEmailNote->method('hasId')->willReturn(true);
+        $idlessEmailNote->method('getId')->willReturn('n-idless-em');
+        $idlessEmailNote->method('getType')->willReturn(Note::TYPE_EMAIL_RECEIVED);
+        $idlessEmailNote->method('getParentType')->willReturn('Account');
+        $idlessEmailNote->method('getParentId')->willReturn('acc-1');
+        $idlessEmailNote->method('getRelatedType')->willReturn(null);
+        $idlessEmailNote->method('getRelatedId')->willReturn(null);
+        $idlessEmailNote->method('isInternal')->willReturn(false);
+        $idlessEmailNote->method('getData')->willReturn((object) []);
+
+        $halfPairParentNote = $this->createNoteStub('n-half', parentType: null, parentId: 'acc-1');
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getEntityById')->willReturnMap([
+            ['Account', 'acc-1', $account],
+            [Email::ENTITY_TYPE, 'em-secret', $secretEmail],
+            [User::ENTITY_TYPE, 'pu-other-tenant', $this->createActorUserStub('pu-other-tenant', User::TYPE_PORTAL, true)],
+        ]);
+
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturnCallback(
+            static fn (string|array $path): mixed => $path === ['scopes', 'Account', 'stream'] ? true : null
+        );
+
+        $crmAcl = $this->createMock(AclManager::class);
+        $crmAcl->method('tryCheck')->willReturnMap([
+            [$crmUser, 'Account', Table::ACTION_READ, true],
+            [$crmUser, $account, Table::ACTION_READ, true],
+            [$crmUser, $account, Table::ACTION_STREAM, true],
+            [$crmUser, Note::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$crmUser, Email::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$crmUser, $secretEmail, Table::ACTION_READ, false],
+        ]);
+
+        $checker = new AccessChecker($em, $meta, $this->userAclManagerProvider);
+
+        $this->assertFalse(
+            $checker->checkNote($crmUser, $postWithSecretEmail, $crmAcl),
+            'Audit Fix 1: Post note on readable parent carrying unreadable data->emailId must be denied.'
+        );
+        $this->assertFalse(
+            $checker->checkNote($crmUser, $idlessEmailNote, $crmAcl),
+            'Audit Fix 1: ID-less EmailReceived note on readable parent must fail closed for non-admin.'
+        );
+        $this->assertFalse(
+            $checker->checkNote($crmUser, $halfPairParentNote, $crmAcl),
+            'Audit Fix 1: One-sided parent half-pair (parentId without parentType) must fail closed.'
+        );
+
+        $spoofedEmailNotif = $this->createNotificationStub([
+            'type' => Notification::TYPE_EMAIL_RECEIVED,
+            'relatedType' => 'Account',
+            'relatedId' => 'acc-1',
+            'data' => (object) [],
+        ]);
+        $this->assertFalse(
+            $checker->check($crmUser, $spoofedEmailNotif, $crmAcl),
+            'Audit Fix 1: EmailReceived notification pointing only to non-Email relatedType without data->emailId must fail closed.'
+        );
+
+        // 2. Portal actor check must enforce entity-level ACL on OTHER Portal users (no cross-tenant leak!)
+        $portalUser = $this->createUserStub('pu-self', isPortal: true, portalId: 'p-1');
+        $otherPortalActor = $em->getEntityById(User::ENTITY_TYPE, 'pu-other-tenant');
+        $portalAcl = $this->createMock(PortalAclManager::class);
+        $portalAcl->method('tryCheck')->willReturnMap([
+            [$portalUser, User::ENTITY_TYPE, Table::ACTION_READ, true],
+            [$portalUser, $otherPortalActor, Table::ACTION_READ, false],
+        ]);
+        $portalAcl->method('checkField')->willReturn(true);
+        $portalAcl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $this->assertFalse(
+            $checker->checkActorUserNameRead($portalUser, 'pu-other-tenant', $portalAcl),
+            'Audit Fix 2: Portal user must NOT read another tenant Portal user name when PortalAclManager denies entity read.'
+        );
+
+        // 3. Bidirectional Portal/CRM context mismatch fails closed across AccessChecker, Acl*, and OutputFilter
+        $this->assertFalse(
+            $checker->checkScopeRead($portalUser, 'Account', $crmAcl),
+            'Audit Fix 3: Portal user with CRM AclManager must fail closed.'
+        );
+        $this->assertFalse(
+            $checker->checkScopeRead($crmUser, 'Account', $portalAcl),
+            'Audit Fix 3: CRM user with PortalAclManager must fail closed.'
+        );
+
+        $crmAclNotifChecker = new AclNotificationAccessChecker(
+            $this->createMock(DefaultAccessChecker::class),
+            $crmAcl,
+            $checker,
+        );
+        $portalAclNotifChecker = new AclPortalNotificationAccessChecker(
+            $this->createMock(PortalDefaultAccessChecker::class),
+            $portalAcl,
+            $checker,
+        );
+        $dummyNotif = $this->createNotificationStub(['type' => Notification::TYPE_MESSAGE]);
+        $dummyScopeData = $this->createMock(ScopeData::class);
+        $this->assertFalse($crmAclNotifChecker->checkEntityRead($portalUser, $dummyNotif, $dummyScopeData));
+        $this->assertFalse($crmAclNotifChecker->checkEntityDelete($portalUser, $dummyNotif, $dummyScopeData));
+        $this->assertFalse($portalAclNotifChecker->checkEntityRead($crmUser, $dummyNotif, $dummyScopeData));
+        $this->assertFalse($portalAclNotifChecker->checkEntityDelete($crmUser, $dummyNotif, $dummyScopeData));
+
+        $mockChecker = $this->createMock(AccessChecker::class);
+        $mockChecker->expects($this->once())
+            ->method('sanitizeNotificationOutput')
+            ->with($dummyNotif, $crmUser, null);
+        $mockChecker->expects($this->once())->method('clearCache');
+        (new NotificationOutputFilter($mockChecker, $crmUser, $portalAcl))->filter($dummyNotif);
     }
 
     /**
