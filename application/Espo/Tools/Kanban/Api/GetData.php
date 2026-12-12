@@ -48,7 +48,7 @@ class GetData implements ActionAlias
     {
         $entityType = $request->getRouteParam('entityType');
 
-        if (!$entityType) {
+        if ($entityType === null || $entityType === '') {
             throw new BadRequest();
         }
 
@@ -59,7 +59,7 @@ class GetData implements ActionAlias
         $list = [];
 
         foreach ($result->getGroups() as $group) {
-            $list = [...$list, ...$group->collection->getValueMapList()];
+            array_push($list, ...$group->collection->getValueMapList());
         }
 
         return ResponseComposer::json([

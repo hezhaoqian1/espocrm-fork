@@ -53,7 +53,7 @@ class MetadataProvider
     public function getStatusList(string $entityType, ?string $pipelineId = null): array
     {
         if ($this->pipelineMetadata->isEnabled($entityType)) {
-            if (!$pipelineId) {
+            if ($pipelineId === null || $pipelineId === '') {
                 throw BadRequest::createWithBody(
                     'noPipeline',
                     Error\Body::create()->withMessageTranslation('noPipeline')
@@ -65,21 +65,26 @@ class MetadataProvider
 
         $field = $this->getStatusField($entityType);
 
-        $statusList = $this->metadata->get("entityDefs.$entityType.fields.$field.options");
-        $optionsReference = $this->metadata->get("entityDefs.$entityType.fields.$field.optionsReference");
+        $statusList = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'options']);
+        $optionsReference = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'optionsReference']);
 
         if (is_string($optionsReference) && str_contains($optionsReference, '.')) {
-            [$refEntityType, $refField] = explode('.', $optionsReference);
+            [$refEntityType, $refField] = explode('.', $optionsReference, 2);
 
-            $statusList = $this->metadata->get("entityDefs.$refEntityType.fields.$refField.options");
+            if ($refEntityType !== '' && $refField !== '') {
+                $statusList = $this->metadata->get(['entityDefs', $refEntityType, 'fields', $refField, 'options']);
+            }
         }
 
-        if (!$statusList) {
+        if (!is_array($statusList) || $statusList === []) {
             throw new Error("No options for status field for entity type '$entityType'.");
         }
 
-        $statusList = array_diff($statusList, $this->getStatusIgnoreList($entityType));
-        $statusList = array_filter($statusList, fn ($it) => $it !== '');
+        $ignoreList = $this->getStatusIgnoreList($entityType);
+        $statusList = array_filter(
+            $statusList,
+            static fn ($it): bool => is_string($it) && $it !== '' && !in_array($it, $ignoreList, true),
+        );
 
         return array_values($statusList);
     }
@@ -93,9 +98,9 @@ class MetadataProvider
             return Field::PIPELINE_STAGE . 'Id';
         }
 
-        $statusField = $this->metadata->get("scopes.$entityType.statusField");
+        $statusField = $this->metadata->get(['scopes', $entityType, 'statusField']);
 
-        if (!$statusField) {
+        if (!is_string($statusField) || $statusField === '') {
             throw new Error("No status field for entity type '$entityType'.");
         }
 
@@ -107,7 +112,13 @@ class MetadataProvider
      */
     public function getStatusIgnoreList(string $entityType): array
     {
-        return $this->metadata->get("scopes.$entityType.kanbanStatusIgnoreList") ?? [];
+        $list = $this->metadata->get(['scopes', $entityType, 'kanbanStatusIgnoreList']);
+
+        if (!is_array($list)) {
+            return [];
+        }
+
+        return array_values(array_filter($list, static fn ($it): bool => is_string($it)));
     }
 
     private function getPipelineData(string $entityType, string $pipelineId): ?PipelineData
@@ -142,7 +153,7 @@ class MetadataProvider
         $output = [];
 
         foreach ($pipeline->stages as $stage) {
-            if (in_array($stage->mappedStatus, $ignoreStatusList)) {
+            if (in_array($stage->mappedStatus, $ignoreStatusList, true)) {
                 continue;
             }
 

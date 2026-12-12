@@ -48,6 +48,7 @@ use Espo\Tools\Pipeline\PipelineDataProvider;
 class Kanban
 {
     private const DEFAULT_MAX_ORDER_NUMBER = 50;
+    private const MAX_ALLOWED_ORDER_NUMBER = 32766;
     private const MAX_GROUP_LENGTH = 100;
 
     private ?string $entityType = null;
@@ -121,7 +122,7 @@ class Kanban
             return $this;
         }
 
-        $this->maxOrderNumber = $maxOrderNumber;
+        $this->maxOrderNumber = max(1, min($maxOrderNumber, self::MAX_ALLOWED_ORDER_NUMBER));
 
         return $this;
     }
@@ -135,7 +136,7 @@ class Kanban
      */
     public function getResult(): Result
     {
-        if (!$this->entityType) {
+        if ($this->entityType === null || $this->entityType === '') {
             throw new Error("Entity type is not specified.");
         }
 
@@ -150,7 +151,9 @@ class Kanban
         $maxSize = $searchParams->getMaxSize();
 
         if ($this->countDisabled && $maxSize) {
-            $searchParams = $searchParams->withMaxSize($maxSize + 1);
+            $searchParams = $searchParams->withMaxSize(
+                $maxSize < PHP_INT_MAX ? $maxSize + 1 : PHP_INT_MAX
+            );
         }
 
         $query = $this->selectBuilderFactory
@@ -185,14 +188,14 @@ class Kanban
 
             $itemQuery = $itemSelectBuilder->build();
 
-            $newOrder = $itemQuery->getOrder();
+            if ($this->userId !== null && $this->userId !== '' && !$this->orderDisabled) {
+                $newOrder = $itemQuery->getOrder();
 
-            array_unshift($newOrder, [
-                'COALESCE:(kanbanOrder.order, ' . ($this->maxOrderNumber + 1) . ')',
-                'ASC',
-            ]);
+                array_unshift($newOrder, [
+                    'COALESCE:(kanbanOrder.order, ' . ($this->maxOrderNumber + 1) . ')',
+                    'ASC',
+                ]);
 
-            if ($this->userId && !$this->orderDisabled) {
                 $group = mb_substr($status, 0, self::MAX_GROUP_LENGTH);
 
                 $itemQuery = $this->entityManager
@@ -262,7 +265,7 @@ class Kanban
 
     private function getPipelineData(string $entityType): ?PipelineData
     {
-        if (!$this->pipelineId) {
+        if ($this->pipelineId === null || $this->pipelineId === '') {
             return null;
         }
 

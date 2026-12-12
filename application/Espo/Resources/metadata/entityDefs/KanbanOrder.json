@@ -29,6 +29,9 @@
         },
         "entityTypeUserId": {
             "columns": ["entityType", "userId"]
+        },
+        "entityUserGroupOrder": {
+            "columns": ["entityType", "userId", "group", "order"]
         }
     }
 }

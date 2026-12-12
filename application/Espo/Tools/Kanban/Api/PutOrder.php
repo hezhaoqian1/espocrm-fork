@@ -33,35 +33,80 @@ use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
+use Espo\Core\Api\Route\ContentType;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Utils\Json;
 use Espo\Tools\Kanban\KanbanService;
+use JsonException;
+use stdClass;
 
 class PutOrder implements Action
 {
+    private const MAX_IDS_COUNT = 10000;
+    private const MAX_ID_LENGTH = 255;
+
     public function __construct(private KanbanService $service)
     {}
 
     public function process(Request $request): Response
     {
-        $data = $request->getParsedBody();
+        $data = null;
+        $contentType = $request->getContentType();
+
+        if (
+            $contentType !== null &&
+            strtolower(trim(explode(';', $contentType)[0])) === ContentType::APPLICATION_JSON
+        ) {
+            $rawBody = $request->getBodyContents();
+
+            if ($rawBody !== null && $rawBody !== '') {
+                try {
+                    $decoded = Json::decode($rawBody);
+                } catch (JsonException) {
+                    throw new BadRequest("Invalid JSON body.");
+                }
+
+                if (!$decoded instanceof stdClass) {
+                    throw new BadRequest("Body must be a JSON object.");
+                }
+
+                $data = $decoded;
+            }
+        }
+
+        $data ??= $request->getParsedBody();
 
         $entityType = $data->entityType ?? null;
         $group = $data->group ?? null;
         $ids = $data->ids ?? null;
 
-        if (empty($entityType) || !is_string($entityType)) {
+        if (!is_string($entityType) || $entityType === '') {
             throw new BadRequest();
         }
 
-        if (empty($group) || !is_string($group)) {
+        if (!is_string($group) || $group === '') {
             throw new BadRequest();
         }
 
-        if (!is_array($ids)) {
+        if (!is_array($ids) || !array_is_list($ids)) {
             throw new BadRequest();
         }
 
-        $this->service->order($entityType, $group, $ids);
+        if (count($ids) > self::MAX_IDS_COUNT) {
+            throw new BadRequest("Too many IDs in order list.");
+        }
+
+        $validIds = [];
+
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '' || strlen($id) > self::MAX_ID_LENGTH) {
+                throw new BadRequest();
+            }
+
+            $validIds[] = $id;
+        }
+
+        $this->service->order($entityType, $group, $validIds);
 
         return ResponseComposer::json(true);
     }
