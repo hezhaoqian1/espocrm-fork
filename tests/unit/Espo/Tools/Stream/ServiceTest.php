@@ -445,6 +445,7 @@ class ServiceTest extends TestCase
         $entity->method('hasId')->willReturn(true);
 
         $currentUser = $this->createMock(User::class);
+        $currentUser->method('hasId')->willReturn(true);
         $currentUser->method('getId')->willReturn('current-u');
         $currentUser->method('isActive')->willReturn(true);
 
@@ -488,6 +489,69 @@ class ServiceTest extends TestCase
         $this->assertFalse($service->followEntity($entity, 'current-u'));
     }
 
+    public function testFollowEntityDoesNotCrashWhenCurrentUserHasNoId(): void
+    {
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getEntityType')->willReturn('Account');
+        $entity->method('getId')->willReturn('acc-1');
+        $entity->method('hasId')->willReturn(true);
+
+        // Simulates CLI/unauthenticated/stub User entity whose getId() throws RuntimeException when hasId() is false.
+        $idlessUser = $this->createMock(User::class);
+        $idlessUser->method('hasId')->willReturn(false);
+        $idlessUser->method('getId')->willThrowException(new \RuntimeException('Entity has no ID.'));
+
+        $targetUser = $this->createMock(User::class);
+        $targetUser->method('getId')->willReturn('u-target');
+
+        $userSelect = $this->createMock(RDBSelectBuilder::class);
+        $userSelect->expects($this->once())->method('findOne')->willReturn($targetUser);
+
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->expects($this->once())
+            ->method('where')
+            ->with([
+                \Espo\ORM\Name\Attribute::ID => 'u-target',
+                User::ATTR_IS_ACTIVE => true,
+            ])
+            ->willReturn($userSelect);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepositoryByClass')->with(User::class)->willReturn($userRepo);
+
+        $userAclManager = $this->createMock(AclManager::class);
+        $userAclManager->expects($this->once())
+            ->method('check')
+            ->with($targetUser, $entity, \Espo\Core\Acl\Table::ACTION_STREAM)
+            ->willReturn(false);
+
+        $aclProvider = $this->createMock(UserAclManagerProvider::class);
+        $aclProvider->method('get')->with($targetUser)->willReturn($userAclManager);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturn(true);
+
+        $systemUser = $this->createMock(SystemUser::class);
+        $systemUser->method('getId')->willReturn('system');
+
+        $service = new Service(
+            $entityManager,
+            $this->createMock(Config::class),
+            $idlessUser,
+            $metadata,
+            $this->createMock(AclManager::class),
+            $this->createMock(FieldUtil::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $aclProvider,
+            $this->createMock(RecordServiceContainer::class),
+            $systemUser,
+            $this->createMock(AssignmentHelper::class),
+            $this->createMock(ObjectMetadataProvider::class),
+        );
+
+        $this->assertFalse($service->followEntity($entity, 'u-target'));
+    }
+
     private function createService(
         EntityManager $entityManager,
         AclManager $aclManager,
@@ -500,6 +564,7 @@ class ServiceTest extends TestCase
         $systemUser->method('getId')->willReturn('system');
 
         $currentUser = $this->createMock(User::class);
+        $currentUser->method('hasId')->willReturn(true);
         $currentUser->method('getId')->willReturn('current-u');
 
         return new Service(

@@ -129,6 +129,8 @@ class Picker
         $leftoverCount = array_reduce($leftovers, fn ($c, $it) => $c + count($it), 0);
 
         if ($left > 0 && $leftoverCount > 0) {
+            $initialQueueCount = count($paramsList);
+
             foreach ($leftovers as $i => $jobs) {
                 if (count($jobs) === 0) {
                     unset($leftovers[$i]);
@@ -139,7 +141,7 @@ class Picker
             $leftovers = array_values($leftovers);
             $paramsList = array_values($paramsList);
 
-            if ($output === []) {
+            if ($output === [] && count($paramsList) === $initialQueueCount) {
                 $indices = array_keys($paramsList);
 
                 usort(

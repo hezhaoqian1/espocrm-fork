@@ -281,8 +281,12 @@ class ConvertServiceTest extends TestCase
         $badTypePayloads = [
             'array phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => ['12345']]]],
             'bool phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => true]]],
+            'NAN phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => NAN]]],
+            'INF phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => INF]]],
+            '-INF phoneNumber' => ['phoneNumberData' => [(object) ['phoneNumber' => -INF]]],
             'int emailAddress' => ['emailAddressData' => [(object) ['emailAddress' => 12345]]],
             'bool emailAddress' => ['emailAddressData' => [(object) ['emailAddress' => false]]],
+            'non-stdClass object item' => ['emailAddressData' => [new class { public string $emailAddress = 'a@b.com'; }]],
         ];
 
         foreach ($badTypePayloads as $label => $payload) {

@@ -1203,6 +1203,84 @@ class ImportHardeningTest extends TestCase
         $this->assertSame(1, $readAclCalls, 'Read-forbidden ACL list must be resolved ONCE per Import run, not O(N) per row.');
     }
 
+    public function testImportUpdateByDoesNotPoisonCacheOnTransientSelectBuilderException(): void
+    {
+        $rawDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+            ],
+            'relations' => [],
+        ];
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $baseQuery = Select::fromRaw(['from' => 'Account']);
+
+        $failingBuilder = $this->createMock(SelectBuilder::class);
+        $failingBuilder->method('forUser')->willReturnSelf();
+        $failingBuilder->method('from')->with('Account')->willReturnSelf();
+        $failingBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $failingBuilder->method('build')->willThrowException(new \RuntimeException('Transient DB failure'));
+
+        $okBuilder = $this->createMock(SelectBuilder::class);
+        $okBuilder->method('forUser')->willReturnSelf();
+        $okBuilder->method('from')->with('Account')->willReturnSelf();
+        $okBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $okBuilder->method('build')->willReturn($baseQuery);
+
+        $createCalls = 0;
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->expects($this->exactly(2))
+            ->method('create')
+            ->willReturnCallback(function () use (&$createCalls, $failingBuilder, $okBuilder): SelectBuilder {
+                $createCalls++;
+
+                return $createCalls === 1 ? $failingBuilder : $okBuilder;
+            });
+
+        $rdbSelect = $this->createMock(RDBSelectBuilder::class);
+        $rdbSelect->expects($this->once())->method('where')->with(['name' => 'Acme'])->willReturnSelf();
+        $rdbSelect->expects($this->once())->method('findOne')->willReturn(null);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->expects($this->once())->method('clone')->willReturn($rdbSelect);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
+        $em->method('createEntity')->willReturn($this->createMock(Entity::class));
+
+        $user = $this->createMock(User::class);
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $recordServiceContainer = $this->createMock(RecordServiceContainer::class);
+        $recordServiceContainer->method('get')->with('Account')->willReturn($this->createMock(RecordService::class));
+
+        $import = $this->createImport($aclManager, $em, $user, $recordServiceContainer, $selectBuilderFactory);
+        $import->setEntityType('Account');
+        $import->setParams(Params::create()->withAction(Params::ACTION_UPDATE)->withUpdateBy([0]));
+
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-retry');
+        $importRow = new ReflectionMethod(Import::class, 'importRow');
+        $errorIndex = 0;
+
+        try {
+            $importRow->invokeArgs($import, [['name'], ['Acme'], 0, $importEntity, &$errorIndex]);
+            $this->fail('Expected RuntimeException on transient SelectBuilder failure.');
+        } catch (\RuntimeException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // Subsequent call must retry compilation rather than reading a poisoned null cache entry.
+        $res = $importRow->invokeArgs($import, [['name'], ['Acme'], 1, $importEntity, &$errorIndex]);
+        $this->assertSame(['isError' => true], $res);
+    }
+
     private function createImport(
         AclManager $aclManager,
         EntityManager $em,

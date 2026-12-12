@@ -265,7 +265,7 @@ class Service
         }
 
         if (!$skipAclCheck) {
-            if ($userId === $this->user->getId()) {
+            if ($this->user->hasId() && $userId === $this->user->getId()) {
                 $user = $this->user->isActive() ? $this->user : null;
             } else {
                 $user = $this->entityManager

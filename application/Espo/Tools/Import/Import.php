@@ -2303,11 +2303,11 @@ class Import
             return $this->compiledUpdateByPlan;
         }
 
-        $this->compiledUpdateByKey = $cacheKey;
-        $this->hasCompiledUpdateByPlan = true;
-        $this->compiledUpdateByPlan = null;
-
         if ($updateBy === []) {
+            $this->compiledUpdateByKey = $cacheKey;
+            $this->hasCompiledUpdateByPlan = true;
+            $this->compiledUpdateByPlan = null;
+
             return null;
         }
 
@@ -2333,6 +2333,10 @@ class Import
                     $readForbiddenAttributeList
                 )
             ) {
+                $this->compiledUpdateByKey = $cacheKey;
+                $this->hasCompiledUpdateByPlan = true;
+                $this->compiledUpdateByPlan = null;
+
                 return null;
             }
 
@@ -2391,6 +2395,8 @@ class Import
 
             $compiledBaseQuery = $queryBuilder->build();
         } catch (Forbidden) {
+            $this->compiledUpdateByKey = $cacheKey;
+            $this->hasCompiledUpdateByPlan = true;
             $this->compiledUpdateByPlan = [
                 'attributeByIndex' => $attributeByIndex,
                 'attributeList' => $updateByAttributeList,
@@ -2401,6 +2407,8 @@ class Import
             return $this->compiledUpdateByPlan;
         }
 
+        $this->compiledUpdateByKey = $cacheKey;
+        $this->hasCompiledUpdateByPlan = true;
         $this->compiledUpdateByPlan = [
             'attributeByIndex' => $attributeByIndex,
             'attributeList' => $updateByAttributeList,

@@ -799,7 +799,7 @@ class ConvertService
                     $item = (object) $item;
                 }
 
-                if (!is_object($item)) {
+                if (!$item instanceof stdClass) {
                     throw new BadRequest("Invalid '$dataAttr' item.");
                 }
 
@@ -807,7 +807,7 @@ class ConvertService
 
                 if ($value !== null) {
                     $isValidType = $type === FieldType::PHONE
-                        ? (is_string($value) || is_int($value) || is_float($value))
+                        ? (is_string($value) || is_int($value) || (is_float($value) && is_finite($value)))
                         : is_string($value);
 
                     if (!$isValidType) {
@@ -915,7 +915,11 @@ class ConvertService
                             continue;
                         }
 
-                        if (!is_string($rawPhone) && !is_int($rawPhone) && !is_float($rawPhone)) {
+                        if (
+                            !is_string($rawPhone) &&
+                            !is_int($rawPhone) &&
+                            !(is_float($rawPhone) && is_finite($rawPhone))
+                        ) {
                             throw new BadRequest("Invalid 'phoneNumber' in '$dataAttr'.");
                         }
 
