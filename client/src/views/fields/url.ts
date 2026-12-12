@@ -153,7 +153,7 @@ class UrlFieldView<
             }
 
             value = encodeURI(value)
-                .replace(/^(https?:\/\/)%5B([0-9a-fA-F:.]+)%5D/i, '$1[$2]');
+                .replace(/^(https?:\/\/(?:[^/?#]*@)?)%5B([0-9a-fA-F:.]+)%5D/i, '$1[$2]');
         } catch (e) {
             console.warn(`Malformed URI ${value}.`);
 
@@ -251,21 +251,33 @@ class UrlFieldView<
             }
         }
 
-        try {
-            new URL(value);
+        if (/^https?:\/\//i.test(value)) {
+            try {
+                new URL(value);
 
-            return true;
-        } catch (e) {}
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
 
         const pattern = this.getMetadata().get(['app', 'regExpPatterns', 'uriOptionalProtocol', 'pattern']) as string;
 
         const regExp = new RegExp('^' + pattern + '$');
 
-        if (regExp.test(value)) {
-            return true;
+        if (!regExp.test(value)) {
+            return false;
         }
 
-        return false;
+        if (/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+:\d+(?:[/?#].*)?$/.test(value)) {
+            try {
+                new URL(this.defaultProtocol + '//' + value);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // noinspection JSUnusedGlobalSymbols

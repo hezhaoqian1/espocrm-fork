@@ -69,6 +69,7 @@ describe('url fields and email compose security and UX hardening', () => {
             view.addValueFromUi('http://localhost:8080/a');
             view.addValueFromUi('http://[::1]:8080/a');
             view.addValueFromUi('http://user:pass@example.com/a');
+            view.addValueFromUi('https://user:pass@[2001:db8::1]:8443/path');
 
             expect(added).toEqual([
                 'https://example.com/hello%20world',
@@ -79,7 +80,15 @@ describe('url fields and email compose security and UX hardening', () => {
                 'http://localhost:8080/a',
                 'http://[::1]:8080/a',
                 'http://user:pass@example.com/a',
+                'https://user:pass@[2001:db8::1]:8443/path',
             ]);
+
+            // 1b. Schemeless host:port with invalid chars or out-of-range port MUST be rejected under optionalProtocol=true.
+            expect(view.isValidUrl('example.com:8080/<img src=x>')).toBe(false);
+            expect(view.isValidUrl('example.com:999999/bad')).toBe(false);
+            const countBeforeBadHostPort = added.length;
+            view.addValueFromUi('example.com:999999/bad');
+            expect(added.length).toBe(countBeforeBadHostPort);
 
             // 2. When strip=true AND protocolRequired=true, protocol must NOT be stripped before validation,
             //    and protocol-less host:port MUST be rejected under protocolRequired=true.
@@ -177,6 +186,7 @@ describe('url fields and email compose security and UX hardening', () => {
                 ['http://localhost:8080/a', 'http://localhost:8080/a'],
                 ['http://[::1]:8080/a', 'http://[::1]:8080/a'],
                 ['http://user:pass@example.com/a', 'http://user:pass@example.com/a'],
+                ['https://user:pass@[2001:db8::1]:8443/path', 'https://user:pass@[2001:db8::1]:8443/path'],
                 ['example.com/path', 'https://example.com/path'],
                 ['example.com:8080/path', 'https://example.com:8080/path'],
                 ['example.com/r?u=https://other.com', 'https://example.com/r?u=https://other.com'],
@@ -189,6 +199,15 @@ describe('url fields and email compose security and UX hardening', () => {
                 expect(view.isValid(input)).withContext(`valid URL ${input}`).toBe(true);
                 expect(view.getUrl()).withContext(`getUrl for ${input}`).toBe(expectedHref);
             }
+
+            // parse() must preserve IPv6 brackets even when userinfo@ is present.
+            expect(view.parse('https://user:pass@[2001:db8::1]:8443/path'))
+                .toBe('https://user:pass@[2001:db8::1]:8443/path');
+
+            // Schemeless host:port with invalid chars or invalid port MUST fail under optionalProtocol=true.
+            view.optionalProtocol = true;
+            expect(view.isValid('example.com:8080/<img src=x>')).toBe(false);
+            expect(view.isValid('example.com:999999/bad')).toBe(false);
 
             // Under protocolRequired (optionalProtocol=false), host:port without http(s):// MUST fail.
             view.optionalProtocol = false;
@@ -272,6 +291,33 @@ describe('url fields and email compose security and UX hardening', () => {
             setTimeout(() => {
                 expect(window.__espoComposeXss).toBe(false);
                 delete window.__espoComposeXss;
+                done();
+            }, 50);
+        });
+    });
+
+    it('wysiwyg htmlToPlain parses inertly without firing img onerror and strips style/script/link while preserving anchors and quotes', done => {
+        Espo.require(['views/fields/wysiwyg'], WysiwygFieldView => {
+            const view = Object.create(WysiwygFieldView.prototype);
+
+            window.__espoWysiwygPlainXss = false;
+            const plain = view.htmlToPlain(
+                '<p>Hello <a href="https://example.com">Example</a></p>' +
+                '<style>.hide{display:none}</style>' +
+                '<link rel="stylesheet" href="data:text/css,body{}">' +
+                '<script>window.__espoWysiwygPlainXss = true;</script>' +
+                '<img src="data:image/gif;base64,invalid" onerror="window.__espoWysiwygPlainXss = true">' +
+                '<blockquote>Quoted line</blockquote>'
+            );
+
+            expect(plain).toContain('Hello Example (https://example.com/)');
+            expect(plain).toContain('> Quoted line');
+            expect(plain).not.toContain('.hide{display:none}');
+            expect(plain).not.toContain('__espoWysiwygPlainXss');
+
+            setTimeout(() => {
+                expect(window.__espoWysiwygPlainXss).toBe(false);
+                delete window.__espoWysiwygPlainXss;
                 done();
             }, 50);
         });
