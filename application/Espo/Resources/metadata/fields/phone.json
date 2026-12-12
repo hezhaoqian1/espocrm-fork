@@ -39,7 +39,9 @@
         "",
         "data"
     ],
-    "notActualFields": [],
+    "notActualFields": [
+        "numeric"
+    ],
     "fields": {
         "isOptedOut": {
             "type": "bool",

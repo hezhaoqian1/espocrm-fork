@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Export\Format;
 
+use Espo\Core\Binding\BindingContainer;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Metadata;
 use Espo\Tools\Export\Format\Xlsx\CellValuePreparators\General;
@@ -37,7 +38,8 @@ class CellValuePreparatorFactory
 {
     public function __construct(
         private InjectableFactory $injectableFactory,
-        private Metadata $metadata
+        private Metadata $metadata,
+        private ?BindingContainer $bindingContainer = null,
     ) {}
 
     public function create(string $format, string $fieldType): CellValuePreparator
@@ -46,6 +48,10 @@ class CellValuePreparatorFactory
         $className = $this->metadata
             ->get(['app', 'export', 'formatDefs', $format, 'cellValuePreparatorClassNameMap', $fieldType]) ??
             General::class;
+
+        if ($this->bindingContainer !== null) {
+            return $this->injectableFactory->createWithBinding($className, $this->bindingContainer);
+        }
 
         return $this->injectableFactory->create($className);
     }

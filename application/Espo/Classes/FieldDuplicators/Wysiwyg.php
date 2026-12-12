@@ -74,7 +74,7 @@ class Wysiwyg implements FieldDuplicator
         foreach ($attachmentIdList as $id) {
             $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
-            if (!$attachment) {
+            if (!$attachment || $attachment->isBeingUploaded()) {
                 continue;
             }
 

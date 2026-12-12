@@ -83,7 +83,7 @@ class AddressService
             throw new Forbidden("No access to $entityType.");
         }
 
-        if (!$this->acl->checkField($entityType, Field::EMAIL_ADDRESS)) {
+        if (!$this->canReadEntityEmailAddress($entityType)) {
             throw new Forbidden("No access to field 'emailAddress' in $entityType.");
         }
 
@@ -110,18 +110,18 @@ class AddressService
                 continue;
             }
 
-            if (!$this->acl->checkScope($entityType)) {
+            if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
                 continue;
             }
 
-            if (!$this->acl->checkField($entityType, Field::EMAIL_ADDRESS)) {
+            if (!$this->canReadEntityEmailAddress($entityType)) {
                 continue;
             }
 
             $this->findInAddressBookByEntityType($query, $limit, $entityType, $result, $onlyActual);
         }
 
-        $this->findInInboundEmail($query, $result);
+        $this->findInInboundEmail($query, $limit, $result);
 
         $finalResult = [];
 
@@ -202,10 +202,15 @@ class AddressService
         bool $onlyActual = false
     ): void {
 
+        if ($limit <= 0) {
+            return;
+        }
+
+        $canReadName = $this->canReadEntityName($entityType);
         $textFilter = null;
         $whereClause = [];
 
-        $byEmailAddress = false;
+        $byEmailAddress = !$canReadName;
 
         if (str_contains($filter, '@')) {
             $byEmailAddress = true;
@@ -221,7 +226,7 @@ class AddressService
 
         if ($byEmailAddress) {
             $whereClause = [
-                'emailAddress*' => $filter . '%',
+                'emailAddress*' => $this->escapeLikeValue($filter) . '%',
             ];
         } else {
             $textFilter = $filter;
@@ -240,7 +245,7 @@ class AddressService
             $builder = $selectBuilder
                 ->buildQueryBuilder()
                 ->where($whereClause)
-                ->order('name')
+                ->order($canReadName ? Field::NAME : self::ATTR_EMAIL_ADDRESS)
                 ->limit(0, $limit);
         } catch (BadRequest|Forbidden $e) {
             throw new RuntimeException($e->getMessage());
@@ -253,14 +258,17 @@ class AddressService
         $select = [
             Field::ID,
             'emailAddress',
-            Field::NAME,
         ];
 
-        if (
-            $this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME
-        ) {
-            $select[] = 'firstName';
-            $select[] = 'lastName';
+        if ($canReadName) {
+            $select[] = Field::NAME;
+
+            if (
+                $this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME
+            ) {
+                $select[] = 'firstName';
+                $select[] = 'lastName';
+            }
         }
 
         $builder->select($select);
@@ -301,10 +309,12 @@ class AddressService
                 }
             }
 
+            $entityName = $canReadName ? $entity->get(Field::NAME) : null;
+
             if (!$skipPrimaryEmailAddress) {
                 $result[] = [
                     'emailAddress' => $emailAddress,
-                    'entityName' => $entity->get(Field::NAME),
+                    'entityName' => $entityName,
                     'entityType' => $entityType,
                     'entityId' => $entity->getId(),
                 ];
@@ -331,7 +341,7 @@ class AddressService
 
                 $result[] = [
                     'emailAddress' => $item->emailAddress,
-                    'entityName' => $entity->get(Field::NAME),
+                    'entityName' => $entityName,
                     'entityType' => $entityType,
                     'entityId' => $entity->getId(),
                 ];
@@ -342,13 +352,24 @@ class AddressService
     /**
      * @param array<int, array<string, mixed>> $result
      */
-    private function findInInboundEmail(string $query, array &$result): void
+    private function findInInboundEmail(string $query, int $limit, array &$result): void
     {
-        if ($this->user->isPortal()) {
+        if ($this->user->isPortal() || $limit <= 0) {
             return;
         }
 
-        $list = $this->entityManager
+        $isAdmin = $this->acl->checkAdmin();
+        $groupEmailAccountPermission = $this->acl->getPermissionLevel(Acl\Permission::GROUP_EMAIL_ACCOUNT);
+
+        if (
+            !$isAdmin &&
+            $groupEmailAccountPermission !== Acl\Table::LEVEL_ALL &&
+            $groupEmailAccountPermission !== Acl\Table::LEVEL_TEAM
+        ) {
+            return;
+        }
+
+        $selectBuilder = $this->entityManager
             ->getRDBRepository(InboundEmail::ENTITY_TYPE)
             ->select([
                 'id',
@@ -356,19 +377,97 @@ class AddressService
                 'emailAddress',
             ])
             ->where([
-                'emailAddress*' => $query . '%',
-            ])
+                'status' => InboundEmail::STATUS_ACTIVE,
+                'emailAddress!=' => null,
+                'emailAddress*' => $this->escapeLikeValue($query) . '%',
+            ]);
+
+        if (!$isAdmin && $groupEmailAccountPermission === Acl\Table::LEVEL_TEAM) {
+            $teamIdList = $this->user->getTeamIdList();
+
+            if ($teamIdList === []) {
+                return;
+            }
+
+            $selectBuilder
+                ->distinct()
+                ->join(Field::TEAMS)
+                ->where([
+                    'teamsMiddle.teamId' => $teamIdList,
+                ]);
+        }
+
+        $list = $selectBuilder
             ->order('name')
+            ->limit(0, $limit)
             ->find();
 
         foreach ($list as $item) {
+            $emailAddress = $item->getEmailAddress();
+
+            if (!$emailAddress) {
+                continue;
+            }
+
             $result[] = [
-                'emailAddress' => $item->getEmailAddress(),
+                'emailAddress' => $emailAddress,
                 'entityName' => $item->getName(),
                 'entityType' => InboundEmail::ENTITY_TYPE,
                 'entityId' => $item->getId(),
             ];
         }
+    }
+
+    private function canReadEntityEmailAddress(string $entityType): bool
+    {
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Acl\Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Acl\Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList($entityType, Acl\Table::ACTION_READ);
+
+        return
+            $this->acl->checkField($entityType, Field::EMAIL_ADDRESS, Acl\Table::ACTION_READ) &&
+            !in_array(Field::EMAIL_ADDRESS, $forbiddenFields, true) &&
+            !in_array(Field::EMAIL_ADDRESS, $forbiddenAttrs, true) &&
+            !in_array('emailAddressData', $forbiddenAttrs, true) &&
+            !in_array('emailAddresses', $forbiddenLinks, true) &&
+            !in_array('emailAddresses', $forbiddenFields, true);
+    }
+
+    private function canReadEntityName(string $entityType): bool
+    {
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Acl\Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Acl\Table::ACTION_READ);
+
+        if (
+            !$this->acl->checkField($entityType, Field::NAME, Acl\Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME) {
+            foreach (['firstName', 'middleName', 'lastName'] as $namePart) {
+                if (
+                    !$this->acl->checkField($entityType, $namePart, Acl\Table::ACTION_READ) ||
+                    in_array($namePart, $forbiddenFields, true) ||
+                    in_array($namePart, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function escapeLikeValue(string $value): string
+    {
+        return strtr($value, [
+            '\\' => '\\\\',
+            '%' => '\\%',
+            '_' => '\\_',
+        ]);
     }
 
     private function hasFullTextSearch(string $entityType): bool

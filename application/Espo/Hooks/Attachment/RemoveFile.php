@@ -30,7 +30,6 @@
 namespace Espo\Hooks\Attachment;
 
 use Espo\Core\FileStorage\Manager as FileStorageManager;
-use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Core\Utils\Metadata;
@@ -38,13 +37,15 @@ use Espo\Entities\Attachment;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Option\RemoveOptions;
-use Throwable;
 
 /**
  * @implements AfterRemove<Attachment>
  */
 class RemoveFile implements AfterRemove
 {
+    /** @var list<list<callable(): void>> */
+    private static array $deferredStack = [];
+
     public function __construct(
         private Metadata $metadata,
         private EntityManager $entityManager,
@@ -53,9 +54,94 @@ class RemoveFile implements AfterRemove
     ) {}
 
     /**
+     * @internal
+     */
+    public static function beginDeferredScope(): void
+    {
+        self::$deferredStack[] = [];
+    }
+
+    /**
+     * Clears queued callbacks in the active top scope (e.g. before a deadlock retry).
+     *
+     * @internal
+     */
+    public static function resetTopDeferredScope(): void
+    {
+        if (self::$deferredStack !== []) {
+            self::$deferredStack[count(self::$deferredStack) - 1] = [];
+        }
+    }
+
+    /**
+     * Flushes deferred file removals after a committed DB transaction.
+     * When nested, promotes callbacks to the enclosing scope.
+     *
+     * @internal
+     */
+    public static function flushDeferredScope(): void
+    {
+        $callbacks = array_pop(self::$deferredStack);
+
+        if ($callbacks === null) {
+            return;
+        }
+
+        if (self::$deferredStack !== []) {
+            $topIndex = count(self::$deferredStack) - 1;
+
+            foreach ($callbacks as $callback) {
+                self::$deferredStack[$topIndex][] = $callback;
+            }
+
+            return;
+        }
+
+        foreach ($callbacks as $callback) {
+            $callback();
+        }
+    }
+
+    /**
+     * Discards deferred file removals when a DB transaction rolls back.
+     *
+     * @internal
+     */
+    public static function discardDeferredScope(): void
+    {
+        array_pop(self::$deferredStack);
+    }
+
+    /**
      * @param Attachment $entity
      */
     public function afterRemove(Entity $entity, RemoveOptions $options): void
+    {
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterCommitCallback(
+                function () use ($entity): void {
+                    $this->removeFileIfUnreferenced($entity);
+                }
+            );
+
+            return;
+        }
+
+        if (self::$deferredStack !== []) {
+            $topIndex = count(self::$deferredStack) - 1;
+            self::$deferredStack[$topIndex][] = function () use ($entity): void {
+                $this->removeFileIfUnreferenced($entity);
+            };
+
+            return;
+        }
+
+        $this->removeFileIfUnreferenced($entity);
+    }
+
+    private function removeFileIfUnreferenced(Attachment $entity): void
     {
         $duplicateCount = $this->entityManager
             ->getRDBRepositoryByClass(Attachment::class)
@@ -75,27 +161,7 @@ class RemoveFile implements AfterRemove
             $this->fileStorageManager->unlink($entity);
         }
 
-        $this->removeUploadLockFile($entity);
         $this->removeThumbs($entity);
-    }
-
-    private function removeUploadLockFile(Attachment $entity): void
-    {
-        if ($entity->getStorage() !== EspoUploadDir::NAME) {
-            return;
-        }
-
-        try {
-            $filePath = $this->fileStorageManager->getLocalFilePath($entity);
-        } catch (Throwable) {
-            return;
-        }
-
-        $lockPath = $filePath . '.lock';
-
-        if ($this->fileManager->isFile($lockPath)) {
-            @unlink($lockPath);
-        }
     }
 
     private function removeThumbs(Attachment $entity): void

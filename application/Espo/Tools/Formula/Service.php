@@ -29,6 +29,9 @@
 
 namespace Espo\Tools\Formula;
 
+use Espo\Core\Acl\Exceptions\Restricted;
+use Espo\Core\Acl\SystemRestriction;
+use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Parser;
 use Espo\Core\Formula\Exceptions\SyntaxError;
 use Espo\Core\Formula\Exceptions\Error;
@@ -46,6 +49,7 @@ class Service
         private Manager $manager,
         private EntityManager $entityManager,
         private Log $log,
+        private ?SystemRestriction $systemRestriction = null,
     ) {}
 
     public function checkSyntax(string $expression): SyntaxCheckResult
@@ -98,6 +102,30 @@ class Service
         }
 
         if ($target && $this->isEntityChanged($target)) {
+            if ($this->systemRestriction !== null) {
+                try {
+                    $this->systemRestriction->assertUpdate($target);
+                } catch (Restricted $e) {
+                    $output = $variables->__output ?? null;
+
+                    return RunResult::createError(new NotAllowedUsage($e->getMessage(), 0, $e), $output);
+                }
+
+                $restrictedAttributes = $this->systemRestriction
+                    ->getWriteRestrictedAttributeList($target->getEntityType());
+
+                foreach ($restrictedAttributes as $restrictedAttribute) {
+                    if ($target->isAttributeChanged($restrictedAttribute)) {
+                        $output = $variables->__output ?? null;
+
+                        return RunResult::createError(
+                            new NotAllowedUsage("Cannot write {$target->getEntityType()}.{$restrictedAttribute}."),
+                            $output
+                        );
+                    }
+                }
+            }
+
             $this->entityManager->saveEntity($target);
         }
 

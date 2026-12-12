@@ -302,6 +302,7 @@ class UserSecuritySecurityTest extends TestCase
         });
 
         $mailSender = $this->createMock(MailSender::class);
+        $mailSender->method('withoutInlineAttachments')->willReturnSelf();
         $mailSender->expects($this->once())
             ->method('send')
             ->willReturnCallback(function (): void {
@@ -628,6 +629,7 @@ class UserSecuritySecurityTest extends TestCase
         $entityManager->expects($this->once())->method('saveEntity')->with($newReq);
 
         $mailSender = $this->createMock(MailSender::class);
+        $mailSender->method('withoutInlineAttachments')->willReturnSelf();
         $mailSender->expects($this->once())->method('send');
         $emailSender = $this->createMock(EmailSender::class);
         $emailSender->method('hasSystemSmtp')->willReturn(true);
@@ -671,6 +673,7 @@ class UserSecuritySecurityTest extends TestCase
             ->with($requestEntity);
 
         $mailSender = $this->createMock(MailSender::class);
+        $mailSender->method('withoutInlineAttachments')->willReturnSelf();
         $mailSender->method('send')->willThrowException(new SendingError('SMTP failed'));
 
         $emailSender = $this->createMock(EmailSender::class);
@@ -755,6 +758,7 @@ class UserSecuritySecurityTest extends TestCase
         $applicationState->method('getPortalId')->willReturn('portal-b');
 
         $mailSender = $this->createMock(MailSender::class);
+        $mailSender->method('withoutInlineAttachments')->willReturnSelf();
         $emailSender = $this->createMock(EmailSender::class);
         $emailSender->method('hasSystemSmtp')->willReturn(true);
         $emailSender->method('create')->willReturn($mailSender);

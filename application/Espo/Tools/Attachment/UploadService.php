@@ -42,23 +42,23 @@ use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Entities\Attachment;
-use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Jobs\MoveToStorage;
-use Throwable;
 use Espo\Core\ORM\Type\FieldType;
+use PDOException;
+use stdClass;
+use Throwable;
 
 class UploadService
 {
     private JobSchedulerFactory $jobSchedulerFactory;
-    private ServiceContainer $recordServiceContainer;
     private Acl $acl;
     private EntityManager $entityManager;
     private FileManager $fileManager;
     private DetailsObtainer $detailsObtainer;
     private Checker $checker;
-    private User $user;
 
     public function __construct(
         JobSchedulerFactory $jobSchedulerFactory,
@@ -67,17 +67,16 @@ class UploadService
         EntityManager $entityManager,
         FileManager $fileManager,
         DetailsObtainer $detailsObtainer,
-        Checker $checker,
-        User $user
+        Checker $checker
     ) {
+        unset($recordServiceContainer);
+
         $this->jobSchedulerFactory = $jobSchedulerFactory;
-        $this->recordServiceContainer = $recordServiceContainer;
         $this->acl = $acl;
         $this->entityManager = $entityManager;
         $this->fileManager = $fileManager;
         $this->detailsObtainer = $detailsObtainer;
         $this->checker = $checker;
-        $this->user = $user;
     }
 
     /**
@@ -94,37 +93,6 @@ class UploadService
             throw new Forbidden();
         }
 
-        /** @var ?Attachment $attachment */
-        $attachment = $this->recordServiceContainer
-            ->get(Attachment::ENTITY_TYPE)
-            ->getEntity($id);
-
-        if (!$attachment) {
-            throw new NotFound();
-        }
-
-        if (!$this->isUploaderOrAdmin($attachment)) {
-            throw new Forbidden("No edit access to attachment.");
-        }
-
-        if (!$this->acl->checkEntity($attachment, Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access to attachment.");
-        }
-
-        if (!$attachment->isBeingUploaded()) {
-            throw new Forbidden("Attachment is not being-uploaded.");
-        }
-
-        if ($attachment->getStorage() !== EspoUploadDir::NAME) {
-            throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
-        }
-
-        $expectedSize = $attachment->getSize();
-
-        if ($expectedSize === null || $expectedSize <= 0) {
-            throw new BadRequest("Bad attachment size.");
-        }
-
         $arr = explode(';base64,', $fileData, 2);
 
         if (count($arr) < 2) {
@@ -134,10 +102,8 @@ class UploadService
         $contents = base64_decode($arr[1], true);
 
         if ($contents === false) {
-            throw new BadRequest("Could not decode file data.");
+            throw new BadRequest("Bad file data.");
         }
-
-        $filePath = $this->getAttachmentRepository()->getFilePath($attachment);
 
         $chunkSize = strlen($contents);
 
@@ -145,227 +111,254 @@ class UploadService
             throw new BadRequest("Empty file data.");
         }
 
-        $fileDir = dirname($filePath);
+        // Serialize chunk appends and finalization on the Attachment row with an
+        // explicit transaction (not TransactionManager::run(), so non-idempotent
+        // appendContents() is never retried on deadlock).
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $startLevel = $transactionManager->getLevel();
+        $transactionManager->start();
 
-        if ($fileDir !== '' && !$this->fileManager->isDir($fileDir)) {
-            $this->fileManager->mkdir($fileDir);
-        }
+        $commitState = new stdClass();
+        $commitState->committed = false;
 
-        $lockPath = $filePath . '.lock';
-        $lockHandle = $this->acquireSidecarLock($lockPath);
+        $transactionManager->addAfterCommitCallback(
+            static function () use ($commitState): void {
+                $commitState->committed = true;
+            }
+        );
 
-        $isLastChunk = false;
-        $shouldRemoveLockFile = false;
-        $fileExisted = null;
-        $actualFileSize = 0;
-        $chunkWriteAttempted = false;
-        $removedByValidation = false;
-        $freshAttachment = null;
+        $committed = false;
+        $finalizedAttachment = null;
+        $appendedFilePath = null;
+        $fileExistedBefore = false;
+        $previousFileSize = 0;
+        $revertState = new stdClass();
+        $revertState->reverted = false;
 
         try {
-            clearstatcache(true, $filePath);
-            $fileExisted = is_file($filePath);
-            $actualFileSize = $fileExisted ? max(0, (int) filesize($filePath)) : 0;
+            /** @var ?Attachment $attachment */
+            $attachment = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->select([
+                    Attribute::ID,
+                    'name',
+                    'type',
+                    'size',
+                    'role',
+                    'storage',
+                    'storageFilePath',
+                    'parentType',
+                    'parentId',
+                    'relatedType',
+                    'relatedId',
+                    'field',
+                    'isBeingUploaded',
+                    'sourceId',
+                    'createdById',
+                    'global',
+                ])
+                ->forUpdate()
+                ->where([
+                    Attribute::ID => $id,
+                    Attribute::DELETED => false,
+                ])
+                ->findOne();
 
-            $freshAttachment = $this->getAttachmentRepository()->getById($id);
+            if (!$attachment) {
+                throw new NotFound();
+            }
 
-            if (!$freshAttachment || !$freshAttachment->isBeingUploaded()) {
-                $shouldRemoveLockFile = true;
+            if (!$this->acl->checkEntityRead($attachment)) {
+                throw new Forbidden();
+            }
 
+            if (!$attachment->isBeingUploaded()) {
                 throw new Forbidden("Attachment is not being-uploaded.");
             }
 
-            if (!$this->isUploaderOrAdmin($freshAttachment)) {
+            if (!$this->acl->checkEntityEdit($attachment)) {
                 throw new Forbidden("No edit access to attachment.");
             }
 
-            if ($freshAttachment->getStorage() !== EspoUploadDir::NAME) {
-                $shouldRemoveLockFile = true;
+            $parentId = $attachment->getParentId();
+            $relatedId = $attachment->getRelatedId();
 
+            if (
+                ($parentId !== null && $parentId !== '') ||
+                ($relatedId !== null && $relatedId !== '')
+            ) {
+                throw new Forbidden("Cannot upload chunks to an already linked attachment.");
+            }
+
+            $rawSourceId = $attachment->get('sourceId');
+
+            if (is_string($rawSourceId) && $rawSourceId !== '') {
+                throw new Forbidden("Cannot upload chunks to a copied attachment.");
+            }
+
+            $hasCopiedReference = (bool) $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->select([Attribute::ID])
+                ->where([
+                    'sourceId' => $attachment->getSourceId(),
+                    Attribute::ID . '!=' => $attachment->getId(),
+                ])
+                ->findOne();
+
+            if ($hasCopiedReference) {
+                throw new Forbidden("Cannot upload chunks to an attachment referenced by copies.");
+            }
+
+            if ($attachment->getStorage() !== EspoUploadDir::NAME) {
                 throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
             }
 
-            $freshExpectedSize = $freshAttachment->getSize();
+            $expectedSize = $attachment->getSize();
 
-            if ($freshExpectedSize === null || $freshExpectedSize <= 0) {
+            if ($expectedSize === null || $expectedSize <= 0) {
                 throw new BadRequest("Bad attachment size.");
             }
 
-            $maxFileSize = $this->detailsObtainer->getUploadMaxSize($freshAttachment);
+            $filePath = $this->getAttachmentRepository()->getFilePath($attachment);
+
+            clearstatcache(true, $filePath);
+            $fileExistedBefore = $this->fileManager->isFile($filePath);
+            $actualFileSize = $fileExistedBefore ?
+                $this->fileManager->getSize($filePath) :
+                0;
+
+            $maxFileSize = $this->detailsObtainer->getUploadMaxSize($attachment);
 
             if ($maxFileSize > 0 && $actualFileSize + $chunkSize > $maxFileSize) {
                 throw new Forbidden("Max attachment size exceeded.");
             }
 
-            if ($actualFileSize + $chunkSize > $freshExpectedSize) {
+            if ($actualFileSize + $chunkSize > $expectedSize) {
                 throw new Error("File size mismatch.");
             }
 
-            $chunkWriteAttempted = true;
-            $writtenOk = $this->fileManager->appendContents($filePath, $contents);
+            $previousFileSize = $actualFileSize;
+            $appendedFilePath = $filePath;
+
+            // Register rollback compensation so even if an enclosing outer transaction
+            // rolls back after our nested savepoint released, uncommitted disk bytes are reverted.
+            $transactionManager->addAfterRollbackCallback(
+                function () use ($filePath, $previousFileSize, $fileExistedBefore, $revertState): void {
+                    $this->revertAppendedChunkOnce($filePath, $previousFileSize, $fileExistedBefore, $revertState);
+                }
+            );
+
+            $appended = $this->fileManager->appendContents($filePath, $contents);
+
+            if ($appended === false) {
+                throw new Error("Could not write attachment chunk.");
+            }
 
             clearstatcache(true, $filePath);
-            $newFileSize = is_file($filePath) ? (int) filesize($filePath) : -1;
 
-            if (!$writtenOk || $newFileSize !== $actualFileSize + $chunkSize) {
-                $this->rollbackChunkWrite($filePath, $fileExisted, $actualFileSize);
-                $chunkWriteAttempted = false;
-
-                throw new Error("Could not write file chunk.");
+            if ($this->fileManager->getSize($filePath) !== $actualFileSize + $chunkSize) {
+                throw new Error("Attachment chunk write size mismatch.");
             }
 
-            $isLastChunk = $newFileSize === $freshExpectedSize;
+            $isLastChunk = $actualFileSize + $chunkSize === $expectedSize;
 
-            if ($isLastChunk) {
-                if (
-                    $this->detailsObtainer->getFieldType($freshAttachment) === FieldType::IMAGE ||
-                    $freshAttachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
-                ) {
-                    try {
-                        $this->checker->checkTypeImage($freshAttachment, $filePath);
-                    } catch (Forbidden $e) {
-                        $this->entityManager->removeEntity($freshAttachment);
-                        $removedByValidation = true;
-                        $shouldRemoveLockFile = true;
+            if (!$isLastChunk) {
+                $transactionManager->commit();
+                $committed = true;
 
-                        throw new ForbiddenSilent($e->getMessage());
-                    }
-                }
+                return;
+            }
 
-                $freshAttachment->set('isBeingUploaded', false);
-
+            if (
+                $this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE ||
+                $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
+            ) {
                 try {
-                    $this->entityManager->saveEntity($freshAttachment);
-                } catch (Throwable $e) {
-                    $freshAttachment->set('isBeingUploaded', true);
+                    $this->checker->checkTypeImage($attachment, $filePath);
+                } catch (Forbidden $e) {
+                    $this->entityManager->removeEntity($attachment);
+                    $transactionManager->commit();
+                    $committed = true;
 
-                    throw $e;
+                    throw new ForbiddenSilent($e->getMessage());
                 }
-
-                $shouldRemoveLockFile = true;
             }
+
+            $attachment->set('isBeingUploaded', false);
+
+            $this->entityManager->saveEntity($attachment);
+
+            $transactionManager->commit();
+            $committed = true;
+            $finalizedAttachment = $attachment;
         } catch (Throwable $e) {
-            if ($chunkWriteAttempted && !$removedByValidation && $fileExisted !== null) {
-                $this->rollbackChunkWrite($filePath, $fileExisted, $actualFileSize);
-            }
-
-            // On POSIX, unlink orphan chunk-1 lock safely under LOCK_EX (inode verification prevents split locks).
-            // On Windows (where fstat().ino === 0), only unlink lock on terminal DB states to avoid racing active uploads.
-            if ($fileExisted === false && DIRECTORY_SEPARATOR !== '\\') {
-                $shouldRemoveLockFile = true;
+            try {
+                while (!$committed && $transactionManager->getLevel() > $startLevel) {
+                    try {
+                        $transactionManager->rollback();
+                    } catch (PDOException) {}
+                }
+            } finally {
+                if (!$committed && !$this->isCommitted($commitState) && $appendedFilePath !== null) {
+                    $this->revertAppendedChunkOnce($appendedFilePath, $previousFileSize, $fileExistedBefore, $revertState);
+                }
             }
 
             throw $e;
-        } finally {
-            $this->releaseSidecarLock($lockHandle, $lockPath, $shouldRemoveLockFile);
         }
 
-        if (!$isLastChunk) {
+        $this->createJobMoveToStorage($finalizedAttachment);
+    }
+
+    private function isCommitted(stdClass $commitState): bool
+    {
+        return (bool) ($commitState->committed ?? false);
+    }
+
+    private function revertAppendedChunkOnce(
+        string $filePath,
+        int $previousSize,
+        bool $existedBefore,
+        stdClass $revertState
+    ): void {
+        if ($revertState->reverted ?? false) {
             return;
         }
 
-        $this->createJobMoveToStorage($freshAttachment);
+        $revertState->reverted = true;
+
+        $this->revertAppendedChunk($filePath, $previousSize, $existedBefore);
     }
 
-    private function rollbackChunkWrite(string $filePath, bool $fileExisted, int $actualFileSize): void
+    private function revertAppendedChunk(string $filePath, int $previousSize, bool $existedBefore): void
     {
-        if (!$fileExisted) {
-            @unlink($filePath);
-
-            return;
-        }
-
-        $fh = @fopen($filePath, 'r+');
-
-        if ($fh !== false) {
-            ftruncate($fh, max(0, $actualFileSize));
-            fflush($fh);
-            fclose($fh);
-        }
-    }
-
-    /**
-     * Acquire an exclusive lock on a sidecar lock file, verifying the locked handle
-     * still refers to the live directory entry (prevents POSIX split-inode lock races).
-     *
-     * @return resource
-     * @throws Error
-     */
-    private function acquireSidecarLock(string $lockPath)
-    {
-        $maxAttempts = DIRECTORY_SEPARATOR === '\\' ? 25 : 10;
-
-        for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
-            $lockHandle = @fopen($lockPath, 'c+');
-
-            if ($lockHandle === false) {
-                if (DIRECTORY_SEPARATOR === '\\' && $attempt < $maxAttempts - 1) {
-                    usleep(20_000);
-
-                    continue;
+        try {
+            if (!$existedBefore && $previousSize === 0) {
+                if ($this->fileManager->isFile($filePath)) {
+                    $this->fileManager->removeFile($filePath);
                 }
 
-                throw new Error("Could not open upload lock file.");
+                return;
             }
 
-            if (!flock($lockHandle, LOCK_EX)) {
-                fclose($lockHandle);
-
-                throw new Error("Could not acquire upload lock.");
+            if (!is_file($filePath)) {
+                return;
             }
 
-            clearstatcache(true, $lockPath);
-            $handleStat = fstat($lockHandle);
-            $pathStat = @stat($lockPath);
+            $handle = @fopen($filePath, 'r+b');
 
-            if (
-                $handleStat !== false &&
-                $pathStat !== false &&
-                (
-                    $handleStat['ino'] === 0 ||
-                    ($handleStat['ino'] === $pathStat['ino'] && $handleStat['dev'] === $pathStat['dev'])
-                )
-            ) {
-                return $lockHandle;
+            if ($handle === false) {
+                return;
             }
 
-            flock($lockHandle, LOCK_UN);
-            fclose($lockHandle);
-        }
+            try {
+                ftruncate($handle, max(0, $previousSize));
+            } finally {
+                fclose($handle);
+            }
 
-        throw new Error("Could not acquire upload lock.");
-    }
-
-    /**
-     * @param resource $lockHandle
-     */
-    private function releaseSidecarLock($lockHandle, string $lockPath, bool $shouldRemove): void
-    {
-        if ($shouldRemove && DIRECTORY_SEPARATOR !== '\\') {
-            @unlink($lockPath);
-        }
-
-        flock($lockHandle, LOCK_UN);
-        fclose($lockHandle);
-
-        if ($shouldRemove && DIRECTORY_SEPARATOR === '\\') {
-            @unlink($lockPath);
-        }
-    }
-
-    private function isUploaderOrAdmin(Attachment $attachment): bool
-    {
-        if ($this->user->isEffectiveAdmin()) {
-            return true;
-        }
-
-        $createdById = $attachment->get('createdById');
-
-        if (!is_string($createdById) || $createdById === '') {
-            return false;
-        }
-
-        return $createdById === $this->user->getId();
+            clearstatcache(true, $filePath);
+        } catch (Throwable) {}
     }
 
     private function getAttachmentRepository(): AttachmentRepository

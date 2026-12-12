@@ -55,7 +55,7 @@ class TokenSetter
     public function set(
         OAuthAccount $account,
         AccessTokenInterface $tokens,
-        bool $preserveRefreshToken = false,
+        bool $keepExistingRefreshToken = false,
     ): void {
         /** @var mixed $rawAccessToken */
         $rawAccessToken = $tokens->getToken();
@@ -82,7 +82,7 @@ class TokenSetter
 
         if (is_int($rawExpires) && $rawExpires > 0 && $rawExpires <= self::MAX_EXPIRES_TIMESTAMP) {
             $expiresTimestamp = $rawExpires;
-        } else if (
+        } elseif (
             is_float($rawExpires) &&
             is_finite($rawExpires) &&
             $rawExpires >= 1.0 &&
@@ -101,7 +101,7 @@ class TokenSetter
 
         if ($rawRefreshToken !== null && $rawRefreshToken !== '') {
             $account->setRefreshToken($this->crypt->encrypt($rawRefreshToken));
-        } else if (!$preserveRefreshToken) {
+        } elseif (!$keepExistingRefreshToken) {
             $account->setRefreshToken(null);
         }
 

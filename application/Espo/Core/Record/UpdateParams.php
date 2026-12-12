@@ -36,6 +36,7 @@ class UpdateParams
 {
     private bool $skipDuplicateCheck = false;
     private ?int $versionNumber = null;
+    private bool $isMassUpdate = false;
 
     public function __construct() {}
 
@@ -55,6 +56,14 @@ class UpdateParams
         return $obj;
     }
 
+    public function withIsMassUpdate(bool $isMassUpdate = true): self
+    {
+        $obj = clone $this;
+        $obj->isMassUpdate = $isMassUpdate;
+
+        return $obj;
+    }
+
     public function skipDuplicateCheck(): bool
     {
         return $this->skipDuplicateCheck;
@@ -63,6 +72,11 @@ class UpdateParams
     public function getVersionNumber(): ?int
     {
         return $this->versionNumber;
+    }
+
+    public function isMassUpdate(): bool
+    {
+        return $this->isMassUpdate;
     }
 
     public static function create(): self

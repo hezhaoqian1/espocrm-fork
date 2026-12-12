@@ -29,8 +29,10 @@
 
 namespace Espo\Core\Currency;
 
+use DivisionByZeroError;
 use Espo\Core\Field\Currency;
 
+use InvalidArgumentException;
 use RuntimeException;
 
 /**
@@ -69,6 +71,8 @@ class Converter
      * Base currency should have rate equal to `1.0`.
      *
      * @throws RuntimeException
+     * @throws InvalidArgumentException
+     * @throws DivisionByZeroError
      */
     public function convertWithRates(Currency $value, string $targetCurrencyCode, Rates $rates): Currency
     {
@@ -103,6 +107,7 @@ class Converter
     /**
      * @param numeric-string $amount
      * @return numeric-string
+     * @throws RuntimeException
      */
     private function convertAmount(string $amount, float $rate, float $targetRate): string
     {
@@ -114,32 +119,29 @@ class Converter
             throw new RuntimeException("Invalid target currency rate.");
         }
 
-        $rateString = CalculatorUtil::floatToString($rate);
-        $targetRateString = CalculatorUtil::floatToString($targetRate);
-
-        if (trim($targetRateString, '+-0.') === '') {
-            throw new RuntimeException("Invalid target currency rate.");
-        }
+        $normalizedAmount = CalculatorUtil::normalizeNumericString($amount);
+        $rateString = CalculatorUtil::floatToDecimalString($rate);
+        $targetRateString = CalculatorUtil::floatToDecimalString($targetRate);
 
         $intermediateScale = max(
-            28,
-            14 + self::countFractionalDigits($amount) + self::countFractionalDigits($rateString),
-            14 + self::countFractionalDigits($targetRateString)
+            14,
+            self::countFractionalDigits($normalizedAmount) + self::countFractionalDigits($rateString)
         );
 
-        $baseAmount = CalculatorUtil::multiply($amount, $rateString, $intermediateScale);
-
-        return CalculatorUtil::divide($baseAmount, $targetRateString);
+        return CalculatorUtil::divide(
+            CalculatorUtil::multiply($normalizedAmount, $rateString, $intermediateScale),
+            $targetRateString
+        );
     }
 
-    private static function countFractionalDigits(string $value): int
+    private static function countFractionalDigits(string $decimal): int
     {
-        $dotPos = strpos($value, '.');
+        $dotPos = strpos($decimal, '.');
 
         if ($dotPos === false) {
             return 0;
         }
 
-        return strlen($value) - $dotPos - 1;
+        return strlen($decimal) - $dotPos - 1;
     }
 }

@@ -29,27 +29,160 @@
 
 namespace Espo\Classes\Acl\AuthToken;
 
-use Espo\Entities\AuthToken;
-use Espo\Entities\User;
 use Espo\Core\Acl\AccessEntityCREDChecker;
 use Espo\Core\Acl\DefaultAccessChecker;
 use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Traits\DefaultAccessCheckerDependency;
+use Espo\Core\AclManager;
+use Espo\Entities\User;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 /**
- * @implements AccessEntityCREDChecker<AuthToken>
+ * @implements AccessEntityCREDChecker<Entity>
  */
 class AccessChecker implements AccessEntityCREDChecker
 {
     use DefaultAccessCheckerDependency;
 
-    public function __construct(DefaultAccessChecker $defaultAccessChecker)
-    {
+    public function __construct(
+        DefaultAccessChecker $defaultAccessChecker,
+        private ?EntityManager $entityManager = null,
+        private ?AclManager $aclManager = null,
+    ) {
         $this->defaultAccessChecker = $defaultAccessChecker;
+    }
+
+    public function check(User $user, ScopeData $data): bool
+    {
+        return $this->isAdmin($user);
     }
 
     public function checkCreate(User $user, ScopeData $data): bool
     {
         return false;
+    }
+
+    public function checkRead(User $user, ScopeData $data): bool
+    {
+        return $this->isAdmin($user);
+    }
+
+    public function checkEdit(User $user, ScopeData $data): bool
+    {
+        return $this->isAdmin($user);
+    }
+
+    public function checkDelete(User $user, ScopeData $data): bool
+    {
+        return $this->isAdmin($user);
+    }
+
+    public function checkEntityCreate(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return false;
+    }
+
+    public function checkEntityRead(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->isAdmin($user) && $this->checkTokenUserAccess($user, $entity);
+    }
+
+    public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->isAdmin($user) && $this->checkTokenUserAccess($user, $entity);
+    }
+
+    public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
+    {
+        return $this->isAdmin($user) && $this->checkTokenUserAccess($user, $entity);
+    }
+
+    private function isAdmin(User $user): bool
+    {
+        return $this->aclManager !== null ?
+            $this->aclManager->checkAdmin($user) :
+            $user->isEffectiveAdmin();
+    }
+
+    private function checkTokenUserAccess(User $user, Entity $entity): bool
+    {
+        if ($this->entityManager === null) {
+            return $user->isSuperAdmin();
+        }
+
+        if ($entity->has('userId')) {
+            $targetUserId = $entity->get('userId');
+        } else {
+            if (!$entity->hasId()) {
+                return false;
+            }
+
+            $tokenEntityType = $entity->getEntityType();
+
+            if (!$this->entityManager->hasRepository($tokenEntityType)) {
+                return false;
+            }
+
+            $tokenQuery = $this->entityManager
+                ->getQueryBuilder()
+                ->select([Attribute::ID, 'userId'])
+                ->from($tokenEntityType)
+                ->where([
+                    Attribute::ID => $entity->getId(),
+                ])
+                ->withDeleted()
+                ->build();
+
+            $reloadedToken = $this->entityManager
+                ->getRDBRepository($tokenEntityType)
+                ->clone($tokenQuery)
+                ->findOne();
+
+            if (!$reloadedToken instanceof Entity || $reloadedToken->getId() !== $entity->getId()) {
+                return false;
+            }
+
+            $targetUserId = $reloadedToken->get('userId');
+        }
+
+        if ($targetUserId === null || $targetUserId === '') {
+            return true;
+        }
+
+        if (!is_string($targetUserId)) {
+            return false;
+        }
+
+        $userQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->select([Attribute::ID, 'type'])
+            ->from(User::ENTITY_TYPE)
+            ->where([
+                Attribute::ID => $targetUserId,
+            ])
+            ->withDeleted()
+            ->build();
+
+        /** @var ?User $targetUser */
+        $targetUser = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($userQuery)
+            ->findOne();
+
+        if ($targetUser instanceof User && $targetUser->isSystem()) {
+            return false;
+        }
+
+        if (!$targetUser instanceof User || $targetUser->getId() !== $targetUserId) {
+            return $user->isSuperAdmin();
+        }
+
+        if ($targetUser->isSuperAdmin() && !$user->isSuperAdmin()) {
+            return false;
+        }
+
+        return true;
     }
 }

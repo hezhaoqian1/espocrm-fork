@@ -43,15 +43,16 @@ class UpdateInputFilter implements Filter
         $data->clear('parentType');
         $data->clear('relatedId');
         $data->clear('relatedType');
-        $data->clear('isBeingUploaded');
-        $data->clear('storage');
-        $data->clear('type');
         $data->clear('field');
         $data->clear('role');
+        $data->clear('type');
         $data->clear('size');
+        $data->clear('global');
+        $data->clear('isBeingUploaded');
+        $data->clear('storage');
+        $data->clear('storageFilePath');
+        $data->clear('sourceId');
         $data->clear('contents');
         $data->clear('file');
-        $data->clear('storageFilePath');
-        $data->clear('global');
     }
 }

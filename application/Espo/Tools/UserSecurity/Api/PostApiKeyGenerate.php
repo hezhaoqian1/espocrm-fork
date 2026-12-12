@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\UserSecurity\Api;
 
+use Espo\Core\Acl;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -45,12 +46,17 @@ class PostApiKeyGenerate implements Action
 {
     public function __construct(
         private ApiService $service,
-        private User $user
+        private User $user,
+        private ?Acl $acl = null,
     ) {}
 
     public function process(Request $request): Response
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if (!$isAdmin) {
             throw new Forbidden();
         }
 

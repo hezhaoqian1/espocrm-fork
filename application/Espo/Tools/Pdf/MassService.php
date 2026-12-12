@@ -53,7 +53,6 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
 use Espo\Tools\Pdf\Jobs\RemoveMassFile;
 use Throwable;
@@ -95,55 +94,46 @@ class MassService
         bool $withAcl = true
     ): string {
 
-        if (
-            $entityType === '' ||
-            trim($entityType) !== $entityType ||
-            $templateId === '' ||
-            trim($templateId) !== $templateId ||
-            $idList === [] ||
-            !array_is_list($idList)
-        ) {
-            throw new BadRequest("Invalid mass PDF generation parameters.");
-        }
-
-        $params = Params::create();
-
-        if ($withAcl) {
-            if (!$this->acl->tryCheck(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
-                throw new Forbidden();
-            }
-
-            if (!$this->acl->tryCheck($entityType, Table::ACTION_READ)) {
-                throw new Forbidden();
-            }
-
-            $params = $params->withAcl();
-        }
-
-        foreach ($idList as $itemId) {
-            if (!is_string($itemId) || $itemId === '' || trim($itemId) !== $itemId) {
-                throw new BadRequest("Invalid record ID in idList.");
-            }
-        }
-
-        if (!$this->isValidEntityType($entityType)) {
-            throw new NotFound("Entity type not found.");
-        }
-
         $maxCount = $this->config->get('massPrintPdfMaxCount');
 
         if ($maxCount && count($idList) > $maxCount) {
             throw new Error("Mass print to PDF max count exceeded.");
         }
 
+        $params = Params::create();
+
+        if (
+            in_array(
+                $entityType,
+                [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                true
+            )
+        ) {
+            throw new Forbidden("No access to record.");
+        }
+
+        if ($withAcl) {
+            if (!$this->acl->check(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+
+            if (!$this->acl->check($entityType, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+
+            $params = $params->withAcl();
+        }
+
+        $service = $this->serviceContainer->get($entityType);
+
         /** @var ?TemplateEntity $template */
         $template = $this->entityManager->getEntityById(TemplateEntity::ENTITY_TYPE, $templateId);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $templateId) {
             throw new NotFound();
         }
 
-        if ($withAcl && !$this->acl->tryCheck($template, Table::ACTION_READ)) {
+        if ($withAcl && !$this->acl->checkEntityRead($template)) {
             throw new Forbidden();
         }
 
@@ -154,10 +144,6 @@ class MassService
         if ($template->getTargetEntityType() !== $entityType) {
             throw new Error("Not matching entity types.");
         }
-
-        $service = $this->serviceContainer->get($entityType);
-
-        $uniqueIdList = array_values(array_unique($idList, SORT_STRING));
 
         $selectBuilder = $this->selectBuilderFactory
             ->create()
@@ -171,9 +157,26 @@ class MassService
             ->getRDBRepository($entityType)
             ->clone($selectBuilder->build())
             ->where([
-                Attribute::ID => $uniqueIdList,
+                Attribute::ID => $idList,
             ])
             ->find();
+
+        if ($withAcl) {
+            /** @var list<Entity> $allowedList */
+            $allowedList = [];
+
+            foreach ($collection as $entity) {
+                if ($this->acl->checkEntityRead($entity)) {
+                    $allowedList[] = $entity;
+                }
+            }
+
+            $collection = new EntityCollection($allowedList, $entityType);
+        }
+
+        if (count($collection) === 0) {
+            throw new NotFound("No records found for printing.");
+        }
 
         $idDataMap = IdDataMap::create();
 
@@ -181,14 +184,7 @@ class MassService
 
         $params = $params->withPdfA($pdfA);
 
-        /** @var Entity[] $allowedEntities */
-        $allowedEntities = [];
-
         foreach ($collection as $entity) {
-            if ($withAcl && !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
-                continue;
-            }
-
             $service->loadAdditionalFields($entity);
 
             $idDataMap->set(
@@ -200,15 +196,7 @@ class MassService
             if (method_exists($service, 'loadAdditionalFieldsForPdf')) {
                 $service->loadAdditionalFieldsForPdf($entity);
             }
-
-            $allowedEntities[] = $entity;
         }
-
-        if ($allowedEntities === []) {
-            throw new NotFound("No accessible records found.");
-        }
-
-        $filteredCollection = new EntityCollection($allowedEntities, $entityType);
 
         $templateWrapper = new TemplateWrapper($template);
 
@@ -219,7 +207,7 @@ class MassService
             ->setEngine($engine)
             ->build();
 
-        $contents = $printer->printCollection($filteredCollection, $params, $idDataMap);
+        $contents = $printer->printCollection($collection, $params, $idDataMap);
 
         $entityTypeTranslated = $this->defaultLanguage->translateLabel($entityType, 'scopeNamesPlural');
 
@@ -236,8 +224,6 @@ class MassService
 
         $stream = $contents->getStream();
 
-        $attachmentSaved = false;
-
         try {
             $attachment
                 ->setName($filename)
@@ -246,55 +232,33 @@ class MassService
                 ->setSize($stream->getSize());
 
             $this->entityManager->saveEntity($attachment);
-            $attachmentSaved = true;
 
-            $this->fileStorageManager->putStream($attachment, $stream);
+            try {
+                $this->fileStorageManager->putStream($attachment, $stream);
+            } catch (Throwable $e) {
+                $this->entityManager->removeEntity($attachment);
 
-            $this->jobSchedulerFactory
-                ->create()
-                ->setClassName(RemoveMassFile::class)
-                ->setData(
-                    JobData
-                        ::create()
-                        ->withTargetId($attachment->getId())
-                        ->withTargetType(Attachment::ENTITY_TYPE)
-                )
-                ->setTime(
-                    (new DateTime())->modify('+' . self::REMOVE_MASS_PDF_PERIOD)
-                )
-                ->setQueue(QueueName::Q1)
-                ->schedule();
-        } catch (Throwable $e) {
-            if ($attachmentSaved) {
-                try {
-                    $this->entityManager->removeEntity($attachment);
-                } catch (Throwable) {
-                    // Best-effort cleanup of orphan attachment record.
-                }
+                throw $e;
             }
-
-            throw $e;
         } finally {
             $stream->close();
         }
 
+        $this->jobSchedulerFactory
+            ->create()
+            ->setClassName(RemoveMassFile::class)
+            ->setData(
+                JobData
+                    ::create()
+                    ->withTargetId($attachment->getId())
+                    ->withTargetType(Attachment::ENTITY_TYPE)
+            )
+            ->setTime(
+                (new DateTime())->modify('+' . self::REMOVE_MASS_PDF_PERIOD)
+            )
+            ->setQueue(QueueName::Q1)
+            ->schedule();
+
         return $attachment->getId();
-    }
-
-    private function isValidEntityType(string $entityType): bool
-    {
-        if (!(bool) $this->metadata->get(['scopes', $entityType, 'entity'])) {
-            return false;
-        }
-
-        if (!$this->entityManager->hasRepository($entityType)) {
-            return false;
-        }
-
-        if ($this->entityManager->getDefs()->tryGetEntity($entityType)?->getParam('skipRebuild')) {
-            return false;
-        }
-
-        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
     }
 }

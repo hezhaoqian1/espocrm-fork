@@ -29,35 +29,40 @@
 
 namespace tests\unit\Espo\Tools\Import;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\AssignmentChecker;
 use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerManager;
-use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
+use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentCheckerHelper;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\PhoneNumber\Sanitizer as PhoneNumberSanitizer;
 use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
+use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
-use Espo\Core\Utils\Config;
-use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\ORM\Defs;
-use Espo\ORM\Defs\AttributeDefs;
 use Espo\ORM\Defs\EntityDefs;
-use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Defs\FieldDefs;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Value\ValueAccessorFactory;
 use Espo\Tools\Import\Import;
-use Espo\Tools\User\UserUtil;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
@@ -69,6 +74,7 @@ class ImportLookupCacheTest extends TestCase
         User $user,
         ?Metadata $metadata = null,
         ?InjectableFactory $injectableFactory = null,
+        ?SelectBuilderFactory $selectBuilderFactory = null,
     ): Import {
         return new Import(
             $aclManager,
@@ -83,361 +89,372 @@ class ImportLookupCacheTest extends TestCase
             $this->createMock(PhoneNumberSanitizer::class),
             $this->createMock(CurrencyConfig::class),
             $this->createMock(SystemRestriction::class),
-            $this->createMock(FieldUtil::class),
             $this->createMock(AssignmentCheckerManager::class),
-            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(AssignmentCheckerHelper::class),
             $injectableFactory ?? $this->createMock(InjectableFactory::class),
-            $this->createMock(AclCacheClearer::class),
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
+            $selectBuilderFactory ?? $this->createMock(SelectBuilderFactory::class),
         );
     }
 
-    private function createContactEntity(array $values): CoreEntity
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function createContactEntity(array $values, bool $asFetched = false): CoreEntity
     {
         $entity = new CoreEntity(
             'Contact',
             [
                 'attributes' => [
-                    'accountId' => ['type' => 'foreignId'],
-                    'assignedUserId' => ['type' => 'foreignId'],
-                    'targetListId' => ['type' => 'varchar'],
+                    'id' => ['type' => AttributeType::ID],
+                    'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                    'accountName' => ['type' => AttributeType::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                    'assignedUserId' => ['type' => AttributeType::FOREIGN_ID],
+                    'assignedUserName' => ['type' => AttributeType::FOREIGN, 'relation' => 'assignedUser', 'foreign' => 'name'],
+                    'targetListId' => ['type' => AttributeType::FOREIGN_ID],
+                    'disabledLinkId' => ['type' => AttributeType::FOREIGN_ID],
+                ],
+                'relations' => [
+                    'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account'],
+                    'assignedUser' => ['type' => Entity::BELONGS_TO, 'entity' => 'User'],
                 ],
             ],
             null,
             $this->createMock(ValueAccessorFactory::class),
         );
+
         $entity->setMultiple($values);
+
+        if ($asFetched) {
+            $entity->setAsNotNew();
+            $entity->setAsFetched();
+        }
 
         return $entity;
     }
 
     private function createContactDefsMock(): EntityDefs
     {
-        $accountAttrDefs = $this->createMock(AttributeDefs::class);
-        $accountAttrDefs->method('getType')->willReturn(AttributeType::FOREIGN);
-        $accountAttrDefs->method('getParam')->with('relation')->willReturn('account');
+        $targetListField = $this->createMock(FieldDefs::class);
+        $targetListField->method('getName')->willReturn('targetList');
+        $targetListField->method('getType')->willReturn(FieldType::LINK);
+        $targetListField->method('getParam')->willReturnCallback(
+            static fn (string $param): mixed => match ($param) {
+                'entity' => 'TargetList',
+                'importDisabled' => false,
+                default => null,
+            }
+        );
 
-        $userAttrDefs = $this->createMock(AttributeDefs::class);
-        $userAttrDefs->method('getType')->willReturn(AttributeType::FOREIGN);
-        $userAttrDefs->method('getParam')->with('relation')->willReturn('assignedUser');
-
-        $accountRel = $this->createMock(RelationDefs::class);
-        $accountRel->method('tryGetForeignEntityType')->willReturn('Account');
-
-        $userRel = $this->createMock(RelationDefs::class);
-        $userRel->method('tryGetForeignEntityType')->willReturn('User');
-
-        $tlRel = $this->createMock(RelationDefs::class);
-        $tlRel->method('tryGetForeignEntityType')->willReturn('TargetList');
+        $disabledLinkField = $this->createMock(FieldDefs::class);
+        $disabledLinkField->method('getName')->willReturn('disabledLink');
+        $disabledLinkField->method('getType')->willReturn(FieldType::LINK);
+        $disabledLinkField->method('getParam')->willReturnCallback(
+            static fn (string $param): mixed => match ($param) {
+                'entity' => 'Account',
+                'importDisabled' => true,
+                default => null,
+            }
+        );
 
         $entityDefs = $this->createMock(EntityDefs::class);
-        $entityDefs->method('tryGetAttribute')->willReturnCallback(
-            static fn (string $name): ?AttributeDefs => match ($name) {
-                'accountName' => $accountAttrDefs,
-                'assignedUserName' => $userAttrDefs,
-                default => null,
-            }
+        $entityDefs->method('getFieldList')->willReturn([$targetListField, $disabledLinkField]);
+        $entityDefs->method('hasRelation')->willReturnCallback(
+            static fn (string $rel): bool => in_array($rel, ['account', 'assignedUser', 'targetLists'], true)
         );
-        $entityDefs->method('tryGetRelation')->willReturnCallback(
-            static fn (string $name): ?RelationDefs => match ($name) {
-                'account' => $accountRel,
-                'assignedUser' => $userRel,
-                default => null,
-            }
+        $entityDefs->method('hasAttribute')->willReturnCallback(
+            static fn (string $attr): bool => in_array($attr, ['targetListId', 'disabledLinkId', 'accountId', 'assignedUserId'], true)
         );
-        $entityDefs->method('hasRelation')->with('targetLists')->willReturn(true);
-        $entityDefs->method('getRelation')->with('targetLists')->willReturn($tlRel);
 
         return $entityDefs;
     }
 
-    private function createStandardAclMetadataMock(): Metadata
-    {
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->willReturnCallback(
-            static function (array $path): mixed {
-                if ($path === ['scopes', 'Account', 'acl']) {
-                    return true;
-                }
-
-                if ($path === ['scopes', 'User', 'acl']) {
-                    return true;
-                }
-
-                if ($path === ['aclDefs', 'User', 'accessCheckerClassName']) {
-                    return 'Espo\\Classes\\Acl\\User\\AccessChecker';
-                }
-
-                return null;
-            }
-        );
-
-        return $metadata;
-    }
-
-    public function testCheckUpdateByForeignEntityAccessShortCircuitsOnlyStandardAclScopes(): void
+    public function testProcessForeignAttributeEnforcesForeignScopeFieldAndRecordReadAclAndRespectsSetUser(): void
     {
         $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
+        $defs->method('getEntity')->willReturnCallback(
+            fn (string $type): EntityDefs => $type === 'Contact'
+                ? $this->createContactDefsMock()
+                : $this->createMock(EntityDefs::class)
+        );
+
+        $foundAccountIdOnly = $this->createMock(Entity::class);
+        $foundAccountIdOnly->method('getId')->willReturn('acc-1');
+
+        $fullAccount = new CoreEntity('Account', ['attributes' => ['id' => ['type' => AttributeType::ID]]], null, $this->createMock(ValueAccessorFactory::class));
+        $fullAccount->set('id', 'acc-1');
+
+        $rdbSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $rdbSelectBuilder->method('select')->willReturnSelf();
+        $rdbSelectBuilder->method('where')->willReturnSelf();
+        $rdbSelectBuilder->method('findOne')->willReturn($foundAccountIdOnly);
+
+        $accountRepo = $this->createMock(RDBRepository::class);
+        $accountRepo->method('clone')->willReturn($rdbSelectBuilder);
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);
+        $em->method('getRDBRepository')->with('Account')->willReturn($accountRepo);
+        $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($fullAccount);
+
+        $user1 = $this->createMock(User::class);
+        $user2 = $this->createMock(User::class);
+
+        $selectBuilderUsers = [];
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturnCallback(
+            function () use (&$selectBuilderUsers): SelectBuilder {
+                $sb = $this->createMock(SelectBuilder::class);
+                $sb->method('forUser')->willReturnCallback(
+                    static function (User $u) use (&$selectBuilderUsers, $sb): SelectBuilder {
+                        $selectBuilderUsers[] = $u;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('from')->with('Account')->willReturnSelf();
+                $sb->method('withAccessControlFilter')->willReturnSelf();
+                $sb->method('build')->willReturn(Select::fromRaw(['from' => 'Account']));
+
+                return $sb;
+            }
+        );
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static function (User $u, string|Entity $subject, ?string $action) use ($user1, $fullAccount): bool {
+                if ($subject === 'Account' && $action === Table::ACTION_READ) {
+                    return true;
+                }
+                if ($subject === $fullAccount && $action === Table::ACTION_READ) {
+                    // Only user1 can read this specific Account record.
+                    return $u === $user1;
+                }
+
+                return true;
+            }
+        );
+
+        $import = $this->createImport($aclManager, $em, $user1, null, null, $selectBuilderFactory);
+        $import->setEntityType('Contact');
+        $processForeign = new ReflectionMethod($import, 'processForeignAttribute');
+
+        // user1 resolves accountName -> accountId = 'acc-1'.
+        $entity1 = $this->createContactEntity(['accountName' => 'Acme']);
+        $processForeign->invoke($import, $entity1, 'accountName');
+        $this->assertSame('acc-1', $entity1->get('accountId'));
+
+        // Switching to user2 via setUser() MUST re-evaluate ACL and NOT resolve unreadable Account!
+        $import->setUser($user2);
+        $entity2 = $this->createContactEntity(['accountName' => 'Acme']);
+        $processForeign->invoke($import, $entity2, 'accountName');
+        $this->assertNull($entity2->get('accountId'), 'Foreign lookup must enforce per-user record read ACL after setUser().');
+        $this->assertSame([$user1, $user2], $selectBuilderUsers);
+    }
+
+    public function testProcessForeignAttributeBlocksForbiddenForeignScopeAndForbiddenForeignAttribute(): void
+    {
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->willReturnCallback(
+            fn (string $type): EntityDefs => $type === 'Contact'
+                ? $this->createContactDefsMock()
+                : $this->createMock(EntityDefs::class)
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->expects($this->never())->method('getRDBRepository');
         $em->expects($this->never())->method('getEntityById');
 
-        $accountScopeAclChecks = 0;
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->expects($this->never())->method('create');
+
+        $user = $this->createMock(User::class);
+
+        // Case 1: Foreign scope Account READ denied -> returns early before any query.
+        $aclNoScope = $this->createMock(AclManager::class);
+        $aclNoScope->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclNoScope->method('tryCheck')->with($user, 'Account', Table::ACTION_READ)->willReturn(false);
+
+        $importNoScope = $this->createImport($aclNoScope, $em, $user, null, null, $selectBuilderFactory);
+        $importNoScope->setEntityType('Contact');
+        $processForeign = new ReflectionMethod($importNoScope, 'processForeignAttribute');
+
+        $entity1 = $this->createContactEntity(['accountName' => 'Secret Corp']);
+        $processForeign->invoke($importNoScope, $entity1, 'accountName');
+        $this->assertNull($entity1->get('accountId'));
+
+        // Case 2: Foreign attribute 'name' is read-forbidden on Account -> returns early before any query.
+        $aclNoAttr = $this->createMock(AclManager::class);
+        $aclNoAttr->method('tryCheck')->with($user, 'Account', Table::ACTION_READ)->willReturn(true);
+        $aclNoAttr->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (User $u, string $scope, string $action): array =>
+                ($scope === 'Account' && $action === Table::ACTION_READ) ? ['name'] : []
+        );
+
+        $importNoAttr = $this->createImport($aclNoAttr, $em, $user, null, null, $selectBuilderFactory);
+        $importNoAttr->setEntityType('Contact');
+
+        $entity2 = $this->createContactEntity(['accountName' => 'Secret Corp']);
+        $processForeign->invoke($importNoAttr, $entity2, 'accountName');
+        $this->assertNull($entity2->get('accountId'));
+    }
+
+    public function testCheckNonRelationLinkFieldsEnforcesTargetListAclImportDisabledAndUserSwitch(): void
+    {
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
+
+        $targetList = new CoreEntity('TargetList', ['attributes' => ['id' => ['type' => AttributeType::ID]]], null, $this->createMock(ValueAccessorFactory::class));
+        $targetList->set('id', 'tl-shared');
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getEntityById')->with('TargetList', 'tl-shared')->willReturn($targetList);
+
+        $user1 = $this->createMock(User::class);
+        $user2 = $this->createMock(User::class);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkField')->with($this->anything(), 'Contact', 'targetLists', Table::ACTION_EDIT)->willReturn(true);
+        $aclManager->method('checkLink')->with($this->anything(), 'Contact', 'targetLists', Table::ACTION_EDIT)->willReturn(true);
+        $aclManager->method('tryCheck')->willReturnCallback(
+            static fn (User $u, Entity $e, string $action): bool => $u === $user1 && $e === $targetList && $action === Table::ACTION_READ
+        );
+
+        $import = $this->createImport($aclManager, $em, $user1);
+        $import->setEntityType('Contact');
+        $checkMethod = new ReflectionMethod($import, 'checkNonRelationLinkFields');
+
+        // 1. Authorized user1 passes targetList check.
+        $entity = $this->createContactEntity(['targetListId' => 'tl-shared']);
+        $checkMethod->invoke($import, $entity);
+        $this->addToAssertionCount(1);
+
+        // 2. Switching to unauthorized user2 via setUser() MUST fail closed with Forbidden.
+        $import->setUser($user2);
+        $caughtDeniedUser2 = false;
+        try {
+            $checkMethod->invoke($import, $entity);
+        } catch (Forbidden) {
+            $caughtDeniedUser2 = true;
+        }
+        $this->assertTrue($caughtDeniedUser2, 'Unauthorized user2 must be rejected for targetListId after setUser().');
+
+        // 3. Field with importDisabled=true MUST be rejected with Forbidden even for user1.
+        $import->setUser($user1);
+        $disabledEntity = $this->createContactEntity(['disabledLinkId' => 'acc-1']);
+        $caughtDisabled = false;
+        try {
+            $checkMethod->invoke($import, $disabledEntity);
+        } catch (Forbidden) {
+            $caughtDisabled = true;
+        }
+        $this->assertTrue($caughtDisabled, 'Non-relation link field with importDisabled=true must throw Forbidden.');
+
+        // 4. Denied targetLists link EDIT ACL MUST throw Forbidden before reading TargetList.
+        $aclNoLinkEdit = $this->createMock(AclManager::class);
+        $aclNoLinkEdit->method('checkField')->willReturn(true);
+        $aclNoLinkEdit->method('checkLink')->with($user1, 'Contact', 'targetLists', Table::ACTION_EDIT)->willReturn(false);
+
+        $emNeverRead = $this->createMock(EntityManager::class);
+        $emNeverRead->method('getDefs')->willReturn($defs);
+        $emNeverRead->expects($this->never())->method('getEntityById');
+
+        $importNoLinkEdit = $this->createImport($aclNoLinkEdit, $emNeverRead, $user1);
+        $importNoLinkEdit->setEntityType('Contact');
+
+        $this->expectException(Forbidden::class);
+        $checkMethod->invoke($importNoLinkEdit, $entity);
+    }
+
+    public function testSetUserClearsLinkCheckValidationAndCustomAssignmentCheckerCaches(): void
+    {
+        $user1 = $this->createMock(User::class);
+        $user2 = $this->createMock(User::class);
+
+        $acl1 = $this->createMock(Acl::class);
+        $acl2 = $this->createMock(Acl::class);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('createUserAcl')->willReturnCallback(
+            static fn (User $u): Acl => $u === $user1 ? $acl1 : $acl2
+        );
+
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
-            static function (array $path) use (&$accountScopeAclChecks): mixed {
-                if ($path === ['scopes', 'Account', 'acl']) {
-                    $accountScopeAclChecks++;
+            static fn (array $path): mixed =>
+                $path === ['aclDefs', 'Contact', 'assignmentCheckerClassName'] ? AssignmentChecker::class : null
+        );
 
-                    return true;
-                }
+        $linkCheck1 = $this->createMock(LinkCheck::class);
+        $linkCheck2 = $this->createMock(LinkCheck::class);
+        $validator1 = $this->createMock(FieldValidationManager::class);
+        $validator2 = $this->createMock(FieldValidationManager::class);
+        $checker1 = $this->createMock(AssignmentChecker::class);
+        $checker1->expects($this->exactly(2))->method('check')->with($user1, $this->anything())->willReturn(true);
+        $checker2 = $this->createMock(AssignmentChecker::class);
+        $checker2->expects($this->once())->method('check')->with($user2, $this->anything())->willReturn(false);
 
-                if ($path === ['scopes', 'User', 'acl']) {
-                    return true;
-                }
+        $linkCheckCalls = 0;
+        $validatorCalls = 0;
+        $checkerCalls = 0;
 
-                if ($path === ['aclDefs', 'User', 'accessCheckerClassName']) {
-                    return 'Espo\\Classes\\Acl\\User\\AccessChecker';
-                }
-
-                return null;
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('createWithBinding')->willReturnCallback(
+            static function (string $className) use (
+                &$linkCheckCalls,
+                &$validatorCalls,
+                &$checkerCalls,
+                $linkCheck1,
+                $linkCheck2,
+                $validator1,
+                $validator2,
+                $checker1,
+                $checker2,
+            ): object {
+                return match ($className) {
+                    LinkCheck::class => (++$linkCheckCalls === 1) ? $linkCheck1 : $linkCheck2,
+                    FieldValidationManager::class => (++$validatorCalls === 1) ? $validator1 : $validator2,
+                    AssignmentChecker::class => (++$checkerCalls === 1) ? $checker1 : $checker2,
+                    default => throw new \RuntimeException("Unexpected class: {$className}"),
+                };
             }
         );
 
-        $regularUser = $this->createMock(User::class);
-        $regularUser->method('isAdmin')->willReturn(false);
-        $regularUser->method('isSystem')->willReturn(false);
-
-        $adminUser = $this->createMock(User::class);
-        $adminUser->method('isAdmin')->willReturn(true);
-        $adminUser->method('isSystem')->willReturn(false);
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('getLevel')->willReturn(Table::LEVEL_ALL);
-        $aclManager->method('checkAdmin')->willReturnCallback(
-            static fn (User $u): bool => $u === $adminUser
+        $import = $this->createImport(
+            $aclManager,
+            $this->createMock(EntityManager::class),
+            $user1,
+            $metadata,
+            $injectableFactory,
         );
 
-        $entity = $this->createContactEntity(['accountId' => 'acc-1']);
+        $getLinkCheck = new ReflectionMethod($import, 'getLinkCheck');
+        $getValidator = new ReflectionMethod($import, 'getUserFieldValidationManager');
+        $checkAssignment = new ReflectionMethod($import, 'checkAssignment');
 
-        $import = $this->createImport($aclManager, $em, $regularUser, $metadata);
-        $method = new ReflectionMethod($import, 'checkUpdateByForeignEntityAccess');
+        $entity = $this->createContactEntity([]);
 
-        // Standard role-ACL scope (Account) at LEVEL_ALL must not execute per-row getEntityById
-        // and must memoize canShortCircuitForeignReadAll() across repeated rows (no per-row class_exists/metadata)
-        for ($i = 0; $i < 5; $i++) {
-            $this->assertTrue($method->invoke($import, $entity, ['accountName']));
-        }
-        $this->assertSame(
-            1,
-            $accountScopeAclChecks,
-            'canShortCircuitForeignReadAll() must be memoized across rows instead of running per-row metadata/class_exists.'
-        );
+        // Cached within the same user across repeated invocations.
+        $this->assertSame($linkCheck1, $getLinkCheck->invoke($import));
+        $this->assertSame($linkCheck1, $getLinkCheck->invoke($import));
+        $this->assertSame($validator1, $getValidator->invoke($import));
+        $this->assertSame($validator1, $getValidator->invoke($import));
+        $this->assertTrue($checkAssignment->invoke($import, $entity));
+        $this->assertTrue($checkAssignment->invoke($import, $entity));
+        $this->assertSame(1, $linkCheckCalls);
+        $this->assertSame(1, $validatorCalls);
+        $this->assertSame(1, $checkerCalls);
 
-        // Full Admin (checkAdmin() === true) must short-circuit even on custom-checker User (cannot use LEVEL_ALL)
-        $import->setUser($adminUser);
-        $userEntity = $this->createContactEntity(['assignedUserId' => 'super-admin-1']);
-        $this->assertTrue($method->invoke($import, $userEntity, ['assignedUserName']));
-
-        // Missing foreignId must consistently return false even for Admin / LEVEL_ALL
-        $nullForeignEntity = $this->createContactEntity(['accountId' => null]);
-        $this->assertFalse($method->invoke($import, $nullForeignEntity, ['accountName']));
-    }
-
-    public function testCheckUpdateByForeignEntityAccessDoesNotBypassCheckEntityReadForScopedAdmin(): void
-    {
-        $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
-
-        $secretUser = new CoreEntity('User', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getDefs')->willReturn($defs);
-        $em->expects($this->once())
-            ->method('getEntityById')
-            ->with('User', 'super-admin-1')
-            ->willReturn($secretUser);
-
-        // Scoped admin has isAdmin() === true, but checkAdmin() === false (missing 'admin' scope)
-        $scopedAdmin = $this->createMock(User::class);
-        $scopedAdmin->method('isAdmin')->willReturn(true);
-        $scopedAdmin->method('isSystem')->willReturn(false);
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkAdmin')->with($scopedAdmin)->willReturn(false);
-        $aclManager->method('getLevel')->willReturn(Table::LEVEL_ALL);
-        $aclManager->expects($this->once())->method('checkEntityRead')->willReturn(false);
-
-        $import = $this->createImport($aclManager, $em, $scopedAdmin, $this->createStandardAclMetadataMock());
-        $method = new ReflectionMethod($import, 'checkUpdateByForeignEntityAccess');
-
-        $entity = $this->createContactEntity(['assignedUserId' => 'super-admin-1']);
-        $this->assertFalse(
-            $method->invoke($import, $entity, ['assignedUserName']),
-            'Scoped admin lacking admin scope must NOT bypass checkEntityRead() on User.'
-        );
-    }
-
-    public function testCheckUpdateByForeignEntityAccessDoesNotShortCircuitCustomAccessCheckerScopes(): void
-    {
-        $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
-
-        $secretUser = new CoreEntity('User', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getDefs')->willReturn($defs);
-        // Must load User once (NOT short-circuit!) and cache across repeated rows
-        $em->expects($this->once())
-            ->method('getEntityById')
-            ->with('User', 'super-admin-1')
-            ->willReturn($secretUser);
-
-        $aclManager = $this->createMock(AclManager::class);
-        // User has a custom AccessChecker (aclDefs.User.accessCheckerClassName), so getLevel() = LEVEL_ALL must NOT short-circuit checkEntityRead()
-        $aclManager->method('getLevel')->with($this->anything(), 'User', Table::ACTION_READ)->willReturn(Table::LEVEL_ALL);
-        $aclManager->expects($this->once())
-            ->method('checkEntityRead')
-            ->willReturn(false);
-
-        $regularUser = $this->createMock(User::class);
-        $regularUser->method('isAdmin')->willReturn(false);
-        $regularUser->method('isSystem')->willReturn(false);
-
-        $entity = $this->createContactEntity(['assignedUserId' => 'super-admin-1']);
-
-        $import = $this->createImport($aclManager, $em, $regularUser, $this->createStandardAclMetadataMock());
-        $method = new ReflectionMethod($import, 'checkUpdateByForeignEntityAccess');
-
-        $this->assertFalse($method->invoke($import, $entity, ['assignedUserName']));
-        $this->assertFalse($method->invoke($import, $entity, ['assignedUserName']));
-
-        // Portal users must also never short-circuit standard scopes (portal uses aclPortalDefs/AclPortal),
-        // even when reusing the SAME Import instance after a regular user cached Account => true via setUser().
-        $portalAccount = new CoreEntity('Account', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
-        $emPortal = $this->createMock(EntityManager::class);
-        $emPortal->method('getDefs')->willReturn($defs);
-        // Regular user short-circuits Account (0 calls); switching to portal user on SAME Import instance must call getEntityById once
-        $emPortal->expects($this->once())
-            ->method('getEntityById')
-            ->with('Account', 'acc-portal')
-            ->willReturn($portalAccount);
-
-        $aclPortal = $this->createMock(AclManager::class);
-        $aclPortal->method('getLevel')->willReturn(Table::LEVEL_ALL);
-        $aclPortal->expects($this->once())->method('checkEntityRead')->willReturn(false);
-
-        $portalUser = $this->createMock(User::class);
-        $portalUser->method('isAdmin')->willReturn(false);
-        $portalUser->method('isSystem')->willReturn(false);
-        $portalUser->method('isPortal')->willReturn(true);
-
-        $sharedImport = $this->createImport($aclPortal, $emPortal, $regularUser, $this->createStandardAclMetadataMock());
-        $portalEntity = $this->createContactEntity(['accountId' => 'acc-portal']);
-
-        // Prime $canShortCircuitForeignReadAllCache['Account'] = true with regularUser
-        $this->assertTrue($method->invoke($sharedImport, $portalEntity, ['accountName']));
-
-        // Switching to portalUser must clear $canShortCircuitForeignReadAllCache and enforce checkEntityRead()
-        $sharedImport->setUser($portalUser);
-        $this->assertFalse($method->invoke($sharedImport, $portalEntity, ['accountName']));
-    }
-
-    public function testCheckUpdateByForeignEntityAccessCachesPerRunAndResetsOnSetUser(): void
-    {
-        $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
-
-        $foreignAccount = new CoreEntity('Account', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getDefs')->willReturn($defs);
-        // 5 calls for user1 -> 1 DB lookup; after setUser(user2), 3 calls -> 1 more DB lookup = 2 total
-        $em->expects($this->exactly(2))
-            ->method('getEntityById')
-            ->with('Account', 'acc-shared')
-            ->willReturn($foreignAccount);
-
-        $user1 = $this->createMock(User::class);
-        $user1->method('isAdmin')->willReturn(false);
-        $user1->method('isSystem')->willReturn(false);
-
-        $user2 = $this->createMock(User::class);
-        $user2->method('isAdmin')->willReturn(false);
-        $user2->method('isSystem')->willReturn(false);
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('getLevel')->willReturn(Table::LEVEL_TEAM);
-        $aclManager->method('checkEntityRead')->willReturnCallback(
-            static fn (User $u): bool => $u === $user1
-        );
-
-        $entity = $this->createContactEntity(['accountId' => 'acc-shared']);
-
-        $import = $this->createImport($aclManager, $em, $user1, $this->createStandardAclMetadataMock());
-        $method = new ReflectionMethod($import, 'checkUpdateByForeignEntityAccess');
-
-        for ($i = 0; $i < 5; $i++) {
-            $this->assertTrue($method->invoke($import, $entity, ['accountName']));
-        }
-
-        // Switching user must invalidate cache and re-check ACL
+        // setUser($user2) MUST invalidate all three per-user caches.
         $import->setUser($user2);
 
-        for ($i = 0; $i < 3; $i++) {
-            $this->assertFalse($method->invoke($import, $entity, ['accountName']));
-        }
-    }
-
-    public function testCheckVirtualTargetListAccessCachesEntityAndResetsOnSetUser(): void
-    {
-        $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Contact')->willReturn($this->createContactDefsMock());
-
-        $targetList = new CoreEntity('TargetList', ['attributes' => []], null, $this->createMock(ValueAccessorFactory::class));
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getDefs')->willReturn($defs);
-        // 5 calls for user1 -> 1 DB lookup; after setUser(user2), 2 calls -> 1 more DB lookup = 2 total
-        $em->expects($this->exactly(2))
-            ->method('getEntityById')
-            ->with('TargetList', 'tl-shared')
-            ->willReturn($targetList);
-
-        $user1 = $this->createMock(User::class);
-        $user1->method('isAdmin')->willReturn(false);
-        $user1->method('isSystem')->willReturn(false);
-
-        $user2 = $this->createMock(User::class);
-        $user2->method('isAdmin')->willReturn(false);
-        $user2->method('isSystem')->willReturn(false);
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
-        $aclManager->method('checkEntityRead')->willReturnCallback(
-            static fn (User $u): bool => $u === $user1
-        );
-
-        $linkCheck = $this->createMock(LinkCheck::class);
-        $injectableFactory = $this->createMock(InjectableFactory::class);
-        $injectableFactory->method('createWithBinding')->willReturn($linkCheck);
-
-        $entity = $this->createContactEntity(['targetListId' => 'tl-shared']);
-
-        $import = $this->createImport($aclManager, $em, $user1, null, $injectableFactory);
-        $method = new ReflectionMethod($import, 'checkVirtualTargetListAccess');
-
-        for ($i = 0; $i < 5; $i++) {
-            $this->assertTrue($method->invoke($import, $entity));
-        }
-
-        $import->setUser($user2);
-
-        for ($i = 0; $i < 2; $i++) {
-            $this->assertFalse($method->invoke($import, $entity));
-        }
+        $this->assertSame($linkCheck2, $getLinkCheck->invoke($import));
+        $this->assertSame($validator2, $getValidator->invoke($import));
+        $this->assertFalse($checkAssignment->invoke($import, $entity));
+        $this->assertSame(2, $linkCheckCalls);
+        $this->assertSame(2, $validatorCalls);
+        $this->assertSame(2, $checkerCalls);
     }
 }

@@ -59,7 +59,7 @@ class PostSendTest implements Action
         private Acl $acl,
         private HostCheck $hostCheck,
         private AddressUtil $addressUtil,
-        private User $user,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -71,11 +71,7 @@ class PostSendTest implements Action
      */
     public function process(Request $request): Response
     {
-        if ($this->user->isPortal()) {
-            throw new Forbidden();
-        }
-
-        if (!$this->acl->checkScope(Email::ENTITY_TYPE)) {
+        if ($this->user?->isPortal() || !$this->acl->checkScope(Email::ENTITY_TYPE)) {
             throw new Forbidden();
         }
 
@@ -117,6 +113,14 @@ class PostSendTest implements Action
             throw new BadRequest("Bad `id`.");
         }
 
+        if ($userId !== null && !is_string($userId)) {
+            throw new BadRequest("Bad `userId`.");
+        }
+
+        if ($auth !== null && !is_bool($auth)) {
+            throw new BadRequest("Bad `auth`.");
+        }
+
         if ($username !== null && !is_string($username)) {
             throw new BadRequest("Bad `username`.");
         }
@@ -133,10 +137,6 @@ class PostSendTest implements Action
             throw new BadRequest("Bad `security`.");
         }
 
-        if ($userId !== null && !is_string($userId)) {
-            throw new BadRequest("Bad `userId`.");
-        }
-
         if ($fromAddress !== null && !is_string($fromAddress)) {
             throw new BadRequest("Bad `fromAddress`.");
         }
@@ -145,18 +145,16 @@ class PostSendTest implements Action
             throw new BadRequest("Bad `fromName`.");
         }
 
-        if ($auth !== null && !is_bool($auth)) {
-            throw new BadRequest("Bad `auth`.");
-        }
+        $testSendData = new TestSendData($emailAddress, $type, $id, $userId);
 
-        $auth = $auth ?? false;
+        $this->sendService->checkSendTestEmailAccess($testSendData);
 
         $smtpParams = SmtpParams
             ::create($server, $port)
             ->withSecurity($security)
             ->withFromName($fromName)
             ->withFromAddress($fromAddress)
-            ->withAuth($auth);
+            ->withAuth((bool) ($auth ?? false));
 
         if ($auth) {
             $smtpParams = $smtpParams
@@ -171,8 +169,6 @@ class PostSendTest implements Action
         ) {
             throw new Forbidden("Not allowed internal host.");
         }
-
-        $testSendData = new TestSendData($emailAddress, $type, $id, $userId);
 
         $this->sendService->sendTestEmail($smtpParams, $testSendData);
 

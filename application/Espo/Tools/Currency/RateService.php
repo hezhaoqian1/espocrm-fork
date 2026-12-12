@@ -43,6 +43,10 @@ use RuntimeException;
 class RateService
 {
     private const string SCOPE = 'Currency';
+    private const float MIN_RATE = 0.0001;
+    private const float MAX_RATE_EXCLUSIVE = 1e12;
+    private const int RATE_SCALE = 8;
+    private const int MAX_INTEGER_DIGITS = 12;
 
     public function __construct(
         private Acl $acl,
@@ -81,23 +85,62 @@ class RateService
         $codeList = $this->configDataProvider->getCurrencyList();
         $base = $this->configDataProvider->getBaseCurrency();
 
-        foreach ($rates->toAssoc() as $code => $value) {
-            if ($value < 0) {
-                throw new BadRequest("Bad value.");
-            }
+        /** @var array<string, numeric-string> $toWrite */
+        $toWrite = [];
 
-            if (!in_array($code, $codeList) || $code === $base) {
+        foreach ($rates->toAssoc() as $code => $value) {
+            if (!in_array($code, $codeList, true) || $code === $base) {
                 continue;
             }
 
-            $this->writeOne($code, $value);
+            if (!is_finite($value) || $value < self::MIN_RATE || $value >= self::MAX_RATE_EXCLUSIVE) {
+                throw new BadRequest("Bad value.");
+            }
+
+            $formatted = self::formatRate($value);
+            $intPart = explode('.', $formatted, 2)[0];
+
+            if (strlen($intPart) > self::MAX_INTEGER_DIGITS) {
+                throw new BadRequest("Bad value.");
+            }
+
+            $toWrite[$code] = $formatted;
+        }
+
+        if ($toWrite !== []) {
+            $this->entityManager
+                ->getTransactionManager()
+                ->run(function () use ($toWrite): void {
+                    foreach ($toWrite as $code => $formattedValue) {
+                        $this->writeOne($code, $formattedValue);
+                    }
+                });
         }
 
         $this->syncManager->refreshCache();
         $this->databasePopulator->process();
     }
 
-    private function writeOne(string $code, float $value): void
+    /**
+     * @return numeric-string
+     */
+    private static function formatRate(float $value): string
+    {
+        $formatted = number_format($value, self::RATE_SCALE, '.', '');
+        $formatted = rtrim($formatted, '0');
+        $formatted = rtrim($formatted, '.');
+
+        if (!is_numeric($formatted)) {
+            throw new RuntimeException("Failed to format currency rate.");
+        }
+
+        return $formatted;
+    }
+
+    /**
+     * @param numeric-string $formattedValue
+     */
+    private function writeOne(string $code, string $formattedValue): void
     {
         $date = $this->dateTime->getToday();
 
@@ -108,7 +151,7 @@ class RateService
             throw new RuntimeException($e->getMessage(), previous: $e);
         }
 
-        $rateEntry->setRate((string) $value);
+        $rateEntry->setRate($formattedValue);
 
         $this->entityManager->saveEntity($rateEntry);
     }

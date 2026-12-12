@@ -37,13 +37,13 @@ use Espo\Core\Utils\File\Exceptions\FileError;
 
 use Psr\Http\Message\StreamInterface;
 use GuzzleHttp\Psr7\Stream;
+use Throwable;
 
 class EspoUploadDir implements Storage, Local
 {
     public const NAME = 'EspoUploadDir';
 
     private const int STREAM_CHUNK_SIZE = 65536;
-    private const int MAX_CONSECUTIVE_EMPTY_READS = 8;
     private const int WINDOWS_RENAME_RETRIES = 5;
     private const int WINDOWS_RENAME_RETRY_USLEEP = 10000;
 
@@ -95,62 +95,59 @@ class EspoUploadDir implements Storage, Local
     public function putStream(Attachment $attachment, StreamInterface $stream): void
     {
         $filePath = $this->getFilePath($attachment);
-        $tmpPath = dirname($filePath) . '/.tmp_' . bin2hex(random_bytes(16));
 
-        $resource = null;
-        $succeeded = false;
+        if ($stream->isSeekable()) {
+            $stream->rewind();
+        }
+
+        $dir = dirname($filePath);
+
+        if (!$this->fileManager->isDir($dir) && !$this->fileManager->mkdir($dir)) {
+            throw new FileError("Could not create upload directory '$dir'.");
+        }
+
+        $tmpPath = tempnam($dir, '.upload-');
+
+        if ($tmpPath === false) {
+            throw new FileError("Could not create temp upload file in '$dir'.");
+        }
+
+        $fp = fopen($tmpPath, 'wb');
+
+        if ($fp === false) {
+            @unlink($tmpPath);
+
+            throw new FileError("Could not open temp upload file '$tmpPath'.");
+        }
+
+        $closeAttempted = false;
 
         try {
-            if ($this->fileManager->checkCreateFile($tmpPath) === false) {
-                throw new FileError("Could not store a file '$filePath'.");
-            }
-
-            if ($stream->isSeekable()) {
-                $stream->rewind();
-            }
-
-            $resource = @fopen($tmpPath, 'wb');
-
-            if ($resource === false) {
-                $resource = null;
-
-                throw new FileError("Could not open '$filePath' for writing.");
-            }
-
-            $emptyReads = 0;
-
             while (!$stream->eof()) {
                 $chunk = $stream->read(self::STREAM_CHUNK_SIZE);
 
                 if ($chunk === '') {
-                    $emptyReads++;
-
-                    if ($emptyReads >= self::MAX_CONSECUTIVE_EMPTY_READS) {
-                        throw new FileError("Stream returned empty chunks without reaching EOF for '$filePath'.");
-                    }
-
-                    continue;
+                    break;
                 }
 
-                $emptyReads = 0;
-
-                $written = fwrite($resource, $chunk);
+                $written = fwrite($fp, $chunk);
 
                 if ($written === false || $written !== strlen($chunk)) {
-                    throw new FileError("Could not store a file '$filePath'.");
+                    throw new FileError("Could not write to temp upload file '$tmpPath'.");
                 }
             }
 
-            if (!fflush($resource)) {
-                throw new FileError("Could not flush file '$filePath'.");
+            if (!fflush($fp)) {
+                throw new FileError("Could not flush temp upload file '$tmpPath'.");
             }
 
-            $closed = fclose($resource);
-            $resource = null;
+            $closeAttempted = true;
 
-            if (!$closed) {
-                throw new FileError("Could not close file '$filePath'.");
+            if (!fclose($fp)) {
+                throw new FileError("Could not close temp upload file '$tmpPath'.");
             }
+
+            $this->fileManager->getPermissionUtils()->setDefaultPermissions($tmpPath);
 
             $renamed = @rename($tmpPath, $filePath);
 
@@ -169,16 +166,18 @@ class EspoUploadDir implements Storage, Local
             if (!$renamed) {
                 throw new FileError("Could not store a file '$filePath'.");
             }
-
-            $succeeded = true;
-        } finally {
-            if ($resource !== null) {
-                fclose($resource);
+        } catch (Throwable $e) {
+            if (!$closeAttempted) {
+                @fclose($fp);
             }
 
-            if (!$succeeded && is_file($tmpPath)) {
-                @unlink($tmpPath);
+            @unlink($tmpPath);
+
+            if ($e instanceof FileError) {
+                throw $e;
             }
+
+            throw new FileError("Could not store a file '$filePath': " . $e->getMessage(), 0, $e);
         }
     }
 

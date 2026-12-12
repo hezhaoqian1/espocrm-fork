@@ -86,9 +86,38 @@ class SetAttributeType extends Base
             throw new NotAllowedUsage("Cannot write $entityType.$attribute.");
         }
 
+        $hasPrevious = $entity->has($attribute);
+        $previousValue = $hasPrevious ? $entity->get($attribute) : null;
+
+        $derivedAttr = match (true) {
+            $entityType === \Espo\Entities\EmailAddress::ENTITY_TYPE && $attribute === 'name' => 'lower',
+            $entityType === \Espo\Entities\PhoneNumber::ENTITY_TYPE && $attribute === 'name' => 'numeric',
+            default => null,
+        };
+        $hasPreviousDerived = $derivedAttr !== null && $entity->has($derivedAttr);
+        $previousDerived = $hasPreviousDerived ? $entity->get($derivedAttr) : null;
+
         $entity->set($attribute, $value);
 
-        $this->entityUtil->assertUpdateAccess($entity);
+        try {
+            $this->entityUtil->assertUpdateAccess($entity);
+        } catch (NotAllowedUsage $e) {
+            if ($hasPrevious) {
+                $entity->set($attribute, $previousValue);
+            } else {
+                $entity->clear($attribute);
+            }
+
+            if ($derivedAttr !== null) {
+                if ($hasPreviousDerived) {
+                    $entity->set($derivedAttr, $previousDerived);
+                } else {
+                    $entity->clear($derivedAttr);
+                }
+            }
+
+            throw $e;
+        }
 
         return $value;
     }

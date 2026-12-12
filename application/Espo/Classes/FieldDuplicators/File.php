@@ -57,7 +57,7 @@ class File implements FieldDuplicator
             ->getRelation($entity, $field)
             ->findOne();
 
-        if (!$attachment) {
+        if (!$attachment || $attachment->isBeingUploaded()) {
             return $valueMap;
         }
 

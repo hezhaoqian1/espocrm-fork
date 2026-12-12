@@ -76,11 +76,15 @@ class InjectableFactory
      * @template T of object
      * @param class-string<T> $className An instantiatable class.
      * @param array<string, mixed> $with Constructor parameter values.
+     * @param ?BindingContainer $bindingContainer Optional binding container.
      * @return T
      */
-    public function createWith(string $className, array $with): object
-    {
-        return $this->createInternal($className, $with);
+    public function createWith(
+        string $className,
+        array $with,
+        ?BindingContainer $bindingContainer = null,
+    ): object {
+        return $this->createInternal($className, $with, $bindingContainer);
     }
 
     /**
@@ -171,7 +175,7 @@ class InjectableFactory
 
         $obj = $class->newInstanceArgs($injectionList);
 
-        $this->applyAwareInjections($class, $obj);
+        $this->applyAwareInjections($class, $obj, $bindingContainer);
 
         return $obj;
     }
@@ -371,8 +375,11 @@ class InjectableFactory
     /**
      * @param ReflectionClass<object> $class
      */
-    private function applyAwareInjections(ReflectionClass $class, object $obj): void
-    {
+    private function applyAwareInjections(
+        ReflectionClass $class,
+        object $obj,
+        ?BindingContainer $bindingContainer = null,
+    ): void {
         foreach ($class->getInterfaces() as $interface) {
             $interfaceName = $interface->getShortName();
 
@@ -386,9 +393,23 @@ class InjectableFactory
                 continue;
             }
 
-            $injection = $this->container->get($name);
-
             $methodName = 'set' . ucfirst($name);
+            $injection = null;
+            $resolvedFromBinding = false;
+
+            if ($bindingContainer !== null) {
+                $setterParams = $class->getMethod($methodName)->getParameters();
+
+                if (isset($setterParams[0]) && $bindingContainer->hasByParam($class, $setterParams[0])) {
+                    $binding = $bindingContainer->getByParam($class, $setterParams[0]);
+                    $injection = $this->resolveBinding($binding, $bindingContainer);
+                    $resolvedFromBinding = true;
+                }
+            }
+
+            if (!$resolvedFromBinding) {
+                $injection = $this->container->get($name);
+            }
 
             $obj->$methodName($injection);
         }

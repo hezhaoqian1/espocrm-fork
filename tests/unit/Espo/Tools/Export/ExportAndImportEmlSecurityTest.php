@@ -52,7 +52,7 @@ use Espo\Core\ORM\Defs\AttributeParam;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Record\Select\ApplierClassNameListProvider;
 use Espo\Core\Record\Service as RecordService;
-use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -62,6 +62,7 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\File\Exceptions\FileError;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
@@ -73,7 +74,9 @@ use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Query\Select as SelectQuery;
+use Espo\ORM\QueryBuilder as OrmQueryBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Email\Api\PostImportEml;
@@ -94,6 +97,7 @@ use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams;
 use Espo\Tools\Export\ServiceResult;
 use GuzzleHttp\Psr7\Utils;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -512,6 +516,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $statuses = [];
             $exportEntity = $this->createMock(ExportEntity::class);
             $exportEntity->method('getId')->willReturn('exp-sys');
+            $exportEntity->method('getStatus')->willReturn(ExportEntity::STATUS_PENDING);
             $exportEntity->method('getCreatedBy')->willReturn(Link::create('user-job-1'));
             $exportEntity->method('getParams')->willReturn(
                 Params::create('Account')->withAccessControl($storedAccessControl)
@@ -531,7 +536,14 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $userRepo = $this->createMock(RDBRepository::class);
             $userRepo->method('getById')->with('user-job-1')->willReturn($user);
 
+            $claimStmt = $this->createMock(PDOStatement::class);
+            $claimStmt->method('rowCount')->willReturn(1);
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->method('execute')->willReturn($claimStmt);
+
             $em = $this->createMock(EntityManager::class);
+            $em->method('getQueryBuilder')->willReturn(new OrmQueryBuilder());
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
             $em->method('getRDBRepositoryByClass')->willReturnMap([
                 [ExportEntity::class, $exportRepo],
                 [User::class, $userRepo],
@@ -557,10 +569,18 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $metadata = $this->createMock(Metadata::class);
             $metadata->method('get')->with(['recordDefs', 'Account', 'exportDisabled'])->willReturn(true);
 
-            $aclProvider = $this->createMock(UserAclManagerProvider::class);
-            $aclProvider->expects($this->never())->method('get');
+            $aclManager = $this->createMock(AclManager::class);
+            $aclManager->expects($this->never())->method('createUserAcl');
 
-            $job = new ExportJobProcess($em, $factory, $language, $config, $metadata, $aclProvider);
+            $job = new ExportJobProcess(
+                $em,
+                $factory,
+                $language,
+                $aclManager,
+                $config,
+                $metadata,
+                $this->createMock(LanguageFactory::class),
+            );
             $job->run(JobData::create()->withTargetId('exp-sys'));
 
             $this->assertSame([ExportEntity::STATUS_RUNNING, ExportEntity::STATUS_SUCCESS], $statuses);
@@ -609,6 +629,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $statuses = [];
         $exportEntity = $this->createMock(ExportEntity::class);
         $exportEntity->method('getId')->willReturn('exp-ok');
+        $exportEntity->method('getStatus')->willReturn(ExportEntity::STATUS_PENDING);
         $exportEntity->method('getCreatedBy')->willReturn(Link::create('user-admin'));
         $exportEntity->method('getParams')->willReturn(
             Params::create('Account')->withAccessControl(false)
@@ -628,7 +649,14 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getById')->with('user-admin')->willReturn($user);
 
+        $claimStmt = $this->createMock(PDOStatement::class);
+        $claimStmt->method('rowCount')->willReturn(1);
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($claimStmt);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturn(new OrmQueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [ExportEntity::class, $exportRepo],
             [User::class, $userRepo],
@@ -652,14 +680,22 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with(['recordDefs', 'Account', 'exportDisabled'])->willReturn(false);
 
+        $userAcl = $this->createMock(Acl::class);
+        $userAcl->method('getPermissionLevel')->with(Permission::EXPORT)->willReturn(Table::LEVEL_YES);
+        $userAcl->method('check')->with('Account', Table::ACTION_READ)->willReturn(true);
+
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('getPermissionLevel')->with($user, Permission::EXPORT)->willReturn(Table::LEVEL_YES);
-        $aclManager->method('check')->with($user, 'Account', Table::ACTION_READ)->willReturn(true);
+        $aclManager->method('createUserAcl')->with($user)->willReturn($userAcl);
 
-        $aclProvider = $this->createMock(UserAclManagerProvider::class);
-        $aclProvider->method('get')->with($user)->willReturn($aclManager);
-
-        $job = new ExportJobProcess($em, $factory, $language, $config, $metadata, $aclProvider);
+        $job = new ExportJobProcess(
+            $em,
+            $factory,
+            $language,
+            $aclManager,
+            $config,
+            $metadata,
+            $this->createMock(LanguageFactory::class),
+        );
         $job->run(JobData::create()->withTargetId('exp-ok'));
 
         $this->assertSame([ExportEntity::STATUS_RUNNING, ExportEntity::STATUS_SUCCESS], $statuses);
@@ -688,11 +724,19 @@ class ExportAndImportEmlSecurityTest extends TestCase
             }
         );
 
+        $statuses = [];
         $exportEntity = $this->createMock(ExportEntity::class);
         $exportEntity->method('getId')->willReturn('exp-scoped');
+        $exportEntity->method('getStatus')->willReturn(ExportEntity::STATUS_PENDING);
         $exportEntity->method('getCreatedBy')->willReturn(Link::create('user-scoped-admin'));
         $exportEntity->method('getParams')->willReturn(Params::create('Account'));
-        $exportEntity->expects($this->once())->method('setStatus')->with(ExportEntity::STATUS_FAILED)->willReturnSelf();
+        $exportEntity->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses, $exportEntity): ExportEntity {
+                $statuses[] = $status;
+
+                return $exportEntity;
+            }
+        );
 
         $exportRepo = $this->createMock(RDBRepository::class);
         $exportRepo->method('getById')->with('exp-scoped')->willReturn($exportEntity);
@@ -700,7 +744,14 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getById')->with('user-scoped-admin')->willReturn($user);
 
+        $claimStmt = $this->createMock(PDOStatement::class);
+        $claimStmt->method('rowCount')->willReturn(1);
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($claimStmt);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturn(new OrmQueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [ExportEntity::class, $exportRepo],
             [User::class, $userRepo],
@@ -716,16 +767,27 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $config->method('get')->with('exportDisabled')->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
-        $aclProvider = $this->createMock(UserAclManagerProvider::class);
+        $aclManager = $this->createMock(AclManager::class);
 
-        $job = new ExportJobProcess($em, $factory, $language, $config, $metadata, $aclProvider);
-
-        $this->expectException(RuntimeException::class);
-
-        $job->run(
-            JobData::create([ExportJobProcess::PARAM_USER_SCOPES => ['Account']])
-                ->withTargetId('exp-scoped')
+        $job = new ExportJobProcess(
+            $em,
+            $factory,
+            $language,
+            $aclManager,
+            $config,
+            $metadata,
+            $this->createMock(LanguageFactory::class),
         );
+
+        try {
+            $job->run(
+                JobData::create([ExportJobProcess::PARAM_USER_SCOPES => ['Account']])
+                    ->withTargetId('exp-scoped')
+            );
+            $this->fail('Expected RuntimeException for scoped admin export when exportDisabled.');
+        } catch (RuntimeException) {
+            $this->assertSame([ExportEntity::STATUS_RUNNING, ExportEntity::STATUS_FAILED], $statuses);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1714,8 +1776,8 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $additionalLoaderFactory->method('isCreatable')->willReturn(false);
 
         $recordService = $this->createMock(RecordService::class);
-        $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->willReturn($recordService);
+        $recordServiceFactory = $this->createMock(RecordServiceFactory::class);
+        $recordServiceFactory->method('createForUser')->willReturn($recordService);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnMap([
@@ -1734,7 +1796,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $paramsHandlerFactory,
             $additionalLoaderFactory,
             $selectBuilderFactory,
-            $serviceContainer,
+            $recordServiceFactory,
             $acl,
             $em,
             $metadata,
@@ -2473,8 +2535,8 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $additionalLoaderFactoryNoKey = $this->createMock(AdditionalFieldsLoaderFactory::class);
         $additionalLoaderFactoryNoKey->method('isCreatable')->willReturn(false);
 
-        $serviceContainerNoKey = $this->createMock(ServiceContainer::class);
-        $serviceContainerNoKey->method('get')->willReturn($this->createMock(RecordService::class));
+        $recordServiceFactoryNoKey = $this->createMock(RecordServiceFactory::class);
+        $recordServiceFactoryNoKey->method('createForUser')->willReturn($this->createMock(RecordService::class));
 
         $metadataNoKey = $this->createMock(Metadata::class);
         $metadataNoKey->method('get')->willReturnMap([
@@ -2493,7 +2555,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $paramsHandlerFactoryNoKey,
             $additionalLoaderFactoryNoKey,
             $sbFactoryNoKey,
-            $serviceContainerNoKey,
+            $recordServiceFactoryNoKey,
             $aclTeamNoKey,
             $emNoKey,
             $metadataNoKey,
@@ -2865,8 +2927,8 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $additionalLoaderFactory->method('isCreatable')->willReturn(false);
 
         $recordService = $this->createMock(RecordService::class);
-        $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->willReturn($recordService);
+        $recordServiceFactory = $this->createMock(RecordServiceFactory::class);
+        $recordServiceFactory->method('createForUser')->willReturn($recordService);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnMap([
@@ -2885,7 +2947,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $paramsHandlerFactory,
             $additionalLoaderFactory,
             $selectBuilderFactory,
-            $serviceContainer,
+            $recordServiceFactory,
             $acl,
             $em,
             $metadata,
@@ -3152,8 +3214,8 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $additionalLoaderFactory = $this->createMock(AdditionalFieldsLoaderFactory::class);
             $additionalLoaderFactory->method('isCreatable')->willReturn(false);
 
-            $serviceContainer = $this->createMock(ServiceContainer::class);
-            $serviceContainer->method('get')->willReturn($this->createMock(RecordService::class));
+            $recordServiceFactory = $this->createMock(RecordServiceFactory::class);
+            $recordServiceFactory->method('createForUser')->willReturn($this->createMock(RecordService::class));
 
             $metadata = $this->createMock(Metadata::class);
             $metadata->method('get')->willReturnMap([
@@ -3172,7 +3234,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
                 $paramsHandlerFactory,
                 $additionalLoaderFactory,
                 $selectBuilderFactory,
-                $serviceContainer,
+                $recordServiceFactory,
                 $acl,
                 $em,
                 $metadata,
@@ -3669,11 +3731,19 @@ class ExportAndImportEmlSecurityTest extends TestCase
         bool $canReadEntityType = true,
         bool $exportDisabledMetadata = false,
     ): void {
+        $statuses = [];
         $exportEntity = $this->createMock(ExportEntity::class);
         $exportEntity->method('getId')->willReturn('exp-1');
+        $exportEntity->method('getStatus')->willReturn(ExportEntity::STATUS_PENDING);
         $exportEntity->method('getCreatedBy')->willReturn(Link::create('user-job-1'));
         $exportEntity->method('getParams')->willReturn(Params::create('Account'));
-        $exportEntity->expects($this->once())->method('setStatus')->with(ExportEntity::STATUS_FAILED)->willReturnSelf();
+        $exportEntity->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses, $exportEntity): ExportEntity {
+                $statuses[] = $status;
+
+                return $exportEntity;
+            }
+        );
         $exportEntity->expects($this->never())->method('setAttachmentId');
 
         $exportRepo = $this->createMock(RDBRepository::class);
@@ -3682,7 +3752,14 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('getById')->with('user-job-1')->willReturn($user);
 
+        $claimStmt = $this->createMock(PDOStatement::class);
+        $claimStmt->method('rowCount')->willReturn(1);
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($claimStmt);
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturn(new OrmQueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [ExportEntity::class, $exportRepo],
             [User::class, $userRepo],
@@ -3700,18 +3777,29 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with(['recordDefs', 'Account', 'exportDisabled'])->willReturn($exportDisabledMetadata);
 
+        $userAcl = $this->createMock(Acl::class);
+        $userAcl->method('getPermissionLevel')->with(Permission::EXPORT)->willReturn($exportPermissionLevel);
+        $userAcl->method('check')->with('Account', Table::ACTION_READ)->willReturn($canReadEntityType);
+
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('getPermissionLevel')->with($user, Permission::EXPORT)->willReturn($exportPermissionLevel);
-        $aclManager->method('check')->with($user, 'Account', Table::ACTION_READ)->willReturn($canReadEntityType);
+        $aclManager->method('createUserAcl')->with($user)->willReturn($userAcl);
 
-        $aclProvider = $this->createMock(UserAclManagerProvider::class);
-        $aclProvider->method('get')->with($user)->willReturn($aclManager);
+        $job = new ExportJobProcess(
+            $em,
+            $factory,
+            $language,
+            $aclManager,
+            $config,
+            $metadata,
+            $this->createMock(LanguageFactory::class),
+        );
 
-        $job = new ExportJobProcess($em, $factory, $language, $config, $metadata, $aclProvider);
-
-        $this->expectException(RuntimeException::class);
-
-        $job->run(JobData::create()->withTargetId('exp-1'));
+        try {
+            $job->run(JobData::create()->withTargetId('exp-1'));
+            $this->fail('Expected RuntimeException for export job access denial.');
+        } catch (RuntimeException) {
+            $this->assertSame([ExportEntity::STATUS_RUNNING, ExportEntity::STATUS_FAILED], $statuses);
+        }
     }
 
     private function createContactAccountDefs(): Defs
@@ -4401,8 +4489,8 @@ class ExportAndImportEmlSecurityTest extends TestCase
         $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
 
         $recordService = $this->createMock(RecordService::class);
-        $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->willReturn($recordService);
+        $recordServiceFactory = $this->createMock(RecordServiceFactory::class);
+        $recordServiceFactory->method('createForUser')->willReturn($recordService);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnMap([
@@ -4423,7 +4511,7 @@ class ExportAndImportEmlSecurityTest extends TestCase
             $paramsHandlerFactory,
             $additionalLoaderFactory,
             $selectBuilderFactory,
-            $serviceContainer,
+            $recordServiceFactory,
             $acl,
             $em,
             $metadata,

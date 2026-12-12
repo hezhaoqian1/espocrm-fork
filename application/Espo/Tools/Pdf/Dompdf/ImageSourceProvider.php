@@ -29,7 +29,6 @@
 
 namespace Espo\Tools\Pdf\Dompdf;
 
-use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
@@ -38,7 +37,6 @@ use Espo\Entities\Attachment;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\Tools\Attachment\Checker;
-use Throwable;
 
 /**
  * @internal
@@ -62,11 +60,28 @@ class ImageSourceProvider
     {
         $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
-        if (!$attachment) {
+        if (
+            !$attachment ||
+            $attachment->getId() !== $id ||
+            $attachment->isBeingUploaded()
+        ) {
             return null;
         }
 
-        if ($attachment->isBeingUploaded()) {
+        $role = $attachment->getRole();
+
+        if (
+            $role !== null &&
+            $role !== '' &&
+            $role !== Attachment::ROLE_INLINE_ATTACHMENT &&
+            $role !== Attachment::ROLE_ATTACHMENT
+        ) {
+            return null;
+        }
+
+        if ($applyAcl && !$this->aclManager->checkEntityRead($this->user, $attachment)) {
+            $this->log->notice("PDF: User does not have access to the image attachment '{$attachment->getId()}'.");
+
             return null;
         }
 
@@ -76,23 +91,20 @@ class ImageSourceProvider
             return null;
         }
 
-        if ($applyAcl && !$this->aclManager->tryCheck($this->user, $attachment, Table::ACTION_READ)) {
-            $this->log->notice("PDF: User does not have access to the image attachment '{$attachment->getId()}'.");
-
-            return null;
-        }
-
         $type = $attachment->getType();
 
-        if (!$type) {
+        if (!$type || !$this->fileStorageManager->exists($attachment)) {
             return null;
         }
 
-        try {
-            $contents = $this->fileStorageManager->getContents($attachment);
-        } catch (Throwable $e) {
-            $this->log->warning("PDF: Could not read image attachment '{$attachment->getId()}': " . $e->getMessage());
+        $contents = $this->fileStorageManager->getContents($attachment);
 
+        $attachmentWithContents = clone $attachment;
+        $attachmentWithContents->setContents($contents);
+
+        try {
+            $this->checker->checkTypeImage($attachmentWithContents);
+        } catch (Forbidden) {
             return null;
         }
 

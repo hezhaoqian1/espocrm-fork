@@ -64,7 +64,6 @@ use Espo\ORM\Query\Union;
 use Espo\ORM\QueryBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
-use Espo\ORM\Repository\Repository;
 use Espo\Tools\GlobalSearch\Api\Get as GetAction;
 use Espo\Tools\GlobalSearch\Service;
 use PDOStatement;
@@ -320,18 +319,18 @@ class GlobalSearchSecurityTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // 3. Scope ACL uses tryCheck, skips unsupported scopes, deduplicates, handles Forbidden vs BadRequest
+    // 3. Scope ACL checks READ & catches NotImplemented, skips disabled/non-entity scopes, deduplicates, handles Forbidden vs BadRequest
     // -------------------------------------------------------------------------
 
-    public function testFindUsesTryCheckSkipsUnsupportedScopesDeduplicatesAndHandlesForbiddenVsBadRequest(): void
+    public function testFindChecksScopeAclCatchesNotImplementedSkipsUnsupportedScopesDeduplicatesAndHandlesForbiddenVsBadRequest(): void
     {
         $accountDefs = $this->createEntityDefsMock(hasNameField: true);
 
         $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->willReturnCallback(
-            static fn (string $et): ?EntityDefs => match ($et) {
+        $defs->method('getEntity')->willReturnCallback(
+            static fn (string $et): EntityDefs => match ($et) {
                 'Account', 'Case', 'BadFilterEntity' => $accountDefs,
-                default => null,
+                default => throw new RuntimeException("Unexpected getEntity: {$et}"),
             }
         );
 
@@ -349,41 +348,31 @@ class GlobalSearchSecurityTest extends TestCase
             }
         );
 
-        $rdbRepo = $this->createMock(RDBRepository::class);
-        $nonRdbRepo = $this->createMock(Repository::class);
-
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($executor);
-        $em->method('hasRepository')->willReturnCallback(
-            static fn (string $et): bool => in_array(
-                $et,
-                ['Account', 'Case', 'BadFilterEntity', 'Preferences', 'Settings', 'DisabledEntity'],
-                true
-            )
-        );
-        $em->method('getRepository')->willReturnCallback(
-            static fn (string $et): Repository => $et === 'Preferences' ? $nonRdbRepo : $rdbRepo
-        );
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkScope')->willThrowException(new NotImplemented('Must use tryCheck'));
-        $acl->method('tryCheck')->willReturnCallback(
-            static fn (string $et, string $action): bool => $action === Table::ACTION_READ && $et !== 'NoAclScope'
+        $acl->method('checkScope')->willReturnCallback(
+            static function (string $et, ?string $action = null): bool {
+                if ($et === 'NotImplScope') {
+                    throw new NotImplemented('Scope ACL not implemented');
+                }
+
+                return $action === Table::ACTION_READ && $et !== 'NoAclScope';
+            }
         );
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('getScopeForbiddenFieldList')->willReturn([]);
 
         $metadata = $this->createMetadataFromMap([
-            'scopes.Account.entity' => true,
-            'scopes.Case.entity' => true,
-            'scopes.BadFilterEntity.entity' => true,
-            'scopes.Stream.entity' => false,
-            'scopes.DisabledEntity.entity' => true,
-            'scopes.DisabledEntity.disabled' => true,
-            'scopes.Preferences.entity' => true,
-            'scopes.Settings.entity' => true,
-            'entityDefs.Settings.skipRebuild' => true,
+            'scopes.Account' => ['entity' => true],
+            'scopes.Case' => ['entity' => true],
+            'scopes.BadFilterEntity' => ['entity' => true],
+            'scopes.Stream' => ['entity' => false],
+            'scopes.DisabledEntity' => ['entity' => true, 'disabled' => true],
+            'scopes.NotImplScope' => ['entity' => true],
         ]);
 
         $service = $this->createService(
@@ -393,13 +382,13 @@ class GlobalSearchSecurityTest extends TestCase
             $this->createConfigFromMap([
                 'globalSearchEntityList' => [
                     'NoAclScope',
-                    'Stream',
-                    'DisabledEntity',
-                    'Preferences',
-                    'Settings',
-                    'Case',      // SelectBuilder throws Forbidden -> must skip, not 500
+                    'NotImplScope',   // checkScope throws NotImplemented -> must skip cleanly
+                    'Stream',         // entity=false -> must skip
+                    'DisabledEntity', // disabled=true -> must skip
+                    'MissingScope',   // null metadata -> must skip
+                    'Case',           // SelectBuilder throws Forbidden -> must skip, not 500
                     'Account',
-                    'Account',   // Duplicate -> must appear only once in UNION
+                    'Account',        // Duplicate -> must appear only once in UNION
                     '',
                 ],
             ]),
@@ -439,13 +428,12 @@ class GlobalSearchSecurityTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // 4. Readable personName + SELECT DISTINCT, forbidden name/status, non-selectable attributes & custom order fallback
+    // 4. Readable personName + SELECT DISTINCT, forbidden name/status/person parts & field/attribute ACLs
     // -------------------------------------------------------------------------
 
-    public function testFindPreservesPersonNameSelectUnderDistinctAndEnforcesSelectabilityAndFieldAcls(): void
+    public function testFindPreservesPersonNameSelectUnderDistinctAndEnforcesFieldAndAttributeAcls(): void
     {
-        // 1. Contact: readable personName (notStorable with array 'select' + custom 'order') + DISTINCT query
-        //    MUST include 'firstName' and 'lastName' in UNION subquery select so MySQL ONLY_FULL_GROUP_BY & PostgreSQL succeed!
+        // 1. Contact: readable personName + DISTINCT -> includes 'name', 'firstName', 'lastName' in UNION subquery.
         $contactDefs = $this->createEntityDefsMock(
             hasNameField: true,
             nameNotStorable: true,
@@ -456,7 +444,7 @@ class GlobalSearchSecurityTest extends TestCase
             nameFieldType: FieldType::PERSON_NAME,
             hasPersonParts: true,
         );
-        // 2. Lead: personName with name & status READ-FORBIDDEN -> MUST use ['id', 'name'] and ['VALUE:', 'firstName'/'lastName']!
+        // 2. Lead: personName with name & status READ-FORBIDDEN -> MUST use ['id', 'name'], ['VALUE:', 'firstName'/'lastName'], ['VALUE:', 'status']!
         $leadDefs = $this->createEntityDefsMock(
             hasNameField: true,
             nameNotStorable: true,
@@ -465,38 +453,24 @@ class GlobalSearchSecurityTest extends TestCase
             statusField: 'status',
             hasPersonParts: true,
         );
-        // 3. Ticket: lacks 'name', has readable storable 'status'.
+        // 3. Ticket: lacks 'name', has readable 'status'.
         $ticketDefs = $this->createEntityDefsMock(hasNameField: false, statusField: 'status');
-        // 4. BadNameA: notStorable name with falsy select=[] + notStorable statusField with select=null -> BOTH omitted!
-        $badNameADefs = $this->createEntityDefsMock(
+        // 4. PartialPerson: personName where firstName is forbidden by attribute ACL -> name must NOT be exposed, firstName must be ['VALUE:', 'firstName']!
+        $partialPersonDefs = $this->createEntityDefsMock(
             hasNameField: true,
             nameNotStorable: true,
-            nameParams: ['select' => []],
-            statusField: 'status',
-            statusNotStorable: true,
-        );
-        // 5. BadNameB: name with noSelect=true or source='custom' -> omitted!
-        $badNameBDefs = $this->createEntityDefsMock(
-            hasNameField: true,
-            nameNotStorable: false,
-            nameParams: ['source' => 'custom'],
-        );
-        // 6. CustomOrder: non-person entity with custom 'order' param on 'name' under DISTINCT -> falls back to order('id')!
-        $customOrderDefs = $this->createEntityDefsMock(
-            hasNameField: true,
-            nameParams: ['order' => ['order' => [['otherCol', '{direction}']]]],
+            nameFieldType: FieldType::PERSON_NAME,
+            hasPersonParts: true,
         );
 
         $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->willReturnCallback(
-            static fn (string $et): ?EntityDefs => match ($et) {
+        $defs->method('getEntity')->willReturnCallback(
+            static fn (string $et): EntityDefs => match ($et) {
                 'Contact' => $contactDefs,
                 'Lead' => $leadDefs,
                 'Ticket' => $ticketDefs,
-                'BadNameA' => $badNameADefs,
-                'BadNameB' => $badNameBDefs,
-                'CustomOrder' => $customOrderDefs,
-                default => null,
+                'PartialPerson' => $partialPersonDefs,
+                default => throw new RuntimeException("Unexpected getEntity: {$et}"),
             }
         );
 
@@ -505,8 +479,7 @@ class GlobalSearchSecurityTest extends TestCase
             ['id' => 'c1', 'entityType' => 'Contact'],
             ['id' => 'l1', 'entityType' => 'Lead'],
             ['id' => 't1', 'entityType' => 'Ticket'],
-            ['id' => 'a1', 'entityType' => 'BadNameA'],
-            ['id' => 'b1', 'entityType' => 'BadNameB'],
+            ['id' => 'p1', 'entityType' => 'PartialPerson'],
         ];
         $rowIdx = 0;
 
@@ -529,13 +502,13 @@ class GlobalSearchSecurityTest extends TestCase
 
         $capturedHydrationSelects = [];
         $repos = [];
-        foreach (['Contact' => 'c1', 'Lead' => 'l1', 'Ticket' => 't1', 'BadNameA' => 'a1', 'BadNameB' => 'b1', 'CustomOrder' => 'co1'] as $et => $eid) {
+        foreach (['Contact' => 'c1', 'Lead' => 'l1', 'Ticket' => 't1', 'PartialPerson' => 'p1'] as $et => $eid) {
             $e = $this->createMock(Entity::class);
             $e->method('getId')->willReturn($eid);
             $rdbSb = $this->createMock(RDBSelectBuilder::class);
-            $rdbSb->expects($this->never())->method('findOne');
-            $rdbSb->method('where')->willReturnSelf();
-            $rdbSb->method('find')->willReturn(new EntityCollection([$e], $et));
+            $rdbSb->expects($this->once())->method('where')->with([Attribute::ID => $eid])->willReturnSelf();
+            $rdbSb->expects($this->once())->method('findOne')->willReturn($e);
+            $rdbSb->expects($this->never())->method('find');
 
             $repo = $this->createMock(RDBRepository::class);
             $repo->method('select')->willReturnCallback(
@@ -552,35 +525,28 @@ class GlobalSearchSecurityTest extends TestCase
         $em->method('getDefs')->willReturn($defs);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($executor);
-        $em->method('hasRepository')->willReturn(true);
-        $em->method('getRepository')->willReturnCallback(static fn (string $et): RDBRepository => $repos[$et]);
         $em->method('getRDBRepository')->willReturnCallback(static fn (string $et): RDBRepository => $repos[$et]);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
-        $acl->method('getScopeForbiddenFieldList')->willReturnMap([
-            ['Contact', Table::ACTION_READ, []],
-            ['Lead', Table::ACTION_READ, [Field::NAME, 'status']],
-            ['Ticket', Table::ACTION_READ, []],
-            ['BadNameA', Table::ACTION_READ, []],
-            ['BadNameB', Table::ACTION_READ, []],
-            ['CustomOrder', Table::ACTION_READ, []],
-        ]);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (string $et): array => $et === 'PartialPerson' ? ['firstName'] : []
+        );
+        $acl->method('getScopeForbiddenFieldList')->willReturnCallback(
+            static fn (string $et): array => $et === 'Lead' ? [Field::NAME, 'status'] : []
+        );
 
         $metadata = $this->createMetadataFromMap([
-            'scopes.Contact.entity' => true,
-            'scopes.Lead.entity' => true,
+            'scopes.Contact' => ['entity' => true],
+            'scopes.Lead' => ['entity' => true],
             'scopes.Lead.statusField' => 'status',
-            'scopes.Ticket.entity' => true,
+            'scopes.Ticket' => ['entity' => true],
             'scopes.Ticket.statusField' => 'status',
-            'scopes.BadNameA.entity' => true,
-            'scopes.BadNameA.statusField' => 'status',
-            'scopes.BadNameB.entity' => true,
-            'scopes.CustomOrder.entity' => true,
+            'scopes.PartialPerson' => ['entity' => true],
         ]);
 
         $recordService = $this->createMock(RecordService::class);
-        $recordService->expects($this->exactly(5))->method('prepareEntityForOutput');
+        $recordService->expects($this->exactly(4))->method('prepareEntityForOutput');
         $serviceContainer = $this->createMock(ServiceContainer::class);
         $serviceContainer->method('get')->willReturn($recordService);
 
@@ -589,66 +555,69 @@ class GlobalSearchSecurityTest extends TestCase
             $metadata,
             $acl,
             $this->createConfigFromMap([
-                'globalSearchEntityList' => ['Contact', 'Lead', 'Ticket', 'BadNameA', 'BadNameB', 'CustomOrder'],
+                'globalSearchEntityList' => ['Contact', 'Lead', 'Ticket', 'PartialPerson'],
             ]),
-            $this->createPassthroughSelectBuilderFactory(distinctEntityTypes: ['Contact', 'CustomOrder']),
+            $this->createPassthroughSelectBuilderFactory(distinctEntityTypes: ['Contact']),
             serviceContainer: $serviceContainer,
         );
 
         $result = $service->find('test', 0, 10);
-        $this->assertCount(5, $result->getCollection());
+        $this->assertCount(4, $result->getCollection());
 
         $this->assertInstanceOf(Union::class, $capturedUnion);
         /** @var Select[] $subQueries */
         $subQueries = $capturedUnion->getRaw()['queries'];
-        $this->assertCount(6, $subQueries);
+        $this->assertCount(4, $subQueries);
 
         // Contact (index 0): readable personName + DISTINCT -> selects 'name', 'firstName', 'lastName' and orders by 'name'.
         $contactSelect = $subQueries[0]->getRaw()['select'] ?? [];
         $this->assertContains(Field::NAME, $contactSelect);
         $this->assertContains('firstName', $contactSelect);
         $this->assertContains('lastName', $contactSelect);
-        $this->assertCount(7, $contactSelect);
+        $this->assertCount(8, $contactSelect);
 
-        // Lead (index 1): forbidden personName -> selects ['id', 'name'], ['VALUE:', 'firstName'], ['VALUE:', 'lastName'].
+        // Lead (index 1): forbidden personName & status -> selects ['id', 'name'], ['VALUE:', 'firstName'], ['VALUE:', 'lastName'], ['VALUE:', 'status'].
         $leadSelect = $subQueries[1]->getRaw()['select'] ?? [];
         $this->assertContains([Attribute::ID, Field::NAME], $leadSelect);
         $this->assertNotContains(Field::NAME, $leadSelect);
         $this->assertContains(['VALUE:', 'firstName'], $leadSelect);
         $this->assertContains(['VALUE:', 'lastName'], $leadSelect);
+        $this->assertContains(['VALUE:', 'status'], $leadSelect);
         $this->assertNotContains('firstName', $leadSelect);
         $this->assertNotContains('lastName', $leadSelect);
-        $this->assertCount(7, $leadSelect);
+        $this->assertCount(8, $leadSelect);
 
-        // Ticket (2), BadNameA (3), BadNameB (4): all select ['id', 'name'] and keep exact 7-column UNION width.
-        foreach ([2, 3, 4] as $idx) {
-            $sqSelect = $subQueries[$idx]->getRaw()['select'] ?? [];
-            $this->assertContains([Attribute::ID, Field::NAME], $sqSelect);
-            $this->assertNotContains(Field::NAME, $sqSelect);
-            $this->assertCount(7, $sqSelect);
-        }
+        // Ticket (index 2): lacks 'name', readable 'status' -> selects ['id', 'name'] and ['status', 'status'].
+        $ticketSelect = $subQueries[2]->getRaw()['select'] ?? [];
+        $this->assertContains([Attribute::ID, Field::NAME], $ticketSelect);
+        $this->assertNotContains(Field::NAME, $ticketSelect);
+        $this->assertContains(['status', 'status'], $ticketSelect);
+        $this->assertCount(8, $ticketSelect);
 
-        // CustomOrder (index 5): non-person with custom order param under DISTINCT -> falls back to ORDER BY id!
-        $customOrderBy = $subQueries[5]->getRaw()['orderBy'] ?? [];
-        $this->assertSame([[Attribute::ID, 'ASC']], $customOrderBy);
+        // PartialPerson (index 3): forbidden firstName -> 'name' & 'firstName' masked, 'lastName' allowed.
+        $partialSelect = $subQueries[3]->getRaw()['select'] ?? [];
+        $this->assertContains([Attribute::ID, Field::NAME], $partialSelect);
+        $this->assertNotContains(Field::NAME, $partialSelect);
+        $this->assertContains(['VALUE:', 'firstName'], $partialSelect);
+        $this->assertNotContains('firstName', $partialSelect);
+        $this->assertCount(8, $partialSelect);
 
-        // Hydration selects respect selectability & field READ ACLs:
+        // Hydration selects respect field & attribute READ ACLs:
         $this->assertSame([Attribute::ID, Field::NAME], $capturedHydrationSelects['Contact'] ?? null);
         $this->assertSame([Attribute::ID], $capturedHydrationSelects['Lead'] ?? null);
         $this->assertSame([Attribute::ID, 'status'], $capturedHydrationSelects['Ticket'] ?? null);
-        $this->assertSame([Attribute::ID], $capturedHydrationSelects['BadNameA'] ?? null);
-        $this->assertSame([Attribute::ID], $capturedHydrationSelects['BadNameB'] ?? null);
+        $this->assertSame([Attribute::ID], $capturedHydrationSelects['PartialPerson'] ?? null);
     }
 
     // -------------------------------------------------------------------------
-    // 5. Batch hydration: eliminates N+1, preserves UNION order, deduplicates rows, validates entityType & pagination
+    // 5. Hybrid batch hydration: findOne for 1 ID, find for >1 IDs, preserves UNION order, deduplicates rows, validates entityType & pagination
     // -------------------------------------------------------------------------
 
     public function testFindBatchHydratesDeduplicatesPreservesUnionOrderAndNoCountPagination(): void
     {
         $defsObj = $this->createEntityDefsMock(hasNameField: true);
         $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->willReturn($defsObj);
+        $defs->method('getEntity')->willReturn($defsObj);
 
         // maxSize = 2 -> UNION returns 3 valid distinct rows (maxSize + 1) plus a duplicate and an unexpected User row!
         $rows = [
@@ -678,6 +647,7 @@ class GlobalSearchSecurityTest extends TestCase
         $c1 = $this->createMock(Entity::class);
         $c1->method('getId')->willReturn('c1');
 
+        // >1 IDs -> batch hydration via find()
         $accountSb = $this->createMock(RDBSelectBuilder::class);
         $accountSb->expects($this->never())->method('findOne');
         $accountSb->expects($this->once())->method('where')->with([Attribute::ID => ['a2', 'a1']])->willReturnSelf();
@@ -686,10 +656,11 @@ class GlobalSearchSecurityTest extends TestCase
         $accountRepo = $this->createMock(RDBRepository::class);
         $accountRepo->expects($this->once())->method('select')->with([Attribute::ID, Field::NAME])->willReturn($accountSb);
 
+        // 1 ID -> single-row hydration via findOne()
         $contactSb = $this->createMock(RDBSelectBuilder::class);
-        $contactSb->expects($this->never())->method('findOne');
-        $contactSb->expects($this->once())->method('where')->with([Attribute::ID => ['c1']])->willReturnSelf();
-        $contactSb->expects($this->once())->method('find')->willReturn(new EntityCollection([$c1], 'Contact'));
+        $contactSb->expects($this->never())->method('find');
+        $contactSb->expects($this->once())->method('where')->with([Attribute::ID => 'c1'])->willReturnSelf();
+        $contactSb->expects($this->once())->method('findOne')->willReturn($c1);
 
         $contactRepo = $this->createMock(RDBRepository::class);
         $contactRepo->expects($this->once())->method('select')->with([Attribute::ID, Field::NAME])->willReturn($contactSb);
@@ -698,14 +669,6 @@ class GlobalSearchSecurityTest extends TestCase
         $em->method('getDefs')->willReturn($defs);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($executor);
-        $em->method('hasRepository')->willReturn(true);
-        $em->method('getRepository')->willReturnCallback(
-            static fn (string $et): RDBRepository => match ($et) {
-                'Account' => $accountRepo,
-                'Contact' => $contactRepo,
-                default => throw new RuntimeException("Must never fetch unexpected repository: {$et}"),
-            }
-        );
         $em->method('getRDBRepository')->willReturnCallback(
             static fn (string $et): RDBRepository => match ($et) {
                 'Account' => $accountRepo,
@@ -715,12 +678,13 @@ class GlobalSearchSecurityTest extends TestCase
         );
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
         $acl->method('getScopeForbiddenFieldList')->willReturn([]);
 
         $metadata = $this->createMetadataFromMap([
-            'scopes.Account.entity' => true,
-            'scopes.Contact.entity' => true,
+            'scopes.Account' => ['entity' => true],
+            'scopes.Contact' => ['entity' => true],
         ]);
 
         $preparedIds = [];

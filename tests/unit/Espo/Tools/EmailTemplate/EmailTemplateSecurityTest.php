@@ -36,6 +36,7 @@ use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Api\Request;
+use Espo\Core\ApplicationState;
 use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Binding\BindingData;
@@ -57,6 +58,7 @@ use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\ServiceFactory;
 use Espo\Core\ServiceFactory as CoreServiceFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\FieldUtil;
@@ -251,6 +253,14 @@ class EmailTemplateSecurityTest extends TestCase
         return $formatter;
     }
 
+    private function createUserAclManagerProvider(AclManager $aclManager): UserAclManagerProvider
+    {
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->method('get')->willReturn($aclManager);
+
+        return $provider;
+    }
+
     /**
      * @param array<string, mixed> $overrides
      */
@@ -293,11 +303,18 @@ class EmailTemplateSecurityTest extends TestCase
             $entityMapProvider->method('get')->willReturn([]);
         }
 
-        $recordServiceFactory = $overrides['recordServiceFactory'] ?? $this->createMock(ServiceFactory::class);
-        $metadata = array_key_exists('metadata', $overrides) ? $overrides['metadata'] : null;
+        $userAclManagerProvider = array_key_exists('userAclManagerProvider', $overrides)
+            ? $overrides['userAclManagerProvider']
+            : $this->createUserAclManagerProvider($aclManager);
+        $recordServiceFactory = array_key_exists('recordServiceFactory', $overrides)
+            ? $overrides['recordServiceFactory']
+            : null;
+        $metadata = array_key_exists('metadata', $overrides)
+            ? $overrides['metadata']
+            : null;
         $injectableFactory = array_key_exists('injectableFactory', $overrides) ? $overrides['injectableFactory'] : null;
 
-        return new Processor(
+        $processor = new Processor(
             $formatter,
             $entityManager,
             $aclManager,
@@ -308,10 +325,16 @@ class EmailTemplateSecurityTest extends TestCase
             $htmlizerFactory,
             $placeholdersProvider,
             $entityMapProvider,
+            $userAclManagerProvider,
             $recordServiceFactory,
             $metadata,
-            $injectableFactory,
         );
+
+        if ($injectableFactory instanceof InjectableFactory) {
+            $processor->setInjectableFactory($injectableFactory);
+        }
+
+        return $processor;
     }
 
     // -------------------------------------------------------------------------
@@ -406,10 +429,8 @@ class EmailTemplateSecurityTest extends TestCase
         $entityManager->method('getEntityById')->with(Account::ENTITY_TYPE, 'acc-1')->willReturn($account);
 
         $recordService = $this->createMock(RecordService::class);
-        $recordService->expects($this->never())->method('loadAdditionalFields');
-
         $recordServiceContainer = $this->createMock(ServiceContainer::class);
-        $recordServiceContainer->expects($this->never())->method('get');
+        $recordServiceContainer->method('get')->with(Account::ENTITY_TYPE)->willReturn($recordService);
 
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('getScopeRestrictedAttributeList')->willReturn([]);
@@ -989,7 +1010,8 @@ class EmailTemplateSecurityTest extends TestCase
             ->willReturnCallback(static fn (User $u, string $scope, string $field): bool =>
                 $field !== 'deniedByCheckField');
         $aclManager->method('checkEntityRead')
-            ->willReturn(true);
+            ->willReturnCallback(static fn (User $u, Entity $subject): bool =>
+                $subject === $account);
         $aclManager->method('tryCheck')
             ->willReturnCallback(static fn (User $u, string|Entity $subject): bool =>
                 $subject === $account);
@@ -1100,7 +1122,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $serviceContainer,
             $metadata,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($aclManager),
         );
 
         $result = $provider->get($contact, $user, false);
@@ -1142,7 +1164,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $serviceContainer,
             $metadata,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($aclManager),
         );
 
         $this->assertSame([], $provider->get($unsavedContact, $user, false));
@@ -1183,7 +1205,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $this->createMock(ServiceContainer::class),
             $metadata,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($aclManager),
         );
         $this->assertSame([], $provider1->get($contact, $user, false));
 
@@ -1204,7 +1226,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $this->createMock(ServiceContainer::class),
             $metadata,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($aclManager),
         );
         $this->assertSame([], $provider2->get($contact, $user, false));
     }
@@ -1250,11 +1272,10 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('checkLink')
             ->willReturnCallback(static fn (User $u, string $scope, string $link): bool =>
                 $link !== 'blockedLink');
-        $aclManager->method('checkEntityRead')->willThrowException(new NotImplemented());
         $aclManager->expects($this->once())
-            ->method('tryCheck')
-            ->with($user, $account, Table::ACTION_READ)
-            ->willReturn(false);
+            ->method('checkEntityRead')
+            ->with($user, $account)
+            ->willThrowException(new NotImplemented());
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')
@@ -1280,8 +1301,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $serviceContainer,
             $metadata,
-            $recordServiceFactory,
-            $user,
+            $this->createUserAclManagerProvider($aclManager),
         );
 
         $this->assertSame([], $provider->get($contact, $user, true));
@@ -1725,12 +1745,6 @@ class EmailTemplateSecurityTest extends TestCase
             ->willReturnCallback(static function () use (&$callOrder): void {
                 $callOrder[] = 'loadAdditionalFields';
             });
-        $recordService->expects($this->once())
-            ->method('prepareEntityForOutput')
-            ->with($account)
-            ->willReturnCallback(static function () use (&$callOrder): void {
-                $callOrder[] = 'prepareEntityForOutput';
-            });
 
         $recordServiceContainer = $this->createMock(ServiceContainer::class);
         $recordServiceContainer->method('get')->with(Account::ENTITY_TYPE)->willReturn($recordService);
@@ -1741,8 +1755,15 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
         $aclManager->method('tryCheck')
-            ->willReturnCallback(static function (User $u, string|Entity $subject, ?string $action) use (&$callOrder, $targetUser): bool {
-                $callOrder[] = is_string($subject) ? "scope:$subject:$action" : "entity:{$subject->getEntityType()}:$action";
+            ->willReturnCallback(static function (User $u, string|Entity $subject, ?string $action = null) use (&$callOrder, $targetUser): bool {
+                $label = is_string($subject) ? "scope:{$subject}" : "entity:{$subject->getEntityType()}";
+                $callOrder[] = "{$label}:{$action}";
+
+                return $u === $targetUser;
+            });
+        $aclManager->method('checkEntityRead')
+            ->willReturnCallback(static function (User $u, Entity $subject) use (&$callOrder, $targetUser): bool {
+                $callOrder[] = "entity:{$subject->getEntityType()}:read";
 
                 return $u === $targetUser;
             });
@@ -1766,13 +1787,7 @@ class EmailTemplateSecurityTest extends TestCase
         $this->assertSame('Allowed Corp', $result->getSubject());
         $this->assertSame('Allowed Corp', $result->getBody());
         $this->assertSame(
-            [
-                'scope:Account:read',
-                'getEntityById',
-                'entity:Account:read',
-                'loadAdditionalFields',
-                'prepareEntityForOutput',
-            ],
+            ['scope:Account:read', 'getEntityById', 'entity:Account:read', 'loadAdditionalFields'],
             $callOrder
         );
     }
@@ -1809,7 +1824,7 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('checkField')->with($user, Contact::ENTITY_TYPE, 'account')->willReturn(true);
         $aclManager->method('checkLink')->with($user, Contact::ENTITY_TYPE, 'account')->willReturn(true);
-        $aclManager->method('tryCheck')->with($user, $account, Table::ACTION_READ)->willReturn(true);
+        $aclManager->method('checkEntityRead')->with($user, $account)->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')
@@ -1835,8 +1850,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $serviceContainer,
             $metadata,
-            $recordServiceFactory,
-            $user,
+            $this->createUserAclManagerProvider($aclManager),
         );
 
         $result = $provider->get($contact, $user, true);
@@ -1930,6 +1944,7 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
 
         $processor = $this->createProcessor([
@@ -2052,6 +2067,7 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
@@ -2146,6 +2162,7 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
@@ -2234,6 +2251,7 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
         $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
@@ -2292,7 +2310,7 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('checkField')->willReturn(true);
         $aclManager->method('checkLink')->willReturn(true);
-        $aclManager->method('tryCheck')->with($targetUser, $account, Table::ACTION_READ)->willReturn(true);
+        $aclManager->method('checkEntityRead')->with($targetUser, $account)->willReturn(true);
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')
@@ -2312,21 +2330,23 @@ class EmailTemplateSecurityTest extends TestCase
         $recordService->expects($this->once())->method('loadAdditionalFields')->with($account);
 
         $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->expects($this->never())->method('get');
+        $serviceContainer->expects($this->once())->method('get')->with(Account::ENTITY_TYPE)->willReturn($recordService);
 
-        $recordServiceFactory = $this->createMock(ServiceFactory::class);
-        $recordServiceFactory->expects($this->once())
-            ->method('createForUser')
-            ->with(Account::ENTITY_TYPE, $targetUser)
-            ->willReturn($recordService);
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->expects($this->once())
+            ->method('get')
+            ->with($targetUser)
+            ->willReturn($aclManager);
+
+        $containerAclManager = $this->createMock(AclManager::class);
+        $containerAclManager->expects($this->never())->method('checkEntityRead');
 
         $provider = new EntityMapProvider(
             $entityManager,
-            $aclManager,
+            $containerAclManager,
             $serviceContainer,
             $metadata,
-            $recordServiceFactory,
-            $adminUser,
+            $userAclManagerProvider,
         );
 
         $result = $provider->get($contact, $targetUser, true);
@@ -2334,7 +2354,7 @@ class EmailTemplateSecurityTest extends TestCase
         $this->assertSame([Account::ENTITY_TYPE => $account], $result);
     }
 
-    public function testDiAutowiringInjectsServiceFactoryAndMetadataIntoEmailTemplateClasses(): void
+    public function testDiAutowiringInjectsUserAclManagerProviderAndMetadataIntoEmailTemplateClasses(): void
     {
         $bindingData = new BindingData();
         $binder = new Binder($bindingData);
@@ -2343,6 +2363,7 @@ class EmailTemplateSecurityTest extends TestCase
 
         $metadata = $this->createMock(Metadata::class);
         $services = [
+            'applicationState' => $this->createMock(ApplicationState::class),
             'entityManager' => $this->createMock(EntityManager::class),
             'aclManager' => $this->createMock(AclManager::class),
             'acl' => $this->createMock(Acl::class),
@@ -2374,17 +2395,11 @@ class EmailTemplateSecurityTest extends TestCase
         $entityMapProvider = $injectableFactory->create(EntityMapProvider::class);
         $insertFieldService = $injectableFactory->create(InsertFieldService::class);
 
-        $procFactoryProp = new ReflectionProperty($processor, 'recordServiceFactory');
-        $this->assertInstanceOf(ServiceFactory::class, $procFactoryProp->getValue($processor));
-
-        $procMetaProp = new ReflectionProperty($processor, 'metadata');
-        $this->assertSame($metadata, $procMetaProp->getValue($processor));
-
         $procIfProp = new ReflectionProperty($processor, 'injectableFactory');
         $this->assertSame($injectableFactory, $procIfProp->getValue($processor));
 
-        $empFactoryProp = new ReflectionProperty($entityMapProvider, 'recordServiceFactory');
-        $this->assertInstanceOf(ServiceFactory::class, $empFactoryProp->getValue($entityMapProvider));
+        $empUampProp = new ReflectionProperty($entityMapProvider, 'userAclManagerProvider');
+        $this->assertInstanceOf(UserAclManagerProvider::class, $empUampProp->getValue($entityMapProvider));
 
         $ifMetaProp = new ReflectionProperty($insertFieldService, 'metadata');
         $this->assertSame($metadata, $ifMetaProp->getValue($insertFieldService));
@@ -2412,9 +2427,13 @@ class EmailTemplateSecurityTest extends TestCase
             ->willReturnCallback(static fn (string $t): bool => $t === Note::ENTITY_TYPE);
         $entityManager->method('getRepository')->with(Note::ENTITY_TYPE)->willReturn($rdbRepo);
 
-        // Simulate RecordService::prepareEntityForOutput leaving Note unfiltered (admin container user)
+        // Hardening's Record\ServiceFactory::createForUser() binds User + Acl + OutputFilterProvider in a single pass.
         $noteRecordService = $this->createMock(RecordService::class);
-        $noteRecordService->expects($this->once())->method('prepareEntityForOutput');
+        $noteRecordService->expects($this->once())
+            ->method('prepareEntityForOutput')
+            ->willReturnCallback(static function (Entity $e): void {
+                $e->clear('post');
+            });
 
         $recordServiceFactory = $this->createMock(ServiceFactory::class);
         $recordServiceFactory->expects($this->once())
@@ -2422,51 +2441,31 @@ class EmailTemplateSecurityTest extends TestCase
             ->with(Note::ENTITY_TYPE, $restrictedUser)
             ->willReturn($noteRecordService);
 
-        $userAcl = $this->createMock(Acl::class);
+        $recordServiceContainer = $this->createMock(ServiceContainer::class);
+        $recordServiceContainer->expects($this->never())->method('get');
+
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('getScopeRestrictedAttributeList')->willReturn([]);
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
-        $aclManager->expects($this->once())
-            ->method('createUserAcl')
-            ->with($restrictedUser)
-            ->willReturn($userAcl);
-
-        $noteOutputFilter = $this->createMock(OutputFilter::class);
-        $noteOutputFilter->expects($this->once())
-            ->method('filter')
-            ->willReturnCallback(static function (Entity $e): void {
-                $e->clear('post');
-            });
-
-        $filterProvider = $this->createMock(OutputFilterProvider::class);
-        $filterProvider->expects($this->once())
-            ->method('get')
-            ->with(Note::ENTITY_TYPE)
-            ->willReturn([$noteOutputFilter]);
-
-        $capturedBinding = null;
-        $injectableFactory = $this->createMock(InjectableFactory::class);
-        $injectableFactory->expects($this->once())
-            ->method('createWithBinding')
-            ->willReturnCallback(
-                function (string $className, BindingContainer $binding) use (&$capturedBinding, $filterProvider): object {
-                    $this->assertSame(OutputFilterProvider::class, $className);
-                    $capturedBinding = $binding;
-
-                    return $filterProvider;
-                }
-            );
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturn(true);
 
+        // When recordServiceFactory is resolved lazily via InjectableFactory, createForUser() runs ONCE (no double filtering).
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->expects($this->once())
+            ->method('create')
+            ->with(ServiceFactory::class)
+            ->willReturn($recordServiceFactory);
+
         $processor = $this->createProcessor([
             'entityManager' => $entityManager,
             'aclManager' => $aclManager,
-            'recordServiceFactory' => $recordServiceFactory,
+            'recordServiceContainer' => $recordServiceContainer,
             'metadata' => $metadata,
             'injectableFactory' => $injectableFactory,
             'user' => $adminUser,
@@ -2480,13 +2479,42 @@ class EmailTemplateSecurityTest extends TestCase
 
         $this->assertSame('{Note.post}', $result->getSubject());
         $this->assertSame('{Parent.post}', $result->getBody());
-        // Original caller Note must stay unmutated
+        // Original caller Note must stay unmutated.
         $this->assertSame('Stream Secret', $note->get('post'));
 
-        // Verify OutputFilterProvider received restrictedUser & userAcl bindings
-        $this->assertInstanceOf(BindingContainer::class, $capturedBinding);
-        $this->assertSame($restrictedUser, $capturedBinding->getByInterface(User::class)->getValue());
-        $this->assertSame($userAcl, $capturedBinding->getByInterface(Acl::class)->getValue());
+        // Legacy 10-arg constructor (no ServiceFactory & no InjectableFactory):
+        // Must NEVER call ambient container user's RecordService::prepareEntityForOutput(),
+        // and must still strip $restrictedUser's forbidden attributes using resolved UserAclManagerProvider.
+        $legacyRecordServiceContainer = $this->createMock(ServiceContainer::class);
+        $legacyRecordServiceContainer->expects($this->never())->method('get');
+
+        $legacyAclManager = $this->createMock(AclManager::class);
+        $legacyAclManager->method('getScopeRestrictedAttributeList')->willReturn([]);
+        $legacyAclManager->method('getScopeForbiddenAttributeList')
+            ->willReturnCallback(static fn (User $u, string $scope): array =>
+                $u === $restrictedUser && $scope === Note::ENTITY_TYPE ? ['post'] : []);
+        $legacyAclManager->method('getScopeRestrictedLinkList')->willReturn([]);
+        $legacyAclManager->method('getScopeForbiddenLinkList')->willReturn([]);
+        $legacyAclManager->method('checkEntityRead')->willReturn(true);
+        $legacyAclManager->method('tryCheck')->willReturn(true);
+
+        $legacyProcessor = $this->createProcessor([
+            'entityManager' => $entityManager,
+            'aclManager' => $legacyAclManager,
+            'recordServiceContainer' => $legacyRecordServiceContainer,
+            'metadata' => $metadata,
+            'user' => $adminUser,
+        ]);
+
+        $legacyResult = $legacyProcessor->process(
+            $this->createTestTemplate('{Note.post}', '{Parent.post}'),
+            Params::create()->withApplyAcl(true),
+            Data::create()->withUser($restrictedUser)->withParent($note),
+        );
+
+        $this->assertSame('{Note.post}', $legacyResult->getSubject());
+        $this->assertSame('{Parent.post}', $legacyResult->getBody());
+        $this->assertSame('Stream Secret', $note->get('post'));
     }
 
     // -------------------------------------------------------------------------
@@ -2848,6 +2876,7 @@ class EmailTemplateSecurityTest extends TestCase
         $acl2->method('getScopeRestrictedLinkList')->willReturn([]);
         $acl2->method('getScopeForbiddenLinkList')->willReturn([]);
         $acl2->method('checkField')->willReturn(true);
+        $acl2->method('checkEntityRead')->willReturn(true);
         $acl2->method('tryCheck')
             ->willReturnCallback(static fn (User $u, string|Entity $subject): bool =>
                 $subject instanceof Entity || $subject === Note::ENTITY_TYPE);
@@ -2915,7 +2944,7 @@ class EmailTemplateSecurityTest extends TestCase
             $acl1,
             $this->createMock(ServiceContainer::class),
             $meta1,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($acl1),
         );
         $this->assertSame([], $provider1->get($prefs, $user, false));
 
@@ -2959,7 +2988,7 @@ class EmailTemplateSecurityTest extends TestCase
             $acl1,
             $this->createMock(ServiceContainer::class),
             $meta2,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($acl1),
         );
         $this->assertSame([], $provider2->get($note, $user, false));
 
@@ -2998,10 +3027,8 @@ class EmailTemplateSecurityTest extends TestCase
 
         $rsc3 = $this->createMock(ServiceContainer::class);
         $rsc3->expects($this->never())->method('get');
-        $rsf3 = $this->createMock(ServiceFactory::class);
-        $rsf3->expects($this->never())->method('createForUser');
 
-        $provider3 = new EntityMapProvider($em3, $acl1, $rsc3, $meta3, $rsf3);
+        $provider3 = new EntityMapProvider($em3, $acl1, $rsc3, $meta3, $this->createUserAclManagerProvider($acl1));
         $res3 = $provider3->get($contact, $user, false);
 
         $this->assertSame(['EntityTeam' => $joinEntity], $res3);
@@ -3011,7 +3038,7 @@ class EmailTemplateSecurityTest extends TestCase
     // 13. Finding #5 — Correctness, API Compat, & Coverage Gaps
     // -------------------------------------------------------------------------
 
-    public function testProcessorPrepareAllowsSelfUserCopyWithSameIdInEntityHashAndParent(): void
+    public function testProcessorPrepareAllowsSelfUserCopyWithSameIdInEntityHash(): void
     {
         $user = $this->createTestUser('user-7', ['name' => 'Self Original']);
         $userCopy = $this->createTestUser('user-7', ['name' => 'Self Copy']);
@@ -3021,21 +3048,23 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
-        $aclManager->method('tryCheck')->willReturn(false);
+        $aclManager->method('checkEntityRead')->willReturn(false);
 
         $processor = $this->createProcessor([
             'aclManager' => $aclManager,
             'user' => $user,
         ]);
 
-        $template = $this->createTestTemplate('{Parent.name}', '{SelfAlias.name}');
+        $template = $this->createTestTemplate('{User.name}', '{SelfAlias.name}');
         $result = $processor->process(
             $template,
             Params::create()->withApplyAcl(true),
             Data::create()
                 ->withUser($user)
-                ->withParent($userCopy)
-                ->withEntityHash(['SelfAlias' => $userCopy]),
+                ->withEntityHash([
+                    User::ENTITY_TYPE => $userCopy,
+                    'SelfAlias' => $userCopy,
+                ]),
         );
 
         $this->assertSame('Self Copy', $result->getSubject());
@@ -3114,6 +3143,8 @@ class EmailTemplateSecurityTest extends TestCase
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
         $aclManager->method('getScopeRestrictedLinkList')->willReturn([]);
         $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclManager->method('checkEntityRead')
+            ->willReturnCallback(static fn (User $u, Entity $s): bool => $s === $allowedContact);
         $aclManager->method('tryCheck')
             ->willReturnCallback(static fn (User $u, string|Entity $s): bool => $s === $allowedContact);
 
@@ -3255,6 +3286,7 @@ class EmailTemplateSecurityTest extends TestCase
             ->method('checkField')
             ->with($user, Contact::ENTITY_TYPE, 'account')
             ->willReturn(false);
+        $aclManager->method('checkEntityRead')->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
 
         $recordService = $this->createMock(RecordService::class);
@@ -3325,7 +3357,7 @@ class EmailTemplateSecurityTest extends TestCase
             $aclManager,
             $this->createMock(ServiceContainer::class),
             $metadata,
-            $this->createMock(ServiceFactory::class),
+            $this->createUserAclManagerProvider($aclManager),
         );
 
         $this->assertSame([], $provider->get($contact, $user, true));

@@ -36,6 +36,7 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use DateTime;
+use DateTimeZone;
 
 /**
  * @noinspection PhpUnused
@@ -85,7 +86,7 @@ class AuthTokenControl implements JobDataLess
      */
     private function process(?string $portalId, int $lifetime, int $maxIdleTime, array $ignorePortalIds = []): void
     {
-        if (!$lifetime && !$maxIdleTime) {
+        if ($lifetime <= 0 && $maxIdleTime <= 0) {
             return;
         }
 
@@ -104,18 +105,29 @@ class AuthTokenControl implements JobDataLess
             ];
         }
 
-        if ($lifetime) {
-            $dt = new DateTime();
+        $utc = new DateTimeZone('UTC');
+        $expirationConditions = [];
+
+        if ($lifetime > 0) {
+            $dt = new DateTime('now', $utc);
             $dt->modify("-$lifetime minutes");
 
-            $whereClause['createdAt<'] = $dt->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
+            $expirationConditions['createdAt<'] = $dt->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
         }
 
-        if ($maxIdleTime) {
-            $dt = new DateTime();
+        if ($maxIdleTime > 0) {
+            $dt = new DateTime('now', $utc);
             $dt->modify("-$maxIdleTime minutes");
 
-            $whereClause['lastAccess<'] = $dt->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
+            $expirationConditions['lastAccess<'] = $dt->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
+        }
+
+        if (count($expirationConditions) === 1) {
+            $whereClause = array_merge($whereClause, $expirationConditions);
+        } else {
+            $whereClause[] = [
+                'OR' => $expirationConditions,
+            ];
         }
 
         $tokenList = $this->entityManager

@@ -47,6 +47,7 @@ use Espo\Tools\Pdf\IdDataMap;
 use Espo\Tools\Pdf\Params;
 use Espo\Tools\Pdf\TemplateWrapper;
 use Espo\Tools\Pdf\ZipContents;
+use Throwable;
 
 class MailMergeGenerator
 {
@@ -143,16 +144,28 @@ class MailMergeGenerator
         $relatedLink = $campaignId ?
             LinkParent::create(Campaign::ENTITY_TYPE, $campaignId) : null;
 
-        $attachment
-            ->setRelated($relatedLink)
-            ->setSize($contents->getStream()->getSize())
-            ->setRole(self::ATTACHMENT_MAIL_MERGE_ROLE)
-            ->setName($filename)
-            ->setType($type);
+        $stream = $contents->getStream();
 
-        $this->entityManager->saveEntity($attachment);
+        try {
+            $attachment
+                ->setRelated($relatedLink)
+                ->setSize($stream->getSize())
+                ->setRole(self::ATTACHMENT_MAIL_MERGE_ROLE)
+                ->setName($filename)
+                ->setType($type);
 
-        $this->fileStorageManager->putStream($attachment, $contents->getStream());
+            $this->entityManager->saveEntity($attachment);
+
+            try {
+                $this->fileStorageManager->putStream($attachment, $stream);
+            } catch (Throwable $e) {
+                $this->entityManager->removeEntity($attachment);
+
+                throw $e;
+            }
+        } finally {
+            $stream->close();
+        }
 
         return $attachment->getId();
     }

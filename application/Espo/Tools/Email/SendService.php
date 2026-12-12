@@ -36,6 +36,7 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\DateTime;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\Mail\Account\Account;
 use Espo\Core\Mail\Account\GroupAccount\Account as GroupAccount;
@@ -67,6 +68,7 @@ use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as StreamService;
 use Exception;
 use LogicException;
@@ -106,6 +108,22 @@ class SendService
         private GroupFolderApplier $groupFolderApplier,
     ) {}
 
+    private bool $revertOnError = true;
+
+    /**
+     * Returns a clone with error-revert behavior configured (used by SendScheduledEmails
+     * to keep DB status=Sending until processFail() atomically reverts status + sendAt).
+     *
+     * @internal
+     */
+    public function withRevertOnError(bool $revertOnError): self
+    {
+        $clone = clone $this;
+        $clone->revertOnError = $revertOnError;
+
+        return $clone;
+    }
+
     /**
      * Send an email entity.
      *
@@ -113,20 +131,24 @@ class SendService
      * @params ?User $user A user from what to send.
      *
      * @throws BadRequest If not valid.
+     * @throws Forbidden If sender is not allowed to use the from address.
      * @throws SendingError On error while sending.
      * @throws NoSmtp No SMTP settings.
      * @throws Error An error.
      */
     public function send(Email $entity, ?User $user = null): void
     {
+        $revertOnError = $this->revertOnError;
         if (in_array($entity->getStatus(), $this->notAllowedStatusList)) {
             throw new Error("Can't send email with status `{$entity->getStatus()}`.");
         }
 
-        if (!$this->fieldValidationManager->check($entity, 'to', 'required')) {
-            $entity->setStatus(Email::STATUS_DRAFT);
+        $entity->getToAddressList();
 
-            $this->entityManager->saveEntity($entity, [SaveOption::SILENT => true]);
+        if (!$this->fieldValidationManager->check($entity, 'to', 'required')) {
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity, onlyIfSending: false);
+            }
 
             throw new BadRequest("Empty To address.");
         }
@@ -154,33 +176,50 @@ class SendService
         $originalFromAddress = $entity->getFromAddress();
 
         if (!$originalFromAddress) {
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
+
             throw new Error("Email sending: Can't send with empty 'from' address.");
         }
 
         $fromAddress = strtolower($originalFromAddress);
 
         $isUserAddress = in_array($fromAddress, $userAddressList);
-        $isSystemAddress = $fromAddress === strtolower($systemFromAddress ?? '');
+        $isSystemAddress =
+            $systemFromAddress !== null &&
+            $systemFromAddress !== '' &&
+            $fromAddress === strtolower($systemFromAddress);
 
         $smtpParams = null;
         $personalAccount = null;
         $groupAccount = null;
+        $hasAuthorizedSharedAccount = false;
         $params = SenderParams::create();
 
-        if ($user && $isUserAddress) {
-            [$smtpParams, $personalAccount] = $this->getPersonalAccount($user, $originalFromAddress);
-        }
+        try {
+            if ($user && $isUserAddress) {
+                [$smtpParams, $personalAccount] = $this->getPersonalAccount($user, $originalFromAddress);
+            }
 
-        if ($user && $smtpParams) {
-            $sender->withSmtpParams($smtpParams);
-        }
-
-        if (!$smtpParams) {
-            [$smtpParams, $groupAccount] = $this->getGroupAccount($user, $originalFromAddress);
-
-            if ($smtpParams) {
+            if ($user && $smtpParams) {
                 $sender->withSmtpParams($smtpParams);
             }
+
+            if (!$smtpParams) {
+                [$smtpParams, $groupAccount, $hasAuthorizedSharedAccount] =
+                    $this->getGroupAccount($user, $originalFromAddress);
+
+                if ($smtpParams) {
+                    $sender->withSmtpParams($smtpParams);
+                }
+            }
+        } catch (Exception $e) {
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
+
+            throw $e;
         }
 
         if (!$smtpParams && $isSystemAddress) {
@@ -189,11 +228,33 @@ class SendService
 
         // Otherwise, allow users to send from the system SMTP with their own from-address.
         if (!$smtpParams && !$systemIsShared) {
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
+
             if ($isSystemAddress) {
                 throw new NoSmtp("Can not use system SMTP. System SMTP is not shared.");
             }
 
             throw new NoSmtp("No SMTP params for $fromAddress.");
+        }
+
+        if (
+            !$smtpParams &&
+            $user &&
+            !$user->isEffectiveAdmin() &&
+            !$isUserAddress &&
+            !$isSystemAddress
+        ) {
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
+
+            if ($hasAuthorizedSharedAccount) {
+                throw new NoSmtp("No SMTP params for $fromAddress.");
+            }
+
+            throw new Forbidden("Not allowed 'from' address.");
         }
 
         if (
@@ -209,22 +270,23 @@ class SendService
         $parentType = $entity->getParentType();
 
         if ($parentType && $parentId && $this->entityManager->hasRepository($parentType)) {
-            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+            $parentEntity = $this->entityManager->getEntityById($parentType, $parentId);
 
-            if (
-                $parent !== null &&
-                $user !== null &&
-                !$user->isEffectiveAdmin() &&
-                $user->getId() === $this->user->getId() &&
-                !$this->acl->tryCheck($parent, Table::ACTION_READ)
-            ) {
-                $parent = null;
+            if ($parentEntity && $this->acl->tryCheck($parentEntity, Table::ACTION_READ)) {
+                $parent = $parentEntity;
+                $params = $this->applyParent($parent, $params);
             }
-
-            $params = $this->applyParent($parent, $params);
         }
 
-        $this->validateEmailAddresses($entity);
+        try {
+            $this->validateEmailAddresses($entity);
+        } catch (Exception $e) {
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
+
+            throw $e;
+        }
 
         $messageContainer = new Sender\MessageContainer();
 
@@ -242,9 +304,9 @@ class SendService
         try {
             $sender->send($entity);
         } catch (Exception $e) {
-            $entity->setStatus(Email::STATUS_DRAFT);
-
-            $this->entityManager->saveEntity($entity, [SaveOption::SILENT => true]);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity, onlyIfSending: false);
+            }
 
             $this->log->error("Email sending error.", ['exception' => $e]);
 
@@ -272,12 +334,22 @@ class SendService
             }
         }
 
-        $this->entityManager->saveEntity($entity, [Email::SAVE_OPTION_IS_JUST_SENT => true]);
+        $saveOptions = [
+            Email::SAVE_OPTION_IS_JUST_SENT => true,
+        ];
+
+        $actorUser = $user ?? $this->user;
+
+        if ($actorUser->hasId()) {
+            $saveOptions[SaveOption::MODIFIED_BY_ID] = $actorUser->getId();
+        }
+
+        $this->entityManager->saveEntity($entity, $saveOptions);
 
         $this->store($messageContainer, $groupAccount, $personalAccount);
 
         if ($parent) {
-            $this->streamService->noteEmailSent($parent, $entity);
+            $this->streamService->noteEmailSent($parent, $entity, $actorUser);
         }
     }
 
@@ -378,8 +450,77 @@ class SendService
         return [$smtpParams, $personalAccount];
     }
 
+    private function revertSendingToDraft(Email $entity, bool $onlyIfSending = true): void
+    {
+        if ($entity->isNew() || !$entity->hasId()) {
+            return;
+        }
+
+        $currentStatus = $entity->getStatus();
+
+        if ($onlyIfSending && $currentStatus !== Email::STATUS_SENDING) {
+            return;
+        }
+
+        if (
+            $currentStatus === Email::STATUS_DRAFT &&
+            $entity->getFetched('status') === Email::STATUS_DRAFT
+        ) {
+            return;
+        }
+
+        $sendAt = $entity->getSendAt();
+        $clearSendAt = $sendAt !== null && $sendAt->toTimestamp() <= time();
+
+        $set = [
+            'status' => Email::STATUS_DRAFT,
+            'modifiedAt' => DateTime::createNow()->toString(),
+        ];
+
+        if ($clearSendAt) {
+            $set['sendAt'] = null;
+        }
+
+        $where = [
+            Attribute::ID => $entity->getId(),
+            Attribute::DELETED => false,
+        ];
+
+        if ($onlyIfSending || $currentStatus === Email::STATUS_SENDING) {
+            $where['status'] = Email::STATUS_SENDING;
+        } else {
+            $where['OR'] = [
+                ['status!=' => [Email::STATUS_SENT, Email::STATUS_ARCHIVED]],
+                ['status' => null],
+            ];
+        }
+
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(Email::ENTITY_TYPE)
+            ->set($set)
+            ->where($where)
+            ->build();
+
+        $updated = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($update)
+            ->rowCount();
+
+        if ($updated === 1) {
+            $entity->setFetched('status', Email::STATUS_DRAFT);
+            $entity->setStatus(Email::STATUS_DRAFT);
+
+            if ($clearSendAt) {
+                $entity->setFetched('sendAt', null);
+                $entity->setSendAt(null);
+            }
+        }
+    }
+
     /**
-     * @return array{?SmtpParams, ?Account}
+     * @return array{?SmtpParams, ?Account, bool}
      */
     private function getGroupAccount(?User $user, string $emailAddress): array
     {
@@ -388,123 +529,25 @@ class SendService
             $this->accountProvider->getGroup($emailAddress);
 
         if (!$groupAccount) {
-            return [null, null];
+            return [null, null, false];
         }
 
         $smtpParams = $groupAccount->getSmtpParams();
 
         if (!$smtpParams) {
-            return [null, null];
+            return [null, null, $user !== null];
         }
 
-        return [$smtpParams, $groupAccount];
+        return [$smtpParams, $groupAccount, $user !== null];
     }
 
     /**
-     * @throws BadRequest
      * @throws Forbidden
-     * @throws Error
      * @throws NotFound
-     * @throws NoSmtp
      */
-    public function sendTestEmail(SmtpParams $params, TestSendData $data): void
+    public function checkSendTestEmailAccess(TestSendData $data): void
     {
-        if ($this->user->isPortal()) {
-            throw new Forbidden();
-        }
-
-        $emailAddress = $data->getEmailAddress();
         $userId = $data->getUserId();
-        $type = $data->getType();
-        $id = $data->getId();
-
-        if ($id === '') {
-            $id = null;
-        }
-
-        $handlerClassName = null;
-        $storedSmtpServer = null;
-
-        if ($type === 'emailAccount') {
-            if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE)) {
-                throw new Forbidden();
-            }
-
-            if ($id !== null) {
-                /** @var ?EmailAccount $emailAccount */
-                $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
-
-                if (!$emailAccount) {
-                    throw new NotFound("EmailAccount not found.");
-                }
-
-                $assignedUserId = $emailAccount->getAssignedUser()?->getId();
-
-                if ($assignedUserId === null) {
-                    $rawAssignedUserId = $emailAccount->get('assignedUserId');
-                    $assignedUserId = is_string($rawAssignedUserId) ? $rawAssignedUserId : null;
-                }
-
-                if (
-                    !$this->user->isEffectiveAdmin() &&
-                    (
-                        $assignedUserId !== $this->user->getId() ||
-                        !$this->acl->checkEntityEdit($emailAccount)
-                    )
-                ) {
-                    throw new Forbidden();
-                }
-
-                $handlerClassName = $emailAccount->getSmtpHandlerClassName();
-                $storedSmtpServer = $emailAccount->getSmtpHost();
-            }
-        } else if ($type === 'inboundEmail') {
-            if (!$this->user->isEffectiveAdmin()) {
-                throw new Forbidden();
-            }
-
-            if ($id !== null) {
-                /** @var ?InboundEmail $inboundEmail */
-                $inboundEmail = $this->entityManager->getEntityById(InboundEmail::ENTITY_TYPE, $id);
-
-                if (!$inboundEmail) {
-                    throw new NotFound("InboundEmail not found.");
-                }
-
-                $handlerClassName = $inboundEmail->getSmtpHandlerClassName();
-                $storedSmtpServer = $inboundEmail->getSmtpHost();
-            }
-        } else if ($type === null || $type === '' || $type === 'system') {
-            if (!$this->user->isEffectiveAdmin()) {
-                throw new Forbidden();
-            }
-
-            $rawStoredSmtpServer = $this->config->get('smtpServer');
-            $storedSmtpServer = is_string($rawStoredSmtpServer) ? $rawStoredSmtpServer : null;
-        } else {
-            throw new BadRequest("Invalid test email type.");
-        }
-
-        if ($handlerClassName !== null && trim($handlerClassName) === '') {
-            $handlerClassName = null;
-        }
-
-        if ($handlerClassName !== null && $this->isSmtpServerMismatch($params->getServer(), $storedSmtpServer)) {
-            throw new Forbidden("SMTP server mismatch for stored handler.");
-        }
-
-        if ($params->useAuth() && $params->getPassword() === null) {
-            $obtainedPassword = $this->obtainSendTestEmailPassword($type, $id);
-
-            if (
-                $obtainedPassword !== null &&
-                $this->isSmtpServerMismatch($params->getServer(), $storedSmtpServer)
-            ) {
-                throw new Forbidden("SMTP server mismatch for stored credentials.");
-            }
-
-            $params = $params->withPassword($obtainedPassword);
-        }
 
         if (
             $userId &&
@@ -512,6 +555,38 @@ class SendService
             !$this->user->isEffectiveAdmin()
         ) {
             throw new Forbidden();
+        }
+
+        $this->assertSendTestEmailAccess($data->getType(), $data->getId());
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws Error
+     * @throws NotFound
+     * @throws NoSmtp
+     */
+    public function sendTestEmail(SmtpParams $params, TestSendData $data): void
+    {
+        $emailAddress = $data->getEmailAddress();
+        $userId = $data->getUserId();
+        $type = $data->getType();
+        $id = $data->getId();
+
+        if (
+            $userId &&
+            $userId !== $this->user->getId() &&
+            !$this->user->isEffectiveAdmin()
+        ) {
+            throw new Forbidden();
+        }
+
+        $emailAccount = $this->assertSendTestEmailAccess($type, $id);
+
+        if ($params->useAuth() && $params->getPassword() === null) {
+            $params = $params->withPassword(
+                $this->obtainSendTestEmailPassword($type, $id)
+            );
         }
 
         /** @var ?User $user */
@@ -531,7 +606,22 @@ class SendService
             ->setIsHtml(false)
             ->addToAddress($emailAddress);
 
-        if ($handlerClassName !== null && $id !== null) {
+        $handlerClassName = null;
+
+        if ($type === 'emailAccount' && $id) {
+            $handlerClassName = $emailAccount?->getSmtpHandlerClassName();
+        }
+
+        if ($type === 'inboundEmail' && $id) {
+            /** @var ?InboundEmail $inboundEmail */
+            $inboundEmail = $this->entityManager->getEntityById(InboundEmail::ENTITY_TYPE, $id);
+
+            if ($inboundEmail) {
+                $handlerClassName = $inboundEmail->getSmtpHandlerClassName();
+            }
+        }
+
+        if ($handlerClassName && $id) {
             $params = $this->handlerProcessor->handle($handlerClassName, $params, $id);
         }
 
@@ -554,6 +644,56 @@ class SendService
 
             throw ErrorSilent::createWithBody('sendingFail', Json::encode($errorData));
         }
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function assertSendTestEmailAccess(?string $type, ?string $id): ?EmailAccount
+    {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
+        if ($type === 'emailAccount') {
+            if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE)) {
+                throw new Forbidden();
+            }
+
+            if (!$id) {
+                if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE, Table::ACTION_CREATE)) {
+                    throw new Forbidden();
+                }
+
+                return null;
+            }
+
+            /** @var ?EmailAccount $emailAccount */
+            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
+
+            if (!$emailAccount) {
+                throw $this->user->isEffectiveAdmin() ? new NotFound() : new Forbidden();
+            }
+
+            if (
+                !$this->user->isEffectiveAdmin() &&
+                (
+                    $emailAccount->getAssignedUser()?->getId() !== $this->user->getId() ||
+                    !$this->acl->checkEntityEdit($emailAccount)
+                )
+            ) {
+                throw new Forbidden();
+            }
+
+            return $emailAccount;
+        }
+
+        if (!$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+
+        return null;
     }
 
     /**
@@ -596,7 +736,7 @@ class SendService
         /** @var ?User $user */
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || !$user->isActive() || $user->isPortal()) {
             return null;
         }
 
@@ -618,15 +758,6 @@ class SendService
             ?->withFromName($user->getName())
             ->withFromAddress($address);
 
-    }
-
-    private function isSmtpServerMismatch(string $requestedServer, ?string $storedServer): bool
-    {
-        if ($storedServer === null || trim($storedServer) === '') {
-            return true;
-        }
-
-        return strtolower(trim($requestedServer)) !== strtolower(trim($storedServer));
     }
 
     /**

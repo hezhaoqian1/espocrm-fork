@@ -81,7 +81,9 @@ use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Query\Select;
+use Espo\ORM\QueryBuilder as OrmQueryBuilder;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
@@ -89,6 +91,7 @@ use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Stream\Service as StreamService;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -184,7 +187,7 @@ class MassActionSecurityTest extends TestCase
         }
     }
 
-    public function testAssertAvailableThrowsNotFoundAndForbidden(): void
+    public function testCheckThrowsNotFoundAndForbidden(): void
     {
         $metadata = $this->createMetadataFromMap([
             'app.massActions.update.implementationClassName' => MassAction::class,
@@ -197,12 +200,12 @@ class MassActionSecurityTest extends TestCase
         $factory = new MassActionFactory($metadata, $injectableFactory, $aclManager);
 
         // Available action passes without throwing.
-        $factory->assertAvailable('update', 'Account');
+        $factory->check('update', 'Account');
         $this->addToAssertionCount(1);
 
         // Unknown action throws NotFound.
         try {
-            $factory->assertAvailable('nonExistent', 'Account');
+            $factory->check('nonExistent', 'Account');
             $this->fail('Expected NotFound for unknown action.');
         } catch (NotFound) {
             $this->addToAssertionCount(1);
@@ -210,7 +213,7 @@ class MassActionSecurityTest extends TestCase
 
         // Disabled action throws Forbidden.
         try {
-            $factory->assertAvailable('update', 'Role');
+            $factory->check('update', 'Role');
             $this->fail('Expected Forbidden for disabled action on Role.');
         } catch (Forbidden) {
             $this->addToAssertionCount(1);
@@ -380,13 +383,15 @@ class MassActionSecurityTest extends TestCase
     {
         $factory = $this->createMock(MassActionFactory::class);
         $factory->expects($this->never())->method('create');
-        $factory->expects($this->never())->method('assertAvailable');
+        $factory->expects($this->once())->method('check')->with('update', 'Account');
 
         $acl = $this->createMock(Acl::class);
         $acl->method('tryCheck')->with('Account')->willReturn(true);
 
         $jobSchedulerFactory = $this->createMock(JobSchedulerFactory::class);
+        $jobSchedulerFactory->expects($this->never())->method('create');
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->expects($this->never())->method('createEntity');
         $user = $this->createMock(User::class);
 
         $service = new Service($factory, $acl, $jobSchedulerFactory, $entityManager, $user);
@@ -405,7 +410,7 @@ class MassActionSecurityTest extends TestCase
     {
         $factory = $this->createMock(MassActionFactory::class);
         $factory->expects($this->never())->method('create');
-        $factory->expects($this->never())->method('assertAvailable');
+        $factory->expects($this->never())->method('check');
 
         $user = $this->createMock(User::class);
 
@@ -458,7 +463,15 @@ class MassActionSecurityTest extends TestCase
         /** @var RDBRepository<Notification>&\PHPUnit\Framework\MockObject\MockObject $notificationRepo */
         $notificationRepo = $this->createMock(RDBRepository::class);
 
+        $claimStmt = $this->createMock(PDOStatement::class);
+        $claimStmt->method('rowCount')->willReturn(1);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($claimStmt);
+
         $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getQueryBuilder')->willReturn(new OrmQueryBuilder());
+        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
         $entityManager->method('getRDBRepositoryByClass')
             ->willReturnCallback(static fn (string $className): RDBRepository => match ($className) {
                 MassActionEntity::class => $massActionRepo,
@@ -500,10 +513,13 @@ class MassActionSecurityTest extends TestCase
         foreach ($cases as $label => $targetUser) {
             $mocks = $this->createJobProcessEntityManagerMocks();
 
+            $statuses = [];
             $entity = $this->createMock(MassActionEntity::class);
             $entity->method('getId')->willReturn('ma-1');
+            $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
             $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
                 'createdById' => 'user-1',
+                'entityType' => 'Account',
                 default => null,
             });
             $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
@@ -511,10 +527,13 @@ class MassActionSecurityTest extends TestCase
             $entity->method('getAction')->willReturn('update');
             $entity->method('getParams')->willReturn(Params::createWithIds('Account', ['a1']));
             $entity->method('getData')->willReturn(Data::fromRaw((object) []));
-            $entity->expects($this->once())
-                ->method('setStatus')
-                ->with(MassActionEntity::STATUS_FAILED)
-                ->willReturnSelf();
+            $entity->method('setStatus')->willReturnCallback(
+                static function (string $status) use (&$statuses, $entity): MassActionEntity {
+                    $statuses[] = $status;
+
+                    return $entity;
+                }
+            );
 
             $mocks['massActionRepo']->method('getById')->with('ma-1')->willReturn($entity);
             $mocks['userRepo']->method('getById')->with('user-1')->willReturn($targetUser);
@@ -539,6 +558,7 @@ class MassActionSecurityTest extends TestCase
             }
 
             $this->assertTrue($threw, "Expected RuntimeException for case: {$label}");
+            $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statuses);
         }
     }
 
@@ -551,18 +571,23 @@ class MassActionSecurityTest extends TestCase
         $user->method('isActive')->willReturn(true);
         $user->method('isPortal')->willReturn(false);
 
+        $statuses = [];
         $entity = $this->createMock(MassActionEntity::class);
         $entity->method('getId')->willReturn('ma-corrupt');
+        $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
         $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
             'createdById' => 'user-1',
             default => null,
         });
         $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
         $entity->method('getParams')->willThrowException(new RuntimeException('Corrupt params'));
-        $entity->expects($this->once())
-            ->method('setStatus')
-            ->with(MassActionEntity::STATUS_FAILED)
-            ->willReturnSelf();
+        $entity->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses, $entity): MassActionEntity {
+                $statuses[] = $status;
+
+                return $entity;
+            }
+        );
 
         $mocks['massActionRepo']->method('getById')->with('ma-corrupt')->willReturn($entity);
         $mocks['userRepo']->method('getById')->with('user-1')->willReturn($user);
@@ -576,8 +601,12 @@ class MassActionSecurityTest extends TestCase
 
         $job = new JobProcess($mocks['entityManager'], $factory, $language, $aclManager);
 
-        $this->expectException(RuntimeException::class);
-        $job->run(JobData::create()->withTargetId('ma-corrupt'));
+        try {
+            $job->run(JobData::create()->withTargetId('ma-corrupt'));
+            $this->fail('Expected RuntimeException for corrupt params.');
+        } catch (RuntimeException) {
+            $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statuses);
+        }
     }
 
     public function testJobProcessRejectsEntityTypeMismatchAndMarksFailed(): void
@@ -589,20 +618,26 @@ class MassActionSecurityTest extends TestCase
         $user->method('isActive')->willReturn(true);
         $user->method('isPortal')->willReturn(false);
 
+        $statuses = [];
         $entity = $this->createMock(MassActionEntity::class);
         $entity->method('getId')->willReturn('ma-mismatch');
+        $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
         $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
             'createdById' => 'user-1',
+            'entityType' => 'Account',
             default => null,
         });
         $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
         $entity->method('getTargetEntityType')->willReturn('Account');
         $entity->method('getAction')->willReturn('update');
         $entity->method('getParams')->willReturn(Params::createWithIds('Role', ['r1']));
-        $entity->expects($this->once())
-            ->method('setStatus')
-            ->with(MassActionEntity::STATUS_FAILED)
-            ->willReturnSelf();
+        $entity->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses, $entity): MassActionEntity {
+                $statuses[] = $status;
+
+                return $entity;
+            }
+        );
 
         $mocks['massActionRepo']->method('getById')->with('ma-mismatch')->willReturn($entity);
         $mocks['userRepo']->method('getById')->with('user-1')->willReturn($user);
@@ -616,8 +651,12 @@ class MassActionSecurityTest extends TestCase
 
         $job = new JobProcess($mocks['entityManager'], $factory, $language, $aclManager);
 
-        $this->expectException(RuntimeException::class);
-        $job->run(JobData::create()->withTargetId('ma-mismatch'));
+        try {
+            $job->run(JobData::create()->withTargetId('ma-mismatch'));
+            $this->fail('Expected RuntimeException for entityType mismatch.');
+        } catch (RuntimeException) {
+            $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statuses);
+        }
     }
 
     public function testJobProcessRejectsRevokedScopeAclAndMarksFailed(): void
@@ -629,36 +668,36 @@ class MassActionSecurityTest extends TestCase
         $user->method('isActive')->willReturn(true);
         $user->method('isPortal')->willReturn(false);
 
+        $statuses = [];
         $entity = $this->createMock(MassActionEntity::class);
         $entity->method('getId')->willReturn('ma-no-scope');
+        $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
         $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
             'createdById' => 'user-1',
+            'entityType' => 'Account',
             default => null,
         });
         $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
         $entity->method('getTargetEntityType')->willReturn('Account');
         $entity->method('getAction')->willReturn('update');
         $entity->method('getParams')->willReturn(Params::createWithIds('Account', ['a1']));
-        $entity->expects($this->once())
-            ->method('setStatus')
-            ->with(MassActionEntity::STATUS_FAILED)
-            ->willReturnSelf();
+        $entity->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses, $entity): MassActionEntity {
+                $statuses[] = $status;
+
+                return $entity;
+            }
+        );
 
         $mocks['massActionRepo']->method('getById')->with('ma-no-scope')->willReturn($entity);
         $mocks['userRepo']->method('getById')->with('user-1')->willReturn($user);
         $mocks['entityManager']->expects($this->once())->method('saveEntity')->with($entity);
 
-        $userAcl = $this->createMock(Acl::class);
-        $userAcl->expects($this->once())
-            ->method('checkScope')
-            ->with('Account')
-            ->willReturn(false);
-
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->expects($this->once())
-            ->method('createUserAcl')
-            ->with($user)
-            ->willReturn($userAcl);
+            ->method('checkScope')
+            ->with($user, 'Account')
+            ->willReturn(false);
 
         $factory = $this->createMock(MassActionFactory::class);
         $factory->expects($this->never())->method('createForUser');
@@ -667,8 +706,12 @@ class MassActionSecurityTest extends TestCase
 
         $job = new JobProcess($mocks['entityManager'], $factory, $language, $aclManager);
 
-        $this->expectException(RuntimeException::class);
-        $job->run(JobData::create()->withTargetId('ma-no-scope'));
+        try {
+            $job->run(JobData::create()->withTargetId('ma-no-scope'));
+            $this->fail('Expected RuntimeException for revoked scope ACL.');
+        } catch (RuntimeException) {
+            $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statuses);
+        }
     }
 
     public function testJobProcessRejectsNonStringUserScopesAndMarksFailed(): void
@@ -681,17 +724,22 @@ class MassActionSecurityTest extends TestCase
         $user->method('isPortal')->willReturn(false);
         $user->expects($this->never())->method('setScopes');
 
+        $statuses = [];
         $entity = $this->createMock(MassActionEntity::class);
         $entity->method('getId')->willReturn('ma-bad-scopes');
+        $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
         $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
             'createdById' => 'user-1',
             default => null,
         });
         $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
-        $entity->expects($this->once())
-            ->method('setStatus')
-            ->with(MassActionEntity::STATUS_FAILED)
-            ->willReturnSelf();
+        $entity->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses, $entity): MassActionEntity {
+                $statuses[] = $status;
+
+                return $entity;
+            }
+        );
 
         $mocks['massActionRepo']->method('getById')->with('ma-bad-scopes')->willReturn($entity);
         $mocks['userRepo']->method('getById')->with('user-1')->willReturn($user);
@@ -705,11 +753,15 @@ class MassActionSecurityTest extends TestCase
 
         $job = new JobProcess($mocks['entityManager'], $factory, $language, $aclManager);
 
-        $this->expectException(RuntimeException::class);
-        $job->run(
-            JobData::create([JobProcess::PARAM_USER_SCOPES => ['Account', 123, null]])
-                ->withTargetId('ma-bad-scopes')
-        );
+        try {
+            $job->run(
+                JobData::create([JobProcess::PARAM_USER_SCOPES => ['Account', 123, null]])
+                    ->withTargetId('ma-bad-scopes')
+            );
+            $this->fail('Expected RuntimeException for non-string userScopes.');
+        } catch (RuntimeException) {
+            $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statuses);
+        }
     }
 
     public function testJobProcessAppliesValidStringUserScopesAndRejectsNonArray(): void
@@ -725,10 +777,13 @@ class MassActionSecurityTest extends TestCase
 
         $entity = $this->createMock(MassActionEntity::class);
         $entity->method('getId')->willReturn('ma-scopes-ok');
+        $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
         $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
             'createdById' => 'user-1',
+            'entityType' => 'Account',
             default => null,
         });
+        $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
         $entity->method('getTargetEntityType')->willReturn('Account');
         $entity->method('getAction')->willReturn('update');
         $entity->method('getParams')->willReturn(Params::createWithIds('Account', ['a1']));
@@ -740,11 +795,8 @@ class MassActionSecurityTest extends TestCase
         $mocks['massActionRepo']->method('getById')->with('ma-scopes-ok')->willReturn($entity);
         $mocks['userRepo']->method('getById')->with('user-1')->willReturn($user);
 
-        $userAcl = $this->createMock(Acl::class);
-        $userAcl->method('checkScope')->with('Account')->willReturn(true);
-
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('createUserAcl')->with($user)->willReturn($userAcl);
+        $aclManager->method('checkScope')->with($user, 'Account')->willReturn(true);
 
         $massAction = $this->createMock(MassAction::class);
         $massAction->expects($this->once())->method('process')->willReturn(new Result(1, ['a1']));
@@ -769,16 +821,22 @@ class MassActionSecurityTest extends TestCase
         $user2->method('isPortal')->willReturn(false);
         $user2->expects($this->never())->method('setScopes');
 
+        $statuses2 = [];
         $entity2 = $this->createMock(MassActionEntity::class);
         $entity2->method('getId')->willReturn('ma-scopes-str');
+        $entity2->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
         $entity2->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
             'createdById' => 'user-1',
             default => null,
         });
-        $entity2->expects($this->once())
-            ->method('setStatus')
-            ->with(MassActionEntity::STATUS_FAILED)
-            ->willReturnSelf();
+        $entity2->method('getCreatedBy')->willReturn(Link::create('user-1'));
+        $entity2->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statuses2, $entity2): MassActionEntity {
+                $statuses2[] = $status;
+
+                return $entity2;
+            }
+        );
 
         $mocks2['massActionRepo']->method('getById')->with('ma-scopes-str')->willReturn($entity2);
         $mocks2['userRepo']->method('getById')->with('user-1')->willReturn($user2);
@@ -789,15 +847,58 @@ class MassActionSecurityTest extends TestCase
 
         $job2 = new JobProcess($mocks2['entityManager'], $factory2, $language, $this->createMock(AclManager::class));
 
-        $this->expectException(RuntimeException::class);
-        $job2->run(
-            JobData::create([JobProcess::PARAM_USER_SCOPES => 'Account'])
-                ->withTargetId('ma-scopes-str')
-        );
+        try {
+            $job2->run(
+                JobData::create([JobProcess::PARAM_USER_SCOPES => 'Account'])
+                    ->withTargetId('ma-scopes-str')
+            );
+            $this->fail('Expected RuntimeException for non-array userScopes.');
+        } catch (RuntimeException) {
+            $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statuses2);
+        }
     }
 
-    public function testJobProcessNotifyFinishSkipsSafelyWhenCreatedByIdMissingAfterRefresh(): void
+    public function testJobProcessFailsClosedWhenCreatedByMissingAndNotifiesOnValidFinish(): void
     {
+        // Case 1: Missing createdBy fails closed and marks MassAction Failed before invoking factory.
+        $mocksFail = $this->createJobProcessEntityManagerMocks();
+
+        $statusesFail = [];
+        $entityFail = $this->createMock(MassActionEntity::class);
+        $entityFail->method('getId')->willReturn('ma-no-creator');
+        $entityFail->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
+        $entityFail->method('getCreatedBy')->willThrowException(new RuntimeException("No 'createdBy'."));
+        $entityFail->method('setStatus')->willReturnCallback(
+            static function (string $status) use (&$statusesFail, $entityFail): MassActionEntity {
+                $statusesFail[] = $status;
+
+                return $entityFail;
+            }
+        );
+
+        $mocksFail['massActionRepo']->method('getById')->with('ma-no-creator')->willReturn($entityFail);
+        $mocksFail['entityManager']->expects($this->once())->method('saveEntity')->with($entityFail);
+
+        $factoryFail = $this->createMock(MassActionFactory::class);
+        $factoryFail->expects($this->never())->method('createForUser');
+
+        $jobFail = new JobProcess(
+            $mocksFail['entityManager'],
+            $factoryFail,
+            $this->createMock(Language::class),
+            $this->createMock(AclManager::class)
+        );
+
+        $caughtMissingCreator = false;
+        try {
+            $jobFail->run(JobData::create()->withTargetId('ma-no-creator'));
+        } catch (RuntimeException) {
+            $caughtMissingCreator = true;
+        }
+        $this->assertTrue($caughtMissingCreator);
+        $this->assertSame([MassActionEntity::STATUS_RUNNING, MassActionEntity::STATUS_FAILED], $statusesFail);
+
+        // Case 2: Valid creator + notifyOnFinish sends Notification to createdBy user.
         $mocks = $this->createJobProcessEntityManagerMocks();
 
         $user = $this->createMock(User::class);
@@ -805,24 +906,15 @@ class MassActionSecurityTest extends TestCase
         $user->method('isActive')->willReturn(true);
         $user->method('isPortal')->willReturn(false);
 
-        $createdByIdCalls = 0;
-
         $entity = $this->createMock(MassActionEntity::class);
         $entity->method('getId')->willReturn('ma-notify');
-        $entity->method('get')->willReturnCallback(
-            static function (string $attr) use (&$createdByIdCalls): mixed {
-                if ($attr === 'createdById') {
-                    $createdByIdCalls++;
-
-                    // Present during getUser(), gone after refreshEntity().
-                    return $createdByIdCalls === 1 ? 'user-1' : null;
-                }
-
-                return null;
-            }
-        );
-        $entity->method('getCreatedBy')
-            ->willThrowException(new RuntimeException("No 'createdBy'."));
+        $entity->method('getStatus')->willReturn(MassActionEntity::STATUS_PENDING);
+        $entity->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
+            'createdById' => 'user-1',
+            'entityType' => 'Account',
+            default => null,
+        });
+        $entity->method('getCreatedBy')->willReturn(Link::create('user-1'));
         $entity->method('getTargetEntityType')->willReturn('Account');
         $entity->method('getAction')->willReturn('update');
         $entity->method('getParams')->willReturn(Params::createWithIds('Account', ['a1']));
@@ -831,15 +923,17 @@ class MassActionSecurityTest extends TestCase
         $entity->method('setStatus')->willReturnSelf();
         $entity->method('setProcessedCount')->willReturnSelf();
 
+        $notification = $this->createMock(Notification::class);
+        $notification->method('setType')->willReturnSelf();
+        $notification->method('setMessage')->willReturnSelf();
+        $notification->expects($this->once())->method('setUserId')->with('user-1')->willReturnSelf();
+
         $mocks['massActionRepo']->method('getById')->with('ma-notify')->willReturn($entity);
         $mocks['userRepo']->method('getById')->with('user-1')->willReturn($user);
-        $mocks['notificationRepo']->expects($this->never())->method('getNew');
-
-        $userAcl = $this->createMock(Acl::class);
-        $userAcl->method('checkScope')->with('Account')->willReturn(true);
+        $mocks['notificationRepo']->expects($this->once())->method('getNew')->willReturn($notification);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('createUserAcl')->with($user)->willReturn($userAcl);
+        $aclManager->method('checkScope')->with($user, 'Account')->willReturn(true);
 
         $massAction = $this->createMock(MassAction::class);
         $massAction->expects($this->once())
@@ -853,11 +947,10 @@ class MassActionSecurityTest extends TestCase
             ->willReturn($massAction);
 
         $language = $this->createMock(Language::class);
+        $language->method('translateLabel')->willReturn('Done');
 
         $job = new JobProcess($mocks['entityManager'], $factory, $language, $aclManager);
         $job->run(JobData::create()->withTargetId('ma-notify'));
-
-        $this->assertSame(2, $createdByIdCalls);
     }
 
     // -------------------------------------------------------------------------
@@ -1516,19 +1609,14 @@ class MassActionSecurityTest extends TestCase
             'array rate value' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => [1.0]]],
             'bool rate value' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => true]],
             'numeric currency code key' => (object) ['targetCurrency' => 'USD', 'rates' => (object) ['123' => 1.5]],
-            'whitespace currency code key' => (object) ['targetCurrency' => 'USD', 'rates' => (object) [' EUR ' => 0.9]],
+            'empty currency code key' => (object) ['targetCurrency' => 'USD', 'rates' => (object) ['   ' => 0.9]],
             'non-object rates (array)' => (object) ['targetCurrency' => 'EUR', 'rates' => ['EUR' => 0.9]],
             'non-object rates (string)' => (object) ['targetCurrency' => 'EUR', 'rates' => '0.9'],
-            'scientific notation out-of-range tiny rate (1e-15)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-15]],
-            'scientific notation out-of-range tiny rate (1e-13)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e-13]],
-            'scientific notation huge rate (1e20)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e20]],
-            'scientific notation huge rate (1e14)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 1e14]],
+            'missing target currency rate in custom rates' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['GBP' => 0.8]],
             'negative INF rate value' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => -INF]],
             'unknown target currency (3-char)' => (object) ['targetCurrency' => 'ZZZ'],
             'invalid target currency length (4-char)' => (object) ['targetCurrency' => 'EURO'],
             'invalid target currency length (2-char)' => (object) ['targetCurrency' => 'EU'],
-            'unknown rate currency code (3-char)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 0.9, 'ZZZ' => 1.2]],
-            'invalid rate currency code length (4-char)' => (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 0.9, 'EURO' => 1.2]],
         ];
 
         foreach ($badDataList as $label => $rawData) {
@@ -2448,7 +2536,7 @@ class MassActionSecurityTest extends TestCase
             Params::createWithIds('Opportunity', ['opp-1']),
             Data::fromRaw((object) [
                 'targetCurrency' => 'EUR',
-                'rates' => (object) ['EUR' => 0.85, 'USD' => 5.0],
+                'rates' => (object) ['EUR' => 0.85, 'GBP' => 0.8, 'USD' => 5.0],
             ])
         );
 
@@ -2833,29 +2921,29 @@ class MassActionSecurityTest extends TestCase
         $this->assertEqualsWithDelta(1.0, $convertedValues['usdToMax']->getAmount(), 0.0001);
     }
 
-    public function testCalculatorUtilFloatToStringHandlesScientificNotationAndEdgeCases(): void
+    public function testCalculatorUtilFloatToDecimalStringHandlesScientificNotationAndEdgeCases(): void
     {
-        $this->assertSame('0', CalculatorUtil::floatToString(0.0));
-        $this->assertSame('0', CalculatorUtil::floatToString(-0.0));
-        $this->assertSame('1', CalculatorUtil::floatToString(1.0));
-        $this->assertSame('10', CalculatorUtil::floatToString(10.0));
-        $this->assertSame('0.000039', CalculatorUtil::floatToString(0.000039));
-        $this->assertSame('0.000062', CalculatorUtil::floatToString(0.000062));
-        $this->assertSame('0.000000000001', CalculatorUtil::floatToString(1e-12));
-        $this->assertSame('1000000000000', CalculatorUtil::floatToString(1e12));
-        $this->assertSame('-0.000039', CalculatorUtil::floatToString(-0.000039));
+        $this->assertSame('0', CalculatorUtil::floatToDecimalString(0.0));
+        $this->assertSame('0', CalculatorUtil::floatToDecimalString(-0.0));
+        $this->assertSame('1', CalculatorUtil::floatToDecimalString(1.0));
+        $this->assertSame('10', CalculatorUtil::floatToDecimalString(10.0));
+        $this->assertSame('0.000039', CalculatorUtil::floatToDecimalString(0.000039));
+        $this->assertSame('0.000062', CalculatorUtil::floatToDecimalString(0.000062));
+        $this->assertSame('0.000000000001', CalculatorUtil::floatToDecimalString(1e-12));
+        $this->assertSame('1000000000000', CalculatorUtil::floatToDecimalString(1e12));
+        $this->assertSame('-0.000039', CalculatorUtil::floatToDecimalString(-0.000039));
     }
 
-    public function testCurrencyFloatToStringAndConverterPreservePrecisionAtExtremeSmallRatesAndGuardDivisionByZero(): void
+    public function testCurrencyFloatToDecimalStringAndConverterPreservePrecisionAtExtremeSmallRatesAndGuardDivisionByZero(): void
     {
-        // 1. CalculatorUtil::floatToString must preserve full float precision without truncating or underflowing to '0'.
-        $this->assertSame('0.00000000000123456789', CalculatorUtil::floatToString(1.23456789e-12));
-        $this->assertSame('-0.00000000000123456789', CalculatorUtil::floatToString(-1.23456789e-12));
-        $this->assertSame('0.000000000000001', CalculatorUtil::floatToString(1e-15));
-        $this->assertSame('-0.000000000000001', CalculatorUtil::floatToString(-1e-15));
-        $this->assertSame('0.07', CalculatorUtil::floatToString(0.07));
-        $this->assertStringNotContainsString('E', CalculatorUtil::floatToString(1e-15));
-        $this->assertStringNotContainsString('e', CalculatorUtil::floatToString(1e-15));
+        // 1. CalculatorUtil::floatToDecimalString must preserve full float precision without truncating or underflowing to '0'.
+        $this->assertSame('0.00000000000123456789', CalculatorUtil::floatToDecimalString(1.23456789e-12));
+        $this->assertSame('-0.00000000000123456789', CalculatorUtil::floatToDecimalString(-1.23456789e-12));
+        $this->assertSame('0.000000000000001', CalculatorUtil::floatToDecimalString(1e-15));
+        $this->assertSame('-0.000000000000001', CalculatorUtil::floatToDecimalString(-1e-15));
+        $this->assertSame('0.07', CalculatorUtil::floatToDecimalString(0.07));
+        $this->assertStringNotContainsString('E', CalculatorUtil::floatToDecimalString(1e-15));
+        $this->assertStringNotContainsString('e', CalculatorUtil::floatToDecimalString(1e-15));
 
         // 2. Converter::convertWithRates must preserve exact precision across tiny scientific-notation rates.
         $configDataProvider = $this->createMock(CurrencyConfigDataProvider::class);

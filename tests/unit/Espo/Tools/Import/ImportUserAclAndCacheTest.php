@@ -30,47 +30,63 @@
 namespace tests\unit\Espo\Tools\Import;
 
 use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerManager;
-use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
+use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentCheckerHelper;
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
+use Espo\Core\Exceptions\Error;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Field\Link;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\InjectableFactory;
+use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Helper as OrmHelper;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\PhoneNumber\Sanitizer as PhoneNumberSanitizer;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
 use Espo\Core\Select\SelectBuilderFactory;
-use Espo\Core\Utils\Config;
-use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
-use Espo\Entities\Team;
+use Espo\Entities\Attachment;
+use Espo\Entities\Import as ImportEntity;
+use Espo\Entities\ImportError;
 use Espo\Entities\User;
+use Espo\ORM\Defs;
+use Espo\ORM\Defs\AttributeDefs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\QueryBuilder;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Value\ValueAccessorFactory;
 use Espo\Tools\Import\Import;
-use Espo\Tools\User\UserUtil;
+use Espo\Tools\Import\ImportFactory;
+use Espo\Tools\Import\Jobs\RunIdle;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
-use ReflectionProperty;
+use RuntimeException;
 
 class ImportUserAclAndCacheTest extends TestCase
 {
     private function createImport(
         AclManager $aclManager,
         User $user,
-        AclCacheClearer $aclCacheClearer,
-        Config $config,
-        UserUtil $userUtil,
+        ?EntityManager $entityManager = null,
+        ?Metadata $metadata = null,
+        ?SystemRestriction $systemRestriction = null,
     ): Import {
         return new Import(
             $aclManager,
-            $this->createMock(EntityManager::class),
-            $this->createMock(Metadata::class),
+            $entityManager ?? $this->createMock(EntityManager::class),
+            $metadata ?? $this->createMock(Metadata::class),
             $user,
             $this->createMock(FileStorageManager::class),
             $this->createMock(RecordServiceContainer::class),
@@ -79,14 +95,11 @@ class ImportUserAclAndCacheTest extends TestCase
             $this->createMock(FieldValidationManager::class),
             $this->createMock(PhoneNumberSanitizer::class),
             $this->createMock(CurrencyConfig::class),
-            $this->createMock(SystemRestriction::class),
-            $this->createMock(FieldUtil::class),
+            $systemRestriction ?? $this->createMock(SystemRestriction::class),
             $this->createMock(AssignmentCheckerManager::class),
-            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(AssignmentCheckerHelper::class),
             $this->createMock(InjectableFactory::class),
-            $aclCacheClearer,
-            $config,
-            $userUtil,
+            $this->createMock(SelectBuilderFactory::class),
         );
     }
 
@@ -119,294 +132,201 @@ class ImportUserAclAndCacheTest extends TestCase
         return $user;
     }
 
-    public function testScopedSuperAdminCannotBypassUserLimitAndInactiveUsersAllowedAtLimit(): void
+    public function testProcessAdditionalAccessCheckBlocksSuperAdminSystemAndSystemRestrictedUsers(): void
     {
-        $scopedSuperAdmin = $this->createMock(User::class);
-        $scopedSuperAdmin->method('isSuperAdmin')->willReturn(true);
-        $scopedSuperAdmin->method('isEffectiveAdmin')->willReturn(false);
+        $importEntity = $this->createMock(ImportEntity::class);
+        $importEntity->method('getId')->willReturn('imp-1');
 
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkAdmin')->with($scopedSuperAdmin)->willReturn(false);
+        $em = $this->createMock(EntityManager::class);
+        $em->expects($this->exactly(4))
+            ->method('createEntity')
+            ->with(ImportError::ENTITY_TYPE, $this->callback(
+                static fn (array $data): bool => ($data['type'] ?? null) === ImportError::TYPE_NO_ACCESS
+            ));
 
-        $config = $this->createMock(Config::class);
-        $config->method('get')->willReturnCallback(
-            static fn (string $k): mixed => match ($k) {
-                'userLimit' => 5,
-                'portalUserLimit' => 2,
-                default => null,
-            }
-        );
-
-        $userUtil = $this->createMock(UserUtil::class);
-        $userUtil->method('getAllowedUserTypeList')->willReturn([User::TYPE_REGULAR, User::TYPE_ADMIN, User::TYPE_PORTAL, User::TYPE_API]);
-        $userUtil->method('getInternalCount')->willReturn(5);
-        $userUtil->method('getPortalCount')->willReturn(2);
-
-        $import = $this->createImport(
-            $aclManager,
-            $scopedSuperAdmin,
-            $this->createMock(AclCacheClearer::class),
-            $config,
-            $userUtil,
-        );
-
-        $checkUserAccess = new ReflectionMethod($import, 'checkUserAccess');
-
-        // 1. Scoped super-admin (checkAdmin=false) creating an ACTIVE user at userLimit must be rejected
-        $activeNewInternal = $this->createRealUser(['type' => User::TYPE_REGULAR, 'isActive' => true]);
-        $this->assertFalse(
-            $checkUserAccess->invoke($import, $activeNewInternal),
-            'Scoped super-admin lacking admin scope must NOT bypass userLimit.'
-        );
-
-        // 2. Creating an INACTIVE internal or portal user at limit MUST be allowed (limits only count active users)
-        $inactiveNewInternal = $this->createRealUser(['type' => User::TYPE_REGULAR, 'isActive' => false]);
-        $this->assertTrue(
-            $checkUserAccess->invoke($import, $inactiveNewInternal),
-            'Importing an inactive internal user must be allowed even when active internal count is at userLimit.'
-        );
-
-        $inactiveNewPortal = $this->createRealUser(['type' => User::TYPE_PORTAL, 'isActive' => false]);
-        $this->assertTrue(
-            $checkUserAccess->invoke($import, $inactiveNewPortal),
-            'Importing an inactive portal user must be allowed even when active portal count is at portalUserLimit.'
-        );
-
-        // 3. Updating an INACTIVE portal user to regular (still inactive) MUST be allowed at userLimit
-        $inactiveTypeChange = $this->createRealUser(['id' => 'u-1', 'type' => User::TYPE_PORTAL, 'isActive' => false], asFetched: true);
-        $inactiveTypeChange->set('type', User::TYPE_REGULAR);
-        $this->assertTrue(
-            $checkUserAccess->invoke($import, $inactiveTypeChange),
-            'Changing type of an inactive user must not be blocked by active userLimit.'
-        );
-
-        // 4. Updating an ACTIVE portal user to regular at userLimit MUST still be blocked
-        $activeTypeChange = $this->createRealUser(['id' => 'u-2', 'type' => User::TYPE_PORTAL, 'isActive' => true], asFetched: true);
-        $activeTypeChange->set('type', User::TYPE_REGULAR);
-        $this->assertFalse(
-            $checkUserAccess->invoke($import, $activeTypeChange),
-            'Converting an active portal user to regular at userLimit must be blocked.'
-        );
-    }
-
-    public function testInternalToPortalDowngradeClearsBothPortalAndInternalAclCache(): void
-    {
-        $seenPortalFlags = [];
-        $aclCacheClearer = $this->createMock(AclCacheClearer::class);
-        $aclCacheClearer->expects($this->exactly(2))
-            ->method('clearForUser')
-            ->willReturnCallback(
-                static function (User $u) use (&$seenPortalFlags): void {
-                    $seenPortalFlags[] = $u->isPortal();
+        $systemRestriction = $this->createMock(SystemRestriction::class);
+        $systemRestriction->method('assertUpdate')->willReturnCallback(
+            static function (User $u): void {
+                if ($u->getId() === 'restricted-user') {
+                    throw new Restricted('Restricted user');
                 }
-            );
+            }
+        );
 
         $import = $this->createImport(
             $this->createMock(AclManager::class),
             $this->createMock(User::class),
-            $aclCacheClearer,
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
-        );
-
-        $downgradedUser = $this->createRealUser(['id' => 'u-downgrade', 'type' => User::TYPE_ADMIN, 'isActive' => true], asFetched: true);
-        $downgradedUser->set('type', User::TYPE_PORTAL);
-
-        $clearMethod = new ReflectionMethod($import, 'clearAclCacheAfterSave');
-        $clearMethod->invoke($import, $downgradedUser, true, false);
-
-        $this->assertSame([true, false], $seenPortalFlags, 'Internal->Portal downgrade must clear both portal and internal ACL caches.');
-        $this->assertTrue($downgradedUser->isPortal(), 'Original saved User entity must remain portal type.');
-    }
-
-    public function testBulkAclCacheWipeSkipsUnchangedRecordsAndDefersUntilFlush(): void
-    {
-        $aclCacheClearer = $this->createMock(AclCacheClearer::class);
-        // 5 created Teams must trigger clearForAllInternalUsers() ONCE upon flush, NOT 5 times per row!
-        $aclCacheClearer->expects($this->once())->method('clearForAllInternalUsers');
-
-        $import = $this->createImport(
-            $this->createMock(AclManager::class),
-            $this->createMock(User::class),
-            $aclCacheClearer,
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
-        );
-
-        $shouldClear = new ReflectionMethod($import, 'shouldClearAclCacheAfterSave');
-        $clearAfterSave = new ReflectionMethod($import, 'clearAclCacheAfterSave');
-
-        // Unchanged existing Team must NOT trigger ACL cache wipe
-        $unchangedTeam = new CoreEntity(
-            Team::ENTITY_TYPE,
-            ['attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']]],
+            $em,
             null,
-            $this->createMock(ValueAccessorFactory::class),
+            $systemRestriction,
         );
-        $unchangedTeam->setMultiple(['id' => 't-1', 'name' => 'Alpha']);
-        $unchangedTeam->setAsNotNew();
-        $unchangedTeam->setAsFetched();
+        $check = new ReflectionMethod($import, 'processAdditionalAccessCheck');
 
-        $this->assertFalse(
-            $shouldClear->invoke($import, $unchangedTeam, false),
-            'No-op update on Team must not trigger full ACL cache wipe.'
-        );
+        $blockedCases = [
+            'new super-admin' => $this->createRealUser(['type' => User::TYPE_SUPER_ADMIN]),
+            'new system user' => $this->createRealUser(['type' => User::TYPE_SYSTEM]),
+            'downgrading fetched super-admin' => (function (): User {
+                $u = $this->createRealUser(['id' => 'u-sa', 'type' => User::TYPE_SUPER_ADMIN], asFetched: true);
+                $u->set('type', User::TYPE_REGULAR);
 
-        // 5 newly created Teams must defer and coalesce into ONE clearForAllInternalUsers() on flush
-        for ($i = 0; $i < 5; $i++) {
-            $newTeam = new CoreEntity(
-                Team::ENTITY_TYPE,
-                ['attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']]],
-                null,
-                $this->createMock(ValueAccessorFactory::class),
-            );
-            $newTeam->set('name', "Team $i");
+                return $u;
+            })(),
+            'systemRestriction denied' => $this->createRealUser(['id' => 'restricted-user', 'type' => User::TYPE_REGULAR]),
+        ];
 
-            $this->assertTrue($shouldClear->invoke($import, $newTeam, true));
-            $clearAfterSave->invoke($import, $newTeam, true, false);
+        $errorIndex = 0;
+        foreach ($blockedCases as $label => $targetUser) {
+            $caught = false;
+            try {
+                $check->invokeArgs($import, [$targetUser, $importEntity, ['row'], 0, &$errorIndex]);
+            } catch (Forbidden) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, "Expected Forbidden for processAdditionalAccessCheck case: {$label}");
         }
+        $this->assertSame(4, $errorIndex);
 
-        $flush = new ReflectionMethod($import, 'flushPendingAclCacheClears');
-        $flush->invoke($import);
+        // Regular unrestricted user passes without error.
+        $allowedUser = $this->createRealUser(['id' => 'u-regular', 'type' => User::TYPE_REGULAR]);
+        $check->invokeArgs($import, [$allowedUser, $importEntity, ['row'], 1, &$errorIndex]);
+        $this->assertSame(4, $errorIndex);
     }
 
-    public function testAdminCreatedByLinkAllowedUnlessReadForbiddenAndExplicitIdNewUserClearsAclCache(): void
+    public function testApplyAclStripsRestrictedSyntheticAndForbiddenAttributesAndEnforcesScopes(): void
     {
-        $admin = $this->createMock(User::class);
-        $admin->method('isSystem')->willReturn(false);
+        $user = $this->createMock(User::class);
+
+        $phoneAttr = $this->createMock(AttributeDefs::class);
+        $phoneAttr->method('getParam')->with('fieldType')->willReturn(FieldType::PHONE);
+
+        $foreignAttr = $this->createMock(AttributeDefs::class);
+        $foreignAttr->method('getType')->willReturn(AttributeType::FOREIGN);
+
+        $relateField = $this->createMock(FieldDefs::class);
+        $relateField->method('getParam')->with('relateOnImport')->willReturn(true);
+
+        $userDefs = $this->createMock(EntityDefs::class);
+        $userDefs->method('getFieldList')->willReturn([]);
+        $userDefs->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => $a === 'phoneNumber'
+        );
+        $userDefs->method('getAttribute')->with('phoneNumber')->willReturn($phoneAttr);
+        $userDefs->method('tryGetAttribute')->willReturnCallback(
+            static fn (string $a): ?AttributeDefs => $a === 'accountCode' ? $foreignAttr : null
+        );
+        $userDefs->method('tryGetField')->willReturnCallback(
+            static fn (string $f): ?FieldDefs => $f === 'accountCode' ? $relateField : null
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with(User::ENTITY_TYPE)->willReturn($userDefs);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed =>
+                $path === ['entityDefs', User::ENTITY_TYPE, 'fields', 'phoneNumber', 'typeList']
+                    ? ['Mobile', 'Office']
+                    : null
+        );
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkAdmin')->with($admin)->willReturn(true);
-        $aclManager->method('getScopeForbiddenLinkList')->willReturnCallback(
-            static fn (User $u, string $scope, string $action): array => match ([$scope, $action]) {
-                ['Account', Table::ACTION_EDIT] => ['createdBy', 'modifiedBy'],
-                ['Account', Table::ACTION_READ] => [],
-                ['RestrictedEntity', Table::ACTION_EDIT] => ['createdBy'],
-                ['RestrictedEntity', Table::ACTION_READ] => ['createdBy'],
-                default => [],
-            }
-        );
-        $aclManager->method('getScopeForbiddenAttributeList')->willReturnCallback(
-            static fn (User $u, string $scope, string $action): array => match ([$scope, $action]) {
-                ['Account', Table::ACTION_EDIT] => ['createdAt', 'createdById', 'createdByName'],
-                ['Account', Table::ACTION_READ] => [],
-                ['RestrictedEntity', Table::ACTION_EDIT] => ['createdAt', 'createdById'],
-                ['RestrictedEntity', Table::ACTION_READ] => ['createdAt'],
-                default => [],
-            }
-        );
+        $aclManager->method('getScopeForbiddenAttributeList')->with($user, User::ENTITY_TYPE, Table::ACTION_EDIT)->willReturn([
+            'emailAddress',
+            'phoneNumber',
+            'accountCode',
+            'createdById',
+        ]);
+        $aclManager->method('checkField')->with($user, User::ENTITY_TYPE, 'accountCode')->willReturn(true);
+        $aclManager->method('checkScope')->willReturn(true);
 
-        $import = $this->createImport(
-            $aclManager,
-            $admin,
-            $this->createMock(AclCacheClearer::class),
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
-        );
+        $systemRestriction = $this->createMock(SystemRestriction::class);
+        $systemRestriction->method('checkEntityTypeWrite')->with(User::ENTITY_TYPE)->willReturn(true);
 
-        $getForbiddenLinks = new ReflectionMethod($import, 'getScopeForbiddenLinkList');
-        $getForbiddenAttrs = new ReflectionMethod($import, 'getEffectiveForbiddenAttributeList');
+        $import = $this->createImport($aclManager, $user, $em, $metadata, $systemRestriction);
+        $import->setEntityType(User::ENTITY_TYPE);
 
-        // Normal entity where createdBy is only readOnly (not read-forbidden):
-        // - on create ($isCreate = true): admin must be allowed to resolve createdByName
-        // - on update ($isCreate = false / default): createdBy MUST remain forbidden even for admin
-        $this->assertNotContains(
-            'createdBy',
-            $getForbiddenLinks->invoke($import, 'Account', true),
-            'Admin must not have createdBy link blocked on create when it is only readOnly.'
-        );
-        $this->assertContains('modifiedBy', $getForbiddenLinks->invoke($import, 'Account', true));
-        $this->assertContains(
-            'createdBy',
-            $getForbiddenLinks->invoke($import, 'Account', false),
-            'Admin must still have createdBy link forbidden in update mode ($isCreate = false).'
-        );
-        $this->assertContains(
-            'createdBy',
-            $getForbiddenLinks->invoke($import, 'Account'),
-            'Default getScopeForbiddenLinkList() must treat mode as non-create and keep createdBy forbidden.'
-        );
+        $applyAcl = new ReflectionMethod($import, 'applyAcl');
+        $attributeList = [
+            'userName',
+            'password',
+            'passwordConfirm',
+            'deleted',
+            'deleteId',
+            'versionNumber',
+            'emailAddress2',
+            'phoneNumberMobile',
+            'accountCode',
+            'createdById',
+            123,
+        ];
+        $applyAcl->invokeArgs($import, [&$attributeList]);
 
-        // Entity where createdBy/createdAt is TYPE_FORBIDDEN (appears in ACTION_READ forbidden list): admin must STILL be blocked even on create
-        $this->assertContains(
-            'createdBy',
-            $getForbiddenLinks->invoke($import, 'RestrictedEntity', true),
-            'Explicitly forbidden createdBy link must remain blocked even for admin on create.'
-        );
-        $this->assertContains(
-            'createdAt',
-            $getForbiddenAttrs->invoke($import, 'RestrictedEntity'),
-            'Explicitly forbidden createdAt attribute must remain blocked even for admin.'
-        );
+        $this->assertSame([
+            'userName',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            'accountCode',
+            '',
+            '',
+        ], $attributeList);
 
-        // Recycled soft-deleted User imported with explicit id ($isNew = true, $entity->hasId() = true) MUST clear ACL cache
-        $shouldClear = new ReflectionMethod($import, 'shouldClearAclCacheAfterSave');
+        // filterValuesMap must also strip id, password, deleted, and edit-forbidden attributes.
+        $filterValues = new ReflectionMethod($import, 'filterValuesMap');
+        $filtered = $filterValues->invoke($import, (object) [
+            'id' => 'forced-id',
+            'userName' => 'alice',
+            'password' => 'secret',
+            'deleted' => true,
+            'createdById' => 'other-user',
+        ]);
+        $this->assertSame(['userName' => 'alice'], get_object_vars($filtered));
 
-        $newUserWithExplicitId = $this->createRealUser(['id' => 'recycled-user-1', 'type' => User::TYPE_REGULAR, 'isActive' => true]);
-        $this->assertTrue(
-            $shouldClear->invoke($import, $newUserWithExplicitId, true),
-            'Importing a new User with an explicit (potentially recycled soft-deleted) ID must clear stale ACL cache.'
+        // Missing Import scope -> Forbidden.
+        $aclNoImport = $this->createMock(AclManager::class);
+        $aclNoImport->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclNoImport->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $scope): bool => $scope !== ImportEntity::ENTITY_TYPE
         );
+        $importNoScope = $this->createImport($aclNoImport, $user, $em, $metadata, $systemRestriction);
+        $importNoScope->setEntityType(User::ENTITY_TYPE);
 
-        $newUserWithoutId = $this->createRealUser(['type' => User::TYPE_REGULAR, 'isActive' => true]);
-        $this->assertFalse(
-            $shouldClear->invoke($import, $newUserWithoutId, true),
-            'Importing a new User with auto-generated ID does not need pre-existing ACL cache eviction.'
-        );
+        $attrs2 = ['userName'];
+        $this->expectException(Forbidden::class);
+        $applyAcl->invokeArgs($importNoScope, [&$attrs2]);
     }
 
-    public function testGetScopeForbiddenLinkListSeparatesCreateAndUpdateCacheAndBlocksNonAdmin(): void
+    public function testProcessForeignAttributeBlocksEditForbiddenCreatedByIdBeforeForeignQuery(): void
     {
-        $regularUser = $this->createMock(User::class);
-        $regularUser->method('isSystem')->willReturn(false);
+        $user = $this->createMock(User::class);
 
-        $regularAcl = $this->createMock(AclManager::class);
-        $regularAcl->method('checkAdmin')->with($regularUser)->willReturn(false);
-        $regularAcl->method('getScopeForbiddenLinkList')->willReturnCallback(
-            static fn (User $u, string $scope, string $action): array =>
-                $action === Table::ACTION_EDIT ? ['createdBy', 'modifiedBy'] : []
-        );
+        $accountDefs = $this->createMock(EntityDefs::class);
+        $accountDefs->method('getFieldList')->willReturn([]);
 
-        $regularImport = $this->createImport(
-            $regularAcl,
-            $regularUser,
-            $this->createMock(AclCacheClearer::class),
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
-        );
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->with('Account')->willReturn($accountDefs);
 
-        $getForbiddenLinks = new ReflectionMethod($regularImport, 'getScopeForbiddenLinkList');
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defs);
+        $em->expects($this->never())->method('getRDBRepository');
+        $em->expects($this->never())->method('getEntityById');
 
-        // Non-admin must ALWAYS have createdBy forbidden, even when $isCreate = true
-        $this->assertContains('createdBy', $getForbiddenLinks->invoke($regularImport, 'Account', true));
-        $this->assertContains('createdBy', $getForbiddenLinks->invoke($regularImport, 'Account', false));
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('getScopeForbiddenAttributeList')
+            ->with($user, 'Account', Table::ACTION_EDIT)
+            ->willReturn(['createdById', 'createdByName']);
+        $aclManager->expects($this->never())->method('tryCheck');
 
-        // Admin: verify calling update mode first does NOT pollute create mode cache (and vice versa)
-        $admin = $this->createMock(User::class);
-        $admin->method('isSystem')->willReturn(false);
+        $import = $this->createImport($aclManager, $user, $em);
+        $import->setEntityType('Account');
 
-        $adminAcl = $this->createMock(AclManager::class);
-        $adminAcl->method('checkAdmin')->with($admin)->willReturn(true);
-        $adminAcl->method('getScopeForbiddenLinkList')->willReturnCallback(
-            static fn (User $u, string $scope, string $action): array =>
-                $action === Table::ACTION_EDIT ? ['createdBy', 'modifiedBy'] : []
-        );
-
-        $adminImport = $this->createImport(
-            $adminAcl,
-            $admin,
-            $this->createMock(AclCacheClearer::class),
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
-        );
-
-        // Warm update-mode cache first, then call create mode, then re-read update mode
-        $this->assertSame(['createdBy', 'modifiedBy'], $getForbiddenLinks->invoke($adminImport, 'Account', false));
-        $this->assertSame(['modifiedBy'], $getForbiddenLinks->invoke($adminImport, 'Account', true));
-        $this->assertSame(['createdBy', 'modifiedBy'], $getForbiddenLinks->invoke($adminImport, 'Account', false));
-
-        // Process foreign attribute 'createdByName' on an existing (non-new) entity:
-        // getScopeForbiddenLinkList('Account', false) blocks 'createdBy' before foreign scope lookup.
         $existingEntity = new CoreEntity(
             'Account',
             [
@@ -427,58 +347,236 @@ class ImportUserAclAndCacheTest extends TestCase
         $existingEntity->setAsFetched();
         $existingEntity->set('createdByName', 'Other User');
 
-        $adminAcl->expects($this->never())->method('checkScope');
-        $adminAcl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $processForeign = new ReflectionMethod($import, 'processForeignAttribute');
+        $processForeign->invoke($import, $existingEntity, 'createdByName');
 
-        $processForeign = new ReflectionMethod($adminImport, 'processForeignAttribute');
-        $processForeign->invoke($adminImport, $existingEntity, 'createdByName');
-
-        $this->assertFalse(
-            $existingEntity->has('createdByName'),
-            'processForeignAttribute must clear createdByName on non-new entities via update-mode forbidden link list.'
+        $this->assertSame(
+            'orig-user',
+            $existingEntity->get('createdById'),
+            'processForeignAttribute must not resolve or overwrite edit-forbidden createdById.'
         );
     }
 
-    public function testLookupCachesEvictSavedEntityAndResetAcrossRuns(): void
+    public function testGetAttachmentEnforcesRoleAndOwnershipIncludingScopedAdmin(): void
     {
-        $import = $this->createImport(
-            $this->createMock(AclManager::class),
-            $this->createMock(User::class),
-            $this->createMock(AclCacheClearer::class),
-            $this->createMock(Config::class),
-            $this->createMock(UserUtil::class),
-        );
+        $attachment = $this->createMock(Attachment::class);
+        $attachment->method('getRole')->willReturn(Import::FILE_ROLE);
+        $attachment->method('getCreatedBy')->willReturn(Link::create('owner-1'));
 
-        $foreignProp = new ReflectionProperty($import, 'foreignEntityReadCache');
-        $targetListProp = new ReflectionProperty($import, 'targetListEntityCache');
+        $wrongRoleAttachment = $this->createMock(Attachment::class);
+        $wrongRoleAttachment->method('getRole')->willReturn(Attachment::ROLE_ATTACHMENT);
 
-        $targetEntity = new CoreEntity(
-            'Account',
-            ['attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']]],
-            null,
-            $this->createMock(ValueAccessorFactory::class),
-        );
-        $targetEntity->setMultiple(['id' => 'acc-1', 'name' => 'Updated']);
-
-        $foreignProp->setValue($import, [
-            "Account\0acc-1" => true,
-            "Account\0acc-2" => true,
-        ]);
-        $targetListProp->setValue($import, [
-            "Account\0acc-1" => $targetEntity,
-            "TargetList\0tl-1" => $targetEntity,
+        $attRepo = $this->createMock(RDBRepository::class);
+        $attRepo->method('getById')->willReturnMap([
+            ['att-1', $attachment],
+            ['att-wrong', $wrongRoleAttachment],
         ]);
 
-        $evict = new ReflectionMethod($import, 'evictLookupCachesForEntity');
-        $evict->invoke($import, $targetEntity);
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRepositoryByClass')->with(Attachment::class)->willReturn($attRepo);
 
-        $this->assertSame(["Account\0acc-2" => true], $foreignProp->getValue($import));
-        $this->assertSame(["TargetList\0tl-1" => $targetEntity], $targetListProp->getValue($import));
+        // 1. Wrong attachment role -> Error.
+        $owner = $this->createMock(User::class);
+        $owner->method('getId')->willReturn('owner-1');
+        $owner->method('isEffectiveAdmin')->willReturn(false);
+        $owner->method('isSystem')->willReturn(false);
 
-        $reset = new ReflectionMethod($import, 'resetRunLookupCaches');
-        $reset->invoke($import);
+        $importWrongRole = $this->createImport($this->createMock(AclManager::class), $owner, $em);
+        $importWrongRole->setAttachmentId('att-wrong');
+        $getAttachment = new ReflectionMethod($importWrongRole, 'getAttachment');
 
-        $this->assertSame([], $foreignProp->getValue($import));
-        $this->assertSame([], $targetListProp->getValue($import));
+        $caughtWrongRole = false;
+        try {
+            $getAttachment->invoke($importWrongRole);
+        } catch (Error) {
+            $caughtWrongRole = true;
+        }
+        $this->assertTrue($caughtWrongRole);
+
+        // 2. Non-owner / scoped admin (isEffectiveAdmin=false) -> Forbidden.
+        $scopedAdmin = $this->createMock(User::class);
+        $scopedAdmin->method('getId')->willReturn('other-user');
+        $scopedAdmin->method('isEffectiveAdmin')->willReturn(false);
+        $scopedAdmin->method('isSystem')->willReturn(false);
+
+        $importScoped = $this->createImport($this->createMock(AclManager::class), $scopedAdmin, $em);
+        $importScoped->setAttachmentId('att-1');
+
+        $caughtForbidden = false;
+        try {
+            $getAttachment->invoke($importScoped);
+        } catch (Forbidden) {
+            $caughtForbidden = true;
+        }
+        $this->assertTrue($caughtForbidden, 'Scoped admin lacking effective admin must not read another user import file.');
+
+        // 3. Owner succeeds.
+        $importOwner = $this->createImport($this->createMock(AclManager::class), $owner, $em);
+        $importOwner->setAttachmentId('att-1');
+        $this->assertSame($attachment, $getAttachment->invoke($importOwner));
+
+        // 4. Effective admin succeeds even when not owner.
+        $effectiveAdmin = $this->createMock(User::class);
+        $effectiveAdmin->method('getId')->willReturn('admin-1');
+        $effectiveAdmin->method('isEffectiveAdmin')->willReturn(true);
+        $effectiveAdmin->method('isSystem')->willReturn(false);
+
+        $importAdmin = $this->createImport($this->createMock(AclManager::class), $effectiveAdmin, $em);
+        $importAdmin->setAttachmentId('att-1');
+        $this->assertSame($attachment, $getAttachment->invoke($importAdmin));
+    }
+
+    public function testRunIdleEnforcesUserStatusPortalScopesScopeAclMismatchesAndAtomicClaim(): void
+    {
+        $buildRunIdleMocks = function (
+            ?User $loadedUser,
+            int $claimRows = 1,
+            string $storedEntityType = 'Account',
+            string $storedFileId = 'att-1',
+            bool $hasImportScope = true,
+        ): array {
+            $savedStatuses = [];
+            $currentStatus = ImportEntity::STATUS_IN_PROCESS;
+
+            $importEntity = $this->createMock(ImportEntity::class);
+            $importEntity->method('get')->willReturnCallback(
+                static function (string $attr) use (&$currentStatus, $storedEntityType, $storedFileId): mixed {
+                    return match ($attr) {
+                        'entityType' => $storedEntityType,
+                        'fileId' => $storedFileId,
+                        'status' => $currentStatus,
+                        default => null,
+                    };
+                }
+            );
+            $importEntity->method('set')->willReturnCallback(
+                static function (string $attr, mixed $val) use (&$currentStatus, &$savedStatuses, $importEntity): ImportEntity {
+                    if ($attr === 'status' && is_string($val)) {
+                        $currentStatus = $val;
+                        $savedStatuses[] = $val;
+                    }
+
+                    return $importEntity;
+                }
+            );
+
+            $importRepo = $this->createMock(RDBRepository::class);
+            $importRepo->method('getById')->with('imp-1')->willReturn($importEntity);
+
+            $userRepo = $this->createMock(RDBRepository::class);
+            $userRepo->method('getById')->with('u-1')->willReturn($loadedUser);
+
+            $claimStmt = $this->createMock(PDOStatement::class);
+            $claimStmt->method('rowCount')->willReturn($claimRows);
+
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->method('execute')->willReturn($claimStmt);
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
+            $em->method('getRDBRepositoryByClass')->willReturnMap([
+                [ImportEntity::class, $importRepo],
+                [User::class, $userRepo],
+            ]);
+
+            $aclManager = $this->createMock(AclManager::class);
+            $aclManager->method('checkScope')->with($this->anything(), ImportEntity::ENTITY_TYPE)->willReturn($hasImportScope);
+
+            $factory = $this->createMock(ImportFactory::class);
+
+            return [
+                'em' => $em,
+                'aclManager' => $aclManager,
+                'factory' => $factory,
+                'savedStatuses' => &$savedStatuses,
+            ];
+        };
+
+        $validJobData = JobData::create([
+            'entityType' => 'Account',
+            'attachmentId' => 'att-1',
+            'importId' => 'imp-1',
+            'importAttributeList' => ['name'],
+            'userId' => 'u-1',
+            'params' => (object) [],
+            RunIdle::PARAM_USER_SCOPES => ['Account'],
+        ]);
+
+        // 1. Atomic claim returning 0 rows skips execution cleanly without invoking factory.
+        $mClaim = $buildRunIdleMocks($this->createMock(User::class), claimRows: 0);
+        $mClaim['factory']->expects($this->never())->method('create');
+        (new RunIdle($mClaim['factory'], $mClaim['em'], $mClaim['aclManager']))->run($validJobData);
+
+        // 2. Inactive user, portal user, missing user, revoked Import scope, and entityType/fileId mismatches fail closed and mark Failed.
+        $inactiveUser = $this->createMock(User::class);
+        $inactiveUser->method('isActive')->willReturn(false);
+        $inactiveUser->method('isPortal')->willReturn(false);
+
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('isActive')->willReturn(true);
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $activeUser = $this->createMock(User::class);
+        $activeUser->method('isActive')->willReturn(true);
+        $activeUser->method('isPortal')->willReturn(false);
+
+        $failureCases = [
+            'missing user' => [null, 'Account', 'att-1', true],
+            'inactive user' => [$inactiveUser, 'Account', 'att-1', true],
+            'portal user' => [$portalUser, 'Account', 'att-1', true],
+            'revoked Import scope' => [$activeUser, 'Account', 'att-1', false],
+            'entityType mismatch' => [$activeUser, 'Contact', 'att-1', true],
+            'attachmentId mismatch' => [$activeUser, 'Account', 'att-other', true],
+        ];
+
+        foreach ($failureCases as $label => [$u, $storedType, $storedFile, $scopeOk]) {
+            $m = $buildRunIdleMocks($u, 1, $storedType, $storedFile, $scopeOk);
+            $m['factory']->expects($this->never())->method('create');
+            $m['em']->expects($this->once())->method('saveEntity');
+
+            $caught = false;
+            try {
+                (new RunIdle($m['factory'], $m['em'], $m['aclManager']))->run($validJobData);
+            } catch (RuntimeException) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, "Expected RuntimeException for RunIdle failure case: {$label}");
+            $this->assertSame([ImportEntity::STATUS_FAILED], $m['savedStatuses']);
+        }
+
+        // 3. Applies userScopes BEFORE checking Import scope ACL.
+        $scopesApplied = false;
+        $scopedUser = $this->createMock(User::class);
+        $scopedUser->method('isActive')->willReturn(true);
+        $scopedUser->method('isPortal')->willReturn(false);
+        $scopedUser->expects($this->once())
+            ->method('setScopes')
+            ->with(['Account'])
+            ->willReturnCallback(function () use (&$scopesApplied, $scopedUser): User {
+                $scopesApplied = true;
+
+                return $scopedUser;
+            });
+
+        $mScoped = $buildRunIdleMocks($scopedUser);
+        $aclScoped = $this->createMock(AclManager::class);
+        $aclScoped->expects($this->once())
+            ->method('checkScope')
+            ->with($scopedUser, ImportEntity::ENTITY_TYPE)
+            ->willReturnCallback(static function () use (&$scopesApplied): bool {
+                // Once scopes=['Account'] is applied, Import scope is no longer allowed.
+                return !$scopesApplied;
+            });
+        $mScoped['factory']->expects($this->never())->method('create');
+
+        $caughtScoped = false;
+        try {
+            (new RunIdle($mScoped['factory'], $mScoped['em'], $aclScoped))->run($validJobData);
+        } catch (RuntimeException) {
+            $caughtScoped = true;
+        }
+        $this->assertTrue($caughtScoped, 'RunIdle must apply userScopes BEFORE checking Import scope ACL.');
+        $this->assertSame([ImportEntity::STATUS_FAILED], $mScoped['savedStatuses']);
     }
 }

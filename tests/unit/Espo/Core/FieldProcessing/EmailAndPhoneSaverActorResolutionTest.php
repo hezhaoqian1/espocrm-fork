@@ -82,24 +82,31 @@ class EmailAndPhoneSaverActorResolutionTest extends TestCase
         $appState->method('hasUser')->willReturn(true);
         $appState->method('getUserId')->willReturn('system');
 
+        $accessChecker = $this->createMock(EmailAccessChecker::class);
+        $accessChecker->expects($this->never())->method('checkEdit');
+
         $saver = new EmailSaver(
             $em,
             $appState,
-            $this->createMock(EmailAccessChecker::class),
+            $accessChecker,
             $this->createMock(EmailLoader::class),
         );
 
-        $resolve = new ReflectionMethod($saver, 'resolveUser');
+        $entity = $this->createMock(Entity::class);
+        $entity->method('isNew')->willReturn(false);
+
+        $resolve = new ReflectionMethod($saver, 'resolveActorUser');
+        $checkForbidden = new ReflectionMethod($saver, 'checkChangeIsForbidden');
         $params = Params::create()->withRawOptions([SaveOption::MODIFIED_BY_ID => 'u-worker-1']);
 
-        $this->assertSame($adminUser, $resolve->invoke($saver, $params));
+        $this->assertSame($adminUser, $resolve->invoke($saver, $entity, $params));
         $this->assertSame(
             $demotedUser,
-            $resolve->invoke($saver, $params),
+            $resolve->invoke($saver, $entity, $params),
             'EmailAddress\Saver must not return stale cached admin User after demotion in long-lived workers.'
         );
-        $this->assertNull(
-            $resolve->invoke($saver, $params),
+        $this->assertTrue(
+            $checkForbidden->invoke($saver, $this->createMock(EmailAddress::class), $entity, $params),
             'EmailAddress\Saver must reject deactivated non-system users so checkChangeIsForbidden fails closed.'
         );
     }
@@ -131,37 +138,44 @@ class EmailAndPhoneSaverActorResolutionTest extends TestCase
         $appState->method('hasUser')->willReturn(true);
         $appState->method('getUserId')->willReturn('system');
 
+        $accessChecker = $this->createMock(PhoneAccessChecker::class);
+        $accessChecker->expects($this->never())->method('checkEdit');
+
         $saver = new PhoneSaver(
             $em,
             $appState,
-            $this->createMock(PhoneAccessChecker::class),
+            $accessChecker,
             $this->createMock(Metadata::class),
             $this->createMock(PhoneLoader::class),
         );
 
-        $resolve = new ReflectionMethod($saver, 'resolveUser');
+        $entity = $this->createMock(Entity::class);
+        $entity->method('isNew')->willReturn(false);
+
+        $resolve = new ReflectionMethod($saver, 'resolveActorUser');
+        $checkForbidden = new ReflectionMethod($saver, 'checkChangeIsForbidden');
         $params = Params::create()->withRawOptions([SaveOption::MODIFIED_BY_ID => 'u-worker-2']);
 
-        $this->assertSame($adminUser, $resolve->invoke($saver, $params));
+        $this->assertSame($adminUser, $resolve->invoke($saver, $entity, $params));
         $this->assertSame(
             $demotedUser,
-            $resolve->invoke($saver, $params),
+            $resolve->invoke($saver, $entity, $params),
             'PhoneNumber\Saver must not return stale cached admin User after demotion in long-lived workers.'
         );
-        $this->assertNull(
-            $resolve->invoke($saver, $params),
+        $this->assertTrue(
+            $checkForbidden->invoke($saver, $this->createMock(PhoneNumber::class), $entity, $params),
             'PhoneNumber\Saver must reject deactivated non-system users so checkChangeIsForbidden fails closed.'
         );
     }
 
-    public function testEmailSaverStoreDataResolvesActorUserOnceAcrossMultipleAddresses(): void
+    public function testEmailSaverStoreDataChecksActorAccessAcrossMultipleAddresses(): void
     {
         $actor = $this->createMock(User::class);
         $actor->method('isSystem')->willReturn(false);
         $actor->method('isActive')->willReturn(true);
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())
+        $userRepo->expects($this->exactly(2))
             ->method('getById')
             ->with('u-batch-email')
             ->willReturn($actor);
@@ -194,6 +208,7 @@ class EmailAndPhoneSaverActorResolutionTest extends TestCase
         $em->method('getRepository')->with(EmailAddress::ENTITY_TYPE)->willReturn($emailRepo);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+        $em->expects($this->never())->method('saveEntity');
 
         $appState = $this->createMock(ApplicationState::class);
         $appState->method('hasUser')->willReturn(true);
@@ -226,14 +241,14 @@ class EmailAndPhoneSaverActorResolutionTest extends TestCase
         $storeData->invoke($saver, $entity, Params::create()->withRawOptions([SaveOption::MODIFIED_BY_ID => 'u-batch-email']));
     }
 
-    public function testPhoneSaverStoreDataResolvesActorUserOnceAcrossMultipleNumbers(): void
+    public function testPhoneSaverStoreDataChecksActorAccessAcrossMultipleNumbers(): void
     {
         $actor = $this->createMock(User::class);
         $actor->method('isSystem')->willReturn(false);
         $actor->method('isActive')->willReturn(true);
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())
+        $userRepo->expects($this->exactly(2))
             ->method('getById')
             ->with('u-batch-phone')
             ->willReturn($actor);
@@ -264,6 +279,7 @@ class EmailAndPhoneSaverActorResolutionTest extends TestCase
         $em->method('getRepository')->with(PhoneNumber::ENTITY_TYPE)->willReturn($phoneRepo);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+        $em->expects($this->never())->method('saveEntity');
 
         $appState = $this->createMock(ApplicationState::class);
         $appState->method('hasUser')->willReturn(true);

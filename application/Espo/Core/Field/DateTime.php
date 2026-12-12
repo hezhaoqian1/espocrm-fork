@@ -370,16 +370,9 @@ class DateTime implements DateTimeable
      */
     public static function fromDateTime(DateTimeInterface $dateTime): self
     {
-        /** @var DateTimeImmutable $value */
-        $value = DateTimeImmutable::createFromFormat(
-            self::SYSTEM_FORMAT,
-            $dateTime->format(self::SYSTEM_FORMAT),
-            $dateTime->getTimezone()
-        );
-
-        $utcValue = $value
-             ->setTimezone(new DateTimeZone('UTC'))
-             ->format(self::SYSTEM_FORMAT);
+        $utcValue = DateTimeImmutable::createFromInterface($dateTime)
+            ->setTimezone(new DateTimeZone('UTC'))
+            ->format(self::SYSTEM_FORMAT);
 
         $obj = new self($utcValue);
 

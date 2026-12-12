@@ -30,11 +30,16 @@
 namespace Espo\Hooks\Common;
 
 use Espo\Core\Currency\ConfigDataProvider;
+use Espo\Core\Hook\Hook\BeforeSave;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Entity;
+use Espo\ORM\Repository\Option\SaveOptions;
 
-class CurrencyConverted
+/**
+ * @implements BeforeSave<Entity>
+ */
+class CurrencyConverted implements BeforeSave
 {
     public static int $order = 1;
 
@@ -43,7 +48,7 @@ class CurrencyConverted
         private Metadata $metadata,
     ) {}
 
-    public function beforeSave(Entity $entity): void
+    public function beforeSave(Entity $entity, SaveOptions $options): void
     {
         $fieldDefs = $this->metadata->get(['entityDefs', $entity->getEntityType(), 'fields'], []);
 
@@ -58,7 +63,8 @@ class CurrencyConverted
 
             if (
                 !$entity->isAttributeChanged($currencyFieldName) &&
-                !$entity->isAttributeChanged($currencyCurrencyFieldName)
+                !$entity->isAttributeChanged($currencyCurrencyFieldName) &&
+                !$entity->isAttributeChanged($fieldName)
             ) {
                 continue;
             }
@@ -67,30 +73,71 @@ class CurrencyConverted
                 continue;
             }
 
-            if ($entity->get($currencyFieldName) === null) {
+            if (!$entity->isNew() && !$entity->has($currencyFieldName)) {
+                continue;
+            }
+
+            $value = $entity->get($currencyFieldName);
+
+            if ($value === null || $value === '') {
                 $entity->set($fieldName, null);
 
                 continue;
             }
 
-            $currency = $entity->get($currencyCurrencyFieldName);
-            $value = $entity->get($currencyFieldName);
-
-            if (!$currency) {
+            if (!is_numeric($value)) {
                 continue;
             }
 
-            $rates = $this->configDataProvider->getCurrencyRates()->toAssoc();
-            $baseCurrency = $this->configDataProvider->getBaseCurrency();
+            if (!$entity->isNew() && !$entity->has($currencyCurrencyFieldName)) {
+                continue;
+            }
+
+            $currency = $entity->get($currencyCurrencyFieldName);
+
+            if (!$currency || !is_string($currency)) {
+                if ($entity->has($fieldName)) {
+                    $entity->set($fieldName, null);
+                }
+
+                continue;
+            }
+
             $defaultCurrency = $this->configDataProvider->getDefaultCurrency();
 
-            $targetValue = $value;
+            $targetValue = (float) $value;
 
             if ($defaultCurrency !== $currency) {
-                $targetValue = $targetValue / ($rates[$baseCurrency] ?? 1.0);
-                $targetValue = $targetValue * ($rates[$currency] ?? 1.0);
+                $currencyList = $this->configDataProvider->getCurrencyList();
 
-                $targetValue = round($targetValue, 2);
+                if ($currencyList !== [] && !in_array($currency, $currencyList, true)) {
+                    $entity->set($fieldName, 0.0);
+
+                    continue;
+                }
+
+                $rates = $this->configDataProvider->getCurrencyRates()->toAssoc();
+                $defaultRate = $rates[$defaultCurrency] ?? 1.0;
+
+                if (!is_finite($defaultRate) || $defaultRate <= 0.0) {
+                    $entity->set($fieldName, null);
+
+                    continue;
+                }
+
+                $currencyRate = $rates[$currency] ?? 1.0;
+
+                if (!is_finite($currencyRate) || $currencyRate <= 0.0) {
+                    $entity->set($fieldName, null);
+
+                    continue;
+                }
+
+                $targetValue = $targetValue / $defaultRate * $currencyRate;
+
+                $decimalPlaces = $this->configDataProvider->getDecimalPlaces() ?? 2;
+
+                $targetValue = round($targetValue, $decimalPlaces);
             }
 
             $entity->set($fieldName, $targetValue);

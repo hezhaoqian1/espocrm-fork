@@ -36,32 +36,38 @@ use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
 use Espo\ORM\Repository\RDBRepository;
-use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
-use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Repository\Option\SaveOption;
-use Espo\Core\Record\Output\FilterProvider as OutputFilterProvider;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\ServiceFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Entities\Person;
 use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
 use Espo\Core\Htmlizer\Htmlizer;
-use Espo\Core\Acl\GlobalRestriction;
 use Espo\Entities\EmailTemplate;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 
-class Processor
+use Exception;
+
+class Processor implements InjectableFactoryAware
 {
     private const string KEY_PARENT = 'Parent';
+
+    private ?InjectableFactory $injectableFactory = null;
 
     /** @var string[] */
     private array $stripPlaceholderList = [
@@ -82,10 +88,15 @@ class Processor
         private HtmlizerFactory $htmlizerFactory,
         private PlaceholdersProvider $placeholdersProvider,
         private EntityMapProvider $entityMapProvider,
-        private ServiceFactory $recordServiceFactory,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
+        private ?ServiceFactory $recordServiceFactory = null,
         private ?Metadata $metadata = null,
-        private ?InjectableFactory $injectableFactory = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function process(EmailTemplate $template, Params $params, Data $data): Result
     {
@@ -95,6 +106,7 @@ class Processor
 
         $subject = $template->getSubject() ?? '';
         $body = $template->getBody() ?? '';
+        $templateInlineIdMap = array_fill_keys(InlineAttachmentUtil::extractIds($body), true);
 
         $pairs = [];
 
@@ -173,6 +185,16 @@ class Processor
             $body = strtr($body, $pairs);
         }
 
+        if ($template->isHtml() && $body !== '') {
+            $body = $this->neutralizeSubstitutedInlineAttachments(
+                $body,
+                $templateInlineIdMap,
+                $params,
+                $user,
+                $entityHash
+            );
+        }
+
         $attachmentList = $params->copyAttachments() ?
             $this->copyAttachments($template, $user) : [];
 
@@ -182,6 +204,80 @@ class Processor
             isHtml: $template->isHtml(),
             attachmentList: $attachmentList,
         );
+    }
+
+    /**
+     * @param array<string, true> $templateInlineIdMap
+     * @param array<string, Entity> $entityHash
+     */
+    private function neutralizeSubstitutedInlineAttachments(
+        string $body,
+        array $templateInlineIdMap,
+        Params $params,
+        User $user,
+        array $entityHash,
+    ): string {
+        $body = InlineAttachmentUtil::neutralizeEncoded($body);
+
+        return InlineAttachmentUtil::replace(
+            $body,
+            function (string $id) use ($templateInlineIdMap, $params, $user, $entityHash): ?string {
+                if (isset($templateInlineIdMap[$id])) {
+                    return null;
+                }
+
+                if ($params->applyAcl()) {
+                    $attachment = $this->entityManager
+                        ->getRDBRepositoryByClass(Attachment::class)
+                        ->getById($id);
+
+                    if (
+                        $attachment &&
+                        $attachment->getId() === $id &&
+                        !$attachment->isBeingUploaded() &&
+                        $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT &&
+                        $this->isAttachmentBoundToMergedEntity($attachment, $entityHash) &&
+                        $this->checkEntityRead($user, $attachment)
+                    ) {
+                        return null;
+                    }
+                }
+
+                /** @noinspection SpellCheckingInspection */
+                return "?entryPoint=%61ttachment&id=$id";
+            },
+            onlyQuoted: false,
+        );
+    }
+
+    /**
+     * @param array<string, Entity> $entityHash
+     */
+    private function isAttachmentBoundToMergedEntity(Attachment $attachment, array $entityHash): bool
+    {
+        $parentType = $attachment->getParentType();
+        $parentId = $attachment->getParentId();
+        $relatedType = $attachment->getRelatedType();
+        $relatedId = $attachment->getRelatedId();
+
+        foreach ($entityHash as $mergedEntity) {
+            $mergedType = $mergedEntity->getEntityType();
+
+            if ($mergedType === User::ENTITY_TYPE || !$mergedEntity->hasId()) {
+                continue;
+            }
+
+            $mergedId = $mergedEntity->getId();
+
+            if (
+                ($parentType === $mergedType && $parentId === $mergedId) ||
+                ($relatedType === $mergedType && $relatedId === $mergedId)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
     /**
      * @param array<string, string> $pairs
@@ -212,7 +308,9 @@ class Processor
 
         $attributeList = $entity->getAttributeList();
 
-        $forbiddenAttributeList = $this->aclManager->getScopeRestrictedAttributeList(
+        $aclManager = $this->getUserAclManager($user);
+
+        $forbiddenAttributeList = ($aclManager ?? $this->aclManager)->getScopeRestrictedAttributeList(
             $entity->getEntityType(),
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -222,9 +320,13 @@ class Processor
         );
 
         if (!$skipAcl) {
+            if (!$aclManager) {
+                return;
+            }
+
             $forbiddenAttributeList = array_merge(
                 $forbiddenAttributeList,
-                $this->aclManager->getScopeForbiddenAttributeList($user, $entity->getEntityType()),
+                $aclManager->getScopeForbiddenAttributeList($user, $entity->getEntityType()),
             );
         }
 
@@ -237,7 +339,9 @@ class Processor
                 continue;
             }
 
-            if (!$entity->getAttributeType($attribute)) {
+            $attributeType = $entity->getAttributeType($attribute);
+
+            if (!$attributeType || $attributeType === Entity::PASSWORD) {
                 continue;
             }
 
@@ -298,7 +402,13 @@ class Processor
             return;
         }
 
-        $forbiddenLinkList = $this->aclManager->getScopeRestrictedLinkList(
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$skipAcl && !$aclManager) {
+            return;
+        }
+
+        $forbiddenLinkList = ($aclManager ?? $this->aclManager)->getScopeRestrictedLinkList(
             $entityType,
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -307,10 +417,10 @@ class Processor
             ]
         );
 
-        if (!$skipAcl) {
+        if (!$skipAcl && $aclManager) {
             $forbiddenLinkList = array_merge(
                 $forbiddenLinkList,
-                $this->aclManager->getScopeForbiddenLinkList($user, $entityType, Table::ACTION_READ),
+                $aclManager->getScopeForbiddenLinkList($user, $entityType, Table::ACTION_READ),
             );
         }
 
@@ -337,8 +447,9 @@ class Processor
 
             if (
                 !$skipAcl &&
+                $aclManager &&
                 $entityDefs->hasField($relation) &&
-                !$this->aclManager->checkField($user, $entityType, $relation)
+                !$aclManager->checkField($user, $entityType, $relation)
             ) {
                 continue;
             }
@@ -357,7 +468,8 @@ class Processor
 
                 if (
                     !$skipAcl &&
-                    !$this->aclManager->tryCheck($user, $foreignType, Table::ACTION_READ)
+                    $aclManager &&
+                    !$aclManager->tryCheck($user, $foreignType, Table::ACTION_READ)
                 ) {
                     continue;
                 }
@@ -371,14 +483,21 @@ class Processor
                 continue;
             }
 
-            if (
-                !$skipAcl &&
-                !$this->aclManager->tryCheck($user, $relatedEntity, Table::ACTION_READ)
-            ) {
-                continue;
-            }
+            if (!$skipAcl && $aclManager) {
+                if ($relatedEntity instanceof \Espo\Entities\Integration) {
+                    continue;
+                }
 
-            if (!$skipAcl) {
+                try {
+                    $hasAccess = $aclManager->checkEntityRead($user, $relatedEntity);
+                } catch (Exception) {
+                    continue;
+                }
+
+                if (!$hasAccess) {
+                    continue;
+                }
+
                 $relatedEntity = $this->prepareEntityForOutput($relatedEntity, $user, false);
             }
 
@@ -477,17 +596,20 @@ class Processor
         /** @var array<int, true> $preSuppliedObjectIds */
         $preSuppliedObjectIds = [];
 
-        foreach ($data->getEntityHash() as $key => $entity) {
+        foreach ($data->getEntityHash() as $key => $hashEntity) {
             if (
                 $params->applyAcl() &&
-                !$this->isSameUser($entity, $user) &&
-                !$this->aclManager->tryCheck($user, $entity, Table::ACTION_READ)
+                !$this->isSameUser($hashEntity, $user) &&
+                (
+                    $hashEntity instanceof \Espo\Entities\Integration ||
+                    !$this->checkEntityRead($user, $hashEntity)
+                )
             ) {
                 continue;
             }
 
-            $preSuppliedObjectIds[spl_object_id($entity)] = true;
-            $entityHash[$key] = $entity;
+            $preSuppliedObjectIds[spl_object_id($hashEntity)] = true;
+            $entityHash[$key] = $hashEntity;
         }
 
         if (!isset($entityHash[User::ENTITY_TYPE])) {
@@ -517,7 +639,7 @@ class Processor
             if (
                 $foundByAddressEntity &&
                 $params->applyAcl() &&
-                !$this->aclManager->tryCheck($user, $foundByAddressEntity, Table::ACTION_READ)
+                !$this->checkEntityRead($user, $foundByAddressEntity)
             ) {
                 $foundByAddressEntity = null;
             }
@@ -539,7 +661,10 @@ class Processor
             if (
                 $params->applyAcl() &&
                 !$this->isSameUser($preSuppliedParent, $user) &&
-                !$this->aclManager->tryCheck($user, $preSuppliedParent, Table::ACTION_READ)
+                (
+                    $preSuppliedParent instanceof \Espo\Entities\Integration ||
+                    !$this->checkEntityRead($user, $preSuppliedParent)
+                )
             ) {
                 $data = $data->withParent(null);
             } else {
@@ -640,23 +765,19 @@ class Processor
         return [$entityHash, $data];
     }
 
-    private function isSameUser(Entity $entity, User $user): bool
-    {
-        return $entity === $user || (
-            $entity instanceof User &&
-            $entity->hasId() &&
-            $user->hasId() &&
-            $entity->getId() === $user->getId()
-        );
-    }
-
     /**
      * @return RecordService<Entity>
      */
     private function getRecordService(string $entityType, User $user): RecordService
     {
         if ($user !== $this->user) {
-            return $this->recordServiceFactory->createForUser($entityType, $user);
+            if ($this->recordServiceFactory === null && $this->injectableFactory !== null) {
+                $this->recordServiceFactory = $this->injectableFactory->create(ServiceFactory::class);
+            }
+
+            if ($this->recordServiceFactory !== null) {
+                return $this->recordServiceFactory->createForUser($entityType, $user);
+            }
         }
 
         return $this->recordServiceContainer->get($entityType);
@@ -674,36 +795,33 @@ class Processor
             $entity = clone $entity;
         }
 
-        $this->getRecordService($entityType, $user)->prepareEntityForOutput($entity);
+        if ($user === $this->user) {
+            $this->recordServiceContainer->get($entityType)->prepareEntityForOutput($entity);
 
-        if ($user !== $this->user && $this->injectableFactory !== null) {
-            $this->applyUserOutputFilters($entity, $user);
+            return $entity;
+        }
+
+        if ($this->recordServiceFactory === null && $this->injectableFactory !== null) {
+            $this->recordServiceFactory = $this->injectableFactory->create(ServiceFactory::class);
+        }
+
+        if ($this->recordServiceFactory !== null) {
+            $this->recordServiceFactory
+                ->createForUser($entityType, $user)
+                ->prepareEntityForOutput($entity);
+
+            return $entity;
+        }
+
+        $aclManager = $this->getUserAclManager($user);
+
+        if ($aclManager !== null) {
+            foreach ($aclManager->getScopeForbiddenAttributeList($user, $entityType) as $attribute) {
+                $entity->clear($attribute);
+            }
         }
 
         return $entity;
-    }
-
-    private function applyUserOutputFilters(Entity $entity, User $user): void
-    {
-        if ($this->injectableFactory === null) {
-            return;
-        }
-
-        $acl = $this->aclManager->createUserAcl($user);
-
-        $binding = BindingContainerBuilder::create()
-            ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $acl)
-            ->build();
-
-        $filterProvider = $this->injectableFactory->createWithBinding(
-            OutputFilterProvider::class,
-            $binding
-        );
-
-        foreach ($filterProvider->get($entity->getEntityType()) as $filter) {
-            $filter->filter($entity);
-        }
     }
 
     private function fetchEntity(
@@ -725,11 +843,19 @@ class Processor
             return null;
         }
 
-        if (
-            $applyAcl &&
-            !$this->aclManager->tryCheck($user, $entityType, Table::ACTION_READ)
-        ) {
-            return null;
+        if ($applyAcl) {
+            if (
+                $entityType === \Espo\Entities\Integration::ENTITY_TYPE ||
+                $entityType === \Espo\Entities\ExternalAccount::ENTITY_TYPE
+            ) {
+                return null;
+            }
+
+            $aclManager = $this->getUserAclManager($user);
+
+            if (!$aclManager || !$aclManager->tryCheck($user, $entityType, Table::ACTION_READ)) {
+                return null;
+            }
         }
 
         $entity = $this->entityManager->getEntityById($entityType, $entityId);
@@ -740,7 +866,10 @@ class Processor
 
         if (
             $applyAcl &&
-            !$this->aclManager->tryCheck($user, $entity, Table::ACTION_READ)
+            (
+                $entity instanceof \Espo\Entities\Integration ||
+                !$this->checkEntityRead($user, $entity)
+            )
         ) {
             return null;
         }
@@ -763,6 +892,52 @@ class Processor
         }
 
         return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
+    }
+
+    private function isSameUser(Entity $entity, User $user): bool
+    {
+        return $entity === $user || (
+            $entity instanceof User &&
+            $entity->hasId() &&
+            $user->hasId() &&
+            $entity->getId() === $user->getId()
+        );
+    }
+
+    private function getUserAclManager(User $user): ?AclManager
+    {
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider !== null) {
+            try {
+                return $this->userAclManagerProvider->get($user);
+            } catch (NotAvailable) {
+                return null;
+            }
+        }
+
+        if ($user->isPortal()) {
+            return null;
+        }
+
+        return $this->aclManager;
+    }
+
+    private function checkEntityRead(User $user, Entity $entity): bool
+    {
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return false;
+        }
+
+        try {
+            return $aclManager->checkEntityRead($user, $entity);
+        } catch (NotImplemented) {
+            return false;
+        }
     }
 
     /**

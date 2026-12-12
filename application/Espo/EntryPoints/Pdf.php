@@ -30,7 +30,6 @@
 namespace Espo\EntryPoints;
 
 use Espo\Core\Acl;
-use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\EntryPoint;
@@ -46,7 +45,7 @@ class Pdf implements EntryPoint
     public function __construct(
         private EntityManager $entityManager,
         private Service $service,
-        private Acl $acl,
+        private ?Acl $acl = null,
     ) {}
 
     public function run(Request $request, Response $response): void
@@ -55,17 +54,7 @@ class Pdf implements EntryPoint
         $entityType = $request->getQueryParam('entityType');
         $templateId = $request->getQueryParam('templateId');
 
-        if (
-            !is_string($entityId) ||
-            $entityId === '' ||
-            trim($entityId) !== $entityId ||
-            !is_string($entityType) ||
-            $entityType === '' ||
-            trim($entityType) !== $entityType ||
-            !is_string($templateId) ||
-            $templateId === '' ||
-            trim($templateId) !== $templateId
-        ) {
+        if (!$entityId || !$entityType || !$templateId) {
             throw new BadRequest("No entityId or entityType or templateId.");
         }
 
@@ -75,7 +64,10 @@ class Pdf implements EntryPoint
 
         if ($fileName === null) {
             $entity = $this->entityManager->getEntityById($entityType, $entityId);
-            $fileName = $entity !== null ? $this->composeFileName($entity) : ($entityId . '.pdf');
+
+            $fileName = $entity !== null ?
+                $this->composeFileName($entity) :
+                $entityId . '.pdf';
         }
 
         $fileName = Util::sanitizeFileName($fileName);
@@ -96,17 +88,13 @@ class Pdf implements EntryPoint
 
     private function composeFileName(Entity $entity): string
     {
-        $entityType = $entity->getEntityType();
+        $name = null;
 
-        $canReadName =
-            $this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ) &&
-            !in_array(Field::NAME, $this->acl->getScopeForbiddenAttributeList($entityType), true);
-
-        $name = $canReadName ? $entity->get(Field::NAME) : null;
-
-        if (!is_string($name) || trim($name) === '') {
-            $name = $entity->getId();
+        if (!$this->acl || $this->acl->checkField($entity->getEntityType(), Field::NAME)) {
+            $name = $entity->get(Field::NAME);
         }
+
+        $name = (is_string($name) && $name !== '') ? $name : $entity->getId();
 
         return $name . '.pdf';
     }

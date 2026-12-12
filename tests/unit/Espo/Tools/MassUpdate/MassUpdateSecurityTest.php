@@ -269,15 +269,37 @@ class MassUpdateSecurityTest extends TestCase
         $attachmentSaveCounts = [];
 
         $accountDefs = $this->createAccountEntityDefs();
+        $attachmentDefs = EntityDefs::fromRaw([
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+            ],
+        ], Attachment::ENTITY_TYPE);
 
         $ormDefs = $this->createMock(Defs::class);
-        $ormDefs->method('getEntity')->with('Account')->willReturn($accountDefs);
+        $ormDefs->method('hasEntity')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, ['Account', Attachment::ENTITY_TYPE], true)
+        );
+        $ormDefs->method('getEntity')->willReturnCallback(
+            static fn (string $type): EntityDefs => match ($type) {
+                'Account' => $accountDefs,
+                Attachment::ENTITY_TYPE => $attachmentDefs,
+                default => throw new RuntimeException("Unexpected entity defs: {$type}"),
+            }
+        );
         $ormDefs->method('tryGetEntity')->willReturnCallback(
-            fn (string $type): ?EntityDefs => $type === 'Account' ? $accountDefs : null
+            static fn (string $type): ?EntityDefs => match ($type) {
+                'Account' => $accountDefs,
+                Attachment::ENTITY_TYPE => $attachmentDefs,
+                default => null,
+            }
         );
 
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('getDefs')->willReturn($ormDefs);
+        $entityManager->method('hasRepository')->willReturnCallback(
+            static fn (string $type): bool => in_array($type, ['Account', Attachment::ENTITY_TYPE], true)
+        );
 
         $selectBuilder = $this->createMock(RDBSelectBuilder::class);
         $selectBuilder->method('sth')->willReturnSelf();

@@ -30,6 +30,7 @@
 namespace Espo\Tools\GlobalSearch;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
@@ -38,7 +39,6 @@ use Espo\Core\Record\Collection;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
-use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
@@ -46,11 +46,13 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\Core\Select\Text\FullTextSearch\Data as FullTextSearchData;
 use Espo\Core\Select\Text\FullTextSearch\DataComposerFactory as FullTextSearchDataComposerFactory;
 use Espo\Core\Select\Text\FullTextSearch\DataComposer\Params as FullTextSearchDataComposerParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Query\UnionBuilder;
-use Espo\ORM\Repository\RDBRepository;
+use RuntimeException;
 
 class Service
 {
@@ -205,9 +207,25 @@ class Service
         $entitiesByTypeAndId = [];
 
         foreach ($idsByEntityType as $entityType => $idList) {
+            $select = $hydrationSelectMap[$entityType];
+
+            if (count($idList) === 1) {
+                $entity = $this->entityManager
+                    ->getRDBRepository($entityType)
+                    ->select($select)
+                    ->where([Attribute::ID => $idList[0]])
+                    ->findOne();
+
+                if ($entity) {
+                    $entitiesByTypeAndId[$entityType][$idList[0]] = $entity;
+                }
+
+                continue;
+            }
+
             $hydratedCollection = $this->entityManager
                 ->getRDBRepository($entityType)
-                ->select($hydrationSelectMap[$entityType])
+                ->select($select)
                 ->where([Attribute::ID => $idList])
                 ->find();
 
@@ -248,23 +266,27 @@ class Service
         bool &$hasFullTextSearch,
         ?array &$hydrationSelect,
     ): ?Select {
-        if (!$this->acl->tryCheck($entityType, Acl\Table::ACTION_READ)) {
+
+        try {
+            if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
+                return null;
+            }
+        } catch (NotImplemented) {
             return null;
         }
+
+        $scopeDefs = $this->metadata->get("scopes.$entityType");
 
         if (
-            $this->metadata->get(['scopes', $entityType, 'disabled']) ||
-            !$this->metadata->get(['scopes', $entityType, 'entity']) ||
-            $this->metadata->get(['entityDefs', $entityType, 'skipRebuild']) ||
-            !$this->entityManager->hasRepository($entityType) ||
-            !$this->entityManager->getRepository($entityType) instanceof RDBRepository
+            !$scopeDefs ||
+            (
+                is_array($scopeDefs) &&
+                (
+                    !empty($scopeDefs['disabled']) ||
+                    (array_key_exists('entity', $scopeDefs) && !$scopeDefs['entity'])
+                )
+            )
         ) {
-            return null;
-        }
-
-        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
-
-        if (!$entityDefs) {
             return null;
         }
 
@@ -280,47 +302,75 @@ class Service
             return null;
         }
 
-        $forbiddenReadFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Acl\Table::ACTION_READ);
-        $canSelectName = $this->canSelectName($entityDefs, $forbiddenReadFieldList);
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType);
 
-        $isPersonName =
-            $canSelectName &&
-            $entityDefs->tryGetField(Field::NAME)?->getType() === FieldType::PERSON_NAME &&
-            $this->isAttributeSelectable($entityDefs, 'firstName') &&
-            $this->isAttributeSelectable($entityDefs, 'lastName');
-
-        $nameSelectItem = $canSelectName ? Field::NAME : [Attribute::ID, Field::NAME];
-
-        $hasCustomNonPersonOrder =
-            $canSelectName &&
-            !$isPersonName &&
-            (bool) $entityDefs->getAttribute(Field::NAME)->getParam('order');
-
-        $orderAttribute = ($canSelectName && (!$query->isDistinct() || !$hasCustomNonPersonOrder))
-            ? Field::NAME
-            : Attribute::ID;
+        $isNameAllowed = $this->isNameAllowed($entityDefs, $forbiddenAttributeList, $forbiddenFieldList);
+        $nameSelect = $isNameAllowed ? Field::NAME : [Attribute::ID, Field::NAME];
+        $nameOrderAttribute = $isNameAllowed ? Field::NAME : Attribute::ID;
 
         $selectList = [
             Attribute::ID,
-            $nameSelectItem,
+            $nameSelect,
             ['VALUE:' . $entityType, 'entityType'],
             [(string) $i, 'order'],
         ];
 
-        if ($isPersonName) {
-            $selectList[] = 'firstName';
-            $selectList[] = 'lastName';
-        } else {
-            $selectList[] = ['VALUE:', 'firstName'];
-            $selectList[] = ['VALUE:', 'lastName'];
-        }
+        $fullTextFilter = mb_strpos($filter, 'ft:') === 0
+            ? mb_substr($filter, 3)
+            : $filter;
 
         $fullTextSearchDataComposer = $this->fullTextSearchDataComposerFactory->create($entityType);
 
         $fullTextSearchData = $fullTextSearchDataComposer->compose(
-            $filter,
+            $fullTextFilter,
             FullTextSearchDataComposerParams::create()
         );
+
+        if (
+            $fullTextSearchData &&
+            !$this->isFullTextSearchAllowed($fullTextSearchData, $forbiddenAttributeList, $forbiddenFieldList)
+        ) {
+            $fullTextSearchData = null;
+        }
+
+        $isPerson = $this->isPerson($entityDefs);
+        $isPersonNameFieldAllowed =
+            $isPerson &&
+            !in_array(Field::NAME, $forbiddenFieldList, true) &&
+            !in_array(Field::NAME, $forbiddenAttributeList, true);
+
+        if (
+            $isPersonNameFieldAllowed &&
+            !in_array('firstName', $forbiddenAttributeList, true) &&
+            !in_array('firstName', $forbiddenFieldList, true)
+        ) {
+            $selectList[] = 'firstName';
+        } else {
+            $selectList[] = ['VALUE:', 'firstName'];
+        }
+
+        if (
+            $isPersonNameFieldAllowed &&
+            !in_array('lastName', $forbiddenAttributeList, true) &&
+            !in_array('lastName', $forbiddenFieldList, true)
+        ) {
+            $selectList[] = 'lastName';
+        } else {
+            $selectList[] = ['VALUE:', 'lastName'];
+        }
+
+        $statusField = $this->getStatusField($entityType);
+        $isStatusAllowed =
+            $statusField !== null &&
+            $this->isStatusAllowed($statusField, $entityDefs, $forbiddenAttributeList, $forbiddenFieldList);
+
+        if ($isStatusAllowed) {
+            $selectList[] = [$statusField, 'status'];
+        } else {
+            $selectList[] = ['VALUE:', 'status'];
+        }
 
         $queryBuilder = $this->entityManager
             ->getQueryBuilder()
@@ -342,17 +392,15 @@ class Service
             $queryBuilder->select(Expr::value(1.1), 'relevance');
         }
 
-        $queryBuilder->order($orderAttribute);
+        $queryBuilder->order($nameOrderAttribute);
 
         $hydrationSelect = [Attribute::ID];
 
-        if ($canSelectName) {
+        if ($isNameAllowed) {
             $hydrationSelect[] = Field::NAME;
         }
 
-        $statusField = $this->getReadableStatusField($entityType, $entityDefs, $forbiddenReadFieldList);
-
-        if ($statusField !== null) {
+        if ($isStatusAllowed) {
             $hydrationSelect[] = $statusField;
         }
 
@@ -360,61 +408,104 @@ class Service
     }
 
     /**
-     * @param string[] $forbiddenReadFieldList
+     * @param string[] $forbiddenAttributeList
+     * @param string[] $forbiddenFieldList
      */
-    private function canSelectName(EntityDefs $entityDefs, array $forbiddenReadFieldList): bool
-    {
-        if (
-            !$entityDefs->hasField(Field::NAME) ||
-            in_array(Field::NAME, $forbiddenReadFieldList, true)
-        ) {
-            return false;
+    private function isFullTextSearchAllowed(
+        FullTextSearchData $data,
+        array $forbiddenAttributeList,
+        array $forbiddenFieldList,
+    ): bool {
+        if ($forbiddenAttributeList === [] && $forbiddenFieldList === []) {
+            return true;
         }
 
-        return $this->isAttributeSelectable($entityDefs, Field::NAME);
+        foreach ($data->getFieldList() as $field) {
+            if (
+                in_array($field, $forbiddenFieldList, true) ||
+                in_array($field, $forbiddenAttributeList, true)
+            ) {
+                return false;
+            }
+        }
+
+        foreach ($data->getColumnList() as $column) {
+            if (
+                in_array($column, $forbiddenAttributeList, true) ||
+                in_array($column, $forbiddenFieldList, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
-     * @param string[] $forbiddenReadFieldList
+     * @param string[] $forbiddenAttributeList
+     * @param string[] $forbiddenFieldList
      */
-    private function getReadableStatusField(
-        string $entityType,
+    private function isNameAllowed(
         EntityDefs $entityDefs,
-        array $forbiddenReadFieldList,
-    ): ?string {
-        $statusField = $this->metadata->get(['scopes', $entityType, 'statusField']);
-
+        array $forbiddenAttributeList,
+        array $forbiddenFieldList,
+    ): bool {
         if (
-            !is_string($statusField) ||
-            $statusField === '' ||
-            in_array($statusField, $forbiddenReadFieldList, true) ||
-            !$entityDefs->hasField($statusField) ||
-            !$this->isAttributeSelectable($entityDefs, $statusField)
+            !$entityDefs->hasField(Field::NAME) ||
+            !$entityDefs->hasAttribute(Field::NAME) ||
+            in_array(Field::NAME, $forbiddenAttributeList, true) ||
+            in_array(Field::NAME, $forbiddenFieldList, true)
         ) {
-            return null;
+            return false;
         }
 
-        return $statusField;
+        if ($this->isPerson($entityDefs)) {
+            $partList = ['firstName', 'lastName'];
+            $format = $this->config->get('personNameFormat');
+
+            if (
+                $format === 'firstMiddleLast' ||
+                $format === 'lastFirstMiddle'
+            ) {
+                $partList[] = 'middleName';
+            }
+
+            foreach ($partList as $part) {
+                if (
+                    in_array($part, $forbiddenAttributeList, true) ||
+                    in_array($part, $forbiddenFieldList, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
-    private function isAttributeSelectable(EntityDefs $entityDefs, string $attribute): bool
+    /**
+     * @param string[] $forbiddenAttributeList
+     * @param string[] $forbiddenFieldList
+     */
+    private function isStatusAllowed(
+        string $statusField,
+        EntityDefs $entityDefs,
+        array $forbiddenAttributeList,
+        array $forbiddenFieldList,
+    ): bool {
+        return
+            $entityDefs->hasAttribute($statusField) &&
+            !in_array($statusField, $forbiddenAttributeList, true) &&
+            !in_array($statusField, $forbiddenFieldList, true);
+    }
+
+    private function isPerson(EntityDefs $entityDefs): bool
     {
-        if (!$entityDefs->hasAttribute($attribute)) {
-            return false;
-        }
+        return $entityDefs->tryGetField(Field::NAME)?->getType() === FieldType::PERSON_NAME;
+    }
 
-        $attributeDefs = $entityDefs->getAttribute($attribute);
-
-        if ($attributeDefs->getParam('noSelect')) {
-            return false;
-        }
-
-        $source = $attributeDefs->getParam('source');
-
-        if ($source !== null && $source !== 'db') {
-            return false;
-        }
-
-        return !$attributeDefs->isNotStorable() || (bool) $attributeDefs->getParam('select');
+    private function getStatusField(string $entityType): ?string
+    {
+        return $this->metadata->get("scopes.$entityType.statusField");
     }
 }

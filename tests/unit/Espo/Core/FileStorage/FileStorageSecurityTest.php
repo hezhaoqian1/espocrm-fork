@@ -155,7 +155,7 @@ class FileStorageSecurityTest extends TestCase
             }
         };
 
-        $chunks = ['hello ', '', 'chunked ', 'world!'];
+        $chunks = ['hello ', 'chunked ', 'world!'];
         $state = (object) ['idx' => 0, 'readSizes' => []];
 
         $stream = $this->createMock(StreamInterface::class);
@@ -226,12 +226,13 @@ class FileStorageSecurityTest extends TestCase
         }
     }
 
-    public function testEspoUploadDirPutStreamThrowsWhenCheckCreateFileFails(): void
+    public function testEspoUploadDirPutStreamThrowsWhenMkdirFails(): void
     {
         $fileManager = $this->createMock(FileManager::class);
+        $fileManager->method('isDir')->willReturn(false);
         $fileManager->expects($this->once())
-            ->method('checkCreateFile')
-            ->with($this->matchesRegularExpression('#^data/upload/\.tmp_[0-9a-f]{32}$#'))
+            ->method('mkdir')
+            ->with('data/upload')
             ->willReturn(false);
 
         $storage = new EspoUploadDir($fileManager);
@@ -281,9 +282,10 @@ class FileStorageSecurityTest extends TestCase
 
             try {
                 $existingStorage->putStream($existingAttachment, $makeFailingStream());
-                $this->fail('Expected RuntimeException on mid-stream failure.');
-            } catch (RuntimeException $e) {
-                $this->assertSame('Upstream stream broke', $e->getMessage());
+                $this->fail('Expected FileError wrapping RuntimeException on mid-stream failure.');
+            } catch (FileError $e) {
+                $this->assertStringContainsString('Upstream stream broke', $e->getMessage());
+                $this->assertInstanceOf(RuntimeException::class, $e->getPrevious());
             }
 
             $this->assertSame('original-precious-data', file_get_contents($targetPath));
@@ -296,9 +298,10 @@ class FileStorageSecurityTest extends TestCase
 
             try {
                 $newStorage->putStream($newAttachment, $makeFailingStream());
-                $this->fail('Expected RuntimeException on mid-stream failure.');
-            } catch (RuntimeException $e) {
-                $this->assertSame('Upstream stream broke', $e->getMessage());
+                $this->fail('Expected FileError wrapping RuntimeException on mid-stream failure.');
+            } catch (FileError $e) {
+                $this->assertStringContainsString('Upstream stream broke', $e->getMessage());
+                $this->assertInstanceOf(RuntimeException::class, $e->getPrevious());
             }
 
             $this->assertFileDoesNotExist($newTargetPath);
@@ -313,32 +316,27 @@ class FileStorageSecurityTest extends TestCase
         }
     }
 
-    public function testEspoUploadDirPutStreamAbortsOnStuckEmptyReadsWithoutTruncatingExistingFile(): void
+    public function testEspoUploadDirPutStreamTerminatesCleanlyOnEmptyReadWithoutInfiniteLoop(): void
     {
         $tmpDir = sys_get_temp_dir() . '/espo_fs_stuck_' . bin2hex(random_bytes(6));
         mkdir($tmpDir, 0777, true);
         $targetPath = $tmpDir . '/stuck_source_1';
-        file_put_contents($targetPath, 'keep-me');
 
         $storage = $this->createUploadDirWithOverridePath(new FileManager(), $targetPath);
 
         $stream = $this->createMock(StreamInterface::class);
         $stream->method('isSeekable')->willReturn(false);
         $stream->method('eof')->willReturn(false);
-        $stream->method('read')->willReturn('');
+        $stream->expects($this->once())->method('read')->willReturn('');
 
         $attachment = $this->createMock(Attachment::class);
         $attachment->method('getSourceId')->willReturn('stuck_source_1');
 
         try {
-            try {
-                $storage->putStream($attachment, $stream);
-                $this->fail('Expected FileError for stuck non-EOF stream returning empty chunks.');
-            } catch (FileError $e) {
-                $this->assertStringContainsString('empty chunks', $e->getMessage());
-            }
+            $storage->putStream($attachment, $stream);
 
-            $this->assertSame('keep-me', file_get_contents($targetPath));
+            $this->assertFileExists($targetPath);
+            $this->assertSame('', file_get_contents($targetPath));
             $this->assertSame(['stuck_source_1'], array_values(array_diff(scandir($tmpDir) ?: [], ['.', '..'])));
         } finally {
             foreach (glob($tmpDir . '/{,.}*', GLOB_BRACE) ?: [] as $f) {

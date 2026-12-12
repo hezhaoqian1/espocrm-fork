@@ -38,25 +38,31 @@ use Espo\Core\Api\Request;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Tools\UserSecurity\TwoFactor\EmailService as Service;
 
+use Espo\Core\Acl;
 use Espo\Entities\User;
 
 class TwoFactorEmail
 {
     private Service $service;
     private User $user;
+    private ?Acl $acl;
 
     /**
      * @throws Forbidden
      */
-    public function __construct(Service $service, User $user)
+    public function __construct(Service $service, User $user, ?Acl $acl = null)
     {
         $this->service = $service;
         $this->user = $user;
+        $this->acl = $acl;
 
         if (
-            !$this->user->isAdmin() &&
-            !$this->user->isRegular() &&
-            !$this->user->isPortal()
+            $this->user->isSystem() ||
+            (
+                !$this->user->isAdmin() &&
+                !$this->user->isRegular() &&
+                !$this->user->isPortal()
+            )
         ) {
             throw new Forbidden();
         }
@@ -75,15 +81,19 @@ class TwoFactorEmail
         $id = $data->id ?? null;
         $emailAddress = $data->emailAddress ?? null;
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest("No 'id'.");
         }
 
-        if (!$emailAddress) {
+        if (!is_string($emailAddress) || $emailAddress === '') {
             throw new BadRequest("No 'emailAddress'.");
         }
 
-        if (!$this->user->isEffectiveAdmin() && $id !== $this->user->getId()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if (!$isAdmin && $id !== $this->user->getId()) {
             throw new Forbidden();
         }
 

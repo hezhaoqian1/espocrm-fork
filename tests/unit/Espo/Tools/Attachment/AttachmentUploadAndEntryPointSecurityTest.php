@@ -29,9 +29,13 @@
 
 namespace tests\unit\Espo\Tools\Attachment;
 
+use Espo\Classes\Acl\Attachment\AccessChecker as AttachmentAclAccessChecker;
 use Espo\Classes\RecordHooks\Attachment\BeforeCreate;
 use Espo\Core\Acl;
+use Espo\Core\Acl\DefaultAccessChecker;
+use Espo\Core\Acl\ScopeData;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Exceptions\BadRequest;
@@ -45,6 +49,7 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\HttpClient\Client as HttpClient;
 use Espo\Core\HttpClient\ClientFactory;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\JobScheduler;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\ORM\EntityManager as CoreEntityManager;
@@ -62,11 +67,13 @@ use Espo\Entities\User;
 use Espo\EntryPoints\Attachment as AttachmentEntryPoint;
 use Espo\EntryPoints\Download as DownloadEntryPoint;
 use Espo\EntryPoints\Image as ImageEntryPoint;
-use Espo\Hooks\Attachment\RemoveFile;
 use Espo\ORM\EntityManager;
-use Espo\ORM\Repository\Option\RemoveOptions;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
+use Espo\ORM\Value\ValueAccessor;
+use Espo\ORM\Value\ValueAccessorFactory;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\AccessChecker;
 use Espo\Tools\Attachment\Api\GetFile;
@@ -81,14 +88,14 @@ use Espo\Tools\Attachment\UploadService;
 use Espo\Tools\Attachment\UploadUrlService;
 use Espo\Tools\Email\Api\PostAttachmentsCopy;
 use Espo\Tools\Email\Service as EmailService;
+use Espo\Tools\Stream\Service as StreamService;
 use GuzzleHttp\Psr7\Response as Psr7Response;
 use GuzzleHttp\Psr7\Utils as Psr7Utils;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use stdClass;
-
-use const PHP_BINARY;
 
 class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 {
@@ -178,16 +185,20 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $acl = $this->createMock(Acl::class);
         $acl->method('checkScope')->with(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)->willReturn(true);
+        $acl->method('checkEntityRead')->with($attachment)->willReturn(true);
         $acl->expects($this->once())
-            ->method('checkEntity')
-            ->with($attachment, Table::ACTION_EDIT)
+            ->method('checkEntityEdit')
+            ->with($attachment)
             ->willReturn(false);
+
+        [$entityManager, $txState, $queryState] = $this->createUploadEntityManager($attachment, $filePath);
 
         $service = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
             acl: $acl,
             fileManager: new FileManager(),
+            entityManager: $entityManager,
         );
 
         $thrown = false;
@@ -199,6 +210,9 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($thrown, 'Expected Forbidden without edit access.');
+        $this->assertTrue($queryState->forUpdateCalled);
+        $this->assertSame(1, $txState->rolledBack);
+        $this->assertSame(0, $txState->committed);
         $this->assertFileDoesNotExist($filePath);
     }
 
@@ -293,24 +307,27 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $detailsObtainer->method('getUploadMaxSize')->willReturn(0);
         $detailsObtainer->method('getFieldType')->willReturn(FieldType::FILE);
 
+        [$entityManager, $txState] = $this->createUploadEntityManager($attachment, $filePath);
+
         $service = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
             fileManager: new FileManager(),
             detailsObtainer: $detailsObtainer,
+            entityManager: $entityManager,
         );
 
         $service->uploadChunk('att-unlimited', 'data:text/plain;base64,' . base64_encode($payload));
 
         $this->assertFalse($attachment->isBeingUploaded());
         $this->assertSame($payload, file_get_contents($filePath));
-        $this->assertFileDoesNotExist($filePath . '.lock');
+        $this->assertSame(1, $txState->committed);
+        $this->assertSame(0, $txState->rolledBack);
     }
 
     public function testUploadChunkChecksExpectedSizeBeforeAppending(): void
     {
         $filePath = $this->createTempFilePath('chunk-overflow');
-        $this->tempPaths[] = $filePath . '.lock';
         file_put_contents($filePath, '1234');
 
         $attachment = $this->createAttachment([
@@ -322,10 +339,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
+        [$entityManager, $txState] = $this->createUploadEntityManager($attachment, $filePath);
+
         $service = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
             fileManager: new FileManager(),
+            entityManager: $entityManager,
         );
 
         try {
@@ -335,9 +355,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $this->assertStringContainsString('File size mismatch', $e->getMessage());
         }
 
-        // Must NOT have bloated the file before throwing, and must keep the active sidecar lock intact.
+        // Must NOT have bloated the file before throwing, and must roll back the transaction cleanly.
         $this->assertSame('1234', file_get_contents($filePath));
-        $this->assertFileExists($filePath . '.lock');
+        $this->assertSame(1, $txState->rolledBack);
+        $this->assertSame(0, $txState->committed);
     }
 
     public function testUploadChunkChecksImageMagicBytesForInlineAttachment(): void
@@ -372,11 +393,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $detailsObtainer = new DetailsObtainer($metadata, $config);
         $checker = new Checker($metadata, new MimeType($metadata), $detailsObtainer);
 
-        $entityManager = $this->createMock(EntityManager::class);
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getFilePath')->with($attachment)->willReturn($filePath);
-        $repo->method('getById')->with('att-inline')->willReturn($attachment);
-        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        [$entityManager, $txState] = $this->createUploadEntityManager($attachment, $filePath);
         $entityManager->expects($this->once())->method('removeEntity')->with($attachment);
         $entityManager->expects($this->never())->method('saveEntity');
 
@@ -396,41 +413,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $this->assertStringContainsString('Detected mime type', $e->getMessage());
         }
 
-        $this->assertFileDoesNotExist($filePath . '.lock');
+        $this->assertSame(1, $txState->committed, 'Entity removal for rejected inline attachment must be committed.');
+        $this->assertSame(0, $txState->rolledBack);
     }
 
-    public function testUploadChunkSerializesConcurrentWriteWithFlock(): void
+    public function testUploadChunkSerializesConcurrentWriteWithDbForUpdateTransaction(): void
     {
-        $filePath = $this->createTempFilePath('chunk-flock');
-        $lockPath = $filePath . '.lock';
-        $readyPath = $filePath . '.ready';
-        $this->tempPaths[] = $lockPath;
-        $this->tempPaths[] = $readyPath;
-
-        // Spawn a helper process that holds LOCK_EX on the sidecar lock file, signals ready,
-        // waits 200ms, writes 6 bytes to $filePath, and releases the lock.
-        $helperCode = sprintf(
-            '$h = fopen(%s, "c+"); flock($h, LOCK_EX); file_put_contents(%s, "1"); usleep(200000); file_put_contents(%s, "123456", FILE_APPEND); flock($h, LOCK_UN); fclose($h);',
-            var_export($lockPath, true),
-            var_export($readyPath, true),
-            var_export($filePath, true),
-        );
-
-        $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-        $proc = proc_open([PHP_BINARY, '-r', $helperCode], $descriptors, $pipes);
-        $this->assertIsResource($proc);
-        fclose($pipes[0]);
-
-        // Wait up to 3s for helper to acquire LOCK_EX.
-        $deadline = microtime(true) + 3.0;
-        while (!is_file($readyPath) && microtime(true) < $deadline) {
-            usleep(10000);
-        }
-        $this->assertFileExists($readyPath, 'Helper process did not acquire lock in time.');
+        $filePath = $this->createTempFilePath('chunk-for-update');
 
         $attachment = $this->createAttachment([
             'id' => 'att-race',
@@ -441,34 +430,164 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
+        // 1. Simulate a concurrent uploader that writes and commits 6 bytes before our FOR UPDATE lock resolves.
+        //    UploadService must acquire start() -> forUpdate() -> findOne() (never TransactionManager::run()),
+        //    re-read actual file size (6) under the row lock, reject 6 + 6 = 12 > 10, roll back, and leave '123456' intact.
+        [$entityManager, $txState, $queryState] = $this->createUploadEntityManager(
+            lockedAttachment: static function () use ($attachment, $filePath): Attachment {
+                file_put_contents($filePath, '123456');
+
+                return $attachment;
+            },
+            filePath: $filePath,
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturnCallback(static function () use ($txState): bool {
+            $txState->events[] = 'acl:read';
+
+            return true;
+        });
+        $acl->method('checkEntityEdit')->willReturnCallback(static function () use ($txState): bool {
+            $txState->events[] = 'acl:edit';
+
+            return true;
+        });
+
         $service = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
+            acl: $acl,
             fileManager: new FileManager(),
+            entityManager: $entityManager,
         );
 
-        $start = microtime(true);
-
         try {
-            // 6 bytes already being written by locked holder + 6 bytes here = 12 > 10.
-            // Without flock, parent would read actualFileSize=0 and succeed!
-            // With flock on $filePath directly, parent waits until holder releases, re-reads fstat size=6, and throws Error.
             $service->uploadChunk('att-race', 'data:text/plain;base64,' . base64_encode('abcdef'));
-            $this->fail('Expected Error due to serialized size check inside flock.');
+            $this->fail('Expected Error due to serialized size check inside FOR UPDATE transaction.');
         } catch (Error $e) {
-            $elapsed = microtime(true) - $start;
             $this->assertStringContainsString('File size mismatch', $e->getMessage());
-            $this->assertGreaterThanOrEqual(0.1, $elapsed);
-        } finally {
-            stream_get_contents($pipes[1]);
-            stream_get_contents($pipes[2]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
-            proc_close($proc);
         }
 
+        $this->assertTrue($queryState->forUpdateCalled, 'UploadService must lock Attachment row with FOR UPDATE.');
+        $this->assertSame(
+            [Attribute::ID => 'att-race', Attribute::DELETED => false],
+            $queryState->lockWhere
+        );
+        $this->assertSame(
+            ['tx:start', 'db:forUpdate', 'db:findOne', 'acl:read', 'acl:edit', 'tx:rollback'],
+            $txState->events
+        );
         $this->assertSame('123456', file_get_contents($filePath));
-        $this->assertFileExists($lockPath);
+
+        // 2. Nested transaction rollback compensation: if an outer enclosing transaction rolls back AFTER
+        //    an intermediate chunk releases its savepoint, addAfterRollbackCallback() must revert disk bytes.
+        $nestedPath = $this->createTempFilePath('chunk-nested-rollback');
+        file_put_contents($nestedPath, '1234');
+
+        $nestedAttachment = $this->createAttachment([
+            'id' => 'att-nested',
+            'name' => 'nested.txt',
+            'type' => 'text/plain',
+            'size' => 10,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+        ]);
+
+        [$outerTm, $outerTxState] = $this->createMockTransactionManager(initialLevel: 1);
+        [$nestedEm] = $this->createUploadEntityManager(
+            lockedAttachment: $nestedAttachment,
+            filePath: $nestedPath,
+            transactionManager: $outerTm,
+            txState: $outerTxState,
+        );
+
+        $nestedService = $this->buildUploadService(
+            attachment: $nestedAttachment,
+            filePath: $nestedPath,
+            fileManager: new FileManager(),
+            entityManager: $nestedEm,
+        );
+
+        // Append intermediate chunk '56' (4 + 2 = 6 < 10) inside nested savepoint (level 1 -> 2 -> 1).
+        $nestedService->uploadChunk('att-nested', 'data:text/plain;base64,' . base64_encode('56'));
+        $this->assertSame('123456', file_get_contents($nestedPath));
+        $this->assertSame(1, $outerTxState->level);
+
+        // Now the enclosing outer transaction rolls back -> registered afterRollbackCallback must revert to '1234'.
+        $outerTm->rollback();
+        $this->assertSame('1234', file_get_contents($nestedPath), 'Outer transaction rollback must revert appended chunk bytes.');
+
+        // 3. Hardening invariants under FOR UPDATE: reject already-linked, copied, and copy-referenced attachments.
+        $linkedAtt = $this->createAttachment([
+            'id' => 'att-linked',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 5,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+            'parentId' => 'acc-1',
+        ]);
+        $linkedPath = $this->createTempFilePath('chunk-linked');
+        $linkedService = $this->buildUploadService($linkedAtt, $linkedPath, fileManager: new FileManager());
+        $linkedBlocked = false;
+        try {
+            $linkedService->uploadChunk('att-linked', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (Forbidden) {
+            $linkedBlocked = true;
+        }
+        $this->assertTrue($linkedBlocked, 'Already-linked attachment must be rejected.');
+        $this->assertFileDoesNotExist($linkedPath);
+
+        $copiedAtt = $this->createAttachment([
+            'id' => 'att-copied',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 5,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+            'sourceId' => 'att-origin',
+        ]);
+        $copiedPath = $this->createTempFilePath('chunk-copied');
+        $copiedService = $this->buildUploadService($copiedAtt, $copiedPath, fileManager: new FileManager());
+        $copiedBlocked = false;
+        try {
+            $copiedService->uploadChunk('att-copied', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (Forbidden) {
+            $copiedBlocked = true;
+        }
+        $this->assertTrue($copiedBlocked, 'Copied attachment with non-empty sourceId must be rejected.');
+        $this->assertFileDoesNotExist($copiedPath);
+
+        $referencedAtt = $this->createAttachment([
+            'id' => 'att-referenced',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => 5,
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+        ]);
+        $referencedPath = $this->createTempFilePath('chunk-referenced');
+        [$referencedEm] = $this->createUploadEntityManager(
+            lockedAttachment: $referencedAtt,
+            filePath: $referencedPath,
+            copiedRefAttachment: $this->createAttachment(['id' => 'att-copy-child']),
+        );
+        $referencedService = $this->buildUploadService(
+            attachment: $referencedAtt,
+            filePath: $referencedPath,
+            fileManager: new FileManager(),
+            entityManager: $referencedEm,
+        );
+        $referencedBlocked = false;
+        try {
+            $referencedService->uploadChunk('att-referenced', 'data:text/plain;base64,' . base64_encode('hello'));
+        } catch (Forbidden) {
+            $referencedBlocked = true;
+        }
+        $this->assertTrue($referencedBlocked, 'Attachment referenced by copies must be rejected.');
+        $this->assertFileDoesNotExist($referencedPath);
     }
 
     public function testUploadChunkRejectsEmptyChunkAndStalePostLockAttachment(): void
@@ -483,13 +602,16 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
+        [$emptyEm, $emptyTxState] = $this->createUploadEntityManager($attachment, $filePath);
+
         $service = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
             fileManager: new FileManager(),
+            entityManager: $emptyEm,
         );
 
-        // 1. Zero-byte chunk must be rejected before opening/locking file
+        // 1. Zero-byte chunk must be rejected BEFORE starting a transaction or opening a file
         $emptyThrown = false;
 
         try {
@@ -499,15 +621,11 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($emptyThrown, 'Zero-byte chunk must throw BadRequest.');
+        $this->assertSame(0, $emptyTxState->started, 'Zero-byte chunk must be rejected before starting a transaction.');
         $this->assertFileDoesNotExist($filePath);
 
-        // 2. Stale pre-lock attachment deleted concurrently before lock acquired must fail Forbidden and not leave 0-byte orphan
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getFilePath')->with($attachment)->willReturn($filePath);
-        $repo->method('getById')->with('att-empty')->willReturn(null);
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        // 2. Attachment deleted concurrently before FOR UPDATE lock resolves must fail NotFound and not leave 0-byte orphan
+        [$entityManager, $staleTxState] = $this->createUploadEntityManager(null, $filePath);
         $entityManager->expects($this->never())->method('saveEntity');
 
         $staleService = $this->buildUploadService(
@@ -521,11 +639,12 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         try {
             $staleService->uploadChunk('att-empty', 'data:text/plain;base64,' . base64_encode('hello'));
-        } catch (Forbidden) {
+        } catch (NotFound) {
             $staleThrown = true;
         }
 
-        $this->assertTrue($staleThrown, 'Deleted attachment discovered after lock acquisition must throw Forbidden.');
+        $this->assertTrue($staleThrown, 'Deleted attachment discovered under FOR UPDATE lock must throw NotFound.');
+        $this->assertSame(1, $staleTxState->rolledBack);
         $this->assertFileDoesNotExist($filePath, 'Must not leave 0-byte orphan file after deleted attachment detected.');
     }
 
@@ -667,16 +786,20 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $detailsObtainer = new DetailsObtainer($metadata, $config);
         $checker = new Checker($metadata, new MimeType($metadata), $detailsObtainer);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getNew')->willReturn($this->createAttachment([]));
+        $repo = $this->createAttachmentRepositoryMock($this->createAttachment([]));
         $repo->expects($this->never())->method('save');
         $repo->expects($this->never())->method('getCopiedAttachment');
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('exists')->with($attachment)->willReturn(true);
+        $fileStorageManager->method('getSize')->with($attachment)->willReturn(5 * 1024 * 1024);
 
         $service = $this->buildAttachmentService(
             attachment: $attachment,
             repository: $repo,
             checker: $checker,
             detailsObtainer: $detailsObtainer,
+            fileStorageManager: $fileStorageManager,
         );
 
         $this->expectException(Forbidden::class);
@@ -708,16 +831,20 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $detailsObtainer = new DetailsObtainer($metadata, $config);
         $checker = new Checker($metadata, new MimeType($metadata), $detailsObtainer);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getNew')->willReturn($this->createAttachment([]));
+        $repo = $this->createAttachmentRepositoryMock($this->createAttachment([]));
         $repo->expects($this->never())->method('save');
         $repo->expects($this->never())->method('getCopiedAttachment');
+
+        $fileStorageManager = $this->createMock(FileStorageManager::class);
+        $fileStorageManager->method('exists')->with($attachment)->willReturn(true);
+        $fileStorageManager->method('getSize')->with($attachment)->willReturn(500);
 
         $service = $this->buildAttachmentService(
             attachment: $attachment,
             repository: $repo,
             checker: $checker,
             detailsObtainer: $detailsObtainer,
+            fileStorageManager: $fileStorageManager,
         );
 
         $this->expectException(Forbidden::class);
@@ -755,13 +882,14 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $newEntity = $this->createAttachment([]);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getNew')->willReturn($newEntity);
-        $repo->method('getFilePath')->with($newEntity)->willReturn($filePath);
+        $repo = $this->createAttachmentRepositoryMock($newEntity);
         $repo->expects($this->never())->method('save');
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
-        $fileStorageManager->method('exists')->with($newEntity)->willReturn(true);
+        $fileStorageManager->method('exists')->with($attachment)->willReturn(true);
+        $fileStorageManager->method('getSize')->with($attachment)->willReturn((int) filesize($filePath));
+        $fileStorageManager->method('isLocal')->with($attachment)->willReturn(true);
+        $fileStorageManager->method('getLocalFilePath')->with($attachment)->willReturn($filePath);
 
         $service = $this->buildAttachmentService(
             attachment: $attachment,
@@ -778,13 +906,15 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
     public function testServiceCopyValidatesAndPropagatesStorage(): void
     {
+        $pngBytes = $this->createValidPngBytes();
+
         $attachment = $this->createAttachment([
             'id' => 'att-copy-ok',
             'sourceId' => 'src-ok',
             'storage' => 'CustomS3',
             'name' => 'avatar.png',
             'type' => 'image/png',
-            'size' => 256,
+            'size' => strlen($pngBytes),
             'isBeingUploaded' => false,
         ]);
 
@@ -803,12 +933,14 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $newEntity = $this->createAttachment([]);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getNew')->willReturn($newEntity);
+        $repo = $this->createAttachmentRepositoryMock($newEntity);
         $repo->expects($this->once())->method('save')->with($newEntity);
 
         $fileStorageManager = $this->createMock(FileStorageManager::class);
-        $fileStorageManager->method('exists')->willReturn(false);
+        $fileStorageManager->method('exists')->with($attachment)->willReturn(true);
+        $fileStorageManager->method('getSize')->with($attachment)->willReturn(strlen($pngBytes));
+        $fileStorageManager->method('isLocal')->with($attachment)->willReturn(false);
+        $fileStorageManager->method('getStream')->with($attachment)->willReturn(Psr7Utils::streamFor($pngBytes));
 
         $service = $this->buildAttachmentService(
             attachment: $attachment,
@@ -825,6 +957,25 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $this->assertSame('User', $copied->getRelatedType());
         $this->assertSame('avatar', $copied->getTargetField());
         $this->assertSame(Attachment::ROLE_ATTACHMENT, $copied->getRole());
+
+        // Missing backing file in storage must throw NotFound without saving.
+        $missingRepo = $this->createAttachmentRepositoryMock($this->createAttachment([]));
+        $missingRepo->expects($this->never())->method('save');
+
+        $missingStorage = $this->createMock(FileStorageManager::class);
+        $missingStorage->method('exists')->with($attachment)->willReturn(false);
+
+        $missingService = $this->buildAttachmentService(
+            attachment: $attachment,
+            repository: $missingRepo,
+            checker: $checker,
+            detailsObtainer: $detailsObtainer,
+            fileStorageManager: $missingStorage,
+        );
+
+        $this->expectException(NotFound::class);
+
+        $missingService->copy('att-copy-ok', new FieldData('avatar', null, 'User'));
     }
 
     public function testServiceCopyValidatesNonLocalS3StorageMagicBytesViaStream(): void
@@ -842,25 +993,30 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $detailsObtainer = new DetailsObtainer($metadata, $config);
         $checker = new Checker($metadata, new MimeType($metadata), $detailsObtainer);
 
-        // Case 1: Valid PNG in non-local S3 storage (local path does NOT exist, exists()=true) -> must pass via stream & keep contents unset on saved copy!
+        $pngBytes = $this->createValidPngBytes();
+
+        // Case 1: Valid PNG in non-local S3 storage (isLocal=false, exists=true) -> must pass via chunked stream & keep contents unset on saved copy!
         $validS3 = $this->createAttachment([
             'id' => 'att-s3-valid',
             'sourceId' => 'src-s3-valid',
             'storage' => 'CustomS3',
             'name' => 'avatar.png',
             'type' => 'image/png',
-            'size' => 128,
+            'size' => strlen($pngBytes),
             'isBeingUploaded' => false,
         ]);
 
         $savedCopy = $this->createAttachment([]);
-        $repoValid = $this->createMock(AttachmentRepository::class);
-        $repoValid->method('getNew')->willReturn($savedCopy);
+        $repoValid = $this->createAttachmentRepositoryMock($savedCopy);
         $repoValid->expects($this->once())->method('save')->with($savedCopy);
 
         $s3ValidStorage = $this->createMock(FileStorageManager::class);
-        $s3ValidStorage->method('exists')->with($savedCopy)->willReturn(true);
-        $s3ValidStorage->method('getStream')->with($savedCopy)->willReturn(Psr7Utils::streamFor($this->createValidPngBytes()));
+        $s3ValidStorage->method('exists')->with($validS3)->willReturn(true);
+        $s3ValidStorage->method('getSize')->with($validS3)->willReturn(strlen($pngBytes));
+        $s3ValidStorage->method('isLocal')->with($validS3)->willReturn(false);
+        $s3ValidStorage->method('getStream')->with($validS3)->willReturn(Psr7Utils::streamFor($pngBytes));
+        $s3ValidStorage->expects($this->never())->method('getLocalFilePath');
+        $s3ValidStorage->expects($this->never())->method('getContents');
 
         $serviceValid = $this->buildAttachmentService(
             attachment: $validS3,
@@ -875,24 +1031,26 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $this->assertNull($copied->get(Attachment::FIELD_CONTENTS), 'Copied entity must not keep probe contents before save.');
 
         // Case 2: Disguised HTML in non-local S3 storage -> must fail magic-byte check without saving!
+        $forgedHtml = '<html><script>alert(1)</script></html>';
         $forgedS3 = $this->createAttachment([
             'id' => 'att-s3-forged',
             'sourceId' => 'src-s3-forged',
             'storage' => 'CustomS3',
             'name' => 'forged.png',
             'type' => 'image/png',
-            'size' => 128,
+            'size' => strlen($forgedHtml),
             'isBeingUploaded' => false,
         ]);
 
         $unsavedCopy = $this->createAttachment([]);
-        $repoForged = $this->createMock(AttachmentRepository::class);
-        $repoForged->method('getNew')->willReturn($unsavedCopy);
+        $repoForged = $this->createAttachmentRepositoryMock($unsavedCopy);
         $repoForged->expects($this->never())->method('save');
 
         $s3ForgedStorage = $this->createMock(FileStorageManager::class);
-        $s3ForgedStorage->method('exists')->with($unsavedCopy)->willReturn(true);
-        $s3ForgedStorage->method('getStream')->with($unsavedCopy)->willReturn(Psr7Utils::streamFor('<html><script>alert(1)</script></html>'));
+        $s3ForgedStorage->method('exists')->with($forgedS3)->willReturn(true);
+        $s3ForgedStorage->method('getSize')->with($forgedS3)->willReturn(strlen($forgedHtml));
+        $s3ForgedStorage->method('isLocal')->with($forgedS3)->willReturn(false);
+        $s3ForgedStorage->method('getStream')->with($forgedS3)->willReturn(Psr7Utils::streamFor($forgedHtml));
 
         $serviceForged = $this->buildAttachmentService(
             attachment: $forgedS3,
@@ -914,8 +1072,9 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
     {
         $pngBytes = $this->createValidPngBytes();
 
+        // Case 1: Dual parentType + relatedType enforces mutual exclusion (parentType wins, relatedType cleared) before getUploadMaxSize().
         $observedParentType = null;
-        $observedRelatedType = null;
+        $observedRelatedType = 'sentinel';
 
         $detailsObtainer = $this->createMock(DetailsObtainer::class);
         $detailsObtainer->expects($this->once())
@@ -935,7 +1094,31 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $service->uploadImage('https://example.com/pic.png', new FieldData('avatar', 'Account', 'User'));
 
         $this->assertSame('Account', $observedParentType);
-        $this->assertSame('User', $observedRelatedType);
+        $this->assertNull($observedRelatedType);
+
+        // Case 2: relatedType-only FieldData sets relatedType and clears parentType before getUploadMaxSize().
+        $observedParentType2 = 'sentinel';
+        $observedRelatedType2 = null;
+
+        $detailsObtainer2 = $this->createMock(DetailsObtainer::class);
+        $detailsObtainer2->expects($this->once())
+            ->method('getUploadMaxSize')
+            ->willReturnCallback(function (Attachment $a) use (&$observedParentType2, &$observedRelatedType2): int {
+                $observedParentType2 = $a->getParentType();
+                $observedRelatedType2 = $a->getRelatedType();
+
+                return 5 * 1024 * 1024;
+            });
+
+        $service2 = $this->buildUploadUrlService(
+            response: new Psr7Response(200, ['Content-Type' => 'image/png'], $pngBytes),
+            detailsObtainer: $detailsObtainer2,
+        );
+
+        $service2->uploadImage('https://example.com/pic.png', new FieldData('avatar', null, 'User'));
+
+        $this->assertNull($observedParentType2);
+        $this->assertSame('User', $observedRelatedType2);
     }
 
     #[DataProvider('non2xxStatusProvider')]
@@ -988,7 +1171,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             ],
             [
                 'url' => 'https://example.com/evil%0d%0aX-Injected:1.png',
-                'expected' => 'evilX-Injected:1.png',
+                'expected' => 'evil%0d%0aX-Injected:1.png',
             ],
         ];
 
@@ -999,8 +1182,20 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
             $attachment = $service->uploadImage($case['url'], new FieldData('avatar', null, 'User'));
 
-            $this->assertSame($case['expected'], $attachment->getName(), $case['url']);
+            $name = $attachment->getName() ?? '';
+            $this->assertSame($case['expected'], $name, $case['url']);
+            $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', $name, $case['url']);
         }
+
+        // Literal control characters (CR/LF/NUL/DEL) must never survive resolveNormalizedFileName().
+        $ctrlService = $this->buildUploadUrlService(
+            response: new Psr7Response(200, ['Content-Type' => 'image/png'], $pngBytes),
+        );
+        $resolve = new \ReflectionMethod($ctrlService, 'resolveNormalizedFileName');
+        /** @var string $sanitizedCtrl */
+        $sanitizedCtrl = $resolve->invoke($ctrlService, "https://example.com/evil\r\n\0\x7FX-Injected:1.png", 'image/png');
+        $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F\/\\\\]/', $sanitizedCtrl);
+        $this->assertStringEndsWith('.png', $sanitizedCtrl);
 
         // Long filename (> 255 chars) must be truncated to <= 255 while retaining .png extension.
         $longUrl = 'https://example.com/' . str_repeat('a', 300) . '.png';
@@ -1050,7 +1245,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $service->uploadImage('https://example.com/huge.png', new FieldData('avatar', null, 'User'));
             $this->fail('Expected Error when downloaded image exceeds maxSize.');
         } catch (Error $e) {
-            $this->assertStringContainsString('2Mb', $e->getMessage());
+            $this->assertStringContainsString((string) $twoMb . ' bytes', $e->getMessage());
             $this->assertStringNotContainsString((string) $twoMb . 'Mb', $e->getMessage());
         }
     }
@@ -1508,6 +1703,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
                 'size' => ['type' => 'int'],
                 'sourceId' => ['type' => 'varchar'],
                 'storage' => ['type' => 'varchar'],
+                'storageFilePath' => ['type' => 'varchar'],
                 'field' => ['type' => 'varchar'],
                 'role' => ['type' => 'varchar'],
                 'contents' => ['type' => 'text', 'notStorable' => true],
@@ -1517,11 +1713,18 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
                 'relatedId' => ['type' => 'foreignId'],
                 'isBeingUploaded' => ['type' => 'bool', 'default' => false],
                 'createdById' => ['type' => 'foreignId'],
+                'global' => ['type' => 'bool', 'default' => false],
             ],
             'relations' => [],
         ];
 
-        $entity = new Attachment(Attachment::ENTITY_TYPE, $defs);
+        $valueAccessor = $this->createMock(ValueAccessor::class);
+        $valueAccessor->method('get')->willReturn(null);
+
+        $valueAccessorFactory = $this->createMock(ValueAccessorFactory::class);
+        $valueAccessorFactory->method('create')->willReturn($valueAccessor);
+
+        $entity = new Attachment(Attachment::ENTITY_TYPE, $defs, null, $valueAccessorFactory);
         if (!array_key_exists('createdById', $values)) {
             $values['createdById'] = 'uploader-default';
         }
@@ -1538,7 +1741,6 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $this->tempPaths[] = $dir;
         $this->tempPaths[] = $filePath;
-        $this->tempPaths[] = $filePath . '.lock';
 
         return $filePath;
     }
@@ -1598,6 +1800,240 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         return $metadata;
     }
 
+    /**
+     * @return array{TransactionManager&MockObject, stdClass}
+     */
+    private function createMockTransactionManager(int $initialLevel = 0): array
+    {
+        $state = (object) [
+            'level' => $initialLevel,
+            'started' => 0,
+            'committed' => 0,
+            'rolledBack' => 0,
+            'afterCommitCallbacks' => [],
+            'afterRollbackCallbacks' => [],
+            'events' => [],
+        ];
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->expects($this->never())->method('run');
+        $tm->method('getLevel')->willReturnCallback(static fn (): int => $state->level);
+        $tm->method('isStarted')->willReturnCallback(static fn (): bool => $state->level > 0);
+        $tm->method('start')->willReturnCallback(static function () use ($state): void {
+            $state->level++;
+            $state->started++;
+            $state->events[] = 'tx:start';
+        });
+        $tm->method('addAfterCommitCallback')->willReturnCallback(
+            static function (\Closure $callback) use ($state): void {
+                if ($state->level === 0) {
+                    $callback();
+
+                    return;
+                }
+
+                $state->afterCommitCallbacks[$state->level][] = $callback;
+            }
+        );
+        $tm->method('addAfterRollbackCallback')->willReturnCallback(
+            static function (\Closure $callback) use ($state): void {
+                if ($state->level === 0) {
+                    return;
+                }
+
+                $state->afterRollbackCallbacks[$state->level][] = $callback;
+            }
+        );
+        $tm->method('commit')->willReturnCallback(static function () use ($state): void {
+            $completedLevel = $state->level;
+            $state->committed++;
+            $state->events[] = 'tx:commit';
+
+            if ($completedLevel > 1) {
+                $targetLevel = $completedLevel - 1;
+                $commitCbs = $state->afterCommitCallbacks[$completedLevel] ?? [];
+                $rollbackCbs = $state->afterRollbackCallbacks[$completedLevel] ?? [];
+                unset($state->afterCommitCallbacks[$completedLevel], $state->afterRollbackCallbacks[$completedLevel]);
+                $state->level = $targetLevel;
+
+                foreach ($commitCbs as $cb) {
+                    $state->afterCommitCallbacks[$targetLevel][] = $cb;
+                }
+
+                foreach ($rollbackCbs as $cb) {
+                    $state->afterRollbackCallbacks[$targetLevel][] = $cb;
+                }
+
+                return;
+            }
+
+            $commitCbs = $state->afterCommitCallbacks[$completedLevel] ?? [];
+            $state->level = max(0, $state->level - 1);
+            $state->afterCommitCallbacks = [];
+            $state->afterRollbackCallbacks = [];
+
+            foreach ($commitCbs as $cb) {
+                $cb();
+            }
+        });
+        $tm->method('rollback')->willReturnCallback(static function () use ($state): void {
+            $abortedLevel = $state->level;
+            $state->rolledBack++;
+            $state->events[] = 'tx:rollback';
+            $rollbackCbs = $state->afterRollbackCallbacks[$abortedLevel] ?? [];
+            unset($state->afterCommitCallbacks[$abortedLevel], $state->afterRollbackCallbacks[$abortedLevel]);
+            $state->level = max(0, $state->level - 1);
+
+            foreach (array_reverse($rollbackCbs) as $cb) {
+                $cb();
+            }
+        });
+
+        return [$tm, $state];
+    }
+
+    /**
+     * @param Attachment|(callable(): ?Attachment)|null $lockedAttachment
+     * @return array{EntityManager&MockObject, stdClass, stdClass}
+     */
+    private function createUploadEntityManager(
+        Attachment|callable|null $lockedAttachment,
+        string $filePath,
+        ?Attachment $copiedRefAttachment = null,
+        ?TransactionManager $transactionManager = null,
+        ?stdClass $txState = null,
+        int $initialTxLevel = 0,
+    ): array {
+        if ($transactionManager === null || $txState === null) {
+            [$transactionManager, $txState] = $this->createMockTransactionManager($initialTxLevel);
+        }
+
+        $queryState = (object) [
+            'forUpdateCalled' => false,
+            'selectedColumns' => null,
+            'lockWhere' => null,
+            'copyRefChecked' => false,
+        ];
+
+        $lockSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $lockSelectBuilder->method('forUpdate')->willReturnCallback(
+            static function () use ($lockSelectBuilder, $queryState, $txState): RDBSelectBuilder {
+                $queryState->forUpdateCalled = true;
+                $txState->events[] = 'db:forUpdate';
+
+                return $lockSelectBuilder;
+            }
+        );
+        $lockSelectBuilder->method('where')->willReturnCallback(
+            static function (mixed $where) use ($lockSelectBuilder, $queryState): RDBSelectBuilder {
+                $queryState->lockWhere = $where;
+
+                return $lockSelectBuilder;
+            }
+        );
+        $lockSelectBuilder->method('findOne')->willReturnCallback(
+            static function () use ($lockedAttachment, $txState): ?Attachment {
+                $txState->events[] = 'db:findOne';
+
+                return is_callable($lockedAttachment) ? $lockedAttachment() : $lockedAttachment;
+            }
+        );
+
+        $copyRefSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $copyRefSelectBuilder->method('where')->willReturnSelf();
+        $copyRefSelectBuilder->method('findOne')->willReturnCallback(
+            static function () use ($copiedRefAttachment, $queryState): ?Attachment {
+                $queryState->copyRefChecked = true;
+
+                return $copiedRefAttachment;
+            }
+        );
+
+        $rdbRepo = $this->createMock(RDBRepository::class);
+        $rdbRepo->method('select')->willReturnCallback(
+            static function (mixed $columns) use ($lockSelectBuilder, $copyRefSelectBuilder, $queryState): RDBSelectBuilder {
+                if (is_array($columns) && in_array('isBeingUploaded', $columns, true)) {
+                    $queryState->selectedColumns = $columns;
+
+                    return $lockSelectBuilder;
+                }
+
+                return $copyRefSelectBuilder;
+            }
+        );
+
+        $attachmentRepo = $this->createMock(AttachmentRepository::class);
+        $attachmentRepo->method('getFilePath')->willReturn($filePath);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($transactionManager);
+        $entityManager->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($rdbRepo);
+        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($attachmentRepo);
+
+        return [$entityManager, $txState, $queryState];
+    }
+
+    private function buildAclWithRealAttachmentAccessChecker(
+        User $user,
+        bool $isAdmin = false,
+        bool $defaultEditAllowed = true,
+    ): Acl {
+        $defaultAccessChecker = $this->createMock(DefaultAccessChecker::class);
+        $defaultAccessChecker->method('checkEntityRead')->willReturn(true);
+        $defaultAccessChecker->method('checkEntityEdit')->willReturn($defaultEditAllowed);
+        $defaultAccessChecker->method('checkEntityDelete')->willReturn($defaultEditAllowed);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkAdmin')->with($user)->willReturn($isAdmin);
+
+        $coreEm = $this->createMock(CoreEntityManager::class);
+        $streamService = $this->createMock(StreamService::class);
+
+        $accessChecker = new AttachmentAclAccessChecker(
+            $defaultAccessChecker,
+            $aclManager,
+            $coreEm,
+            $streamService,
+        );
+
+        $scopeData = ScopeData::fromRaw((object) [
+            Table::ACTION_CREATE => Table::LEVEL_YES,
+            Table::ACTION_READ => Table::LEVEL_ALL,
+            Table::ACTION_EDIT => Table::LEVEL_ALL,
+            Table::ACTION_DELETE => Table::LEVEL_ALL,
+        ]);
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturnCallback(
+            static fn (Attachment $entity): bool => $accessChecker->checkEntityRead($user, $entity, $scopeData)
+        );
+        $acl->method('checkEntityEdit')->willReturnCallback(
+            static fn (Attachment $entity): bool => $accessChecker->checkEntityEdit($user, $entity, $scopeData)
+        );
+
+        return $acl;
+    }
+
+    /**
+     * Partial mock of AttachmentRepository that keeps real buildCopiedAttachment() logic.
+     *
+     * @return AttachmentRepository&MockObject
+     */
+    private function createAttachmentRepositoryMock(?Attachment $newEntity = null): AttachmentRepository
+    {
+        $repo = $this->getMockBuilder(AttachmentRepository::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['getNew', 'save', 'getStream', 'getSize', 'getFilePath', 'getCopiedAttachment'])
+            ->getMock();
+
+        if ($newEntity !== null) {
+            $repo->method('getNew')->willReturn($newEntity);
+        }
+
+        return $repo;
+    }
+
     private function buildUploadService(
         Attachment $attachment,
         string $filePath,
@@ -1606,7 +2042,6 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ?DetailsObtainer $detailsObtainer = null,
         ?Checker $checker = null,
         ?EntityManager $entityManager = null,
-        ?User $user = null,
     ): UploadService {
         $scheduler = $this->createMock(JobScheduler::class);
         $scheduler->method('setClassName')->willReturnSelf();
@@ -1615,25 +2050,18 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $schedulerFactory = $this->createMock(JobSchedulerFactory::class);
         $schedulerFactory->method('create')->willReturn($scheduler);
 
-        $recordService = $this->createMock(RecordService::class);
-        $recordService->method('getEntity')->willReturn($attachment);
-
         $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->with(Attachment::ENTITY_TYPE)->willReturn($recordService);
 
         if ($acl === null) {
             $acl = $this->createMock(Acl::class);
             $acl->method('checkScope')->willReturn(true);
             $acl->method('checkEntity')->willReturn(true);
+            $acl->method('checkEntityRead')->willReturn(true);
+            $acl->method('checkEntityEdit')->willReturn(true);
         }
 
         if ($entityManager === null) {
-            $repo = $this->createMock(AttachmentRepository::class);
-            $repo->method('getFilePath')->with($attachment)->willReturn($filePath);
-            $repo->method('getById')->willReturn($attachment);
-
-            $entityManager = $this->createMock(EntityManager::class);
-            $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+            [$entityManager] = $this->createUploadEntityManager($attachment, $filePath);
         }
 
         $fileManager ??= $this->createMock(FileManager::class);
@@ -1646,12 +2074,6 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $checker ??= $this->createMock(Checker::class);
 
-        if ($user === null) {
-            $user = $this->createMock(User::class);
-            $user->method('getId')->willReturn('uploader-default');
-            $user->method('isEffectiveAdmin')->willReturn(false);
-        }
-
         return new UploadService(
             $schedulerFactory,
             $serviceContainer,
@@ -1660,7 +2082,6 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $fileManager,
             $detailsObtainer,
             $checker,
-            $user,
         );
     }
 
@@ -1670,6 +2091,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ?Checker $checker = null,
         ?DetailsObtainer $detailsObtainer = null,
         ?FileStorageManager $fileStorageManager = null,
+        ?Acl $acl = null,
     ): AttachmentService {
         $recordService = $this->createMock(RecordService::class);
         $recordService->method('getEntity')->willReturn($attachment);
@@ -1683,16 +2105,29 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repository);
 
         $accessChecker = $this->createMock(AccessChecker::class);
+
+        if ($acl === null) {
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkScope')->willReturn(true);
+        }
+
         $checker ??= $this->createMock(Checker::class);
         $detailsObtainer ??= $this->createMock(DetailsObtainer::class);
         $fileStorageManager ??= $this->createMock(FileStorageManager::class);
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')->willReturnMap([
+            [DetailsObtainer::class, $detailsObtainer],
+            [Checker::class, $checker],
+            [FileStorageManager::class, $fileStorageManager],
+        ]);
 
         return new AttachmentService(
             $serviceContainer,
             $entityManager,
             $accessChecker,
-            $checker,
-            $detailsObtainer,
+            $acl,
+            $injectableFactory,
             $fileStorageManager,
         );
     }
@@ -1702,6 +2137,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         ?AttachmentRepository $repository = null,
         ?DetailsObtainer $detailsObtainer = null,
         ?Checker $checker = null,
+        ?Acl $acl = null,
     ): UploadUrlService {
         $accessChecker = $this->createMock(AccessChecker::class);
 
@@ -1748,6 +2184,16 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
 
         $checker ??= new Checker($metadata, $mimeType, $detailsObtainer);
 
+        if ($acl === null) {
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkScope')->willReturn(true);
+        }
+
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')->willReturnMap([
+            [Checker::class, $checker],
+        ]);
+
         return new UploadUrlService(
             $accessChecker,
             $metadata,
@@ -1756,7 +2202,8 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $detailsObtainer,
             $urlCheck,
             $clientFactory,
-            $checker,
+            $acl,
+            $injectableFactory,
         );
     }
 
@@ -1896,13 +2343,15 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => false,
         ]);
         $unsaved = $this->createAttachment([]);
-        $repoMp4 = $this->createMock(AttachmentRepository::class);
-        $repoMp4->method('getNew')->willReturn($unsaved);
+        $repoMp4 = $this->createAttachmentRepositoryMock($unsaved);
         $repoMp4->expects($this->never())->method('save');
 
         $s3Mp4Storage = $this->createMock(FileStorageManager::class);
-        $s3Mp4Storage->expects($this->never())->method('exists');
+        $s3Mp4Storage->expects($this->once())->method('exists')->with($mp4S3)->willReturn(true);
+        $s3Mp4Storage->expects($this->once())->method('getSize')->with($mp4S3)->willReturn(80 * 1024 * 1024);
         $s3Mp4Storage->expects($this->never())->method('getStream');
+        $s3Mp4Storage->expects($this->never())->method('getLocalFilePath');
+        $s3Mp4Storage->expects($this->never())->method('getContents');
 
         $serviceMp4 = $this->buildAttachmentService(
             attachment: $mp4S3,
@@ -1920,7 +2369,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
         $this->assertTrue($mp4Rejected, 'Non-image S3 object must be rejected before calling getStream().');
 
-        // 2. Valid PNG in S3 with size=null must call exists() ONCE, loop PSR-7 read() across short chunks, and close() (never __toString)
+        // 2. Valid PNG in S3 with size=null must call exists() ONCE, stream fixed 8 KiB chunks across short reads, and close() (never __toString)
         $pngS3 = $this->createAttachment([
             'id' => 'att-s3-bounded',
             'sourceId' => 'src-s3-bounded',
@@ -1931,8 +2380,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => false,
         ]);
         $saved = $this->createAttachment([]);
-        $repoPng = $this->createMock(AttachmentRepository::class);
-        $repoPng->method('getNew')->willReturn($saved);
+        $repoPng = $this->createAttachmentRepositoryMock($saved);
         $repoPng->expects($this->once())->method('save')->with($saved);
 
         $pngBytes = $this->createValidPngBytes();
@@ -1945,24 +2393,19 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $stream->expects($this->exactly(2))
             ->method('read')
             ->willReturnCallback(function (int $length) use ($readState, $firstChunk, $secondChunk): string {
+                $this->assertSame(8192, $length);
                 $readState->index++;
-                if ($readState->index === 1) {
-                    $this->assertSame(65536, $length);
 
-                    return $firstChunk;
-                }
-
-                $this->assertSame(65536 - strlen($firstChunk), $length);
-
-                return $secondChunk;
+                return $readState->index === 1 ? $firstChunk : $secondChunk;
             });
         $stream->expects($this->once())->method('close');
         $stream->expects($this->never())->method('__toString');
 
         $s3PngStorage = $this->createMock(FileStorageManager::class);
-        $s3PngStorage->expects($this->once())->method('exists')->with($saved)->willReturn(true);
-        $s3PngStorage->method('getSize')->with($saved)->willReturn(1024);
-        $s3PngStorage->expects($this->once())->method('getStream')->with($saved)->willReturn($stream);
+        $s3PngStorage->expects($this->once())->method('exists')->with($pngS3)->willReturn(true);
+        $s3PngStorage->expects($this->once())->method('getSize')->with($pngS3)->willReturn(1024);
+        $s3PngStorage->expects($this->once())->method('isLocal')->with($pngS3)->willReturn(false);
+        $s3PngStorage->expects($this->once())->method('getStream')->with($pngS3)->willReturn($stream);
 
         $servicePng = $this->buildAttachmentService(
             attachment: $pngS3,
@@ -1973,9 +2416,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         );
 
         $copied = $servicePng->copy('att-s3-bounded', new FieldData('avatar', null, 'User'));
+        $this->assertSame(1024, $copied->getSize());
         $this->assertNull($copied->get(Attachment::FIELD_CONTENTS));
 
-        // 3. 0-byte remote S3 .png must NOT bypass finfo check (empty string is detected as application/x-empty -> ForbiddenSilent)
+        // 3. 0-byte remote S3 .png must NOT bypass finfo check (empty file is detected as application/x-empty -> ForbiddenSilent)
         $emptyPngS3 = $this->createAttachment([
             'id' => 'att-s3-empty-png',
             'sourceId' => 'src-s3-empty-png',
@@ -1986,8 +2430,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => false,
         ]);
         $emptyUnsaved = $this->createAttachment([]);
-        $repoEmpty = $this->createMock(AttachmentRepository::class);
-        $repoEmpty->method('getNew')->willReturn($emptyUnsaved);
+        $repoEmpty = $this->createAttachmentRepositoryMock($emptyUnsaved);
         $repoEmpty->expects($this->never())->method('save');
 
         $emptyStream = $this->createMock(StreamInterface::class);
@@ -1995,8 +2438,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $emptyStream->expects($this->once())->method('close');
 
         $s3EmptyStorage = $this->createMock(FileStorageManager::class);
-        $s3EmptyStorage->expects($this->once())->method('exists')->with($emptyUnsaved)->willReturn(true);
-        $s3EmptyStorage->expects($this->once())->method('getStream')->with($emptyUnsaved)->willReturn($emptyStream);
+        $s3EmptyStorage->expects($this->once())->method('exists')->with($emptyPngS3)->willReturn(true);
+        $s3EmptyStorage->expects($this->once())->method('getSize')->with($emptyPngS3)->willReturn(0);
+        $s3EmptyStorage->expects($this->once())->method('isLocal')->with($emptyPngS3)->willReturn(false);
+        $s3EmptyStorage->expects($this->once())->method('getStream')->with($emptyPngS3)->willReturn($emptyStream);
 
         $serviceEmpty = $this->buildAttachmentService(
             attachment: $emptyPngS3,
@@ -2034,7 +2479,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $this->assertStringEndsWith('.png', $name);
 
         // Raw non-UTF-8 bytes in URL path: RequestCreator rejects malformed URI cleanly as Error (not uncaught MalformedUriException),
-        // AND normalizeFileName() itself guarantees valid UTF-8 fallback ("image.png") if raw non-UTF-8 bytes ever reach it.
+        // AND resolveNormalizedFileName() itself guarantees valid UTF-8 fallback ("image.png") if raw non-UTF-8 bytes ever reach it.
         $rawResponse = new Psr7Response(200, ['Content-Type' => 'image/png'], $pngBytes);
         $rawService = $this->buildUploadUrlService($rawResponse);
         $malformedCaught = false;
@@ -2048,7 +2493,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
         $this->assertTrue($malformedCaught, 'Malformed raw non-UTF-8 URL must throw Error instead of uncaught MalformedUriException.');
 
-        $normalize = new \ReflectionMethod($rawService, 'normalizeFileName');
+        $normalize = new \ReflectionMethod($rawService, 'resolveNormalizedFileName');
         /** @var string $rawName */
         $rawName = $normalize->invoke($rawService, "https://example.com/caf\xE9.png", 'image/png');
         $this->assertTrue(
@@ -2129,14 +2574,6 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
     public function testUploadChunkCleansUpZeroByteFileWhenAttachmentCompletedOrMovedDuringRace(): void
     {
         $filePath = $this->createTempFilePath('chunk-moved-race');
-        $preLockAttachment = $this->createAttachment([
-            'id' => 'att-moved',
-            'name' => 'doc.txt',
-            'type' => 'text/plain',
-            'size' => 5,
-            'storage' => EspoUploadDir::NAME,
-            'isBeingUploaded' => true,
-        ]);
         $postLockCompleted = $this->createAttachment([
             'id' => 'att-moved',
             'name' => 'doc.txt',
@@ -2146,15 +2583,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => false,
         ]);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getFilePath')->with($preLockAttachment)->willReturn($filePath);
-        $repo->method('getById')->with('att-moved')->willReturn($postLockCompleted);
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        [$entityManager, $txState] = $this->createUploadEntityManager($postLockCompleted, $filePath);
 
         $service = $this->buildUploadService(
-            attachment: $preLockAttachment,
+            attachment: $postLockCompleted,
             filePath: $filePath,
             fileManager: new FileManager(),
             entityManager: $entityManager,
@@ -2167,9 +2599,9 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $thrown = true;
         }
 
-        $this->assertTrue($thrown, 'Completed/moved attachment must fail Forbidden inside lock.');
+        $this->assertTrue($thrown, 'Completed/moved attachment must fail Forbidden inside FOR UPDATE lock.');
+        $this->assertSame(1, $txState->rolledBack);
         $this->assertFileDoesNotExist($filePath, 'Must not leave permanent 0-byte local orphan when attachment was already completed/moved to S3.');
-        $this->assertFileDoesNotExist($filePath . '.lock');
 
         // 2. Independently exercise storage !== EspoUploadDir branch (isBeingUploaded=true, storage=AwsS3).
         $movedStoragePath = $this->createTempFilePath('chunk-storage-moved');
@@ -2182,15 +2614,10 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
-        $repo2 = $this->createMock(AttachmentRepository::class);
-        $repo2->method('getFilePath')->with($preLockAttachment)->willReturn($movedStoragePath);
-        $repo2->method('getById')->with('att-storage-moved')->willReturn($postLockStorageMoved);
-
-        $entityManager2 = $this->createMock(EntityManager::class);
-        $entityManager2->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo2);
+        [$entityManager2, $txState2] = $this->createUploadEntityManager($postLockStorageMoved, $movedStoragePath);
 
         $service2 = $this->buildUploadService(
-            attachment: $preLockAttachment,
+            attachment: $postLockStorageMoved,
             filePath: $movedStoragePath,
             fileManager: new FileManager(),
             entityManager: $entityManager2,
@@ -2204,13 +2631,11 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($storageThrown, 'Post-lock non-EspoUploadDir storage must fail Forbidden.');
+        $this->assertSame(1, $txState2->rolledBack);
         $this->assertFileDoesNotExist($movedStoragePath);
-        $this->assertFileDoesNotExist($movedStoragePath . '.lock');
 
         // 3. Chunk-1 size overflow must NEVER create a 0-byte orphan data file.
-        // On POSIX, orphan lock is unlinked under LOCK_EX; on Windows (ino===0), non-terminal lock is preserved for race safety.
         $overflowPath = $this->createTempFilePath('chunk-first-overflow');
-        $this->tempPaths[] = $overflowPath . '.lock';
         $smallAttachment = $this->createAttachment([
             'id' => 'att-small',
             'name' => 'small.txt',
@@ -2220,10 +2645,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
+        [$entityManager3, $txState3] = $this->createUploadEntityManager($smallAttachment, $overflowPath);
+
         $service3 = $this->buildUploadService(
             attachment: $smallAttachment,
             filePath: $overflowPath,
             fileManager: new FileManager(),
+            entityManager: $entityManager3,
         );
 
         $overflowThrown = false;
@@ -2234,19 +2662,14 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($overflowThrown);
+        $this->assertSame(1, $txState3->rolledBack);
         $this->assertFileDoesNotExist($overflowPath, 'Chunk-1 size mismatch must not create 0-byte orphan.');
-        if (DIRECTORY_SEPARATOR === '\\') {
-            $this->assertFileExists($overflowPath . '.lock');
-        } else {
-            $this->assertFileDoesNotExist($overflowPath . '.lock');
-        }
     }
 
-    public function testUploadChunkRollsBackFinalChunkOnSaveFailureAndPreservesLockOnPreLookupDbError(): void
+    public function testUploadChunkRollsBackFinalChunkOnSaveFailureAndPreservesPartialFileOnPreLookupDbError(): void
     {
-        // 1. Final chunk append succeeds, then saveEntity() throws transient DB error -> MUST truncate file back to prior size and keep .lock so retry succeeds.
+        // 1. Final chunk append succeeds, then saveEntity() throws transient DB error -> MUST roll back transaction and truncate file back to prior size so retry succeeds.
         $filePath = $this->createTempFilePath('chunk-save-rollback');
-        $this->tempPaths[] = $filePath . '.lock';
         file_put_contents($filePath, '1234');
 
         $attachment = $this->createAttachment([
@@ -2258,12 +2681,7 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'isBeingUploaded' => true,
         ]);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getFilePath')->with($attachment)->willReturn($filePath);
-        $repo->method('getById')->with('att-rollback')->willReturn($attachment);
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        [$entityManager, $txState] = $this->createUploadEntityManager($attachment, $filePath);
         $entityManager->expects($this->once())
             ->method('saveEntity')
             ->willThrowException(new \RuntimeException('DB deadlock'));
@@ -2288,21 +2706,20 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($caught);
-        $this->assertTrue($attachment->isBeingUploaded(), 'In-memory isBeingUploaded must roll back when saveEntity() fails.');
+        $this->assertSame(1, $txState->rolledBack, 'DB transaction must roll back when saveEntity() fails.');
+        $this->assertSame(0, $txState->committed);
         $this->assertSame('1234', file_get_contents($filePath), 'Final chunk must roll back on saveEntity() failure so retry does not hit permanent File size mismatch.');
-        $this->assertFileExists($filePath . '.lock', 'Live sidecar lock must not be unlinked before saveEntity() commits.');
 
-        // 2. Transient DB error during post-lock getById() when partial file ALREADY exists must preserve .lock.
+        // 2. Transient DB error during FOR UPDATE lookup when partial file ALREADY exists must roll back cleanly and preserve existing partial file.
         $dbErrPath = $this->createTempFilePath('chunk-db-err');
-        $this->tempPaths[] = $dbErrPath . '.lock';
         file_put_contents($dbErrPath, '1234');
 
-        $repoDbErr = $this->createMock(AttachmentRepository::class);
-        $repoDbErr->method('getFilePath')->with($attachment)->willReturn($dbErrPath);
-        $repoDbErr->method('getById')->with('att-rollback')->willThrowException(new \RuntimeException('Connection lost'));
-
-        $emDbErr = $this->createMock(EntityManager::class);
-        $emDbErr->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repoDbErr);
+        [$emDbErr, $txDbErr] = $this->createUploadEntityManager(
+            lockedAttachment: static function (): ?Attachment {
+                throw new \RuntimeException('Connection lost');
+            },
+            filePath: $dbErrPath,
+        );
 
         $serviceDbErr = $this->buildUploadService(
             attachment: $attachment,
@@ -2319,7 +2736,8 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($dbErrCaught);
-        $this->assertFileExists($dbErrPath . '.lock', 'Pre-lookup DB failure on existing partial upload must preserve .lock.');
+        $this->assertSame(1, $txDbErr->rolledBack);
+        $this->assertSame('1234', file_get_contents($dbErrPath), 'Pre-lookup DB failure on existing partial upload must leave prior partial bytes intact.');
     }
 
     public function testServiceGetFileDataAndEntryPointsSkipRemoteExistsOnHappyPathAndRethrowTransientIoErrors(): void
@@ -2412,21 +2830,20 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'createdById' => 'user-a',
         ]);
 
-        // User B is NOT the uploader (even though ACL checkEntity(ACTION_EDIT) returns true via team edit!).
+        // User B is NOT the uploader (even though DefaultAccessChecker edit returns true via team/all edit!).
         $attacker = $this->createMock(User::class);
         $attacker->method('getId')->willReturn('user-b');
         $attacker->method('isEffectiveAdmin')->willReturn(false);
 
-        $permissiveAcl = $this->createMock(Acl::class);
-        $permissiveAcl->method('checkScope')->willReturn(true);
-        $permissiveAcl->method('checkEntity')->willReturn(true);
+        $attackerAcl = $this->buildAclWithRealAttachmentAccessChecker($attacker, isAdmin: false, defaultEditAllowed: true);
+        [$attackerEm, $attackerTxState, $attackerQueryState] = $this->createUploadEntityManager($attachment, $filePath);
 
         $attackerService = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
-            acl: $permissiveAcl,
+            acl: $attackerAcl,
             fileManager: new FileManager(),
-            user: $attacker,
+            entityManager: $attackerEm,
         );
 
         $blocked = false;
@@ -2437,62 +2854,52 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         }
 
         $this->assertTrue($blocked, 'Non-creator colleague must be blocked from injecting chunks into another user upload.');
+        $this->assertTrue($attackerQueryState->forUpdateCalled);
+        $this->assertContains('createdById', $attackerQueryState->selectedColumns);
+        $this->assertSame(1, $attackerTxState->rolledBack);
         $this->assertFileDoesNotExist($filePath);
-        $this->assertFileDoesNotExist($filePath . '.lock');
+
+        // Creator (user-a) CAN upload chunks to their own in-progress upload.
+        $creatorPath = $this->createTempFilePath('chunk-creator-ok');
+        $creatorAttachment = $this->createAttachment([
+            'id' => 'att-creator-ok',
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'size' => strlen($payload),
+            'storage' => EspoUploadDir::NAME,
+            'isBeingUploaded' => true,
+            'createdById' => 'user-a',
+        ]);
+        $creator = $this->createMock(User::class);
+        $creator->method('getId')->willReturn('user-a');
+        $creator->method('isEffectiveAdmin')->willReturn(false);
+
+        $creatorAcl = $this->buildAclWithRealAttachmentAccessChecker($creator, isAdmin: false, defaultEditAllowed: true);
+        $creatorService = $this->buildUploadService(
+            attachment: $creatorAttachment,
+            filePath: $creatorPath,
+            acl: $creatorAcl,
+            fileManager: new FileManager(),
+        );
+        $creatorService->uploadChunk('att-creator-ok', 'data:text/plain;base64,' . base64_encode($payload));
+        $this->assertSame($payload, file_get_contents($creatorPath));
 
         // Effective admin CAN upload chunks even when createdById differs.
         $admin = $this->createMock(User::class);
         $admin->method('getId')->willReturn('admin-1');
         $admin->method('isEffectiveAdmin')->willReturn(true);
 
+        $adminAcl = $this->buildAclWithRealAttachmentAccessChecker($admin, isAdmin: true, defaultEditAllowed: true);
+
         $adminService = $this->buildUploadService(
             attachment: $attachment,
             filePath: $filePath,
-            acl: $permissiveAcl,
+            acl: $adminAcl,
             fileManager: new FileManager(),
-            user: $admin,
         );
 
         $adminService->uploadChunk('att-hijack', 'data:text/plain;base64,' . base64_encode($payload));
         $this->assertSame($payload, file_get_contents($filePath));
-    }
-
-    public function testRemoveFileHookCleansUpOrphanUploadLockSidecar(): void
-    {
-        $filePath = $this->createTempFilePath('abandoned-upload');
-        $lockPath = $filePath . '.lock';
-        file_put_contents($lockPath, '');
-
-        $attachment = $this->createAttachment([
-            'id' => 'att-abandoned',
-            'sourceId' => 'att-abandoned',
-            'name' => 'big.bin',
-            'type' => 'application/octet-stream',
-            'storage' => EspoUploadDir::NAME,
-            'isBeingUploaded' => true,
-        ]);
-
-        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $selectBuilder->method('count')->willReturn(0);
-
-        $repo = $this->createMock(RDBRepository::class);
-        $repo->method('where')->willReturn($selectBuilder);
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($repo);
-
-        $storage = $this->createMock(FileStorageManager::class);
-        $storage->method('exists')->with($attachment)->willReturn(false);
-        $storage->method('getLocalFilePath')->with($attachment)->willReturn($filePath);
-
-        $metadata = $this->createMetadataMock([
-            'app.image.resizableFileTypeList' => [],
-        ]);
-
-        $hook = new RemoveFile($metadata, $em, new FileManager(), $storage);
-        $hook->afterRemove($attachment, RemoveOptions::fromAssoc([]));
-
-        $this->assertFileDoesNotExist($lockPath, 'Removing an abandoned upload attachment must clean up its .lock sidecar.');
     }
 
     public function testUploadChunkRejectsNullOrEmptyCreatedByIdForNonAdminAndToctouOwnershipChangeInsideLock(): void
@@ -2502,16 +2909,13 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
         $regularUser->method('getId')->willReturn('user-a');
         $regularUser->method('isEffectiveAdmin')->willReturn(false);
 
-        $permissiveAcl = $this->createMock(Acl::class);
-        $permissiveAcl->method('checkScope')->willReturn(true);
-        $permissiveAcl->method('checkEntity')->willReturn(true);
+        $userAcl = $this->buildAclWithRealAttachmentAccessChecker($regularUser, isAdmin: false, defaultEditAllowed: true);
 
         // Case 1: Attachment with null/empty createdById must be rejected for non-admin user.
         foreach ([null, ''] as $idx => $createdById) {
             $filePath = $this->createTempFilePath('null-creator-' . $idx);
             $attachment = $this->createAttachment([
                 'id' => 'att-null-' . $idx,
-                'sourceId' => 'att-null-' . $idx,
                 'name' => 'doc.txt',
                 'type' => 'text/plain',
                 'size' => strlen($payload),
@@ -2520,12 +2924,14 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
                 'createdById' => $createdById,
             ]);
 
+            [$emNull, $txNull] = $this->createUploadEntityManager($attachment, $filePath);
+
             $service = $this->buildUploadService(
                 attachment: $attachment,
                 filePath: $filePath,
-                acl: $permissiveAcl,
+                acl: $userAcl,
                 fileManager: new FileManager(),
-                user: $regularUser,
+                entityManager: $emNull,
             );
 
             $blocked = false;
@@ -2536,25 +2942,14 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             }
 
             $this->assertTrue($blocked, "Attachment with empty/null createdById (#{$idx}) must be rejected for non-admin.");
+            $this->assertSame(1, $txNull->rolledBack);
             $this->assertFileDoesNotExist($filePath);
-            $this->assertFileDoesNotExist($filePath . '.lock');
         }
 
-        // Case 2: TOCTOU ownership change inside the upload lock must be rejected without writing or removing lock.
+        // Case 2: TOCTOU ownership change discovered inside FOR UPDATE lock must be rejected without writing or saving.
         $toctouPath = $this->createTempFilePath('toctou-creator');
-        $initialAttachment = $this->createAttachment([
-            'id' => 'att-toctou',
-            'sourceId' => 'att-toctou',
-            'name' => 'doc.txt',
-            'type' => 'text/plain',
-            'size' => strlen($payload),
-            'storage' => EspoUploadDir::NAME,
-            'isBeingUploaded' => true,
-            'createdById' => 'user-a',
-        ]);
         $freshChangedAttachment = $this->createAttachment([
             'id' => 'att-toctou',
-            'sourceId' => 'att-toctou',
             'name' => 'doc.txt',
             'type' => 'text/plain',
             'size' => strlen($payload),
@@ -2563,23 +2958,15 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             'createdById' => 'user-other',
         ]);
 
-        $repo = $this->createMock(AttachmentRepository::class);
-        $repo->method('getFilePath')->with($initialAttachment)->willReturn($toctouPath);
-        $repo->method('getById')
-            ->with('att-toctou')
-            ->willReturn($freshChangedAttachment);
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        [$em, $txToctou, $queryToctou] = $this->createUploadEntityManager($freshChangedAttachment, $toctouPath);
         $em->expects($this->never())->method('saveEntity');
 
         $toctouService = $this->buildUploadService(
-            attachment: $initialAttachment,
+            attachment: $freshChangedAttachment,
             filePath: $toctouPath,
-            acl: $permissiveAcl,
+            acl: $userAcl,
             fileManager: new FileManager(),
             entityManager: $em,
-            user: $regularUser,
         );
 
         $toctouBlocked = false;
@@ -2589,7 +2976,9 @@ class AttachmentUploadAndEntryPointSecurityTest extends TestCase
             $toctouBlocked = true;
         }
 
-        $this->assertTrue($toctouBlocked, 'TOCTOU createdById change inside lock must be rejected with Forbidden.');
+        $this->assertTrue($toctouBlocked, 'TOCTOU createdById change inside FOR UPDATE lock must be rejected with Forbidden.');
+        $this->assertTrue($queryToctou->forUpdateCalled);
+        $this->assertSame(1, $txToctou->rolledBack);
         $this->assertFileDoesNotExist($toctouPath);
     }
 }

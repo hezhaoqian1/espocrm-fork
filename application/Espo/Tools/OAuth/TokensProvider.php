@@ -35,6 +35,7 @@ use Espo\Entities\OAuthAccount;
 use Espo\Entities\OAuthProvider;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Type\AttributeType;
 use Espo\Tools\OAuth\Exceptions\NoToken;
 use Espo\Tools\OAuth\Exceptions\ProviderNotAvailable;
 use Espo\Tools\OAuth\Exceptions\AccountNotFound;
@@ -67,7 +68,7 @@ class TokensProvider
         $account = $this->fetch($id);
 
         if ($this->needsRefresh($account)) {
-            $account = $this->refresh($id);
+            $this->refresh($account);
         }
 
         if (!$account->getAccessToken()) {
@@ -94,19 +95,28 @@ class TokensProvider
      */
     private function fetch(string $id): OAuthAccount
     {
-        // Ensuring the token is not being refreshed.
-        /** @var ?OAuthAccount $account */
-        $account = $this->entityManager
-            ->getTransactionManager()
-            ->run(
-                fn (): ?OAuthAccount => $this->entityManager
-                    ->getRDBRepositoryByClass(OAuthAccount::class)
-                    ->forShare()
-                    ->where([Attribute::ID => $id])
-                    ->findOne()
-            );
+        $account = null;
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $isNestedTx = $transactionManager->isStarted();
 
-        if (!$account) {
+        // Ensuring the token is not being refreshed; run() guarantees rollback on failure.
+        // Inside an active outer transaction, acquire FOR UPDATE upfront so a subsequent refresh()
+        // cannot trigger an S -> X lock-upgrade AB-BA deadlock across concurrent nested callers.
+        $transactionManager->run(function () use ($id, $isNestedTx, &$account): void {
+            $repository = $this->entityManager->getRDBRepositoryByClass(OAuthAccount::class);
+            $builder = ($isNestedTx ? $repository->forUpdate() : $repository->forShare())
+                ->where([Attribute::ID => $id]);
+
+            $ownAttrs = $this->getOwnStorableAttributeList();
+
+            if ($ownAttrs !== []) {
+                $builder->select($ownAttrs);
+            }
+
+            $account = $builder->findOne();
+        });
+
+        if (!$account instanceof OAuthAccount) {
             throw new AccountNotFound();
         }
 
@@ -120,70 +130,71 @@ class TokensProvider
     }
 
     /**
-     * @throws AccountNotFound
      * @throws ProviderNotAvailable
-     * @throws NoToken
      * @throws TokenObtainingFailure
      */
-    private function refresh(string $id): OAuthAccount
+    private function refresh(OAuthAccount $account): void
     {
-        /** @var ?AccessTokenInterface $obtainedTokens */
-        $obtainedTokens = null;
-        /** @var ?string $usedEncryptedRefreshToken */
-        $usedEncryptedRefreshToken = null;
+        /** @var array<string, AccessTokenInterface> $refreshedTokens */
+        $refreshedTokens = [];
+        $syncedAccount = null;
 
-        /** @var OAuthAccount */
-        return $this->entityManager
+        $this->entityManager
             ->getTransactionManager()
-            ->run(
-                function () use ($id, &$obtainedTokens, &$usedEncryptedRefreshToken): OAuthAccount {
-                    return $this->refreshInTransaction($id, $obtainedTokens, $usedEncryptedRefreshToken);
-                }
-            );
+            ->run(function () use ($account, &$refreshedTokens, &$syncedAccount): void {
+                $syncedAccount = $this->refreshInTransaction($account, $refreshedTokens);
+            });
+
+        if ($syncedAccount instanceof OAuthAccount) {
+            $account->setAccessToken($syncedAccount->getAccessToken());
+            $account->setRefreshToken($syncedAccount->getRefreshToken());
+            $account->setExpiresAt($syncedAccount->getExpiresAt());
+        }
     }
 
     /**
-     * @throws AccountNotFound
+     * @param array<string, AccessTokenInterface> $refreshedTokens
      * @throws ProviderNotAvailable
-     * @throws NoToken
      * @throws TokenObtainingFailure
      */
-    private function refreshInTransaction(
-        string $id,
-        ?AccessTokenInterface &$obtainedTokens,
-        ?string &$usedEncryptedRefreshToken,
-    ): OAuthAccount {
-        $account = $this->entityManager
+    private function refreshInTransaction(OAuthAccount $account, array &$refreshedTokens): OAuthAccount
+    {
+        $builder = $this->entityManager
             ->getRDBRepositoryByClass(OAuthAccount::class)
             ->forUpdate()
-            ->where([Attribute::ID => $id])
-            ->findOne();
+            ->where([Attribute::ID => $account->getId()]);
 
-        if (!$account) {
-            throw new AccountNotFound();
+        $ownAttrs = $this->getOwnStorableAttributeList();
+
+        if ($ownAttrs !== []) {
+            $builder->select($ownAttrs);
         }
 
-        $provider = $this->getActiveProvider($account);
+        $lockedAccount = $builder->findOne();
 
-        if (!$account->getAccessToken()) {
-            throw new NoToken();
+        if (!$lockedAccount instanceof OAuthAccount) {
+            throw new TokenObtainingFailure("OAuth account not found.");
         }
 
-        if (!$this->needsRefresh($account)) {
-            return $account;
+        $provider = $this->getActiveProvider($lockedAccount);
+
+        if (!$this->needsRefresh($lockedAccount)) {
+            return $lockedAccount;
         }
 
-        $encryptedRefreshToken = $account->getRefreshToken();
+        $encryptedRefreshToken = $lockedAccount->getRefreshToken();
 
         if (!$encryptedRefreshToken) {
-            return $account;
+            throw new TokenObtainingFailure("No refresh token.");
         }
 
-        if ($obtainedTokens !== null && $encryptedRefreshToken === $usedEncryptedRefreshToken) {
-            $tokens = $obtainedTokens;
-        } else {
-            $refreshToken = $this->crypt->decrypt($encryptedRefreshToken);
+        $refreshToken = $this->crypt->decrypt($encryptedRefreshToken);
+        $providerId = (string) ($lockedAccount->get('providerId') ?? '');
+        $cacheKey = hash('sha256', $providerId . "\0" . $refreshToken);
 
+        if (isset($refreshedTokens[$cacheKey])) {
+            $tokens = $refreshedTokens[$cacheKey];
+        } else {
             try {
                 $genericProvider = $this->genericProviderFactory->create($provider);
             } catch (UnexpectedValueException $e) {
@@ -201,29 +212,26 @@ class TokensProvider
                 throw new TokenObtainingFailure($e->getMessage(), (int) $e->getCode(), $e);
             }
 
-            $obtainedTokens = $tokens;
-            $usedEncryptedRefreshToken = $encryptedRefreshToken;
+            $refreshedTokens[$cacheKey] = $tokens;
         }
 
         try {
-            $this->tokenSetter->set($account, $tokens, preserveRefreshToken: true);
+            $this->tokenSetter->set($lockedAccount, $tokens, keepExistingRefreshToken: true);
         } catch (UnexpectedValueException $e) {
             throw new TokenObtainingFailure($e->getMessage(), (int) $e->getCode(), $e);
         }
 
-        $this->entityManager->saveEntity($account);
+        $this->entityManager->saveEntity($lockedAccount);
 
-        return $account;
+        return $lockedAccount;
     }
 
     private function needsRefresh(OAuthAccount $account): bool
     {
-        $expiresAt = $account->getExpiresAt();
-
-        return $account->getRefreshToken() !== null &&
-            $account->getRefreshToken() !== '' &&
-            $expiresAt !== null &&
-            $expiresAt->isLessThan(
+        return
+            (bool) $account->getRefreshToken() &&
+            $account->getExpiresAt() !== null &&
+            $account->getExpiresAt()->isLessThan(
                 DateTime::createNow()->addSeconds(self::EXPIRATION_LEAD_TIME)
             );
     }
@@ -244,5 +252,45 @@ class TokensProvider
         }
 
         return $provider;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getOwnStorableAttributeList(): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity(OAuthAccount::ENTITY_TYPE);
+
+        if ($entityDefs === null) {
+            return [];
+        }
+
+        $attrs = [];
+
+        foreach ($entityDefs->getAttributeNameList() as $attrName) {
+            $attrDefs = $entityDefs->tryGetAttribute($attrName);
+
+            if ($attrDefs === null) {
+                continue;
+            }
+
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $source = $attrDefs->getParam('source');
+
+            if ($source !== null && $source !== 'db') {
+                continue;
+            }
+
+            $attrs[] = $attrName;
+        }
+
+        return $attrs;
     }
 }

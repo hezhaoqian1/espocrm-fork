@@ -29,12 +29,13 @@
 
 namespace Espo\Tools\EmailTemplate;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
-use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
-use Espo\Core\Record\ServiceFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
@@ -52,8 +53,7 @@ class EntityMapProvider
         private AclManager $aclManager,
         private ServiceContainer $serviceContainer,
         private Metadata $metadata,
-        private ServiceFactory $recordServiceFactory,
-        private ?User $user = null,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     /**
@@ -61,6 +61,16 @@ class EntityMapProvider
      */
     public function get(Entity $entity, User $user, bool $applyAcl): array
     {
+        $aclManager = null;
+
+        if ($applyAcl) {
+            try {
+                $aclManager = $this->userAclManagerProvider->get($user);
+            } catch (NotAvailable) {
+                return [];
+            }
+        }
+
         /** @var array<string, string> $map */
         $map = $this->metadata->get("app.emailTemplate.entityLinkMapping.{$entity->getEntityType()}") ?? [];
 
@@ -72,6 +82,7 @@ class EntityMapProvider
                 link: $link,
                 user: $user,
                 applyAcl: $applyAcl,
+                aclManager: $aclManager,
             );
 
             if ($related) {
@@ -87,6 +98,7 @@ class EntityMapProvider
         string $link,
         User $user,
         bool $applyAcl,
+        ?AclManager $aclManager = null,
     ): ?Entity {
 
         if (!$entity->hasId()) {
@@ -105,7 +117,9 @@ class EntityMapProvider
             return null;
         }
 
-        $forbiddenLinkList = $this->aclManager->getScopeRestrictedLinkList(
+        $effectiveAclManager = $aclManager ?? $this->aclManager;
+
+        $forbiddenLinkList = $effectiveAclManager->getScopeRestrictedLinkList(
             $entityType,
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -121,12 +135,12 @@ class EntityMapProvider
         if ($applyAcl) {
             if (
                 $entityDefs->hasField($link) &&
-                !$this->aclManager->checkField($user, $entityType, $link)
+                !$effectiveAclManager->checkField($user, $entityType, $link)
             ) {
                 return null;
             }
 
-            if (!$this->aclManager->checkLink($user, $entityType, $link)) {
+            if (!$effectiveAclManager->checkLink($user, $entityType, $link)) {
                 return null;
             }
         }
@@ -148,7 +162,7 @@ class EntityMapProvider
 
             if (
                 $applyAcl &&
-                !$this->aclManager->tryCheck($user, $foreignType, Table::ACTION_READ)
+                !$effectiveAclManager->tryCheck($user, $foreignType, Table::ACTION_READ)
             ) {
                 return null;
             }
@@ -162,31 +176,25 @@ class EntityMapProvider
             return null;
         }
 
-        if (
-            $applyAcl &&
-            !$this->aclManager->tryCheck($user, $related, Table::ACTION_READ)
-        ) {
-            return null;
+        if ($applyAcl) {
+            try {
+                $hasAccess = $effectiveAclManager->checkEntityRead($user, $related);
+            } catch (NotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
+                return null;
+            }
         }
 
         if ((bool) $this->metadata->get(['scopes', $related->getEntityType(), 'entity'])) {
-            $this->getRecordService($related->getEntityType(), $user)
+            $this->serviceContainer
+                ->get($related->getEntityType())
                 ->loadAdditionalFields($related);
         }
 
         return $related;
-    }
-
-    /**
-     * @return RecordService<Entity>
-     */
-    private function getRecordService(string $entityType, User $user): RecordService
-    {
-        if ($this->user !== null && $user === $this->user) {
-            return $this->serviceContainer->get($entityType);
-        }
-
-        return $this->recordServiceFactory->createForUser($entityType, $user);
     }
 
     private function isValidEntityType(string $entityType): bool

@@ -144,9 +144,18 @@ class MyReactionsService
 
     private function webSocketSubmit(Note $note): void
     {
-        $topic = "streamUpdate.{$note->getParentType()}.{$note->getParentId()}";
+        if ($note->isInternal()) {
+            return;
+        }
 
-        $this->webSocketSubmission->submit($topic, null, ['noteId' => $note->getId()]);
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+
+        if ($parentType && $parentId) {
+            $topic = "streamUpdate.$parentType.$parentId";
+
+            $this->webSocketSubmission->submit($topic, null, ['noteId' => $note->getId()]);
+        }
 
         $topicUpdate = "recordUpdate.Note.{$note->getId()}";
 

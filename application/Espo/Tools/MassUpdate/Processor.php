@@ -31,6 +31,7 @@ namespace Espo\Tools\MassUpdate;
 
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\FieldProcessing\LinkMultiple\ListLoader as LinkMultipleLoader;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\MassAction\QueryBuilder;
 use Espo\Core\MassAction\Params;
 use Espo\Core\MassAction\Result;
@@ -47,9 +48,12 @@ use Espo\Core\Utils\Log;
 use Espo\Core\Utils\ObjectUtil;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
+use Espo\Hooks\Attachment\EmailModifiedBy;
 use Espo\Core\ORM\Type\FieldType;
 
 use Exception;
@@ -183,6 +187,10 @@ class Processor
         /** @var array<string, list<Attachment>> $copiedAttachmentsByAttribute */
         $copiedAttachmentsByAttribute = [];
         $saved = false;
+        $deadlockRethrown = false;
+
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $wasInTransaction = $transactionManager->isStarted();
 
         try {
             try {
@@ -238,8 +246,20 @@ class Processor
             $entity->setMultiple($values);
 
             try {
+                $service->processEarlyBeforeMassUpdate($entity);
                 $service->processValidation($entity, $values);
-            } catch (Exception) {
+            } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    $deadlockRethrown = true;
+
+                    throw $e;
+                }
+
+                $this->log->info("Mass update validation or early-before-update exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
                 return false;
             }
 
@@ -247,25 +267,92 @@ class Processor
                 return false;
             }
 
-            try {
-                $this->linkCheck->processFields($entity);
-            } catch (Forbidden) {
-                return false;
-            }
+            $entityType = $entity->getEntityType();
 
-            try {
-                $this->entityManager->saveEntity($entity, [
-                    SaveOption::MASS_UPDATE => true,
-                    SaveOption::MODIFIED_BY_ID => $this->user->getId(),
-                    'skipStreamNotesAcl' => true,
-                ]);
-            } catch (Exception $e) {
-                $this->log->info("Mass update save exception. Record: {id}.", [
-                    'exception' => $e,
-                    'id' => $entity->getId(),
-                ]);
+            if (
+                $entityType === Email::ENTITY_TYPE ||
+                $entityType === Attachment::ENTITY_TYPE
+            ) {
+                try {
+                    $transactionManager->run(
+                        function () use ($entity, $values, $service, $entityType): void {
+                            $useAttachmentScope = $entityType === Attachment::ENTITY_TYPE;
 
-                return false;
+                            if ($useAttachmentScope) {
+                                EmailModifiedBy::beginHookScope();
+                            }
+
+                            try {
+                                $this->linkCheck->processFields($entity);
+                                $service->processBeforeMassUpdate($entity, $values);
+
+                                $this->entityManager->saveEntity($entity, [
+                                    SaveOption::MASS_UPDATE => true,
+                                    SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                                    SaveOption::KEEP_DIRTY => true,
+                                    'skipStreamNotesAcl' => true,
+                                ]);
+                            } finally {
+                                if ($useAttachmentScope) {
+                                    EmailModifiedBy::endHookScope();
+                                }
+                            }
+                        }
+                    );
+                } catch (Exception $e) {
+                    if ($e instanceof DeadlockException && $wasInTransaction) {
+                        $deadlockRethrown = true;
+
+                        throw $e;
+                    }
+
+                    $this->log->info("Mass update save exception. Record: {id}.", [
+                        'exception' => $e,
+                        'id' => $entity->getId(),
+                    ]);
+
+                    return false;
+                }
+            } else {
+                try {
+                    $this->linkCheck->processFields($entity);
+                    $service->processBeforeMassUpdate($entity, $values);
+                } catch (Exception $e) {
+                    if ($e instanceof DeadlockException && $wasInTransaction) {
+                        $deadlockRethrown = true;
+
+                        throw $e;
+                    }
+
+                    $this->log->info("Mass update before-update exception. Record: {id}.", [
+                        'exception' => $e,
+                        'id' => $entity->getId(),
+                    ]);
+
+                    return false;
+                }
+
+                try {
+                    $this->entityManager->saveEntity($entity, [
+                        SaveOption::MASS_UPDATE => true,
+                        SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                        SaveOption::KEEP_DIRTY => true,
+                        'skipStreamNotesAcl' => true,
+                    ]);
+                } catch (Exception $e) {
+                    if ($e instanceof DeadlockException && $wasInTransaction) {
+                        $deadlockRethrown = true;
+
+                        throw $e;
+                    }
+
+                    $this->log->info("Mass update save exception. Record: {id}.", [
+                        'exception' => $e,
+                        'id' => $entity->getId(),
+                    ]);
+
+                    return false;
+                }
             }
 
             $saved = true;
@@ -282,11 +369,24 @@ class Processor
                 }
             }
         } finally {
-            if (!$saved) {
+            if (!$saved && !$deadlockRethrown) {
                 foreach ($copiedAttachmentsByAttribute as $attachmentList) {
                     $this->removeCopiedAttachments($attachmentList);
                 }
             }
+        }
+
+        try {
+            $service->processAfterMassUpdate($entity, $values);
+        } catch (Exception $e) {
+            if ($e instanceof DeadlockException && $wasInTransaction) {
+                throw $e;
+            }
+
+            $this->log->info("Mass update after-update exception. Record: {id}.", [
+                'exception' => $e,
+                'id' => $entity->getId(),
+            ]);
         }
 
         $service->processActionHistoryRecord(RecordAction::UPDATE, $entity);
@@ -352,9 +452,9 @@ class Processor
 
             if ($type === FieldType::FILE || $type === FieldType::IMAGE) {
                 $data = $this->copyFileField(
-                    $entityType,
                     $field,
                     $data,
+                    $entityType,
                     $boundOriginalAttachmentEntityIdMap,
                     $claimedOriginalAttachmentIds,
                     $usedOriginalAttachmentIdsByAttribute,
@@ -366,9 +466,9 @@ class Processor
 
             if ($type === FieldType::ATTACHMENT_MULTIPLE) {
                 $data = $this->copyAttachmentMultipleField(
-                    $entityType,
                     $field,
                     $data,
+                    $entityType,
                     $boundOriginalAttachmentEntityIdMap,
                     $claimedOriginalAttachmentIds,
                     $usedOriginalAttachmentIdsByAttribute,
@@ -388,13 +488,13 @@ class Processor
      * @throws Forbidden
      */
     private function copyFileField(
-        string $entityType,
         string $field,
         Data $data,
-        array $boundOriginalAttachmentEntityIdMap,
-        array &$claimedOriginalAttachmentIds,
-        array &$usedOriginalAttachmentIdsByAttribute,
-        array &$copiedAttachmentsByAttribute,
+        ?string $entityType = null,
+        array $boundOriginalAttachmentEntityIdMap = [],
+        array &$claimedOriginalAttachmentIds = [],
+        array &$usedOriginalAttachmentIdsByAttribute = [],
+        array &$copiedAttachmentsByAttribute = [],
     ): Data {
 
         $attribute = $field . 'Id';
@@ -414,6 +514,7 @@ class Processor
         }
 
         if (
+            $entityType !== null &&
             !array_key_exists($id, $boundOriginalAttachmentEntityIdMap) &&
             !array_key_exists($id, $claimedOriginalAttachmentIds)
         ) {
@@ -444,13 +545,13 @@ class Processor
      * @throws Forbidden
      */
     private function copyAttachmentMultipleField(
-        string $entityType,
         string $field,
         Data $data,
-        array $boundOriginalAttachmentEntityIdMap,
-        array &$claimedOriginalAttachmentIds,
-        array &$usedOriginalAttachmentIdsByAttribute,
-        array &$copiedAttachmentsByAttribute,
+        ?string $entityType = null,
+        array $boundOriginalAttachmentEntityIdMap = [],
+        array &$claimedOriginalAttachmentIds = [],
+        array &$usedOriginalAttachmentIdsByAttribute = [],
+        array &$copiedAttachmentsByAttribute = [],
     ): Data {
 
         $attribute = $field . 'Ids';
@@ -495,6 +596,7 @@ class Processor
 
         foreach ($uniqueIds as $id) {
             if (
+                $entityType !== null &&
                 !array_key_exists($id, $boundOriginalAttachmentEntityIdMap) &&
                 !array_key_exists($id, $claimedOriginalAttachmentIds)
             ) {
@@ -535,12 +637,18 @@ class Processor
 
         $copiedAttachment
             ->setSourceId($source->getSourceId())
-            ->setStorage($source->getStorage())
+            ->setStorage($source->getStorage() ?: EspoUploadDir::NAME)
             ->setName($source->getName())
             ->setType($source->getType())
             ->setSize($source->getSize())
             ->setRole($source->getRole())
             ->setTargetField($field);
+
+        $storageFilePath = $source->get('storageFilePath');
+
+        if (is_string($storageFilePath) && $storageFilePath !== '') {
+            $copiedAttachment->set('storageFilePath', $storageFilePath);
+        }
 
         $this->entityManager->saveEntity($copiedAttachment, [
             SaveOption::CREATED_BY_ID => $this->user->getId(),
@@ -554,7 +662,7 @@ class Processor
      * @throws Forbidden
      */
     private function fetchAndCheckSourceAttachment(
-        string $entityType,
+        ?string $entityType,
         string $field,
         string $id,
         array $boundOriginalAttachmentEntityIdMap,
@@ -582,13 +690,13 @@ class Processor
 
         $parentType = $attachment->getParentType();
 
-        if ($parentType !== null && $parentType !== '' && $parentType !== $entityType) {
+        if ($entityType !== null && $parentType !== null && $parentType !== '' && $parentType !== $entityType) {
             throw new Forbidden("Attachment '$id' parent type mismatch.");
         }
 
         $relatedType = $attachment->getRelatedType();
 
-        if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entityType) {
+        if ($entityType !== null && $relatedType !== null && $relatedType !== '' && $relatedType !== $entityType) {
             throw new Forbidden("Attachment '$id' related type mismatch.");
         }
 

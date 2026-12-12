@@ -32,7 +32,6 @@ namespace tests\unit\Espo\Tools\DataPrivacy;
 use Closure;
 use Espo\Controllers\DataPrivacy as DataPrivacyController;
 use Espo\Core\Acl;
-use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\Request;
@@ -47,14 +46,17 @@ use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityManager;
-use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\AppLogRecord;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\ExternalAccount;
+use Espo\Entities\Integration;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\User;
 use Espo\ORM\Defs;
@@ -62,11 +64,13 @@ use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRepository;
-use Espo\ORM\Repository\Repository;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\TransactionManager;
 use Espo\Tools\DataPrivacy\Erasor;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -121,9 +125,40 @@ class DataPrivacySecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(
             static function (array|string $path) use ($metaMap): mixed {
-                $key = is_array($path) ? implode('.', $path) : $path;
+                $parts = is_array($path) ? $path : explode('.', $path);
+                $fullKey = implode('.', $parts);
 
-                return $metaMap[$key] ?? null;
+                if (array_key_exists($fullKey, $metaMap)) {
+                    return $metaMap[$fullKey];
+                }
+
+                // Resolve nested lookup when a prefix key stores an associative array
+                // (e.g. 'entityDefs.Contact.fields' => ['emailAddress' => ['type' => 'email']]).
+                for ($i = count($parts) - 1; $i >= 1; $i--) {
+                    $prefix = implode('.', array_slice($parts, 0, $i));
+
+                    if (!array_key_exists($prefix, $metaMap) || !is_array($metaMap[$prefix])) {
+                        continue;
+                    }
+
+                    $cursor = $metaMap[$prefix];
+                    $found = true;
+
+                    foreach (array_slice($parts, $i) as $part) {
+                        if (!is_array($cursor) || !array_key_exists($part, $cursor)) {
+                            $found = false;
+                            break;
+                        }
+
+                        $cursor = $cursor[$part];
+                    }
+
+                    if ($found) {
+                        return $cursor;
+                    }
+                }
+
+                return null;
             }
         );
 
@@ -138,6 +173,7 @@ class DataPrivacySecurityTest extends TestCase
         ?string $relatedId = null,
         ?string $targetField = null,
         ?string $role = null,
+        bool $isBeingUploaded = false,
     ): Attachment {
         $att = $this->createMock(Attachment::class);
         $att->method('getId')->willReturn($id);
@@ -147,6 +183,7 @@ class DataPrivacySecurityTest extends TestCase
         $att->method('getRelatedId')->willReturn($relatedId);
         $att->method('getTargetField')->willReturn($targetField);
         $att->method('getRole')->willReturn($role);
+        $att->method('isBeingUploaded')->willReturn($isBeingUploaded);
         $att->method('get')->willReturnCallback(
             static fn (string $k): mixed => match ($k) {
                 'field' => $targetField,
@@ -160,6 +197,27 @@ class DataPrivacySecurityTest extends TestCase
         );
 
         return $att;
+    }
+
+    /**
+     * Creates a stub RDBRepository whose select()->forUpdate()->where()->findOne() returns $lockedEntity.
+     *
+     * @return RDBRepository<Entity>&MockObject
+     */
+    private function createLockingRepository(?Entity $lockedEntity): RDBRepository
+    {
+        $sb = $this->createMock(RDBSelectBuilder::class);
+        $sb->method('select')->willReturnSelf();
+        $sb->method('forUpdate')->willReturnSelf();
+        $sb->method('where')->willReturnSelf();
+        $sb->method('order')->willReturnSelf();
+        $sb->method('findOne')->willReturn($lockedEntity);
+
+        /** @var RDBRepository<Entity>&MockObject $repo */
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('select')->willReturn($sb);
+
+        return $repo;
     }
 
     // -------------------------------------------------------------------------
@@ -254,20 +312,21 @@ class DataPrivacySecurityTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // 2. Erasor: strict permission, scope ACL before DB, RDB/skipRebuild/entity flags
+    // 2. Erasor: DATA_PRIVACY permission, protected system entities, invalid field names
     // -------------------------------------------------------------------------
 
-    public function testErasorRejectsNonYesPermissionLevelAndInvalidArguments(): void
+    public function testErasorRejectsNoPermissionProtectedSystemEntitiesAndInvalidFieldNames(): void
     {
-        $aclEmpty = $this->createMock(Acl::class);
-        $aclEmpty->method('getPermissionLevel')
+        $aclNo = $this->createMock(Acl::class);
+        $aclNo->method('getPermissionLevel')
             ->with(Permission::DATA_PRIVACY)
-            ->willReturn('');
+            ->willReturn(Table::LEVEL_NO);
 
         $em = $this->createMock(EntityManager::class);
         $em->expects($this->never())->method('getEntityById');
+        $em->expects($this->never())->method('getTransactionManager');
 
-        $erasor = $this->createErasor($aclEmpty, $this->createMock(Metadata::class), $em);
+        $erasor = $this->createErasor($aclNo, $this->createMetadataFromMap([]), $em);
 
         $caughtPerm = false;
         try {
@@ -275,213 +334,76 @@ class DataPrivacySecurityTest extends TestCase
         } catch (Forbidden) {
             $caughtPerm = true;
         }
-        $this->assertTrue($caughtPerm, 'Erasor must fail closed when dataPrivacyPermission !== yes.');
+        $this->assertTrue($caughtPerm, 'Erasor must fail closed when dataPrivacyPermission === no.');
 
         $aclYes = $this->createMock(Acl::class);
         $aclYes->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $erasor2 = $this->createErasor($aclYes, $this->createMock(Metadata::class), $em);
+        $aclYes->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclYes->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclYes->method('checkLink')->willReturn(true);
 
-        /** @var list<array{string, string, array<int|string, mixed>}> $invalidArgs */
-        $invalidArgs = [
-            ['', 'c1', ['emailAddress']],
-            [' Contact ', 'c1', ['emailAddress']],
-            ['Contact', '', ['emailAddress']],
-            ['Contact', ' c1 ', ['emailAddress']],
-            ['Contact', 'c1', []],
-            ['Contact', 'c1', ['a' => 'emailAddress']],
-            ['Contact', 'c1', ['']],
-            ['Contact', 'c1', [' emailAddress ']],
-        ];
-
-        foreach ($invalidArgs as $idx => [$et, $id, $fields]) {
-            $caughtBad = false;
-            try {
-                /** @var string[] $fields */
-                $erasor2->erase($et, $id, $fields);
-            } catch (BadRequest) {
-                $caughtBad = true;
-            }
-            $this->assertTrue($caughtBad, "Expected BadRequest for Erasor invalid args #{$idx}.");
-        }
-    }
-
-    public function testErasorChecksScopeAclBeforeDbFetchAndRejectsUnsupportedEntityTypes(): void
-    {
-        $aclNoScopeEdit = $this->createMock(Acl::class);
-        $aclNoScopeEdit->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $aclNoScopeEdit->method('tryCheck')->willReturnMap([
-            ['Contact', Table::ACTION_READ, true],
-            ['Contact', Table::ACTION_EDIT, false],
+        $meta = $this->createMetadataFromMap([
+            'entityAcl.SystemAudit.systemWriteForbidden' => true,
+            'entityDefs.Contact.fields' => [
+                'emailAddress' => ['type' => FieldType::EMAIL],
+            ],
         ]);
 
-        $emNoFetch = $this->createMock(EntityManager::class);
-        $emNoFetch->expects($this->never())->method('getEntityById');
+        $erasor2 = $this->createErasor($aclYes, $meta, $em);
 
-        $erasor1 = $this->createErasor($aclNoScopeEdit, $this->createMetadataFromMap(['scopes.Contact.entity' => true]), $emNoFetch);
-        $caughtOracle = false;
-        try {
-            $erasor1->erase('Contact', 'non-existent-id', ['emailAddress']);
-        } catch (Forbidden) {
-            $caughtOracle = true;
-        }
-        $this->assertTrue($caughtOracle, 'Scope ACL must run before DB fetch to prevent existence oracle.');
-
-        $aclAll = $this->createMock(Acl::class);
-        $aclAll->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $aclAll->method('tryCheck')->willReturn(true);
-
-        $emStream = $this->createMock(EntityManager::class);
-        $emStream->method('hasRepository')->with('Stream')->willReturn(false);
-        $emStream->expects($this->never())->method('getEntityById');
-
-        $emPref = $this->createMock(EntityManager::class);
-        $emPref->method('hasRepository')->with('Preferences')->willReturn(true);
-        $emPref->method('getRepository')->with('Preferences')->willReturn($this->createMock(Repository::class));
-        $emPref->expects($this->never())->method('getEntityById');
-
-        $emSettings = $this->createMock(EntityManager::class);
-        $emSettings->method('hasRepository')->with('Settings')->willReturn(true);
-        $emSettings->method('getRepository')->with('Settings')->willReturn($this->createMock(RDBRepository::class));
-        $emSettings->expects($this->never())->method('getEntityById');
-
-        $emJoin = $this->createMock(EntityManager::class);
-        $emJoin->method('hasRepository')->with('EntityTeam')->willReturn(true);
-        $emJoin->method('getRepository')->with('EntityTeam')->willReturn($this->createMock(RDBRepository::class));
-        $emJoin->expects($this->never())->method('getEntityById');
-
+        // Protected system entities must be rejected with Forbidden before touching DB.
         foreach ([
-            ['Stream', $emStream, $this->createMetadataFromMap(['scopes.Stream.entity' => false])],
-            ['Preferences', $emPref, $this->createMetadataFromMap(['scopes.Preferences.entity' => true])],
-            ['Settings', $emSettings, $this->createMetadataFromMap(['scopes.Settings.entity' => true, 'entityDefs.Settings.skipRebuild' => true])],
-            ['EntityTeam', $emJoin, $this->createMetadataFromMap([])],
-        ] as [$scope, $emCase, $metaCase]) {
-            $e = $this->createErasor($aclAll, $metaCase, $emCase);
-            $caught = false;
-            try {
-                $e->erase($scope, 'id-1', ['name']);
-            } catch (Forbidden) {
-                $caught = true;
-            }
-            $this->assertTrue($caught, "Erasor must reject unsupported scope '{$scope}' with Forbidden.");
-        }
-    }
-
-    public function testErasorRequiresEntityReadAccessHandlesNotImplementedAndProtectsUsersViaEffectiveAdmin(): void
-    {
-        // Case 1: Entity has EDIT but lacks READ -> Forbidden (uses tryCheck, not check throwing NotImplemented).
-        $entity = $this->createMock(Entity::class);
-        $entity->method('getId')->willReturn('c1');
-        $entity->method('getEntityType')->willReturn('Contact');
-
-        $em = $this->createMock(EntityManager::class);
-        $em->method('hasRepository')->with('Contact')->willReturn(true);
-        $em->method('getRepository')->with('Contact')->willReturn($this->createMock(RDBRepository::class));
-        $em->expects($this->once())->method('getEntityById')->with('Contact', 'c1')->willReturn($entity);
-        $em->expects($this->never())->method('saveEntity');
-
-        $acl = $this->createMock(Acl::class);
-        $acl->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $acl->method('check')->willThrowException(new NotImplemented('Must use tryCheck'));
-        $acl->method('tryCheck')->willReturnCallback(
-            static function (string|Entity $subject, ?string $action) use ($entity): bool {
-                if ($subject === $entity && $action === Table::ACTION_READ) {
-                    return false;
-                }
-
-                return true;
-            }
-        );
-
-        $erasor = $this->createErasor($acl, $this->createMetadataFromMap(['scopes.Contact.entity' => true]), $em);
-
-        $caughtRead = false;
-        try {
-            $erasor->erase('Contact', 'c1', ['emailAddress']);
-        } catch (Forbidden) {
-            $caughtRead = true;
-        }
-        $this->assertTrue($caughtRead, 'Erasor must enforce entity READ access via tryCheck.');
-
-        // Case 2: Protected Users — regular admin, non-admin, AND scope-restricted super-admin (checkAdmin=false).
-        $superAdminTarget = $this->createUserMock('sa-1', isSuperAdmin: true);
-        $systemTarget = $this->createUserMock('sys-1', isSystem: true);
-        $adminTarget = $this->createUserMock('adm-target', isAdmin: true);
-
-        $emUsers = $this->createMock(EntityManager::class);
-        $emUsers->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
-        $emUsers->method('getRepository')->with(User::ENTITY_TYPE)->willReturn($this->createMock(RDBRepository::class));
-        $emUsers->method('getEntityById')->willReturnMap([
-            [User::ENTITY_TYPE, 'sa-1', $superAdminTarget],
-            [User::ENTITY_TYPE, 'sys-1', $systemTarget],
-            [User::ENTITY_TYPE, 'adm-target', $adminTarget],
-        ]);
-        $emUsers->expects($this->never())->method('saveEntity');
-
-        $metaUsers = $this->createMetadataFromMap([
-            'scopes.User.entity' => true,
-            'entityDefs.User.fields.emailAddress.isPersonalData' => true,
-        ]);
-
-        // 2a. Regular effective admin cannot erase super-admin or system user.
-        $aclAdmin = $this->createMock(Acl::class);
-        $aclAdmin->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $aclAdmin->method('tryCheck')->willReturn(true);
-        $aclAdmin->method('checkAdmin')->willReturn(true);
-
-        $erasorAdmin = $this->createErasor($aclAdmin, $metaUsers, $emUsers, user: $this->createUserMock('admin-1', isAdmin: true));
-        foreach (['sa-1', 'sys-1'] as $uid) {
+            Integration::ENTITY_TYPE,
+            ExternalAccount::ENTITY_TYPE,
+            Attachment::ENTITY_TYPE,
+            AppLogRecord::ENTITY_TYPE,
+            'SystemAudit',
+        ] as $protectedEntityType) {
             $caughtProtected = false;
             try {
-                $erasorAdmin->erase(User::ENTITY_TYPE, $uid, ['emailAddress']);
+                $erasor2->erase($protectedEntityType, 'id-1', ['name']);
             } catch (Forbidden) {
                 $caughtProtected = true;
             }
-            $this->assertTrue($caughtProtected, "Regular admin must be blocked from erasing protected User '{$uid}'.");
+            $this->assertTrue($caughtProtected, "Erasor must block protected entity '{$protectedEntityType}'.");
         }
 
-        // 2b. Scope-restricted super-admin token (user->isSuperAdmin=true, user->isAdmin=true, BUT acl->checkAdmin()=false)
-        // MUST be blocked from erasing both super-admin and admin User records!
-        $aclRestricted = $this->createMock(Acl::class);
-        $aclRestricted->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $aclRestricted->method('tryCheck')->willReturn(true);
-        $aclRestricted->method('checkAdmin')->willReturn(false);
+        // Empty / non-string / unknown field names must be rejected with Forbidden before touching DB.
+        /** @var list<array<int, mixed>> $invalidFieldLists */
+        $invalidFieldLists = [
+            [''],
+            [123],
+            [' emailAddress '],
+            ['noSuchField'],
+        ];
 
-        $restrictedSuperAdmin = $this->createUserMock('sa-1', isSuperAdmin: true, isAdmin: true);
-        $erasorRestricted = $this->createErasor($aclRestricted, $metaUsers, $emUsers, user: $restrictedSuperAdmin);
-
-        foreach (['sa-1', 'adm-target'] as $uid) {
-            $caughtScoped = false;
+        foreach ($invalidFieldLists as $idx => $fields) {
+            $caughtInvalid = false;
             try {
-                $erasorRestricted->erase(User::ENTITY_TYPE, $uid, ['emailAddress']);
+                /** @var string[] $fields */
+                $erasor2->erase('Contact', 'c1', $fields);
             } catch (Forbidden) {
-                $caughtScoped = true;
+                $caughtInvalid = true;
             }
-            $this->assertTrue($caughtScoped, "Scope-restricted token (checkAdmin=false) must be blocked from erasing '{$uid}'.");
+            $this->assertTrue($caughtInvalid, "Expected Forbidden for Erasor invalid fieldList #{$idx}.");
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 3. Erasor: exact exception types for isPersonalData, readOnly, unknown, READ & EDIT field ACLs
-    // -------------------------------------------------------------------------
-
-    public function testErasorRejectsNonPersonalDataReadOnlyUnknownReadForbiddenAndEditForbiddenFields(): void
+    public function testErasorRequiresEntityEditAccessAndEnforcesImmutableEmailEffectiveAdminCheck(): void
     {
+        // Case 1: Entity lacks EDIT access -> Forbidden after FOR UPDATE lock, never loads additional fields or saves.
         $entity = $this->createMock(Entity::class);
         $entity->method('getId')->willReturn('c1');
+        $entity->method('isNew')->willReturn(false);
         $entity->method('getEntityType')->willReturn('Contact');
 
-        $entityDefs = $this->createMock(EntityDefs::class);
-        $entityDefs->method('hasField')->willReturnCallback(
-            static fn (string $f): bool => in_array($f, ['description', 'status', 'secretPii', 'editForbiddenPii', 'readOnlyPii'], true)
-        );
-        $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->with('Contact')->willReturn($entityDefs);
+        $tx = $this->createMock(TransactionManager::class);
+        $tx->expects($this->once())->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
         $em = $this->createMock(EntityManager::class);
-        $em->method('hasRepository')->with('Contact')->willReturn(true);
-        $em->method('getRepository')->with('Contact')->willReturn($this->createMock(RDBRepository::class));
-        $em->method('getDefs')->willReturn($defs);
-        $em->method('getEntityById')->with('Contact', 'c1')->willReturn($entity);
+        $em->method('getTransactionManager')->willReturn($tx);
+        $em->method('getRDBRepository')->with('Contact')->willReturn($this->createLockingRepository($entity));
+        $em->expects($this->once())->method('getEntityById')->with('Contact', 'c1')->willReturn($entity);
         $em->expects($this->never())->method('saveEntity');
 
         $recordService = $this->createMock(RecordService::class);
@@ -489,46 +411,142 @@ class DataPrivacySecurityTest extends TestCase
         $serviceContainer = $this->createMock(ServiceContainer::class);
         $serviceContainer->method('get')->with('Contact')->willReturn($recordService);
 
-        $metadata = $this->createMetadataFromMap([
-            'scopes.Contact.entity' => true,
-            'entityDefs.Contact.fields.description.type' => FieldType::TEXT,
-            'entityDefs.Contact.fields.description.isPersonalData' => false,
-            'entityDefs.Contact.fields.status.type' => FieldType::ENUM,
-            'entityDefs.Contact.fields.secretPii.type' => FieldType::VARCHAR,
-            'entityDefs.Contact.fields.secretPii.isPersonalData' => true,
-            'entityDefs.Contact.fields.editForbiddenPii.type' => FieldType::VARCHAR,
-            'entityDefs.Contact.fields.editForbiddenPii.isPersonalData' => true,
-            'entityDefs.Contact.fields.readOnlyPii.type' => FieldType::VARCHAR,
-            'entityDefs.Contact.fields.readOnlyPii.isPersonalData' => true,
-            'entityDefs.Contact.fields.readOnlyPii.readOnly' => true,
+        $acl = $this->createMock(Acl::class);
+        $acl->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->expects($this->once())
+            ->method('check')
+            ->with($entity, Table::ACTION_EDIT)
+            ->willReturn(false);
+
+        $meta = $this->createMetadataFromMap([
+            'entityDefs.Contact.fields' => [
+                'emailAddress' => ['type' => FieldType::EMAIL],
+            ],
         ]);
+
+        $erasor = $this->createErasor($acl, $meta, $em, $serviceContainer);
+
+        $caughtEdit = false;
+        try {
+            $erasor->erase('Contact', 'c1', ['emailAddress']);
+        } catch (Forbidden) {
+            $caughtEdit = true;
+        }
+        $this->assertTrue($caughtEdit, 'Erasor must enforce entity EDIT access via acl->check().');
+
+        // Case 2: Scope-restricted super-admin token (user->isSuperAdmin=true, user->isAdmin=true, BUT acl->checkAdmin()=false)
+        // MUST be treated as non-admin when attempting to erase body of an immutable Sent Email!
+        $sentEmail = $this->createMock(Email::class);
+        $sentEmail->method('getId')->willReturn('em-1');
+        $sentEmail->method('isNew')->willReturn(false);
+        $sentEmail->method('getStatus')->willReturn(Email::STATUS_SENT);
+
+        $txEmail = $this->createMock(TransactionManager::class);
+        $txEmail->expects($this->once())->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+        $emEmail = $this->createMock(EntityManager::class);
+        $emEmail->method('getTransactionManager')->willReturn($txEmail);
+        $emEmail->method('getRDBRepositoryByClass')
+            ->with(Email::class)
+            ->willReturn($this->createLockingRepository($sentEmail));
+        $emEmail->method('getEntityById')->with(Email::ENTITY_TYPE, 'em-1')->willReturn($sentEmail);
+        $emEmail->expects($this->never())->method('saveEntity');
+
+        $emailRecordService = $this->createMock(RecordService::class);
+        $emailRecordService->expects($this->never())->method('loadAdditionalFields');
+        $emailServiceContainer = $this->createMock(ServiceContainer::class);
+        $emailServiceContainer->method('get')->with(Email::ENTITY_TYPE)->willReturn($emailRecordService);
+
+        $aclRestricted = $this->createMock(Acl::class);
+        $aclRestricted->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
+        $aclRestricted->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclRestricted->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclRestricted->method('checkLink')->willReturn(true);
+        $aclRestricted->method('check')->with($sentEmail, Table::ACTION_EDIT)->willReturn(true);
+        $aclRestricted->method('checkAdmin')->willReturn(false);
+
+        $metaEmail = $this->createMetadataFromMap([
+            'entityDefs.Email.fields' => [
+                'body' => ['type' => FieldType::TEXT],
+            ],
+        ]);
+
+        $restrictedSuperAdmin = $this->createUserMock('sa-1', isSuperAdmin: true, isAdmin: true);
+        $erasorRestricted = $this->createErasor(
+            $aclRestricted,
+            $metaEmail,
+            $emEmail,
+            $emailServiceContainer,
+            user: $restrictedSuperAdmin,
+        );
+
+        $caughtScoped = false;
+        try {
+            $erasorRestricted->erase(Email::ENTITY_TYPE, 'em-1', ['body']);
+        } catch (Forbidden) {
+            $caughtScoped = true;
+        }
+        $this->assertTrue($caughtScoped, 'Scope-restricted token (checkAdmin=false) must be blocked from erasing immutable Sent Email body.');
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Erasor: unknown, readOnlyAfterCreate, EDIT-forbidden field/attribute & EDIT-forbidden link ACLs
+    // -------------------------------------------------------------------------
+
+    public function testErasorRejectsUnknownReadOnlyAfterCreateAndEditForbiddenFieldsAttributesAndLinks(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $em->expects($this->never())->method('getEntityById');
+        $em->expects($this->never())->method('getTransactionManager');
+        $em->expects($this->never())->method('saveEntity');
+
+        $serviceContainer = $this->createMock(ServiceContainer::class);
+        $serviceContainer->expects($this->never())->method('get');
+
+        $metadata = $this->createMetadataFromMap([
+            'entityDefs.Contact.fields' => [
+                'editForbiddenField' => ['type' => FieldType::VARCHAR],
+                'editForbiddenAttrField' => ['type' => FieldType::VARCHAR],
+                'readOnlyAfterCreateField' => ['type' => FieldType::VARCHAR, 'readOnlyAfterCreate' => true],
+                'forbiddenLinkEmail' => ['type' => FieldType::EMAIL],
+                'forbiddenLinkFile' => ['type' => FieldType::FILE],
+            ],
+        ]);
+
+        $fieldUtil = $this->createMock(FieldUtil::class);
+        $fieldUtil->method('getAttributeList')->willReturnCallback(
+            static fn (string $et, string $f): array => match ($f) {
+                'editForbiddenAttrField' => ['secretAttr'],
+                'forbiddenLinkFile' => ['forbiddenLinkFileId'],
+                default => [$f],
+            }
+        );
 
         $acl = $this->createMock(Acl::class);
         $acl->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $acl->method('tryCheck')->willReturn(true);
-        $acl->method('getScopeForbiddenFieldList')->willReturnMap([
-            ['Contact', Table::ACTION_READ, ['secretPii']],
-            ['Contact', Table::ACTION_EDIT, ['editForbiddenPii']],
-        ]);
+        $acl->method('getScopeForbiddenFieldList')
+            ->with('Contact', Table::ACTION_EDIT)
+            ->willReturn(['editForbiddenField']);
+        $acl->method('getScopeForbiddenAttributeList')
+            ->with('Contact', Table::ACTION_EDIT)
+            ->willReturn(['secretAttr']);
+        $acl->method('checkLink')->willReturnCallback(
+            static fn (string $et, string $link, string $action): bool =>
+                !($et === 'Contact' && $action === Table::ACTION_EDIT && in_array($link, [Link::EMAIL_ADDRESSES, 'forbiddenLinkFile'], true))
+        );
 
-        $erasor = $this->createErasor($acl, $metadata, $em, $serviceContainer);
+        $erasor = $this->createErasor($acl, $metadata, $em, $serviceContainer, $fieldUtil);
 
-        // Unknown field -> specifically BadRequest.
-        $caughtBad = false;
-        try {
-            $erasor->erase('Contact', 'c1', ['noSuchField']);
-        } catch (BadRequest) {
-            $caughtBad = true;
-        }
-        $this->assertTrue($caughtBad, 'Unknown field must throw BadRequest.');
-
-        // Non-PII, read-only, READ-forbidden, and EDIT-forbidden -> specifically Forbidden.
         foreach ([
-            'non-personal-data (false)' => ['description'],
-            'non-personal-data (omitted)' => ['status'],
-            'read-only personal data' => ['readOnlyPii'],
-            'READ-forbidden personal data' => ['secretPii'],
-            'EDIT-forbidden personal data' => ['editForbiddenPii'],
+            'unknown field' => ['noSuchField'],
+            'readOnlyAfterCreate field' => ['readOnlyAfterCreateField'],
+            'EDIT-forbidden field' => ['editForbiddenField'],
+            'EDIT-forbidden attribute' => ['editForbiddenAttrField'],
+            'EDIT-forbidden emailAddresses link' => ['forbiddenLinkEmail'],
+            'EDIT-forbidden file link' => ['forbiddenLinkFile'],
         ] as $label => $fields) {
             $caughtForbidden = false;
             try {
@@ -541,19 +559,15 @@ class DataPrivacySecurityTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // 4. Erasor: strict attachment ownership/field/role, Phone + Email + MODIFIED_BY_ID, post-commit removal
+    // 4. Erasor: strict attachment ownership/field/role/uploading guards + Email/Phone/File in-tx erasure
     // -------------------------------------------------------------------------
 
-    public function testErasorEnforcesStrictAttachmentOwnershipErasesEmailAndPhoneAndRemovesAttachmentsPostCommit(): void
+    public function testErasorBlocksUnsafeAttachmentsAndErasesOwnedFilesEmailAndPhoneInTransaction(): void
     {
         $ormDefs = [
             'attributes' => [
                 'id' => ['type' => Entity::ID],
                 'avatarId' => ['type' => Entity::FOREIGN_ID],
-                'wrongFieldFileId' => ['type' => Entity::FOREIGN_ID],
-                'unownedFileId' => ['type' => Entity::FOREIGN_ID],
-                'noteFileId' => ['type' => Entity::FOREIGN_ID],
-                'inlineFileId' => ['type' => Entity::FOREIGN_ID],
                 'idDocId' => ['type' => Entity::FOREIGN_ID],
                 'documentsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
                 'emailAddress' => ['type' => Entity::VARCHAR],
@@ -561,19 +575,151 @@ class DataPrivacySecurityTest extends TestCase
                 'phoneNumber' => ['type' => Entity::VARCHAR],
                 'phoneNumberData' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
             ],
-            'relations' => [],
+            'relations' => [
+                'documents' => ['type' => Entity::HAS_CHILDREN],
+            ],
         ];
 
+        $metadata = $this->createMetadataFromMap([
+            'entityDefs.Contact.fields' => [
+                'avatar' => ['type' => FieldType::IMAGE],
+                'idDoc' => ['type' => FieldType::FILE],
+                'documents' => ['type' => FieldType::ATTACHMENT_MULTIPLE],
+                'emailAddress' => ['type' => FieldType::EMAIL],
+                'phoneNumber' => ['type' => FieldType::PHONE],
+            ],
+        ]);
+
+        $fieldUtil = $this->createMock(FieldUtil::class);
+        $fieldUtil->method('getAttributeList')->willReturnCallback(
+            static fn (string $et, string $f): array => match ($f) {
+                'avatar' => ['avatarId'],
+                'idDoc' => ['idDocId'],
+                'documents' => ['documentsIds'],
+                default => [$f],
+            }
+        );
+        $fieldUtil->method('getActualAttributeList')->willReturnMap([
+            ['Contact', 'avatar', ['avatarId']],
+            ['Contact', 'idDoc', ['idDocId']],
+            ['Contact', 'documents', ['documentsIds']],
+            ['Contact', 'emailAddress', ['emailAddress']],
+            ['Contact', 'phoneNumber', ['phoneNumber']],
+        ]);
+
+        // 4a. Single FILE/IMAGE field MUST throw Forbidden (fail closed) and never remove/save for unsafe attachments.
+        $unsafeSingleCases = [
+            'foreign entity' => $this->createAttachmentMock('att-foreign', 'Contact', 'other', 'Contact', 'other', 'avatar', Attachment::ROLE_ATTACHMENT),
+            'mismatched field' => $this->createAttachmentMock('att-wrong-field', null, null, 'Contact', 'c1', 'secretContract', Attachment::ROLE_ATTACHMENT),
+            'unowned' => $this->createAttachmentMock('att-unowned', null, null, null, null, null, Attachment::ROLE_ATTACHMENT),
+            'wrong parent entity' => $this->createAttachmentMock('att-note-parent', 'Note', 'note-1', 'Contact', 'c1', null, Attachment::ROLE_ATTACHMENT),
+            'still being uploaded' => $this->createAttachmentMock('att-uploading', null, null, 'Contact', 'c1', 'avatar', Attachment::ROLE_ATTACHMENT, isBeingUploaded: true),
+        ];
+
+        foreach ($unsafeSingleCases as $label => $unsafeAtt) {
+            $emUnsafe = $this->createMock(EntityManager::class);
+            $entityUnsafe = new CoreEntity('Contact', $ormDefs, $emUnsafe);
+            $entityUnsafe->set(['id' => 'c1', 'avatarId' => $unsafeAtt->getId()]);
+            $entityUnsafe->setAsNotNew();
+
+            $txUnsafe = $this->createMock(TransactionManager::class);
+            $txUnsafe->expects($this->once())->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+            $emUnsafe->method('getTransactionManager')->willReturn($txUnsafe);
+            $emUnsafe->method('getRDBRepository')->with('Contact')->willReturn($this->createLockingRepository($entityUnsafe));
+            $emUnsafe->method('getRDBRepositoryByClass')
+                ->with(Attachment::class)
+                ->willReturn($this->createLockingRepository($unsafeAtt));
+            $emUnsafe->method('getEntityById')->with('Contact', 'c1')->willReturn($entityUnsafe);
+            $emUnsafe->expects($this->never())->method('removeEntity');
+            $emUnsafe->expects($this->never())->method('saveEntity');
+
+            $aclUnsafe = $this->createMock(Acl::class);
+            $aclUnsafe->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
+            $aclUnsafe->method('getScopeForbiddenFieldList')->willReturn([]);
+            $aclUnsafe->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $aclUnsafe->method('checkLink')->willReturn(true);
+            $aclUnsafe->method('check')->with($entityUnsafe, Table::ACTION_EDIT)->willReturn(true);
+
+            $rsUnsafe = $this->createMock(RecordService::class);
+            $scUnsafe = $this->createMock(ServiceContainer::class);
+            $scUnsafe->method('get')->with('Contact')->willReturn($rsUnsafe);
+
+            $erasorUnsafe = $this->createErasor($aclUnsafe, $metadata, $emUnsafe, $scUnsafe, $fieldUtil);
+
+            $caught = false;
+            try {
+                $erasorUnsafe->erase('Contact', 'c1', ['avatar']);
+            } catch (Forbidden) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, "Unsafe single attachment ({$label}) must throw Forbidden.");
+        }
+
+        // 4b. ATTACHMENT_MULTIPLE MUST block inline attachments for non-admin and being-uploaded attachments.
+        foreach ([
+            'inline attachment for non-admin' => $this->createAttachmentMock('att-inline', 'Contact', 'c1', null, null, 'documents', Attachment::ROLE_INLINE_ATTACHMENT),
+            'uploading attachment' => $this->createAttachmentMock('att-up', 'Contact', 'c1', null, null, 'documents', Attachment::ROLE_ATTACHMENT, isBeingUploaded: true),
+        ] as $label => $badMultiAtt) {
+            $emBadMulti = $this->createMock(EntityManager::class);
+            $entityBadMulti = new CoreEntity('Contact', $ormDefs, $emBadMulti);
+            $entityBadMulti->set(['id' => 'c1']);
+            $entityBadMulti->setAsNotNew();
+
+            $entityDefsMock = $this->createMock(EntityDefs::class);
+            $entityDefsMock->method('tryGetRelation')->with('documents')->willReturn(null);
+            $defsMock = $this->createMock(Defs::class);
+            $defsMock->method('getEntity')->with('Contact')->willReturn($entityDefsMock);
+
+            $attSb = $this->createMock(RDBSelectBuilder::class);
+            $attSb->method('forUpdate')->willReturnSelf();
+            $attSb->method('where')->willReturnSelf();
+            $attSb->method('order')->willReturnSelf();
+            $attSb->method('find')->willReturn(new EntityCollection([$badMultiAtt], Attachment::ENTITY_TYPE));
+
+            $attRepo = $this->createMock(RDBRepository::class);
+            $attRepo->method('select')->willReturn($attSb);
+
+            $txBadMulti = $this->createMock(TransactionManager::class);
+            $txBadMulti->expects($this->once())->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+            $emBadMulti->method('getTransactionManager')->willReturn($txBadMulti);
+            $emBadMulti->method('getDefs')->willReturn($defsMock);
+            $emBadMulti->method('getRDBRepository')->with('Contact')->willReturn($this->createLockingRepository($entityBadMulti));
+            $emBadMulti->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($attRepo);
+            $emBadMulti->method('getEntityById')->with('Contact', 'c1')->willReturn($entityBadMulti);
+            $emBadMulti->expects($this->never())->method('removeEntity');
+            $emBadMulti->expects($this->never())->method('saveEntity');
+
+            $aclBadMulti = $this->createMock(Acl::class);
+            $aclBadMulti->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
+            $aclBadMulti->method('getScopeForbiddenFieldList')->willReturn([]);
+            $aclBadMulti->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $aclBadMulti->method('checkLink')->willReturn(true);
+            $aclBadMulti->method('check')->with($entityBadMulti, Table::ACTION_EDIT)->willReturn(true);
+            $aclBadMulti->method('checkAdmin')->willReturn(false);
+
+            $scBadMulti = $this->createMock(ServiceContainer::class);
+            $scBadMulti->method('get')->with('Contact')->willReturn($this->createMock(RecordService::class));
+
+            $erasorBadMulti = $this->createErasor($aclBadMulti, $metadata, $emBadMulti, $scBadMulti, $fieldUtil);
+
+            $caught = false;
+            try {
+                $erasorBadMulti->erase('Contact', 'c1', ['documents']);
+            } catch (Forbidden) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, "Unsafe attachment-multiple ({$label}) must throw Forbidden.");
+        }
+
+        // 4c. Happy path: owned single file, attachmentMultiple (locked with FOR UPDATE + parentType/parentId/field),
+        // emailAddress & phoneNumber erased cleanly inside transaction.
         $em = $this->createMock(EntityManager::class);
 
         $entity = new CoreEntity('Contact', $ormDefs, $em);
         $entity->set([
             'id' => 'c1',
-            'avatarId' => 'att-foreign',
-            'wrongFieldFileId' => 'att-wrong-field',
-            'unownedFileId' => 'att-unowned',
-            'noteFileId' => 'att-note-parent',
-            'inlineFileId' => 'att-inline',
             'idDocId' => 'att-owned',
             'emailAddress' => 'alice@example.com',
             'emailAddressData' => [(object) ['emailAddress' => 'alice@example.com']],
@@ -582,14 +728,8 @@ class DataPrivacySecurityTest extends TestCase
         ]);
         $entity->setAsNotNew();
 
-        $foreignAtt = $this->createAttachmentMock('att-foreign', 'Contact', 'other', 'Contact', 'other', 'avatar', Attachment::ROLE_ATTACHMENT);
-        $wrongFieldAtt = $this->createAttachmentMock('att-wrong-field', null, null, 'Contact', 'c1', 'secretContract', Attachment::ROLE_ATTACHMENT);
-        $unownedAtt = $this->createAttachmentMock('att-unowned', null, null, null, null, null, Attachment::ROLE_ATTACHMENT);
-        $noteParentAtt = $this->createAttachmentMock('att-note-parent', 'Note', 'note-1', 'Contact', 'c1', null, Attachment::ROLE_ATTACHMENT);
-        $inlineAtt = $this->createAttachmentMock('att-inline', null, null, 'Contact', 'c1', null, Attachment::ROLE_INLINE_ATTACHMENT);
         $ownedFileAtt = $this->createAttachmentMock('att-owned', null, null, 'Contact', 'c1', 'idDoc', Attachment::ROLE_ATTACHMENT);
         $multiOwnedAtt = $this->createAttachmentMock('att-multi-1', 'Contact', 'c1', null, null, 'documents', Attachment::ROLE_ATTACHMENT);
-        $multiRelatedOnlyAtt = $this->createAttachmentMock('att-multi-no-parent', null, null, 'Contact', 'c1', 'documents', Attachment::ROLE_ATTACHMENT);
 
         $emailAddress = $this->createMock(EmailAddress::class);
         $emailAddress->method('getId')->willReturn('ea-1');
@@ -602,17 +742,9 @@ class DataPrivacySecurityTest extends TestCase
         $phoneNumber->expects($this->once())->method('setOptedOut')->with(true);
 
         $entityDefs = $this->createMock(EntityDefs::class);
-        $entityDefs->method('hasField')->willReturn(true);
-        $entityDefs->method('hasRelation')->willReturnCallback(
-            static fn (string $rel): bool => $rel === 'documents'
-        );
+        $entityDefs->method('tryGetRelation')->with('documents')->willReturn(null);
         $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->with('Contact')->willReturn($entityDefs);
-
-        $multiRel = $this->createMock(RDBRelation::class);
-        $multiRel->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection([$multiOwnedAtt, $multiRelatedOnlyAtt], Attachment::ENTITY_TYPE));
+        $defs->method('getEntity')->with('Contact')->willReturn($entityDefs);
 
         $emailRel = $this->createMock(RDBRelation::class);
         $emailRel->expects($this->once())
@@ -623,6 +755,23 @@ class DataPrivacySecurityTest extends TestCase
         $phoneRel->expects($this->once())
             ->method('find')
             ->willReturn(new EntityCollection([$phoneNumber], PhoneNumber::ENTITY_TYPE));
+
+        $capturedAttWhere = [];
+        $attSb = $this->createMock(RDBSelectBuilder::class);
+        $attSb->method('forUpdate')->willReturnSelf();
+        $attSb->method('order')->willReturnSelf();
+        $attSb->method('where')->willReturnCallback(
+            static function (array $where) use ($attSb, &$capturedAttWhere): RDBSelectBuilder {
+                $capturedAttWhere[] = $where;
+
+                return $attSb;
+            }
+        );
+        $attSb->method('findOne')->willReturn($ownedFileAtt);
+        $attSb->method('find')->willReturn(new EntityCollection([$multiOwnedAtt], Attachment::ENTITY_TYPE));
+
+        $attRepo = $this->createMock(RDBRepository::class);
+        $attRepo->method('select')->willReturn($attSb);
 
         $events = [];
         $tx = $this->createMock(TransactionManager::class);
@@ -636,29 +785,18 @@ class DataPrivacySecurityTest extends TestCase
             }
         );
 
-        $savedEmailWithMod = false;
-        $savedPhoneWithMod = false;
+        $savedEmail = false;
+        $savedPhone = false;
         $savedTarget = null;
         $removedIds = [];
 
         $em->method('getTransactionManager')->willReturn($tx);
-        $em->method('hasRepository')->with('Contact')->willReturn(true);
-        $em->method('getRepository')->with('Contact')->willReturn($this->createMock(RDBRepository::class));
         $em->method('getDefs')->willReturn($defs);
-        $em->method('getEntityById')->willReturnMap([
-            ['Contact', 'c1', $entity],
-            [Attachment::ENTITY_TYPE, 'att-foreign', $foreignAtt],
-            [Attachment::ENTITY_TYPE, 'att-wrong-field', $wrongFieldAtt],
-            [Attachment::ENTITY_TYPE, 'att-unowned', $unownedAtt],
-            [Attachment::ENTITY_TYPE, 'att-note-parent', $noteParentAtt],
-            [Attachment::ENTITY_TYPE, 'att-inline', $inlineAtt],
-            [Attachment::ENTITY_TYPE, 'att-owned', $ownedFileAtt],
-            [Attachment::ENTITY_TYPE, 'att-multi-1', $multiOwnedAtt],
-            [Attachment::ENTITY_TYPE, 'att-multi-no-parent', $multiRelatedOnlyAtt],
-        ]);
+        $em->method('getRDBRepository')->with('Contact')->willReturn($this->createLockingRepository($entity));
+        $em->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($attRepo);
+        $em->method('getEntityById')->with('Contact', 'c1')->willReturn($entity);
         $em->method('getRelation')->willReturnCallback(
             static fn (Entity $e, string $link): RDBRelation => match ($link) {
-                'documents' => $multiRel,
                 Link::EMAIL_ADDRESSES => $emailRel,
                 Link::PHONE_NUMBERS => $phoneRel,
                 default => throw new RuntimeException("Unexpected link: {$link}"),
@@ -671,70 +809,32 @@ class DataPrivacySecurityTest extends TestCase
             }
         );
         $em->method('saveEntity')->willReturnCallback(
-            static function (Entity $saved, array $opts = []) use (
+            static function (Entity $saved) use (
                 $emailAddress,
                 $phoneNumber,
-                &$savedEmailWithMod,
-                &$savedPhoneWithMod,
+                &$savedEmail,
+                &$savedPhone,
                 &$savedTarget,
                 &$events
             ): void {
-                $modId = $opts[SaveOption::MODIFIED_BY_ID] ?? null;
-                if ($saved === $emailAddress && $modId === 'user-1') {
-                    $savedEmailWithMod = true;
-                } elseif ($saved === $phoneNumber && $modId === 'user-1') {
-                    $savedPhoneWithMod = true;
-                } elseif (
-                    $saved instanceof CoreEntity &&
-                    $saved->getEntityType() === 'Contact' &&
-                    $modId === 'user-1' &&
-                    ($opts[FileSaver::SAVE_OPTION_SKIP_REMOVE_PREVIOUS] ?? false) === true
-                ) {
+                if ($saved === $emailAddress) {
+                    $savedEmail = true;
+                } elseif ($saved === $phoneNumber) {
+                    $savedPhone = true;
+                } elseif ($saved instanceof CoreEntity && $saved->getEntityType() === 'Contact') {
                     $events[] = 'save:Contact';
                     $savedTarget = $saved;
                 }
             }
         );
 
-        $metadata = $this->createMetadataFromMap([
-            'scopes.Contact.entity' => true,
-            'entityDefs.Contact.fields.avatar.type' => FieldType::IMAGE,
-            'entityDefs.Contact.fields.avatar.isPersonalData' => true,
-            'entityDefs.Contact.fields.wrongFieldFile.type' => FieldType::FILE,
-            'entityDefs.Contact.fields.wrongFieldFile.isPersonalData' => true,
-            'entityDefs.Contact.fields.unownedFile.type' => FieldType::FILE,
-            'entityDefs.Contact.fields.unownedFile.isPersonalData' => true,
-            'entityDefs.Contact.fields.noteFile.type' => FieldType::FILE,
-            'entityDefs.Contact.fields.noteFile.isPersonalData' => true,
-            'entityDefs.Contact.fields.inlineFile.type' => FieldType::FILE,
-            'entityDefs.Contact.fields.inlineFile.isPersonalData' => true,
-            'entityDefs.Contact.fields.idDoc.type' => FieldType::FILE,
-            'entityDefs.Contact.fields.idDoc.isPersonalData' => true,
-            'entityDefs.Contact.fields.documents.type' => FieldType::ATTACHMENT_MULTIPLE,
-            'entityDefs.Contact.fields.documents.isPersonalData' => true,
-            'entityDefs.Contact.fields.emailAddress.type' => FieldType::EMAIL,
-            'entityDefs.Contact.fields.emailAddress.isPersonalData' => true,
-            'entityDefs.Contact.fields.phoneNumber.type' => FieldType::PHONE,
-            'entityDefs.Contact.fields.phoneNumber.isPersonalData' => true,
-        ]);
-
-        $fieldUtil = $this->createMock(FieldUtil::class);
-        $fieldUtil->method('getActualAttributeList')->willReturnMap([
-            ['Contact', 'avatar', ['avatarId']],
-            ['Contact', 'wrongFieldFile', ['wrongFieldFileId']],
-            ['Contact', 'unownedFile', ['unownedFileId']],
-            ['Contact', 'noteFile', ['noteFileId']],
-            ['Contact', 'inlineFile', ['inlineFileId']],
-            ['Contact', 'idDoc', ['idDocId']],
-            ['Contact', 'documents', ['documentsIds']],
-            ['Contact', 'emailAddress', ['emailAddress']],
-            ['Contact', 'phoneNumber', ['phoneNumber']],
-        ]);
-
         $acl = $this->createMock(Acl::class);
         $acl->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $acl->method('tryCheck')->willReturn(true);
         $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('check')->with($entity, Table::ACTION_EDIT)->willReturn(true);
+        $acl->method('checkAdmin')->willReturn(false);
 
         $emailChecker = $this->createMock(EmailAddressAccessChecker::class);
         $emailChecker->method('checkEdit')->willReturn(true);
@@ -758,41 +858,44 @@ class DataPrivacySecurityTest extends TestCase
         );
 
         $erasor->erase('Contact', 'c1', [
-            'avatar',
-            'wrongFieldFile',
-            'unownedFile',
-            'noteFile',
-            'inlineFile',
             'idDoc',
             'documents',
-            'emailAddress',
             'emailAddress',
             'phoneNumber',
         ]);
 
-        $this->assertTrue($savedEmailWithMod, 'EmailAddress must be saved with MODIFIED_BY_ID.');
-        $this->assertTrue($savedPhoneWithMod, 'PhoneNumber must be saved with MODIFIED_BY_ID.');
+        $this->assertTrue($savedEmail, 'EmailAddress must be saved after erasure.');
+        $this->assertTrue($savedPhone, 'PhoneNumber must be saved after erasure.');
         $this->assertInstanceOf(CoreEntity::class, $savedTarget);
         $this->assertNull($savedTarget->get('idDocId'));
-        $this->assertNull($savedTarget->get('avatarId'));
         $this->assertFalse($savedTarget->has('emailAddress'));
         $this->assertFalse($savedTarget->has('emailAddressData'));
         $this->assertFalse($savedTarget->has('phoneNumber'));
         $this->assertFalse($savedTarget->has('phoneNumberData'));
 
         $this->assertSame(['att-owned', 'att-multi-1'], $removedIds);
+        // Verify FOR UPDATE query on attachmentMultiple scoped strictly to parentType/parentId/field
         $this->assertSame(
-            ['tx:start', 'save:Contact', 'tx:commit', 'remove:att-owned', 'remove:att-multi-1'],
+            [
+                Attribute::DELETED => false,
+                'parentType' => 'Contact',
+                'parentId' => 'c1',
+                'field' => 'documents',
+            ],
+            $capturedAttWhere[1] ?? null
+        );
+        $this->assertSame(
+            ['tx:start', 'remove:att-owned', 'remove:att-multi-1', 'save:Contact', 'tx:commit'],
             $events,
-            'Attachments must only be removed AFTER transaction commit so rollbacks never unlink live files.'
+            'Attachments must be locked FOR UPDATE and removed inside the transaction (physical file cleanup deferred via RemoveFile after-commit hook).'
         );
     }
 
     // -------------------------------------------------------------------------
-    // 5. Transaction rollback safety & DeadlockException retry with clean cloned entity
+    // 5. DeadlockException retry re-fetches fresh ORM entity & reloads additional fields inside transaction
     // -------------------------------------------------------------------------
 
-    public function testErasorDoesNotUnlinkAttachmentsOnRollbackAndRetriesCleanlyOnDeadlock(): void
+    public function testErasorRetriesCleanlyOnDeadlockByRefetchingFreshEntity(): void
     {
         $ormDefs = [
             'attributes' => [
@@ -804,67 +907,23 @@ class DataPrivacySecurityTest extends TestCase
         ];
 
         $metadata = $this->createMetadataFromMap([
-            'scopes.Contact.entity' => true,
-            'entityDefs.Contact.fields.idDoc.type' => FieldType::FILE,
-            'entityDefs.Contact.fields.idDoc.isPersonalData' => true,
-            'entityDefs.Contact.fields.firstName.type' => FieldType::VARCHAR,
-            'entityDefs.Contact.fields.firstName.isPersonalData' => true,
+            'entityDefs.Contact.fields' => [
+                'idDoc' => ['type' => FieldType::FILE],
+                'firstName' => ['type' => FieldType::VARCHAR],
+            ],
         ]);
 
         $fieldUtil = $this->createMock(FieldUtil::class);
+        $fieldUtil->method('getAttributeList')->willReturnCallback(
+            static fn (string $et, string $f): array => $f === 'idDoc' ? ['idDocId'] : [$f]
+        );
         $fieldUtil->method('getActualAttributeList')->willReturnMap([
             ['Contact', 'idDoc', ['idDocId']],
             ['Contact', 'firstName', ['firstName']],
         ]);
 
-        $acl = $this->createMock(Acl::class);
-        $acl->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
-        $acl->method('tryCheck')->willReturn(true);
-        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
-
-        $entityDefs = $this->createMock(EntityDefs::class);
-        $entityDefs->method('hasField')->willReturn(true);
-        $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->with('Contact')->willReturn($entityDefs);
-
         $ownedAtt = $this->createAttachmentMock('att-owned', null, null, 'Contact', 'c1', 'idDoc', Attachment::ROLE_ATTACHMENT);
 
-        // 5a. Rollback case: saveEntity throws -> attachment MUST NOT be removed!
-        $emRollback = $this->createMock(EntityManager::class);
-        $entityRollback = new CoreEntity('Contact', $ormDefs, $emRollback);
-        $entityRollback->set(['id' => 'c1', 'idDocId' => 'att-owned', 'firstName' => 'Alice']);
-        $entityRollback->setAsNotNew();
-
-        $txRollback = $this->createMock(TransactionManager::class);
-        $txRollback->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
-
-        $emRollback->method('getTransactionManager')->willReturn($txRollback);
-        $emRollback->method('hasRepository')->with('Contact')->willReturn(true);
-        $emRollback->method('getRepository')->with('Contact')->willReturn($this->createMock(RDBRepository::class));
-        $emRollback->method('getDefs')->willReturn($defs);
-        $emRollback->method('getEntityById')->willReturnMap([
-            ['Contact', 'c1', $entityRollback],
-            [Attachment::ENTITY_TYPE, 'att-owned', $ownedAtt],
-        ]);
-        $emRollback->method('saveEntity')->willThrowException(new RuntimeException('DB save failed'));
-        $emRollback->expects($this->never())->method('removeEntity');
-
-        $recordService = $this->createMock(RecordService::class);
-        $serviceContainer = $this->createMock(ServiceContainer::class);
-        $serviceContainer->method('get')->with('Contact')->willReturn($recordService);
-
-        $erasorRollback = $this->createErasor($acl, $metadata, $emRollback, $serviceContainer, $fieldUtil);
-
-        $caughtErr = false;
-        try {
-            $erasorRollback->erase('Contact', 'c1', ['idDoc', 'firstName']);
-        } catch (\Throwable $e) {
-            $caughtErr = $e instanceof RuntimeException;
-        }
-        $this->assertTrue($caughtErr);
-
-        // 5b. Deadlock retry case: attempt 1 mutates & updates fetched values then throws on commit;
-        // attempt 2 MUST re-fetch a fresh ORM entity (no clone!) + call loadAdditionalFields()!
         $emRetry = $this->createMock(EntityManager::class);
         $entityAttempt1 = new CoreEntity('Contact', $ormDefs, $emRetry);
         $entityAttempt1->set(['id' => 'c1', 'idDocId' => 'att-owned', 'firstName' => 'Alice']);
@@ -895,33 +954,30 @@ class DataPrivacySecurityTest extends TestCase
         $savedOnAttempt1 = null;
         $savedOnAttempt2 = null;
         $changedOnAttempt2 = false;
-        $removedOnRetry = [];
+        $removedOnAttempts = [];
 
         $emRetry->method('getTransactionManager')->willReturn($txRetry);
-        $emRetry->method('hasRepository')->with('Contact')->willReturn(true);
-        $emRetry->method('getRepository')->with('Contact')->willReturn($this->createMock(RDBRepository::class));
-        $emRetry->method('getDefs')->willReturn($defs);
+        $emRetry->method('getRDBRepository')->with('Contact')->willReturn($this->createLockingRepository($entityAttempt1));
+        $emRetry->method('getRDBRepositoryByClass')
+            ->with(Attachment::class)
+            ->willReturn($this->createLockingRepository($ownedAtt));
         $emRetry->method('getEntityById')->willReturnCallback(
             static function (string $et, string $id) use (
                 &$contactFetchCount,
                 $entityAttempt1,
                 $entityAttempt2,
-                $ownedAtt
             ): ?Entity {
                 if ($et === 'Contact' && $id === 'c1') {
                     $contactFetchCount++;
 
                     return $contactFetchCount === 1 ? $entityAttempt1 : $entityAttempt2;
                 }
-                if ($et === Attachment::ENTITY_TYPE && $id === 'att-owned') {
-                    return $ownedAtt;
-                }
 
                 return null;
             }
         );
         $emRetry->method('saveEntity')->willReturnCallback(
-            static function (Entity $saved, array $opts = []) use (
+            static function (Entity $saved) use (
                 &$attempt,
                 &$savedOnAttempt1,
                 &$savedOnAttempt2,
@@ -935,7 +991,6 @@ class DataPrivacySecurityTest extends TestCase
                 if ($attempt === 2) {
                     $savedOnAttempt2 = $saved;
                     $changedOnAttempt2 =
-                        ($opts[FileSaver::SAVE_OPTION_SKIP_REMOVE_PREVIOUS] ?? false) === true &&
                         $saved->isAttributeChanged('firstName') &&
                         $saved->isAttributeChanged('idDocId') &&
                         $saved->get('firstName') === null &&
@@ -944,10 +999,17 @@ class DataPrivacySecurityTest extends TestCase
             }
         );
         $emRetry->method('removeEntity')->willReturnCallback(
-            static function (Entity $removed) use (&$removedOnRetry): void {
-                $removedOnRetry[] = $removed->getId();
+            static function (Entity $removed) use (&$attempt, &$removedOnAttempts): void {
+                $removedOnAttempts[] = $attempt . ':' . $removed->getId();
             }
         );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('getPermissionLevel')->with(Permission::DATA_PRIVACY)->willReturn(Table::LEVEL_YES);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('check')->willReturn(true);
 
         $retryRecordService = $this->createMock(RecordService::class);
         $retryRecordService->expects($this->exactly(2))->method('loadAdditionalFields');
@@ -959,75 +1021,8 @@ class DataPrivacySecurityTest extends TestCase
 
         $this->assertSame($entityAttempt1, $savedOnAttempt1, 'Attempt 1 must operate on original ORM entity without cloning.');
         $this->assertSame($entityAttempt2, $savedOnAttempt2, 'Attempt 2 must operate on freshly re-fetched ORM entity without cloning.');
-        $this->assertTrue($changedOnAttempt2, 'Deadlock retry must re-fetch entity so attempt 2 sees dirty attributes and passes SAVE_OPTION_SKIP_REMOVE_PREVIOUS.');
-        $this->assertSame(['att-owned'], $removedOnRetry, 'Owned attachment must be removed exactly once after successful retry commit.');
-
-        // 5c. Shared attachment ID referenced by earlier mismatched FILE field ('avatar') AND legitimate owner ('documents')
-        // MUST still be removed when 'documents' is evaluated (not prematurely skipped by $processedAttachmentIds).
-        $emOverlap = $this->createMock(EntityManager::class);
-        $overlapDefs = [
-            'attributes' => [
-                'id' => ['type' => Entity::ID],
-                'avatarId' => ['type' => Entity::FOREIGN_ID],
-                'documentsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
-            ],
-            'relations' => [],
-        ];
-        $entityOverlap = new CoreEntity('Contact', $overlapDefs, $emOverlap);
-        $entityOverlap->set(['id' => 'c1', 'avatarId' => 'att-shared']);
-        $entityOverlap->setAsNotNew();
-
-        $sharedAtt = $this->createAttachmentMock('att-shared', 'Contact', 'c1', null, null, 'documents', Attachment::ROLE_ATTACHMENT);
-
-        $overlapEntityDefs = $this->createMock(EntityDefs::class);
-        $overlapEntityDefs->method('hasField')->willReturn(true);
-        $overlapEntityDefs->method('hasRelation')->willReturnCallback(static fn (string $r): bool => $r === 'documents');
-        $overlapDefsMock = $this->createMock(Defs::class);
-        $overlapDefsMock->method('tryGetEntity')->with('Contact')->willReturn($overlapEntityDefs);
-
-        $overlapMultiRel = $this->createMock(RDBRelation::class);
-        $overlapMultiRel->method('find')->willReturn(new EntityCollection([$sharedAtt], Attachment::ENTITY_TYPE));
-
-        $txOverlap = $this->createMock(TransactionManager::class);
-        $txOverlap->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
-
-        $overlapRemoved = [];
-        $emOverlap->method('getTransactionManager')->willReturn($txOverlap);
-        $emOverlap->method('hasRepository')->with('Contact')->willReturn(true);
-        $emOverlap->method('getRepository')->with('Contact')->willReturn($this->createMock(RDBRepository::class));
-        $emOverlap->method('getDefs')->willReturn($overlapDefsMock);
-        $emOverlap->method('getEntityById')->willReturnMap([
-            ['Contact', 'c1', $entityOverlap],
-            [Attachment::ENTITY_TYPE, 'att-shared', $sharedAtt],
-        ]);
-        $emOverlap->method('getRelation')->with($entityOverlap, 'documents')->willReturn($overlapMultiRel);
-        $emOverlap->method('removeEntity')->willReturnCallback(
-            static function (Entity $removed) use (&$overlapRemoved): void {
-                $overlapRemoved[] = $removed->getId();
-            }
-        );
-
-        $overlapMetadata = $this->createMetadataFromMap([
-            'scopes.Contact.entity' => true,
-            'entityDefs.Contact.fields.avatar.type' => FieldType::IMAGE,
-            'entityDefs.Contact.fields.avatar.isPersonalData' => true,
-            'entityDefs.Contact.fields.documents.type' => FieldType::ATTACHMENT_MULTIPLE,
-            'entityDefs.Contact.fields.documents.isPersonalData' => true,
-        ]);
-        $overlapFieldUtil = $this->createMock(FieldUtil::class);
-        $overlapFieldUtil->method('getActualAttributeList')->willReturnMap([
-            ['Contact', 'avatar', ['avatarId']],
-            ['Contact', 'documents', ['documentsIds']],
-        ]);
-
-        $erasorOverlap = $this->createErasor($acl, $overlapMetadata, $emOverlap, $serviceContainer, $overlapFieldUtil);
-        $erasorOverlap->erase('Contact', 'c1', ['avatar', 'documents']);
-
-        $this->assertSame(
-            ['att-shared'],
-            $overlapRemoved,
-            'Earlier field mismatch must NOT prevent legitimate owning field from deleting its personal-data attachment.'
-        );
+        $this->assertTrue($changedOnAttempt2, 'Deadlock retry must re-fetch entity so attempt 2 sees dirty attributes.');
+        $this->assertSame(['1:att-owned', '2:att-owned'], $removedOnAttempts, 'Retry attempt must re-run in-transaction attachment removal cleanly.');
     }
 
     // -------------------------------------------------------------------------

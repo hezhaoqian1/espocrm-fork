@@ -73,6 +73,7 @@ class Sender
     /** @var array{string, string}[] */
     private array $headers = [];
     private ?MessageContainer $messageContainer = null;
+    private bool $skipInlineAttachments = false;
 
     private const ATTACHMENT_ATTR_CONTENTS = 'contents';
 
@@ -96,6 +97,7 @@ class Sender
         $this->overrideParams = [];
         $this->headers = [];
         $this->messageContainer = null;
+        $this->skipInlineAttachments = false;
     }
 
     /**
@@ -106,9 +108,15 @@ class Sender
     public function withParams($params): self
     {
         if ($params instanceof SenderParams) {
+            if ($params->skipInlineAttachments()) {
+                $this->skipInlineAttachments = true;
+            }
+
             $params = $params->toArray();
         } else if (!is_array($params)) {
             throw new InvalidArgumentException();
+        } else if (array_key_exists('skipInlineAttachments', $params)) {
+            $this->skipInlineAttachments = (bool) $params['skipInlineAttachments'];
         }
 
         $paramList = [
@@ -187,6 +195,13 @@ class Sender
     public function withAddedHeader(string $name, string $value): self
     {
         $this->headers[] = [$name, $value];
+
+        return $this;
+    }
+
+    public function withoutInlineAttachments(bool $skip = true): self
+    {
+        $this->skipInlineAttachments = $skip;
 
         return $this;
     }
@@ -514,18 +529,26 @@ class Sender
 
     private function applyBody(Email $email, Message $message): void
     {
+        $skipInlineAttachments = $this->skipInlineAttachments || (bool) $email->get('isSystem');
+
         $message->text($email->getBodyPlainForSending());
 
         if ($email->isHtml()) {
-            $message->html($email->getBodyForSending());
+            $message->html(
+                $skipInlineAttachments ?
+                    ($email->getBody() ?: '') :
+                    $email->getBodyForSending()
+            );
         }
 
         foreach ($this->getAttachmentParts($email) as $part) {
             $message->addPart($part);
         }
 
-        foreach ($this->getInlineAttachmentParts($email) as $part) {
-            $message->addPart($part);
+        if (!$skipInlineAttachments) {
+            foreach ($this->getInlineAttachmentParts($email) as $part) {
+                $message->addPart($part);
+            }
         }
     }
 

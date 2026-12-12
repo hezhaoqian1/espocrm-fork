@@ -36,6 +36,7 @@ use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Call;
+use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Task;
 use RuntimeException;
@@ -345,6 +346,170 @@ class AclTest extends BaseTestCase
         $aclManager = $this->getInjectableFactory()->create(AclManager::class);
 
         $this->assertEquals($hash1, $aclManager->getHash($this->reFetchUser($user1)));
+    }
+
+    public function testAclManagerIsolatesOAuthScopesInMemoryCacheAcrossSequentialChecks(): void
+    {
+        $roleData = [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+            ],
+        ];
+
+        $user1 = $this->createUser('scope_cache_user_1', $roleData);
+        $user2 = $this->createUser('scope_cache_user_2', $roleData);
+
+        $aclManager = $this->getContainer()->getByClass(AclManager::class);
+
+        // Direction 1 (Privilege escalation prevention): unscoped first -> scoped second.
+        $u1Unscoped = $this->reFetchUser($user1);
+        $this->assertTrue($aclManager->checkScope($u1Unscoped, Account::ENTITY_TYPE));
+        $this->assertTrue($aclManager->checkScope($u1Unscoped, Contact::ENTITY_TYPE));
+
+        $u1ScopedContactOnly = $this->reFetchUser($user1);
+        $u1ScopedContactOnly->setScopes([Contact::ENTITY_TYPE]);
+        $this->assertFalse(
+            $aclManager->checkScope($u1ScopedContactOnly, Account::ENTITY_TYPE),
+            'Scoped OAuth2 user must NOT inherit unscoped cached ACL table from earlier job in same process.'
+        );
+        $this->assertTrue($aclManager->checkScope($u1ScopedContactOnly, Contact::ENTITY_TYPE));
+
+        // Empty scopes [] must also be isolated from null scopes.
+        $u1EmptyScopes = $this->reFetchUser($user1);
+        $u1EmptyScopes->setScopes([]);
+        $this->assertFalse($aclManager->checkScope($u1EmptyScopes, Contact::ENTITY_TYPE));
+
+        // Direction 2 (Silent denial / poisoning prevention): scoped first -> unscoped second.
+        $u2ScopedContactOnly = $this->reFetchUser($user2);
+        $u2ScopedContactOnly->setScopes([Contact::ENTITY_TYPE]);
+        $this->assertFalse($aclManager->checkScope($u2ScopedContactOnly, Account::ENTITY_TYPE));
+        $this->assertTrue($aclManager->checkScope($u2ScopedContactOnly, Contact::ENTITY_TYPE));
+
+        $u2Unscoped = $this->reFetchUser($user2);
+        $this->assertTrue(
+            $aclManager->checkScope($u2Unscoped, Account::ENTITY_TYPE),
+            'Unscoped background job must NOT inherit stripped OAuth2 scope cache from an earlier job.'
+        );
+    }
+
+    public function testRound31And32CurrencyConvertedEmailAddressAndInverseLinkAclEndToEnd(): void
+    {
+        $em = $this->getEntityManager();
+
+        $lead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'Lead',
+            'opportunityAmount' => 50000.0,
+            'opportunityAmountCurrency' => 'USD',
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Jane',
+            'lastName' => 'PrivateEmail',
+            'emailAddress' => 'jane-r32-private@example.test',
+        ]);
+
+        $email = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'R32 Reverse Lookup Probe',
+            'status' => \Espo\Entities\Email::STATUS_ARCHIVED,
+            'from' => 'jane-r32-private@example.test',
+            'to' => 'team@example.test',
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'R32 Target Account']);
+        $case = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, ['name' => 'R32 ReadOnly Account Case']);
+
+        $this->createUser('r32_acl_user', [
+            Role::FIELD_DATA => [
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                \Espo\Entities\Email::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                    Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_ALL,
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                    Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                    'opportunityAmount' => [
+                        Acl\Table::ACTION_READ => Acl\Table::LEVEL_NO,
+                        Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_NO,
+                    ],
+                ],
+                Contact::ENTITY_TYPE => [
+                    'emailAddress' => [
+                        Acl\Table::ACTION_READ => Acl\Table::LEVEL_NO,
+                        Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_NO,
+                    ],
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    'account' => [
+                        Acl\Table::ACTION_READ => Acl\Table::LEVEL_YES,
+                        Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->authenticate('r32_acl_user');
+
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $serviceContainer = $this->getContainer()->getByClass(\Espo\Core\Record\ServiceContainer::class);
+
+        // 1. R31-C1 real metadata verification: Lead.opportunityAmount read=no MUST forbid opportunityAmountConverted.
+        $this->assertFalse(
+            $acl->checkField(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, 'opportunityAmountConverted', Acl\Table::ACTION_READ),
+            'R31-C1 real metadata: Lead.opportunityAmountConverted must inherit read=no from Lead.opportunityAmount.'
+        );
+        $leadRead = $serviceContainer->get(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE)
+            ->read($lead->getId(), \Espo\Core\Record\ReadParams::create())
+            ->getEntity();
+        $this->assertFalse(
+            $leadRead->has('opportunityAmountConverted'),
+            'R31-C1 real metadata: GET /Lead/{id} must strip opportunityAmountConverted.'
+        );
+
+        // 2. R32-H1 real metadata verification: Contact.emailAddress read=no MUST strip Contact from Email hashes.
+        $emailRead = $serviceContainer->get(\Espo\Entities\Email::ENTITY_TYPE)
+            ->read($email->getId(), \Espo\Core\Record\ReadParams::create())
+            ->getEntity();
+        $typeHash = $emailRead->get('typeHash');
+        $nameHash = $emailRead->get('nameHash');
+        $this->assertFalse(
+            is_object($typeHash) && property_exists($typeHash, 'jane-r32-private@example.test'),
+            'R32-H1 real metadata: GET /Email/{id} must strip Contact from typeHash when Contact.emailAddress is read=no.'
+        );
+        $this->assertFalse(
+            is_object($nameHash) && ($nameHash->{'jane-r32-private@example.test'} ?? null) === 'Jane PrivateEmail',
+            'R32-H1 real metadata: GET /Email/{id} must not disclose Contact name when Contact.emailAddress is read=no.'
+        );
+
+        // 3. R32-H2 real metadata verification: Case.account edit=no MUST block POST /Account/{id}/cases.
+        $threwInverse = false;
+        try {
+            $serviceContainer->get(Account::ENTITY_TYPE)->link($account->getId(), 'cases', $case->getId());
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwInverse = true;
+        }
+        $this->assertTrue(
+            $threwInverse,
+            'R32-H2 real metadata: Account::link(cases) must throw Forbidden when inverse Case.account has Role edit=no.'
+        );
     }
 
     private function reFetchUser(User $user): User

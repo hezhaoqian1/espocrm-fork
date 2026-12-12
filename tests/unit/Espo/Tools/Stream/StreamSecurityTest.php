@@ -73,7 +73,7 @@ use RuntimeException;
 
 class StreamSecurityTest extends TestCase
 {
-    public function testAutoFollowEliminatesNPlusOneAndRedundantSubscriptionQueriesAndNotifiesOnlyNewlyFollowedUsers(): void
+    public function testAutoFollowChecksAclSkipsAlreadyFollowedAndNotifiesOnlyNewlyFollowedUsers(): void
     {
         $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-n1');
         $note = $this->createMock(Note::class);
@@ -85,16 +85,37 @@ class StreamSecurityTest extends TestCase
         $userBuilder = $this->createMock(RDBSelectBuilder::class);
         $userBuilder->expects($this->once())
             ->method('find')
-            ->willReturn(new EntityCollection([$uExisting, $uNew1, $uNew2], User::ENTITY_TYPE));
+            ->willReturn(new EntityCollection([$uNew1, $uNew2], User::ENTITY_TYPE));
 
         $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('getById')->willReturnMap([
+            ['u-existing', $uExisting],
+            ['u-new-1', $uNew1],
+            ['u-new-2', $uNew2],
+        ]);
         $userRepo->expects($this->once())
             ->method('where')
             ->with([
-                Attribute::ID => ['u-existing', 'u-new-1', 'u-new-2'],
+                Attribute::ID => ['u-new-1', 'u-new-2'],
                 User::ATTR_IS_ACTIVE => true,
             ])
             ->willReturn($userBuilder);
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->willReturnCallback(function () use ($uExisting): RDBSelectBuilder {
+            $capturedUserId = null;
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('where')->willReturnCallback(static function (array $w) use (&$capturedUserId, $sb): RDBSelectBuilder {
+                $capturedUserId = $w['userId'] ?? null;
+
+                return $sb;
+            });
+            $sb->method('findOne')->willReturnCallback(function () use (&$capturedUserId): ?Entity {
+                return $capturedUserId === 'u-existing' ? $this->createSubscriptionStub() : null;
+            });
+
+            return $sb;
+        });
 
         $noteBuilder = $this->createMock(RDBSelectBuilder::class);
         $noteBuilder->method('order')->with('number')->willReturnSelf();
@@ -115,10 +136,10 @@ class StreamSecurityTest extends TestCase
         $existingSth->expects($this->once())
             ->method('fetchAll')
             ->with(PDO::FETCH_ASSOC)
-            ->willReturn([['userId' => 'u-existing']]);
+            ->willReturn([]);
         $existingSth->expects($this->once())->method('closeCursor')->willReturn(true);
 
-        // Exactly ONE chunked SELECT ... FOR UPDATE query — no N+1 checkIsFollowed() and no redundant query!
+        // Chunked SELECT ... FOR UPDATE query for the newly followed users.
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->expects($this->once())
             ->method('execute')
@@ -127,7 +148,7 @@ class StreamSecurityTest extends TestCase
                 $raw = $query->getRaw();
                 $this->assertSame(StreamSubscription::ENTITY_TYPE, $raw['from'] ?? null);
                 $this->assertTrue($query->isForUpdate(), 'followEntityMass SELECT must use FOR UPDATE.');
-                $this->assertSame(['u-existing', 'u-new-1', 'u-new-2'], $raw['whereClause']['userId'] ?? null);
+                $this->assertSame(['u-new-1', 'u-new-2'], $raw['whereClause']['userId'] ?? null);
 
                 return $existingSth;
             });
@@ -156,8 +177,9 @@ class StreamSecurityTest extends TestCase
                 [User::class, $userRepo],
                 [Note::class, $noteRepo],
             ]);
-        // checkIsFollowed() uses getRDBRepository(StreamSubscription::ENTITY_TYPE) — must NEVER be called!
-        $em->expects($this->never())->method('getRDBRepository');
+        $em->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
         $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -191,7 +213,7 @@ class StreamSecurityTest extends TestCase
                 $notifiedUserIds = $userIds;
             });
 
-        $job = new AutoFollow($streamService, $notificationService, $em);
+        $job = new AutoFollow($streamService, $notificationService, $aclManager, $em, $provider);
         $job->run(JobData::create([
             'entityType' => CaseObj::ENTITY_TYPE,
             'entityId' => 'case-n1',
@@ -208,31 +230,26 @@ class StreamSecurityTest extends TestCase
         $u1 = $this->createUserMock('u-1');
         $u2 = $this->createUserMock('u-2');
 
-        $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder->method('find')->willReturn(new EntityCollection([$u1, $u2], User::ENTITY_TYPE));
-
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('where')->willReturn($userBuilder);
+        $userRepo->method('getById')->willReturnMap([
+            ['u-1', $u1],
+            ['u-2', $u2],
+        ]);
+
+        $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subSelectBuilder->method('where')->willReturnSelf();
+        $subSelectBuilder->method('findOne')->willReturnCallback(fn (): Entity => $this->createSubscriptionStub());
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->method('select')->willReturn($subSelectBuilder);
 
         $noteRepo = $this->createMock(RDBRepository::class);
         $noteRepo->expects($this->never())->method('where');
 
-        $existingSth = $this->createMock(PDOStatement::class);
-        $existingSth->method('fetchAll')
-            ->with(PDO::FETCH_ASSOC)
-            ->willReturn([['userId' => 'u-1'], ['userId' => 'u-2']]);
-        $existingSth->method('closeCursor')->willReturn(true);
-
         $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->once())->method('execute')->willReturn($existingSth);
+        $queryExecutor->expects($this->never())->method('execute');
 
         $mapper = $this->createMock(Mapper::class);
         $mapper->expects($this->never())->method('massInsert');
-
-        $txManager = $this->createMock(TransactionManager::class);
-        $txManager->method('isStarted')->willReturn(false);
-        $txManager->expects($this->once())->method('start');
-        $txManager->expects($this->once())->method('commit');
 
         $em = $this->createMock(EntityManager::class);
         $em->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
@@ -242,8 +259,9 @@ class StreamSecurityTest extends TestCase
                 [User::class, $userRepo],
                 [Note::class, $noteRepo],
             ]);
-        $em->expects($this->never())->method('getRDBRepository');
-        $em->method('getTransactionManager')->willReturn($txManager);
+        $em->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
         $em->method('getMapper')->willReturn($mapper);
@@ -267,7 +285,7 @@ class StreamSecurityTest extends TestCase
         $notificationService = $this->createMock(NotificationService::class);
         $notificationService->expects($this->never())->method('notifyAboutNote');
 
-        $job = new AutoFollow($streamService, $notificationService, $em);
+        $job = new AutoFollow($streamService, $notificationService, $aclManager, $em, $provider);
         $job->run(JobData::create([
             'entityType' => CaseObj::ENTITY_TYPE,
             'entityId' => 'case-all-followed',
@@ -692,11 +710,11 @@ class StreamSecurityTest extends TestCase
             $this->createMock(FieldUtil::class),
             $selectBuilderFactory ?? $this->createMock(SelectBuilderFactory::class),
             $userAclManagerProvider ?? $this->createMock(UserAclManagerProvider::class),
-            $this->createMock(PortalAclManagerContainer::class),
             $recordServiceContainer ?? $this->createMock(RecordServiceContainer::class),
             $systemUser,
             $this->createMock(AssignmentHelper::class),
             $this->createMock(ObjectMetadataProvider::class),
+            $this->createMock(PortalAclManagerContainer::class),
         );
     }
 }

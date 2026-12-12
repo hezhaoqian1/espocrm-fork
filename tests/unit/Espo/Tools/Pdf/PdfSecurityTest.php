@@ -41,6 +41,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\Date as DateField;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Htmlizer\TemplateRenderer;
 use Espo\Core\Htmlizer\TemplateRendererFactory;
@@ -54,16 +55,15 @@ use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime;
-use Espo\Core\Utils\File\Exceptions\FileError;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
+use Espo\Entities\ExternalAccount;
+use Espo\Entities\Integration;
 use Espo\Entities\Template as TemplateEntity;
 use Espo\Entities\User;
 use Espo\EntryPoints\Pdf as PdfEntryPoint;
-use Espo\ORM\Defs\Defs;
-use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
@@ -71,7 +71,6 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
-use Espo\ORM\Repository\Repository;
 use Espo\Tools\Attachment\Checker as AttachmentChecker;
 use Espo\Tools\Pdf\Builder;
 use Espo\Tools\Pdf\Contents;
@@ -88,7 +87,6 @@ use Espo\Tools\Pdf\Result;
 use Espo\Tools\Pdf\Service;
 use Espo\Tools\Pdf\Template;
 use GuzzleHttp\Psr7\Utils;
-use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
@@ -102,12 +100,11 @@ class PdfSecurityTest extends TestCase
     public function testServiceThrowsForbiddenForUnknownScopeWhenApplyAclIsTrue(): void
     {
         $em = $this->createMock(EntityManager::class);
-        $em->expects($this->never())->method('hasRepository');
         $em->expects($this->never())->method('getEntityById');
         $em->expects($this->never())->method('getRDBRepositoryByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnMap([
+        $acl->method('check')->willReturnMap([
             [TemplateEntity::ENTITY_TYPE, Table::ACTION_READ, true],
             ['NonExistentScope', Table::ACTION_READ, false],
         ]);
@@ -119,103 +116,51 @@ class PdfSecurityTest extends TestCase
         $service->generate('NonExistentScope', 'id-1', 'tpl-1');
     }
 
-    public function testServiceThrowsNotFoundForUnknownScopeWhenApplyAclIsFalse(): void
+    public function testServiceBlocksProtectedSystemEntitiesAndThrowsNotFoundForMissingRecordWhenApplyAclIsFalse(): void
     {
+        // Protected system entities (Integration, ExternalAccount) are blocked with Forbidden even when applyAcl=false.
+        foreach ([Integration::ENTITY_TYPE, ExternalAccount::ENTITY_TYPE] as $blockedType) {
+            $emBlocked = $this->createMock(EntityManager::class);
+            $emBlocked->expects($this->never())->method('getEntityById');
+            $emBlocked->expects($this->never())->method('getRDBRepositoryByClass');
+
+            $aclBlocked = $this->createMock(Acl::class);
+            $aclBlocked->expects($this->never())->method('check');
+
+            $serviceBlocked = $this->createPdfService($emBlocked, $aclBlocked);
+
+            $caught = false;
+            try {
+                $serviceBlocked->generate($blockedType, 'id-1', 'tpl-1', Params::create()->withAcl(false));
+            } catch (Forbidden) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, "Service must block {$blockedType} even with applyAcl=false.");
+        }
+
+        // Missing record throws NotFound when applyAcl=false.
         $em = $this->createMock(EntityManager::class);
-        $em->method('hasRepository')->with('NonExistentScope')->willReturn(false);
-        $em->expects($this->never())->method('getEntityById');
+        $em->expects($this->once())->method('getEntityById')->with('Account', 'id-1')->willReturn(null);
         $em->expects($this->never())->method('getRDBRepositoryByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->expects($this->never())->method('tryCheck');
+        $acl->expects($this->never())->method('check');
 
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->willReturn(null);
-
-        $service = $this->createPdfService($em, $acl, $metadata);
+        $service = $this->createPdfService($em, $acl);
 
         $this->expectException(NotFound::class);
 
-        $service->generate('NonExistentScope', 'id-1', 'tpl-1', Params::create()->withAcl(false));
-    }
-
-    public function testServiceRejectsNonEntitySkipRebuildAndNonRdbScopes(): void
-    {
-        // Case 1: scope exists in ORM but scopes.<type>.entity is falsy.
-        $em1 = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em1, 'FakeScope');
-        $em1->expects($this->never())->method('getEntityById');
-        $em1->expects($this->never())->method('getRDBRepositoryByClass');
-
-        $acl1 = $this->createMock(Acl::class);
-        $acl1->method('tryCheck')->willReturn(true);
-
-        $meta1 = $this->createMock(Metadata::class);
-        $meta1->method('get')->willReturn(false);
-
-        $service1 = $this->createPdfService($em1, $acl1, $meta1);
-
-        try {
-            $service1->generate('FakeScope', 'id-1', 'tpl-1');
-            $this->fail('Expected NotFound for non-entity scope.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
-
-        // Case 2: skipRebuild entity (e.g. join table / virtual ORM entity).
-        $defs2 = $this->createMock(Defs::class);
-        $defs2->method('tryGetEntity')
-            ->with('EntityTeam')
-            ->willReturn(EntityDefs::fromRaw(['skipRebuild' => true], 'EntityTeam'));
-
-        $em2 = $this->createMock(EntityManager::class);
-        $em2->method('hasRepository')->with('EntityTeam')->willReturn(true);
-        $em2->method('getDefs')->willReturn($defs2);
-        $em2->method('getRepository')->with('EntityTeam')->willReturn($this->createMock(RDBRepository::class));
-        $em2->expects($this->never())->method('getEntityById');
-        $em2->expects($this->never())->method('getRDBRepositoryByClass');
-
-        $service2 = $this->createPdfService($em2, $acl1, $this->createMetadataForValidEntity('EntityTeam'));
-
-        try {
-            $service2->generate('EntityTeam', 'id-1', 'tpl-1');
-            $this->fail('Expected NotFound for skipRebuild scope.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
-
-        // Case 3: non-RDB repository.
-        $defs3 = $this->createMock(Defs::class);
-        $defs3->method('tryGetEntity')
-            ->with('Settings')
-            ->willReturn(EntityDefs::fromRaw([], 'Settings'));
-
-        $em3 = $this->createMock(EntityManager::class);
-        $em3->method('hasRepository')->with('Settings')->willReturn(true);
-        $em3->method('getDefs')->willReturn($defs3);
-        $em3->method('getRepository')->with('Settings')->willReturn($this->createMock(Repository::class));
-        $em3->expects($this->never())->method('getEntityById');
-        $em3->expects($this->never())->method('getRDBRepositoryByClass');
-
-        $service3 = $this->createPdfService($em3, $acl1, $this->createMetadataForValidEntity('Settings'));
-
-        try {
-            $service3->generate('Settings', 'id-1', 'tpl-1');
-            $this->fail('Expected NotFound for non-RDB scope.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
+        $service->generate('Account', 'id-1', 'tpl-1', Params::create()->withAcl(false));
     }
 
     public function testServiceChecksScopeAclBeforeEntityLookupToPreventExistenceOracle(): void
     {
         $em = $this->createMock(EntityManager::class);
-        $em->expects($this->never())->method('hasRepository');
         $em->expects($this->never())->method('getEntityById');
         $em->expects($this->never())->method('getRDBRepositoryByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnMap([
+        $acl->method('check')->willReturnMap([
             ['Account', Table::ACTION_READ, false],
             [TemplateEntity::ENTITY_TYPE, Table::ACTION_READ, true],
         ]);
@@ -230,12 +175,11 @@ class PdfSecurityTest extends TestCase
     public function testServiceChecksTemplateScopeAclBeforeLoadingRecords(): void
     {
         $em = $this->createMock(EntityManager::class);
-        $em->expects($this->never())->method('hasRepository');
         $em->expects($this->never())->method('getEntityById');
         $em->expects($this->never())->method('getRDBRepositoryByClass');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnMap([
+        $acl->method('check')->willReturnMap([
             ['Account', Table::ACTION_READ, true],
             [TemplateEntity::ENTITY_TYPE, Table::ACTION_READ, false],
         ]);
@@ -247,22 +191,26 @@ class PdfSecurityTest extends TestCase
         $service->generate('Account', 'acc-1', 'tpl-1');
     }
 
-    public function testServiceChecksTemplateReadAclBeforeCheckingIsActiveAndBeforeEntityLookup(): void
+    public function testServiceChecksTemplateReadAclBeforeCheckingIsActive(): void
     {
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn('acc-1');
+
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-secret');
         $template->method('isActive')->willReturn(false);
 
         $tplRepo = $this->createMock(RDBRepository::class);
         $tplRepo->method('getById')->with('tpl-secret')->willReturn($template);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account');
-        $em->expects($this->never())->method('getEntityById');
+        $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($entity);
         $em->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepo);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnCallback(
-            static fn (string|Entity $subject): bool => $subject !== $template
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturnCallback(
+            static fn (Entity $subject): bool => $subject !== $template
         );
 
         $service = $this->createPdfService($em, $acl, $this->createMetadataForValidEntity('Account'));
@@ -275,19 +223,22 @@ class PdfSecurityTest extends TestCase
         }
     }
 
-    public function testServiceValidatesTemplateExistenceActiveAndTargetTypeBeforeEntityLookup(): void
+    public function testServiceValidatesTemplateExistenceActiveAndTargetType(): void
     {
-        $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn('acc-probe');
 
-        // Case 1: Missing template throws NotFound without looking up target entity.
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+
+        // Case 1: Missing template throws NotFound before calling record service.
         $tplRepoMissing = $this->createMock(RDBRepository::class);
         $tplRepoMissing->method('getById')->with('tpl-missing')->willReturn(null);
 
         $emMissing = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($emMissing, 'Account');
+        $emMissing->method('getEntityById')->with('Account', 'acc-probe')->willReturn($entity);
         $emMissing->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepoMissing);
-        $emMissing->expects($this->never())->method('getEntityById');
 
         $scMissing = $this->createMock(ServiceContainer::class);
         $scMissing->expects($this->never())->method('get');
@@ -306,8 +257,9 @@ class PdfSecurityTest extends TestCase
             $this->addToAssertionCount(1);
         }
 
-        // Case 2: Inactive template throws Forbidden without looking up target entity.
+        // Case 2: Inactive template throws Forbidden before calling record service.
         $inactiveTemplate = $this->createMock(TemplateEntity::class);
+        $inactiveTemplate->method('getId')->willReturn('tpl-inactive');
         $inactiveTemplate->method('isActive')->willReturn(false);
         $inactiveTemplate->method('getTargetEntityType')->willReturn('Account');
 
@@ -315,9 +267,8 @@ class PdfSecurityTest extends TestCase
         $tplRepoInactive->method('getById')->with('tpl-inactive')->willReturn($inactiveTemplate);
 
         $emInactive = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($emInactive, 'Account');
+        $emInactive->method('getEntityById')->with('Account', 'acc-probe')->willReturn($entity);
         $emInactive->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepoInactive);
-        $emInactive->expects($this->never())->method('getEntityById');
 
         $scInactive = $this->createMock(ServiceContainer::class);
         $scInactive->expects($this->never())->method('get');
@@ -336,8 +287,9 @@ class PdfSecurityTest extends TestCase
             $this->assertSame('Template is not active.', $e->getMessage());
         }
 
-        // Case 3: Mismatched targetEntityType throws Error without looking up target entity or loading service.
+        // Case 3: Mismatched targetEntityType throws Error before printing.
         $mismatchedTemplate = $this->createMock(TemplateEntity::class);
+        $mismatchedTemplate->method('getId')->willReturn('tpl-invoice');
         $mismatchedTemplate->method('isActive')->willReturn(true);
         $mismatchedTemplate->method('getTargetEntityType')->willReturn('Invoice');
 
@@ -345,12 +297,11 @@ class PdfSecurityTest extends TestCase
         $tplRepoMismatch->method('getById')->with('tpl-invoice')->willReturn($mismatchedTemplate);
 
         $emMismatch = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($emMismatch, 'Account');
+        $emMismatch->method('getEntityById')->with('Account', 'acc-probe')->willReturn($entity);
         $emMismatch->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepoMismatch);
-        $emMismatch->expects($this->never())->method('getEntityById');
 
         $scMismatch = $this->createMock(ServiceContainer::class);
-        $scMismatch->expects($this->never())->method('get');
+        $scMismatch->method('get')->with('Account')->willReturn($this->createMock(RecordService::class));
 
         $serviceMismatch = $this->createPdfService(
             $emMismatch,
@@ -370,6 +321,7 @@ class PdfSecurityTest extends TestCase
     public function testServicePrepareFilenameDoesNotDoubleSubstitutePlaceholderValues(): void
     {
         $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn('acc-1');
         $entity->method('getEntityType')->willReturn('Account');
         $entity->method('getAttributeList')->willReturn(['name', 'secretCode']);
         $entity->method('get')->willReturnMap([
@@ -378,6 +330,7 @@ class PdfSecurityTest extends TestCase
         ]);
 
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
         $template->method('getFilename')->willReturn('{{name}}');
@@ -386,12 +339,12 @@ class PdfSecurityTest extends TestCase
         $tplRepo->method('getById')->with('tpl-1')->willReturn($template);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account');
         $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($entity);
         $em->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepo);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
         $acl->method('getScopeForbiddenAttributeList')->with('Account')->willReturn([]);
 
         $service = $this->createGeneratingPdfService($em, $acl, $this->createMetadataForValidEntity('Account'));
@@ -404,6 +357,7 @@ class PdfSecurityTest extends TestCase
     public function testServicePrepareFilenameStripsForbiddenAndInternalAttributesWhenApplyAclIsFalse(): void
     {
         $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn('acc-1');
         $entity->method('getEntityType')->willReturn('Account');
         $entity->method('getAttributeList')->willReturn(['name', 'password', 'secretToken']);
         $entity->method('get')->willReturnMap([
@@ -413,6 +367,7 @@ class PdfSecurityTest extends TestCase
         ]);
 
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
         $template->method('getFilename')->willReturn('{{name}}-{{password}}-{{secretToken}}');
@@ -421,7 +376,6 @@ class PdfSecurityTest extends TestCase
         $tplRepo->method('getById')->with('tpl-1')->willReturn($template);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account');
         $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($entity);
         $em->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepo);
 
@@ -451,6 +405,7 @@ class PdfSecurityTest extends TestCase
         // Case 1: applyAcl === false must strip GlobalRestriction::TYPE_ONLY_ADMIN (e.g. User.apiKey, User.secretKey)
         // AND any attribute whose ORM type is Entity::PASSWORD even if not listed in restrictedAttributeList.
         $userEntity = $this->createMock(Entity::class);
+        $userEntity->method('getId')->willReturn('u-1');
         $userEntity->method('getEntityType')->willReturn(User::ENTITY_TYPE);
         $userEntity->method('getAttributeList')->willReturn(['name', 'apiKey', 'secretKey', 'customSecret']);
         $userEntity->method('getAttributeType')->willReturnMap([
@@ -467,6 +422,7 @@ class PdfSecurityTest extends TestCase
         ]);
 
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-user');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn(User::ENTITY_TYPE);
         $template->method('getFilename')->willReturn('{{name}}-{{apiKey}}-{{secretKey}}-{{customSecret}}');
@@ -475,7 +431,6 @@ class PdfSecurityTest extends TestCase
         $tplRepo->method('getById')->with('tpl-user')->willReturn($template);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, User::ENTITY_TYPE);
         $em->method('getEntityById')->with(User::ENTITY_TYPE, 'u-1')->willReturn($userEntity);
         $em->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepo);
 
@@ -507,7 +462,8 @@ class PdfSecurityTest extends TestCase
         // MUST STILL strip GlobalRestriction::TYPE_FORBIDDEN/INTERNAL/ONLY_ADMIN (e.g. User.apiKey, User.secretKey)
         // to match Htmlizer::getForbiddenAttributes(), AND skip Entity::PASSWORD attributes.
         $aclWithAcl = $this->createMock(Acl::class);
-        $aclWithAcl->method('tryCheck')->willReturn(true);
+        $aclWithAcl->method('check')->willReturn(true);
+        $aclWithAcl->method('checkEntityRead')->willReturn(true);
         $aclWithAcl->expects($this->once())
             ->method('getScopeRestrictedAttributeList')
             ->with(
@@ -538,6 +494,7 @@ class PdfSecurityTest extends TestCase
     public function testServicePrepareFilenameStripsForbiddenAttributesWhenApplyAclIsTrue(): void
     {
         $entity = $this->createMock(Entity::class);
+        $entity->method('getId')->willReturn('acc-1');
         $entity->method('getEntityType')->willReturn('Account');
         $entity->method('getAttributeList')->willReturn(['name', 'secretField']);
         $entity->method('get')->willReturnMap([
@@ -546,6 +503,7 @@ class PdfSecurityTest extends TestCase
         ]);
 
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
         $template->method('getFilename')->willReturn('{{name}}-{{secretField}}');
@@ -554,12 +512,12 @@ class PdfSecurityTest extends TestCase
         $tplRepo->method('getById')->with('tpl-1')->willReturn($template);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account');
         $em->method('getEntityById')->with('Account', 'acc-1')->willReturn($entity);
         $em->method('getRDBRepositoryByClass')->with(TemplateEntity::class)->willReturn($tplRepo);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
         $acl->expects($this->once())
             ->method('getScopeRestrictedAttributeList')
             ->with(
@@ -590,19 +548,21 @@ class PdfSecurityTest extends TestCase
     public function testMassServiceRejectsInactiveTemplate(): void
     {
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-inactive');
         $template->method('isActive')->willReturn(false);
         $template->method('getTargetEntityType')->willReturn('Account');
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account');
         $em->method('getEntityById')->with(TemplateEntity::ENTITY_TYPE, 'tpl-inactive')->willReturn($template);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
 
         $massService = $this->createMassService($em, $acl, $this->createMetadataForValidEntity('Account'));
 
         $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage('Template is not active.');
 
         $massService->generate('Account', ['acc-1'], 'tpl-inactive');
     }
@@ -610,34 +570,35 @@ class PdfSecurityTest extends TestCase
     public function testMassServiceRejectsMismatchedTemplateEntityType(): void
     {
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-invoice');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Invoice');
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account');
         $em->method('getEntityById')->with(TemplateEntity::ENTITY_TYPE, 'tpl-invoice')->willReturn($template);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
 
         $massService = $this->createMassService($em, $acl, $this->createMetadataForValidEntity('Account'));
 
         $this->expectException(Error::class);
+        $this->expectExceptionMessage('Not matching entity types.');
 
         $massService->generate('Account', ['acc-1'], 'tpl-invoice');
     }
 
-    public function testMassServiceChecksScopeAclBeforeEntityValidationAndMaxCount(): void
+    public function testMassServiceChecksScopeAclBeforeEntityLookup(): void
     {
         $em = $this->createMock(EntityManager::class);
-        $em->expects($this->never())->method('hasRepository');
         $em->expects($this->never())->method('getEntityById');
 
         $config = $this->createMock(Config::class);
-        $config->expects($this->never())->method('get');
+        $config->method('get')->willReturn(null);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnMap([
+        $acl->method('check')->willReturnMap([
             [TemplateEntity::ENTITY_TYPE, Table::ACTION_READ, true],
             ['UnknownScope', Table::ACTION_READ, false],
         ]);
@@ -649,134 +610,48 @@ class PdfSecurityTest extends TestCase
         $massService->generate('UnknownScope', ['1', '2', '3'], 'tpl-1', true);
     }
 
-    public function testMassServiceRejectsEmptyOrMalformedIdListAndInvalidEntityType(): void
+    public function testMassServiceBlocksProtectedSystemEntitiesAndForbiddenScope(): void
     {
+        // Protected system entities (Integration, ExternalAccount) blocked even when withAcl=false.
+        foreach ([Integration::ENTITY_TYPE, ExternalAccount::ENTITY_TYPE] as $blockedType) {
+            $emBlocked = $this->createMock(EntityManager::class);
+            $emBlocked->expects($this->never())->method('getEntityById');
+
+            $aclBlocked = $this->createMock(Acl::class);
+            $aclBlocked->expects($this->never())->method('check');
+
+            $massBlocked = $this->createMassService($emBlocked, $aclBlocked);
+
+            $caught = false;
+            try {
+                $massBlocked->generate($blockedType, ['id-1'], 'tpl-1', false);
+            } catch (Forbidden) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, "MassService must block {$blockedType} even with withAcl=false.");
+        }
+
+        // With ACL enabled, unknown/forbidden scope throws Forbidden before DB fetch.
         $em = $this->createMock(EntityManager::class);
-        $em->method('hasRepository')->willReturnMap([
-            ['Account', true],
-            ['BadScope', false],
-        ]);
+        $em->expects($this->never())->method('getEntityById');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnMap([
+        $acl->method('check')->willReturnMap([
             [TemplateEntity::ENTITY_TYPE, Table::ACTION_READ, true],
-            ['Account', Table::ACTION_READ, true],
             ['BadScope', Table::ACTION_READ, false],
         ]);
 
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->willReturn(null);
+        $massService = $this->createMassService($em, $acl);
 
-        $massService = $this->createMassService($em, $acl, $metadata);
+        $this->expectException(Forbidden::class);
 
-        // With ACL enabled, unknown/forbidden scope uniformly throws Forbidden.
-        try {
-            $massService->generate('BadScope', ['acc-1'], 'tpl-1', true);
-            $this->fail('Expected Forbidden for BadScope with withAcl=true.');
-        } catch (Forbidden) {
-            $this->addToAssertionCount(1);
-        }
-
-        // With ACL disabled, unknown scope throws NotFound.
-        try {
-            $massService->generate('BadScope', ['acc-1'], 'tpl-1', false);
-            $this->fail('Expected NotFound for BadScope with withAcl=false.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
-
-        $badRequestCases = [
-            [' Account ', ['acc-1'], 'tpl-1'],
-            ['Account', [], 'tpl-1'],
-            ['Account', [''], 'tpl-1'],
-            ['Account', [' acc-1 '], 'tpl-1'],
-            ['Account', ['k' => 'acc-1'], 'tpl-1'],
-            ['Account', [123], 'tpl-1'],
-            ['Account', ['acc-1'], ' '],
-        ];
-
-        foreach ($badRequestCases as [$entityType, $idList, $templateId]) {
-            try {
-                /** @phpstan-ignore-next-line argument.type */
-                $massService->generate($entityType, $idList, $templateId);
-                $this->fail("Expected BadRequest for entityType='{$entityType}'.");
-            } catch (BadRequest) {
-                $this->addToAssertionCount(1);
-            }
-        }
-    }
-
-    public function testMassServiceRejectsNonEntitySkipRebuildAndNonRdbScopes(): void
-    {
-        $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
-
-        // Case 1: non-entity scope.
-        $em1 = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em1, 'FakeScope');
-        $em1->expects($this->never())->method('getEntityById');
-        $em1->expects($this->never())->method('getRDBRepository');
-
-        $meta1 = $this->createMock(Metadata::class);
-        $meta1->method('get')->willReturn(false);
-
-        $mass1 = $this->createMassService($em1, $acl, $meta1);
-
-        try {
-            $mass1->generate('FakeScope', ['id-1'], 'tpl-1');
-            $this->fail('Expected NotFound for non-entity scope.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
-
-        // Case 2: skipRebuild scope.
-        $defs2 = $this->createMock(Defs::class);
-        $defs2->method('tryGetEntity')
-            ->with('EntityTeam')
-            ->willReturn(EntityDefs::fromRaw(['skipRebuild' => true], 'EntityTeam'));
-
-        $em2 = $this->createMock(EntityManager::class);
-        $em2->method('hasRepository')->with('EntityTeam')->willReturn(true);
-        $em2->method('getDefs')->willReturn($defs2);
-        $em2->method('getRepository')->with('EntityTeam')->willReturn($this->createMock(RDBRepository::class));
-        $em2->expects($this->never())->method('getEntityById');
-        $em2->expects($this->never())->method('getRDBRepository');
-
-        $mass2 = $this->createMassService($em2, $acl, $this->createMetadataForValidEntity('EntityTeam'));
-
-        try {
-            $mass2->generate('EntityTeam', ['id-1'], 'tpl-1');
-            $this->fail('Expected NotFound for skipRebuild scope.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
-
-        // Case 3: non-RDB repository.
-        $defs3 = $this->createMock(Defs::class);
-        $defs3->method('tryGetEntity')
-            ->with('Settings')
-            ->willReturn(EntityDefs::fromRaw([], 'Settings'));
-
-        $em3 = $this->createMock(EntityManager::class);
-        $em3->method('hasRepository')->with('Settings')->willReturn(true);
-        $em3->method('getDefs')->willReturn($defs3);
-        $em3->method('getRepository')->with('Settings')->willReturn($this->createMock(Repository::class));
-        $em3->expects($this->never())->method('getEntityById');
-        $em3->expects($this->never())->method('getRDBRepository');
-
-        $mass3 = $this->createMassService($em3, $acl, $this->createMetadataForValidEntity('Settings'));
-
-        try {
-            $mass3->generate('Settings', ['id-1'], 'tpl-1');
-            $this->fail('Expected NotFound for non-RDB scope.');
-        } catch (NotFound $e) {
-            $this->assertSame('Entity type not found.', $e->getMessage());
-        }
+        $massService->generate('BadScope', ['acc-1'], 'tpl-1', true);
     }
 
     public function testMassServiceThrowsNotFoundWhenAllEntitiesAreFilteredOutBeforePrinting(): void
     {
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
 
@@ -793,14 +668,14 @@ class PdfSecurityTest extends TestCase
         $repo->method('clone')->willReturn($rdbSelectBuilder);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account', $repo);
         $em->method('getEntityById')->with(TemplateEntity::ENTITY_TYPE, 'tpl-1')->willReturn($template);
         $em->method('getRDBRepository')->with('Account')->willReturn($repo);
         $em->expects($this->never())->method('saveEntity');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnCallback(
-            static fn (string|Entity $subject): bool => $subject !== $deniedEntity
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturnCallback(
+            static fn (Entity $subject): bool => $subject !== $deniedEntity
         );
 
         $recordService = $this->createMock(RecordService::class);
@@ -835,7 +710,7 @@ class PdfSecurityTest extends TestCase
         );
 
         $this->expectException(NotFound::class);
-        $this->expectExceptionMessage('No accessible records found.');
+        $this->expectExceptionMessage('No records found for printing.');
 
         $massService->generate('Account', ['acc-denied'], 'tpl-1');
     }
@@ -843,6 +718,7 @@ class PdfSecurityTest extends TestCase
     public function testMassServiceFiltersOutEntitiesFailingEntityReadAclAndCleansOrphanAttachmentOnPutStreamFailure(): void
     {
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
 
@@ -872,7 +748,6 @@ class PdfSecurityTest extends TestCase
         $repo->method('clone')->willReturn($rdbSelectBuilder);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account', $repo);
         $em->method('getEntityById')->with(TemplateEntity::ENTITY_TYPE, 'tpl-1')->willReturn($template);
         $em->method('getRDBRepository')->with('Account')->willReturn($repo);
         $em->method('getNewEntity')->with(Attachment::ENTITY_TYPE)->willReturn($attachment);
@@ -880,8 +755,9 @@ class PdfSecurityTest extends TestCase
         $em->expects($this->once())->method('removeEntity')->with($attachment);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturnCallback(
-            static fn (string|Entity $subject): bool => $subject !== $deniedEntity
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturnCallback(
+            static fn (Entity $subject): bool => $subject !== $deniedEntity
         );
 
         $recordService = $this->createMock(RecordService::class);
@@ -954,7 +830,7 @@ class PdfSecurityTest extends TestCase
         );
 
         try {
-            $massService->generate('Account', ['acc-allowed', 'acc-allowed', 'acc-denied'], 'tpl-1');
+            $massService->generate('Account', ['acc-allowed', 'acc-denied'], 'tpl-1');
             $this->fail('Expected RuntimeException from putStream.');
         } catch (RuntimeException $e) {
             $this->assertSame('Storage disk full', $e->getMessage());
@@ -964,9 +840,10 @@ class PdfSecurityTest extends TestCase
         }
     }
 
-    public function testMassServiceCleansOrphanAttachmentAndClosesStreamOnJobScheduleFailure(): void
+    public function testMassServiceClosesStreamBeforeJobScheduleAndPropagatesScheduleFailure(): void
     {
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
 
@@ -988,15 +865,14 @@ class PdfSecurityTest extends TestCase
         $repo->method('clone')->willReturn($rdbSelectBuilder);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account', $repo);
         $em->method('getEntityById')->with(TemplateEntity::ENTITY_TYPE, 'tpl-1')->willReturn($template);
         $em->method('getRDBRepository')->with('Account')->willReturn($repo);
         $em->method('getNewEntity')->with(Attachment::ENTITY_TYPE)->willReturn($attachment);
         $em->expects($this->once())->method('saveEntity')->with($attachment);
-        $em->expects($this->once())->method('removeEntity')->with($attachment);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
 
         $serviceContainer = $this->createMock(ServiceContainer::class);
         $serviceContainer->method('get')->with('Account')->willReturn($this->createMock(RecordService::class));
@@ -1068,6 +944,7 @@ class PdfSecurityTest extends TestCase
     public function testMassServiceHappyPathCallsGetStreamOnceAndClosesStream(): void
     {
         $template = $this->createMock(TemplateEntity::class);
+        $template->method('getId')->willReturn('tpl-1');
         $template->method('isActive')->willReturn(true);
         $template->method('getTargetEntityType')->willReturn('Account');
 
@@ -1089,7 +966,6 @@ class PdfSecurityTest extends TestCase
         $repo->method('clone')->willReturn($rdbSelectBuilder);
 
         $em = $this->createMock(EntityManager::class);
-        $this->configureValidRdbEntity($em, 'Account', $repo);
         $em->method('getEntityById')->with(TemplateEntity::ENTITY_TYPE, 'tpl-1')->willReturn($template);
         $em->method('getRDBRepository')->with('Account')->willReturn($repo);
         $em->method('getNewEntity')->with(Attachment::ENTITY_TYPE)->willReturn($attachment);
@@ -1097,7 +973,8 @@ class PdfSecurityTest extends TestCase
         $em->expects($this->never())->method('removeEntity');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('check')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
 
         $serviceContainer = $this->createMock(ServiceContainer::class);
         $serviceContainer->method('get')->with('Account')->willReturn($this->createMock(RecordService::class));
@@ -1250,26 +1127,36 @@ class PdfSecurityTest extends TestCase
         $entryPoint->run($request, $response);
     }
 
-    public function testEntryPointPdfRejectsWhitespaceOnlyOrUntrimmedQueryParams(): void
+    public function testEntryPointPdfRejectsMissingOrEmptyQueryParams(): void
     {
-        $em = $this->createMock(CoreEntityManager::class);
-        $em->expects($this->never())->method('getEntityById');
+        foreach ([
+            ['entityId' => '', 'entityType' => 'Account', 'templateId' => 'tpl-1'],
+            ['entityId' => 'id-1', 'entityType' => null, 'templateId' => 'tpl-1'],
+            ['entityId' => 'id-1', 'entityType' => 'Account', 'templateId' => ''],
+        ] as $params) {
+            $em = $this->createMock(CoreEntityManager::class);
+            $em->expects($this->never())->method('getEntityById');
 
-        $service = $this->createMock(Service::class);
-        $service->expects($this->never())->method('generate');
+            $service = $this->createMock(Service::class);
+            $service->expects($this->never())->method('generate');
 
-        $request = $this->createMock(Request::class);
-        $request->method('getQueryParam')->willReturnMap([
-            ['entityId', ' id-1 '],
-            ['entityType', 'Account'],
-            ['templateId', 'tpl-1'],
-        ]);
+            $request = $this->createMock(Request::class);
+            $request->method('getQueryParam')->willReturnMap([
+                ['entityId', $params['entityId']],
+                ['entityType', $params['entityType']],
+                ['templateId', $params['templateId']],
+            ]);
 
-        $entryPoint = new PdfEntryPoint($em, $service, $this->createMock(Acl::class));
+            $entryPoint = new PdfEntryPoint($em, $service, $this->createMock(Acl::class));
 
-        $this->expectException(BadRequest::class);
-
-        $entryPoint->run($request, $this->createMock(Response::class));
+            $caught = false;
+            try {
+                $entryPoint->run($request, $this->createMock(Response::class));
+            } catch (BadRequest) {
+                $caught = true;
+            }
+            $this->assertTrue($caught, 'Missing or empty query param must throw BadRequest.');
+        }
     }
 
     public function testEntryPointPdfComposeFileNameEnforcesFieldAclOnName(): void
@@ -1277,42 +1164,29 @@ class PdfSecurityTest extends TestCase
         // Case 1: checkField returns false -> fall back to ID without reading name.
         $disposition1 = $this->runEntryPointFilenameCase(
             checkFieldAllowed: false,
-            forbiddenAttributes: [],
             entityName: 'Secret Acquisition',
             entityId: 'acc-42',
             expectEntityNameRead: false,
         );
         $this->assertSame('inline; filename="acc-42.pdf"', $disposition1);
 
-        // Case 2: name in getScopeForbiddenAttributeList -> fall back to ID without reading name.
+        // Case 2: readable but empty/null name -> fall back to ID.
         $disposition2 = $this->runEntryPointFilenameCase(
             checkFieldAllowed: true,
-            forbiddenAttributes: [Field::NAME],
-            entityName: 'Secret Acquisition',
-            entityId: 'acc-42',
-            expectEntityNameRead: false,
-        );
-        $this->assertSame('inline; filename="acc-42.pdf"', $disposition2);
-
-        // Case 3: readable but whitespace-only name -> fall back to ID.
-        $disposition3 = $this->runEntryPointFilenameCase(
-            checkFieldAllowed: true,
-            forbiddenAttributes: [],
-            entityName: '   ',
+            entityName: '',
             entityId: 'acc-42',
             expectEntityNameRead: true,
         );
-        $this->assertSame('inline; filename="acc-42.pdf"', $disposition3);
+        $this->assertSame('inline; filename="acc-42.pdf"', $disposition2);
 
-        // Case 4: readable non-empty string name -> sanitized name.pdf.
-        $disposition4 = $this->runEntryPointFilenameCase(
+        // Case 3: readable non-empty string name -> sanitized name.pdf.
+        $disposition3 = $this->runEntryPointFilenameCase(
             checkFieldAllowed: true,
-            forbiddenAttributes: [],
             entityName: 'Acme Corp',
             entityId: 'acc-42',
             expectEntityNameRead: true,
         );
-        $this->assertSame('inline; filename="Acme_Corp.pdf"', $disposition4);
+        $this->assertSame('inline; filename="Acme_Corp.pdf"', $disposition3);
     }
 
     // -------------------------------------------------------------------------
@@ -1385,7 +1259,7 @@ class PdfSecurityTest extends TestCase
         $decodedRedSvg = base64_decode($m[1][0], true);
         $this->assertIsString($decodedRedSvg);
         $this->assertStringContainsString('fill="rgb(255,0,0)"', $decodedRedSvg);
-        $this->assertStringContainsString('height="0.4"', $decodedRedSvg);
+        $this->assertStringContainsString('height="1"', $decodedRedSvg);
         $this->assertStringNotContainsString('height="0"', $decodedRedSvg);
 
         $decodedFallbackSvg = base64_decode($m[1][1], true);
@@ -1537,7 +1411,7 @@ class PdfSecurityTest extends TestCase
         $entity->expects($this->never())->method('get');
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkField')->with(User::ENTITY_TYPE, Field::NAME, Table::ACTION_READ)->willReturn(true);
+        $acl->method('checkField')->with(User::ENTITY_TYPE, Field::NAME)->willReturn(true);
         $acl->method('getScopeForbiddenAttributeList')->with(User::ENTITY_TYPE)->willReturn([]);
         $acl->expects($this->once())
             ->method('getScopeRestrictedAttributeList')
@@ -1560,7 +1434,7 @@ class PdfSecurityTest extends TestCase
         );
 
         $head = $composer->composeHead($template, $entity, Params::create()->withAcl(true));
-        $this->assertStringNotContainsString('<title>', $head);
+        $this->assertStringContainsString('<title></title>', $head);
     }
 
     public function testHtmlComposerComposeHeadEnforcesFieldAclAndRestrictionsOnTitleNamePlaceholder(): void
@@ -1580,7 +1454,7 @@ class PdfSecurityTest extends TestCase
             return $template;
         };
 
-        // Case 1: applyAcl=true (explicit) and checkField(name, read) === false -> omit <title>, never read name.
+        // Case 1: applyAcl=true (explicit) and checkField(name) === false -> empty <title></title>, never read name.
         $entity1 = $this->createMock(Entity::class);
         $entity1->method('getEntityType')->willReturn('Account');
         $entity1->expects($this->never())->method('get');
@@ -1588,7 +1462,7 @@ class PdfSecurityTest extends TestCase
         $acl1 = $this->createMock(Acl::class);
         $acl1->expects($this->once())
             ->method('checkField')
-            ->with('Account', Field::NAME, Table::ACTION_READ)
+            ->with('Account', Field::NAME)
             ->willReturn(false);
 
         $composer1 = new HtmlComposer(
@@ -1600,15 +1474,15 @@ class PdfSecurityTest extends TestCase
         );
 
         $head1 = $composer1->composeHead($makeTemplate('{$name}'), $entity1, Params::create()->withAcl(true));
-        $this->assertStringNotContainsString('<title>', $head1);
+        $this->assertStringContainsString('<title></title>', $head1);
 
-        // Case 2: params omitted (defaults to applyAcl=true) and name in getScopeForbiddenAttributeList -> replace with ''.
+        // Case 2: applyAcl=true and name in getScopeForbiddenAttributeList -> replace with '', never read name.
         $entity2 = $this->createMock(Entity::class);
         $entity2->method('getEntityType')->willReturn('Account');
         $entity2->expects($this->never())->method('get');
 
         $acl2 = $this->createMock(Acl::class);
-        $acl2->method('checkField')->with('Account', Field::NAME, Table::ACTION_READ)->willReturn(true);
+        $acl2->method('checkField')->with('Account', Field::NAME)->willReturn(true);
         $acl2->method('getScopeForbiddenAttributeList')->with('Account')->willReturn([Field::NAME]);
 
         $composer2 = new HtmlComposer(
@@ -1619,11 +1493,11 @@ class PdfSecurityTest extends TestCase
             $acl2,
         );
 
-        $head2 = $composer2->composeHead($makeTemplate('Invoice - {$name}'), $entity2);
+        $head2 = $composer2->composeHead($makeTemplate('Invoice - {$name}'), $entity2, Params::create()->withAcl(true));
         $this->assertStringContainsString('<title>Invoice - </title>', $head2);
 
-        $head2Empty = $composer2->composeHead($makeTemplate('  {$name}  '), $entity2);
-        $this->assertStringNotContainsString('<title>', $head2Empty);
+        $head2Empty = $composer2->composeHead($makeTemplate('{$name}'), $entity2, Params::create()->withAcl(true));
+        $this->assertStringContainsString('<title></title>', $head2Empty);
 
         // Case 3: applyAcl=false still excludes FORBIDDEN / INTERNAL / ONLY_ADMIN.
         $entity3 = $this->createMock(Entity::class);
@@ -1654,7 +1528,7 @@ class PdfSecurityTest extends TestCase
         );
 
         $head3 = $composer3->composeHead($makeTemplate('{$name}'), $entity3, Params::create()->withAcl(false));
-        $this->assertStringNotContainsString('<title>', $head3);
+        $this->assertStringContainsString('<title></title>', $head3);
 
         // Case 4: Permitted -> substitutes escaped entity name into <title>.
         $entity4 = $this->createMock(Entity::class);
@@ -1662,7 +1536,7 @@ class PdfSecurityTest extends TestCase
         $entity4->expects($this->once())->method('get')->with(Field::NAME)->willReturn('Acme & Sons');
 
         $acl4 = $this->createMock(Acl::class);
-        $acl4->method('checkField')->with('Account', Field::NAME, Table::ACTION_READ)->willReturn(true);
+        $acl4->method('checkField')->with('Account', Field::NAME)->willReturn(true);
         $acl4->method('getScopeForbiddenAttributeList')->with('Account')->willReturn([]);
 
         $composer4 = new HtmlComposer(
@@ -1743,14 +1617,24 @@ class PdfSecurityTest extends TestCase
         $this->assertSame(1, preg_match_all('/<\/style>/i', $head));
     }
 
-    public function testImageSourceProviderSkipsAttachmentBeingUploaded(): void
+    public function testImageSourceProviderSkipsAttachmentBeingUploadedAndDisallowedRoles(): void
     {
         $attachment = $this->createMock(Attachment::class);
+        $attachment->method('getId')->willReturn('att-uploading');
         $attachment->method('isBeingUploaded')->willReturn(true);
         $attachment->method('getType')->willReturn('image/png');
 
+        $exportAtt = $this->createMock(Attachment::class);
+        $exportAtt->method('getId')->willReturn('att-export');
+        $exportAtt->method('isBeingUploaded')->willReturn(false);
+        $exportAtt->method('getRole')->willReturn('Export File');
+        $exportAtt->method('getType')->willReturn('image/png');
+
         $repo = $this->createMock(RDBRepository::class);
-        $repo->method('getById')->with('att-uploading')->willReturn($attachment);
+        $repo->method('getById')->willReturnMap([
+            ['att-uploading', $attachment],
+            ['att-export', $exportAtt],
+        ]);
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($repo);
@@ -1759,7 +1643,7 @@ class PdfSecurityTest extends TestCase
         $fileStorageManager->expects($this->never())->method('getContents');
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('checkEntityRead')->willReturn(true);
 
         $provider = new ImageSourceProvider(
             $em,
@@ -1771,13 +1655,15 @@ class PdfSecurityTest extends TestCase
         );
 
         $this->assertNull($provider->get('att-uploading', true));
+        $this->assertNull($provider->get('att-export', true));
     }
 
-    public function testImageSourceProviderUsesTryCheckInsteadOfCheckEntityRead(): void
+    public function testImageSourceProviderEnforcesCheckEntityReadAndLogsNoticeOnDenial(): void
     {
         $attachment = $this->createMock(Attachment::class);
         $attachment->method('getId')->willReturn('att-1');
         $attachment->method('isBeingUploaded')->willReturn(false);
+        $attachment->method('getRole')->willReturn(Attachment::ROLE_INLINE_ATTACHMENT);
         $attachment->method('getType')->willReturn('image/png');
 
         $repo = $this->createMock(RDBRepository::class);
@@ -1792,10 +1678,9 @@ class PdfSecurityTest extends TestCase
         $user = $this->createMock(User::class);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->expects($this->never())->method('checkEntityRead');
         $aclManager->expects($this->once())
-            ->method('tryCheck')
-            ->with($user, $attachment, Table::ACTION_READ)
+            ->method('checkEntityRead')
+            ->with($user, $attachment)
             ->willReturn(false);
 
         $log = $this->createMock(Log::class);
@@ -1813,41 +1698,77 @@ class PdfSecurityTest extends TestCase
         $this->assertNull($provider->get('att-1', true));
     }
 
-    public function testImageSourceProviderReturnsNullAndLogsWarningOnFileStorageError(): void
+    public function testImageSourceProviderReturnsNullWhenFileMissingOrContentCheckFails(): void
     {
-        $attachment = $this->createMock(Attachment::class);
-        $attachment->method('getId')->willReturn('att-missing');
-        $attachment->method('isBeingUploaded')->willReturn(false);
-        $attachment->method('getType')->willReturn('image/png');
+        // Case 1: File does not exist in storage -> returns null without calling getContents.
+        $missingAtt = $this->createMock(Attachment::class);
+        $missingAtt->method('getId')->willReturn('att-missing');
+        $missingAtt->method('isBeingUploaded')->willReturn(false);
+        $missingAtt->method('getRole')->willReturn(Attachment::ROLE_ATTACHMENT);
+        $missingAtt->method('getType')->willReturn('image/png');
 
-        $repo = $this->createMock(RDBRepository::class);
-        $repo->method('getById')->with('att-missing')->willReturn($attachment);
+        $repo1 = $this->createMock(RDBRepository::class);
+        $repo1->method('getById')->with('att-missing')->willReturn($missingAtt);
 
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($repo);
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($repo1);
 
-        $fileStorageManager = $this->createMock(FileStorageManager::class);
-        $fileStorageManager->expects($this->once())
-            ->method('getContents')
-            ->with($attachment)
-            ->willThrowException(new FileError('Could not open file.'));
+        $storage1 = $this->createMock(FileStorageManager::class);
+        $storage1->expects($this->once())->method('exists')->with($missingAtt)->willReturn(false);
+        $storage1->expects($this->never())->method('getContents');
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')->willReturn(true);
+        $aclManager->method('checkEntityRead')->willReturn(true);
 
-        $log = $this->createMock(Log::class);
-        $log->expects($this->once())->method('warning');
-
-        $provider = new ImageSourceProvider(
-            $em,
+        $provider1 = new ImageSourceProvider(
+            $em1,
             $this->createMock(AttachmentChecker::class),
-            $fileStorageManager,
+            $storage1,
             $this->createMock(User::class),
             $aclManager,
-            $log,
+            $this->createMock(Log::class),
         );
 
-        $this->assertNull($provider->get('att-missing', true));
+        $this->assertNull($provider1->get('att-missing', true));
+
+        // Case 2: Spoofed MIME passes metadata check but fails content-bytes checkTypeImage -> returns null.
+        $spoofedAtt = $this->createMock(Attachment::class);
+        $spoofedAtt->method('getId')->willReturn('att-spoof');
+        $spoofedAtt->method('isBeingUploaded')->willReturn(false);
+        $spoofedAtt->method('getRole')->willReturn(Attachment::ROLE_ATTACHMENT);
+        $spoofedAtt->method('getType')->willReturn('image/png');
+
+        $repo2 = $this->createMock(RDBRepository::class);
+        $repo2->method('getById')->with('att-spoof')->willReturn($spoofedAtt);
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getRDBRepositoryByClass')->with(Attachment::class)->willReturn($repo2);
+
+        $storage2 = $this->createMock(FileStorageManager::class);
+        $storage2->method('exists')->with($spoofedAtt)->willReturn(true);
+        $storage2->expects($this->once())->method('getContents')->with($spoofedAtt)->willReturn('<svg onload=alert(1)>');
+
+        $callCount = 0;
+        $checker = $this->createMock(AttachmentChecker::class);
+        $checker->expects($this->exactly(2))
+            ->method('checkTypeImage')
+            ->willReturnCallback(static function () use (&$callCount): void {
+                $callCount++;
+                if ($callCount === 2) {
+                    throw new Forbidden('Invalid image bytes');
+                }
+            });
+
+        $provider2 = new ImageSourceProvider(
+            $em2,
+            $checker,
+            $storage2,
+            $this->createMock(User::class),
+            $aclManager,
+            $this->createMock(Log::class),
+        );
+
+        $this->assertNull($provider2->get('att-spoof', true));
     }
 
     // -------------------------------------------------------------------------
@@ -1862,27 +1783,6 @@ class PdfSecurityTest extends TestCase
         );
 
         return $metadata;
-    }
-
-    /**
-     * @param EntityManager&MockObject $em
-     * @param ?RDBRepository<Entity> $repo
-     */
-    private function configureValidRdbEntity(
-        EntityManager&MockObject $em,
-        string $entityType,
-        ?RDBRepository $repo = null,
-    ): void {
-        $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')
-            ->with($entityType)
-            ->willReturn(EntityDefs::fromRaw([], $entityType));
-
-        $em->method('hasRepository')->with($entityType)->willReturn(true);
-        $em->method('getDefs')->willReturn($defs);
-        $em->method('getRepository')
-            ->with($entityType)
-            ->willReturn($repo ?? $this->createMock(RDBRepository::class));
     }
 
     private function createPdfService(
@@ -1931,7 +1831,7 @@ class PdfSecurityTest extends TestCase
         $builder->method('build')->willReturn($printer);
 
         $dateTime = $this->createMock(DateTime::class);
-        $dateTime->method('getTodayString')->willReturn('2026-12-11');
+        $dateTime->method('getToday')->willReturn(DateField::fromString('2026-12-11'));
 
         return new Service(
             $em,
@@ -1966,12 +1866,8 @@ class PdfSecurityTest extends TestCase
         );
     }
 
-    /**
-     * @param string[] $forbiddenAttributes
-     */
     private function runEntryPointFilenameCase(
         bool $checkFieldAllowed,
-        array $forbiddenAttributes,
         mixed $entityName,
         string $entityId,
         bool $expectEntityNameRead,
@@ -1998,8 +1894,7 @@ class PdfSecurityTest extends TestCase
         $service->method('generate')->with('Account', $entityId, 'tpl-1')->willReturn($result);
 
         $acl = $this->createMock(Acl::class);
-        $acl->method('checkField')->with('Account', Field::NAME, Table::ACTION_READ)->willReturn($checkFieldAllowed);
-        $acl->method('getScopeForbiddenAttributeList')->with('Account')->willReturn($forbiddenAttributes);
+        $acl->method('checkField')->with('Account', Field::NAME)->willReturn($checkFieldAllowed);
 
         $request = $this->createMock(Request::class);
         $request->method('getQueryParam')->willReturnMap([

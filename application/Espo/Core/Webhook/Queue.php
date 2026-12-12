@@ -196,7 +196,7 @@ class Queue
         if ($webhook->getUserId()) {
             $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($webhook->getUserId());
 
-            if (!$user || !$user->isActive() || (bool) $user->get(Attribute::DELETED)) {
+            if (!$user || !$user->isActive() || $user->isPortal() || (bool) $user->get(Attribute::DELETED)) {
                 $this->deleteQueueItems($items);
 
                 return;
@@ -217,7 +217,7 @@ class Queue
             if (
                 $webhookField !== null &&
                 (
-                    !$this->aclManager->checkField($user, $targetEntityType, $webhookField) ||
+                    !$this->aclManager->checkField($user, $targetEntityType, $webhookField, Table::ACTION_READ) ||
                     $restrictedProvider->isSensitiveField($targetEntityType, $webhookField)
                 )
             ) {

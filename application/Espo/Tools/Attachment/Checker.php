@@ -50,7 +50,7 @@ class Checker
      *
      * @throws Forbidden
      */
-    public function checkType(Attachment $attachment): void
+    public function checkType(Attachment $attachment, ?string $filePath = null): void
     {
         $field = $attachment->getTargetField();
         $entityType = $attachment->getParentType() ?? $attachment->getRelatedType();
@@ -63,7 +63,7 @@ class Checker
             $this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE ||
             $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
         ) {
-            $this->checkTypeImage($attachment);
+            $this->checkTypeImage($attachment, $filePath);
 
             return;
         }

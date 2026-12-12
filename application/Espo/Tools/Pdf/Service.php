@@ -32,7 +32,6 @@ namespace Espo\Tools\Pdf;
 use Espo\Core\Acl;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
-use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -44,7 +43,6 @@ use Espo\Core\Utils\Util;
 use Espo\Entities\Template as TemplateEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
-use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
 
 class Service
@@ -71,7 +69,6 @@ class Service
      * @param ?Params $params Params. If null, a params with the apply-acl will be used.
      * @params ?Data $data Data.
      *
-     * @throws BadRequest
      * @throws Error
      * @throws NotFound
      * @throws Forbidden
@@ -84,63 +81,52 @@ class Service
         ?Data $data = null,
     ): Result {
 
-        if (
-            $entityType === '' ||
-            trim($entityType) !== $entityType ||
-            $id === '' ||
-            trim($id) !== $id ||
-            $templateId === '' ||
-            trim($templateId) !== $templateId
-        ) {
-            throw new BadRequest("Invalid PDF generation parameters.");
-        }
-
         $params = $params ?? Params::create()->withAcl(true);
 
         $applyAcl = $params->applyAcl();
 
-        if ($applyAcl) {
-            if (!$this->acl->tryCheck(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
-                throw new Forbidden("No access to template.");
-            }
-
-            if (!$this->acl->tryCheck($entityType, Table::ACTION_READ)) {
-                throw new Forbidden("No access to scope.");
-            }
+        if ($applyAcl && !$this->acl->check($entityType, Table::ACTION_READ)) {
+            throw new Forbidden("No access to record.");
         }
 
-        if (!$this->isValidEntityType($entityType)) {
-            throw new NotFound("Entity type not found.");
+        if ($applyAcl && !$this->acl->check(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No access to template.");
+        }
+
+        if (
+            in_array(
+                $entityType,
+                [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                true
+            )
+        ) {
+            throw new Forbidden("No access to record.");
+        }
+
+        $entity = $this->entityManager->getEntityById($entityType, $id);
+
+        if (!$entity || $entity->getId() !== $id) {
+            throw new NotFound("Record not found.");
         }
 
         $template = $this->entityManager
             ->getRDBRepositoryByClass(TemplateEntity::class)
             ->getById($templateId);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $templateId) {
             throw new NotFound("Template not found.");
         }
 
-        if ($applyAcl && !$this->acl->tryCheck($template, Table::ACTION_READ)) {
+        if ($applyAcl && !$this->acl->checkEntityRead($entity)) {
+            throw new Forbidden("No access to record.");
+        }
+
+        if ($applyAcl && !$this->acl->checkEntityRead($template)) {
             throw new Forbidden("No access to template.");
         }
 
         if (!$template->isActive()) {
             throw new Forbidden("Template is not active.");
-        }
-
-        if ($template->getTargetEntityType() !== $entityType) {
-            throw new Error("Not matching entity types.");
-        }
-
-        $entity = $this->entityManager->getEntityById($entityType, $id);
-
-        if (!$entity) {
-            throw new NotFound("Record not found.");
-        }
-
-        if ($applyAcl && !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
-            throw new Forbidden("No access to record.");
         }
 
         $service = $this->serviceContainer->get($entityType);
@@ -150,6 +136,10 @@ class Service
         if (method_exists($service, 'loadAdditionalFieldsForPdf')) {
             // For bc.
             $service->loadAdditionalFieldsForPdf($entity);
+        }
+
+        if ($template->getTargetEntityType() !== $entityType) {
+            throw new Error("Not matching entity types.");
         }
 
         $pdfA = $this->metadata->get("pdfDefs.{$entity->getEntityType()}.pdfA") ?? false;
@@ -171,23 +161,6 @@ class Service
         return new Result($contents, $filename);
     }
 
-    private function isValidEntityType(string $entityType): bool
-    {
-        if (!(bool) $this->metadata->get(['scopes', $entityType, 'entity'])) {
-            return false;
-        }
-
-        if (!$this->entityManager->hasRepository($entityType)) {
-            return false;
-        }
-
-        if ($this->entityManager->getDefs()->tryGetEntity($entityType)?->getParam('skipRebuild')) {
-            return false;
-        }
-
-        return $this->entityManager->getRepository($entityType) instanceof RDBRepository;
-    }
-
     private function prepareFilename(Entity $entity, TemplateEntity $template, Params $params): ?string
     {
         $filename = $template->getFilename() ?? null;
@@ -197,8 +170,7 @@ class Service
         }
 
         $entityType = $entity->getEntityType();
-
-        $forbiddenAttributeList = $this->acl->getScopeRestrictedAttributeList(
+        $restrictedAttributeList = $this->acl->getScopeRestrictedAttributeList(
             $entityType,
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -207,22 +179,23 @@ class Service
             ]
         );
 
-        if ($params->applyAcl()) {
-            $forbiddenAttributeList = array_merge(
-                $forbiddenAttributeList,
+        $forbiddenAttributeList = $params->applyAcl()
+            ? array_merge(
+                $restrictedAttributeList,
                 $this->acl->getScopeForbiddenAttributeList($entityType)
-            );
-        }
+            )
+            : $restrictedAttributeList;
 
+        $forbiddenMap = array_fill_keys($forbiddenAttributeList, true);
         /** @var array<string, string> $replacements */
         $replacements = [];
 
         foreach ($entity->getAttributeList() as $attribute) {
-            if (in_array($attribute, $forbiddenAttributeList, true)) {
+            if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
                 continue;
             }
 
-            if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
+            if (isset($forbiddenMap[$attribute])) {
                 continue;
             }
 
@@ -235,9 +208,7 @@ class Service
             $replacements['{{' . $attribute . '}}'] = (string) $value;
         }
 
-        $today = $this->dateTime->getTodayString(null, DateTime::SYSTEM_DATE_FORMAT);
-        $replacements['{{today}}'] = $today;
-
+        $replacements['{{today}}'] ??= $this->dateTime->getToday()->toString();
         $filename = strtr($filename, $replacements);
 
         if (!str_ends_with(strtolower($filename), '.pdf')) {

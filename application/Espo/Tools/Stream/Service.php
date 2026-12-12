@@ -31,6 +31,11 @@ namespace Espo\Tools\Stream;
 
 use Closure;
 use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentHelper;
+use Espo\Core\ApplicationState;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
+use Espo\Entities\Portal;
 use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Field\LinkMultiple;
@@ -39,15 +44,13 @@ use Espo\Core\Name\Field;
 use Espo\ORM\Repository\Option\SaveContext;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
-use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
-use Espo\Entities\Portal;
 use Espo\Entities\StreamSubscription;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
-use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 
@@ -72,7 +75,7 @@ use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\AclManager;
-use Espo\Core\ApplicationState;
+use Espo\Core\Acl\Table;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Record\Collection as RecordCollection;
@@ -85,11 +88,13 @@ use PDO;
 use stdClass;
 use Throwable;
 
-class Service
+class Service implements InjectableFactoryAware
 {
     public const int CHUNK_SIZE = 200;
 
     private const string FIELD_ASSIGNED_USERS = Field::ASSIGNED_USERS;
+
+    private ?InjectableFactory $injectableFactory = null;
 
     /**
      * @var array<
@@ -115,13 +120,18 @@ class Service
         private FieldUtil $fieldUtil,
         private SelectBuilderFactory $selectBuilderFactory,
         private UserAclManagerProvider $userAclManagerProvider,
-        private PortalAclManagerContainer $portalAclManagerContainer,
         private RecordServiceContainer $recordServiceContainer,
         private SystemUser $systemUser,
         private AssignmentHelper $assignmentHelper,
         private ObjectMetadataProvider $objectMetadataProvider,
+        private ?PortalAclManagerContainer $portalAclManagerContainer = null,
         private ?ApplicationState $applicationState = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     private function getStatusField(string $entityType): ?string
     {
@@ -680,7 +690,7 @@ class Service
         $this->updateStreamUpdatedAt($entity);
     }
 
-    public function noteEmailSent(Entity $entity, Email $email): void
+    public function noteEmailSent(Entity $entity, Email $email, ?User $user = null): void
     {
         $entityType = $entity->getEntityType();
 
@@ -709,12 +719,12 @@ class Service
             $data['attachmentsIds'] = $email->getAttachmentIdList();
         }
 
-        $user = $this->user;
+        $actorUser = $user ?? $this->user;
 
         $person = null;
 
-        if (!$user->isSystem()) {
-            $person = $user;
+        if (!$actorUser->isSystem()) {
+            $person = $actorUser;
         } else {
             $createdBy = $email->getCreatedBy();
 
@@ -739,7 +749,13 @@ class Service
 
         $note->setData($data);
 
-        $this->entityManager->saveEntity($note);
+        $saveOptions = [];
+
+        if (!$actorUser->isSystem() && $actorUser->hasId()) {
+            $saveOptions[SaveOption::CREATED_BY_ID] = $actorUser->getId();
+        }
+
+        $this->entityManager->saveEntity($note, $saveOptions);
 
         // @todo Also for the super-parent.
         $this->updateStreamUpdatedAt($entity);
@@ -1281,18 +1297,36 @@ class Service
         }
 
         if ($portalUsers !== []) {
-            $activePortalsByUserId = $this->loadActivePortalsForUsers(array_keys($portalUsers));
+            $portalAclManagerContainer = $this->resolvePortalAclManagerContainer();
 
-            foreach ($portalUsers as $userId => $user) {
-                $result[$userId] = $this->checkPortalUserCanFollowEntity(
-                    $user,
-                    $entity,
-                    $activePortalsByUserId[$userId] ?? [],
-                );
+            if ($portalAclManagerContainer !== null) {
+                $activePortalsByUserId = $this->loadActivePortalsForUsers(array_keys($portalUsers));
+
+                foreach ($portalUsers as $userId => $user) {
+                    $result[$userId] = $this->checkPortalUserCanFollowEntity(
+                        $user,
+                        $entity,
+                        $activePortalsByUserId[$userId] ?? [],
+                        $portalAclManagerContainer,
+                    );
+                }
+            } else {
+                foreach ($portalUsers as $userId => $user) {
+                    $result[$userId] = $this->checkInternalUserCanFollowEntity($user, $entity);
+                }
             }
         }
 
         return $result;
+    }
+
+    private function resolvePortalAclManagerContainer(): ?PortalAclManagerContainer
+    {
+        if ($this->portalAclManagerContainer === null && $this->injectableFactory !== null) {
+            $this->portalAclManagerContainer = $this->injectableFactory->create(PortalAclManagerContainer::class);
+        }
+
+        return $this->portalAclManagerContainer;
     }
 
     private function checkInternalUserCanFollowEntity(User $user, Entity $entity): bool
@@ -1320,19 +1354,25 @@ class Service
     /**
      * @param Portal[] $activePortals
      */
-    private function checkPortalUserCanFollowEntity(User $user, Entity $entity, array $activePortals): bool
-    {
+    private function checkPortalUserCanFollowEntity(
+        User $user,
+        Entity $entity,
+        array $activePortals,
+        PortalAclManagerContainer $portalAclManagerContainer,
+    ): bool {
         foreach ($activePortals as $portal) {
             if (!$portal->isActive()) {
                 continue;
             }
 
             try {
-                $aclManager = $this->portalAclManagerContainer->get($portal);
+                $aclManager = $portalAclManagerContainer->get($portal);
+                $portalUser = clone $user;
+                $portalUser->set('portalId', $portal->getId());
 
                 if (
-                    $aclManager->checkEntityStream($user, $entity) &&
-                    $aclManager->checkEntityRead($user, $entity)
+                    $aclManager->checkEntityStream($portalUser, $entity) &&
+                    $aclManager->checkEntityRead($portalUser, $entity)
                 ) {
                     return true;
                 }

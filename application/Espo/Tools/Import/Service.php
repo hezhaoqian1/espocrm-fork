@@ -29,10 +29,7 @@
 
 namespace Espo\Tools\Import;
 
-use Espo\Core\Acl\Exceptions\Restricted;
-use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Name\Field;
-use Espo\Entities\User;
 use Exception;
 use GuzzleHttp\Psr7\Utils as Psr7Utils;
 
@@ -54,10 +51,8 @@ use Espo\ORM\Collection;
 use Espo\ORM\EntityManager;
 use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\Attachment;
-use Espo\Tools\Import\Jobs\RunIdle;
 
 use DateTime;
-use SplFileObject;
 use RuntimeException;
 use Throwable;
 
@@ -70,9 +65,7 @@ class Service
         private ServiceContainer $recordServiceContainer,
         private EntityManager $entityManager,
         private Acl $acl,
-        private FileStorageManager $fileStorageManager,
-        private SystemRestriction $systemRestriction,
-        private User $user,
+        private FileStorageManager $fileStorageManager
     ) {}
 
     /**
@@ -88,7 +81,13 @@ class Service
         Params $params
     ): Result {
 
-        $this->assertImportActionAccess($entityType, $params);
+        if (!$this->acl->checkScope(ImportEntity::ENTITY_TYPE)) {
+            throw new Forbidden("No access to Import scope.");
+        }
+
+        if (!$this->acl->check($entityType, Table::ACTION_CREATE)) {
+            throw new Forbidden("No create access for '$entityType'.");
+        }
 
         $result = $this->factory
             ->create()
@@ -140,11 +139,13 @@ class Service
             throw new Error("No entity-type.");
         }
 
+        if (!$this->acl->check($entityType, Table::ACTION_CREATE)) {
+            throw new Forbidden("No create access for '$entityType'.");
+        }
+
         $params = $source->getParams()
             ->withIdleMode(false)
             ->withManualMode(false);
-
-        $this->assertImportActionAccess($entityType, $params);
 
         $attachmentId = $this->uploadFile($contents);
 
@@ -165,45 +166,6 @@ class Service
 
     /**
      * @throws Forbidden
-     */
-    private function assertImportActionAccess(string $entityType, Params $params): void
-    {
-        if (!$this->acl->checkScope(ImportEntity::ENTITY_TYPE)) {
-            throw new Forbidden("No access to Import scope.");
-        }
-
-        $action = $params->getAction() ?? Params::ACTION_CREATE;
-
-        if (
-            !in_array($action, [
-                Params::ACTION_CREATE,
-                Params::ACTION_CREATE_AND_UPDATE,
-                Params::ACTION_UPDATE,
-            ], true)
-        ) {
-            throw new Forbidden("Invalid import action '$action'.");
-        }
-
-        if (
-            in_array($action, [Params::ACTION_CREATE, Params::ACTION_CREATE_AND_UPDATE], true) &&
-            !$this->acl->check($entityType, Table::ACTION_CREATE)
-        ) {
-            throw new Forbidden("No create access for '$entityType'.");
-        }
-
-        if (
-            in_array($action, [Params::ACTION_UPDATE, Params::ACTION_CREATE_AND_UPDATE], true) &&
-            (
-                !$this->acl->check($entityType, Table::ACTION_EDIT) ||
-                !$this->acl->check($entityType, Table::ACTION_READ)
-            )
-        ) {
-            throw new Forbidden("No edit access for '$entityType'.");
-        }
-    }
-
-    /**
-     * @throws Forbidden
      * @throws Error
      * @throws NotFound
      */
@@ -214,65 +176,6 @@ class Service
         }
 
         $import = $this->getImport($id);
-
-        $createdById = $import->get('createdById');
-        $runUser = $this->user;
-
-        if (!$this->isAdminOrSystem()) {
-            if (!is_string($createdById) || $createdById !== $this->user->getId()) {
-                throw new Forbidden("No access to run this import record.");
-            }
-        } else if (is_string($createdById) && $createdById !== '' && $createdById !== $this->user->getId()) {
-            if ($this->user->getScopes() !== null) {
-                throw new Forbidden("Scope-restricted user cannot run another user's import.");
-            }
-
-            $creator = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->getById($createdById);
-
-            if (!$creator) {
-                throw new Forbidden("Import creator not found.");
-            }
-
-            if ($creator->isSuperAdmin() && !$this->user->isSuperAdmin() && !$this->user->isSystem()) {
-                throw new Forbidden("No access to run super-admin import.");
-            }
-
-            if (!$creator->isSystem() && !$creator->isActive()) {
-                throw new Forbidden("Import creator is not active.");
-            }
-
-            if (!$creator->isSystem()) {
-                $runUser = $creator;
-            }
-        }
-
-        $rawParams = $import->get('params');
-
-        if (
-            is_object($rawParams) &&
-            isset($rawParams->{RunIdle::PARAM_USER_SCOPES}) &&
-            is_array($rawParams->{RunIdle::PARAM_USER_SCOPES}) &&
-            !$runUser->isSystem()
-        ) {
-            /** @var string[] $storedScopes */
-            $storedScopes = array_values(array_filter(
-                $rawParams->{RunIdle::PARAM_USER_SCOPES},
-                'is_string'
-            ));
-
-            $currentScopes = $runUser->getScopes();
-            $effectiveScopes = $currentScopes === null
-                ? $storedScopes
-                : array_values(array_intersect($currentScopes, $storedScopes));
-
-            // Clone and clear FIELD_SCOPES so we never mutate the DI container User singleton
-            // and never trigger User::setScopes()'s "Scopes are already set." LogicException.
-            $runUser = clone $runUser;
-            $runUser->clear(User::FIELD_SCOPES);
-            $runUser->setScopes($effectiveScopes);
-        }
 
         $status = $import->getStatus();
 
@@ -306,7 +209,6 @@ class Service
 
         return $this->factory
             ->create()
-            ->setUser($runUser)
             ->setEntityType($entityType)
             ->setAttributeList($attributeList)
             ->setAttachmentId($attachmentId)
@@ -338,7 +240,7 @@ class Service
 
         $targetEntityType = $import->getTargetEntityType();
 
-        if ($targetEntityType && !$this->acl->checkScope($targetEntityType, Table::ACTION_DELETE)) {
+        if ($targetEntityType && !$this->acl->check($targetEntityType, Table::ACTION_DELETE)) {
             throw new Forbidden("No delete access for '$targetEntityType'.");
         }
 
@@ -353,27 +255,26 @@ class Service
 
         $removeFromDb = false;
 
-        if ($this->isAdminOrSystem()) {
-            $createdAt = $import->get(Field::CREATED_AT);
+        $createdAt = $import->get(Field::CREATED_AT);
 
-            if ($createdAt) {
-                $dtNow = new DateTime();
+        if ($createdAt) {
+            $dtNow = new DateTime();
 
-                try {
-                    $createdAtDt = new DateTime($createdAt);
-                } catch (Exception $e) {
-                    throw new RuntimeException($e->getMessage());
-                }
+            try {
+                $createdAtDt = new DateTime($createdAt);
+            } catch (Exception $e) {
+                throw new RuntimeException($e->getMessage());
+            }
 
-                $dayDiff = ($dtNow->getTimestamp() - $createdAtDt->getTimestamp()) / 60 / 60 / 24;
+            $dayDiff = ($dtNow->getTimestamp() - $createdAtDt->getTimestamp()) / 60 / 60 / 24;
 
-                if ($dayDiff < self::REVERT_PERMANENTLY_REMOVE_PERIOD_DAYS) {
-                    $removeFromDb = true;
-                }
+            if ($dayDiff < self::REVERT_PERMANENTLY_REMOVE_PERIOD_DAYS) {
+                $removeFromDb = true;
             }
         }
 
-        $hasSkipped = false;
+        $deletedCount = 0;
+        $skippedCount = 0;
 
         foreach ($importEntityList as $importEntity) {
             $entityType = $importEntity->get('entityType');
@@ -387,24 +288,14 @@ class Service
                 continue;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->getById($entityId);
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
                 continue;
             }
 
             if (!$this->acl->checkEntityDelete($entity)) {
-                $hasSkipped = true;
-
-                continue;
-            }
-
-            try {
-                $this->systemRestriction->assertRemoval($entity);
-            } catch (Restricted) {
-                $hasSkipped = true;
+                $skippedCount++;
 
                 continue;
             }
@@ -426,10 +317,16 @@ class Service
                     ->deleteFromDb($entityId);
             }
 
-            $this->entityManager->removeEntity($importEntity);
+            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+            $deletedCount++;
         }
 
-        if (!$hasSkipped) {
+        if ($deletedCount === 0 && $skippedCount > 0) {
+            throw new Forbidden("No delete access to imported records.");
+        }
+
+        if ($skippedCount === 0) {
             $this->entityManager->removeEntity($import);
 
             $this->recordServiceContainer
@@ -516,11 +413,9 @@ class Service
 
         $targetEntityType = $import->getTargetEntityType();
 
-        if ($targetEntityType && !$this->acl->checkScope($targetEntityType, Table::ACTION_DELETE)) {
+        if ($targetEntityType && !$this->acl->check($targetEntityType, Table::ACTION_DELETE)) {
             throw new Forbidden("No delete access for '$targetEntityType'.");
         }
-
-        $removeFromDb = $this->isAdminOrSystem();
 
         $importEntityList = $this->entityManager
             ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
@@ -530,6 +425,9 @@ class Service
                 'isDuplicate' => true,
             ])
             ->find();
+
+        $deletedCount = 0;
+        $skippedCount = 0;
 
         foreach ($importEntityList as $importEntity) {
             $entityType = $importEntity->get('entityType');
@@ -543,27 +441,19 @@ class Service
                 continue;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->getById($entityId);
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
                 continue;
             }
 
             if (!$this->acl->checkEntityDelete($entity)) {
+                $skippedCount++;
+
                 continue;
             }
 
-            try {
-                $this->systemRestriction->assertRemoval($entity);
-            } catch (Restricted) {
-                continue;
-            }
-
-            if ($removeFromDb) {
-                $this->deleteRelations($entity);
-            }
+            $this->deleteRelations($entity);
 
             $this->entityManager->removeEntity($entity, [
                 SaveOption::NO_STREAM => true,
@@ -572,14 +462,34 @@ class Service
                 SaveOption::IMPORT => true,
             ]);
 
-            if ($removeFromDb) {
-                $this->entityManager
-                    ->getRDBRepository($entityType)
-                    ->deleteFromDb($entityId);
-            }
+            $this->entityManager
+                ->getRDBRepository($entityType)
+                ->deleteFromDb($entityId);
 
-            $this->entityManager->removeEntity($importEntity);
+            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+            $deletedCount++;
         }
+
+        if ($deletedCount === 0 && $skippedCount > 0) {
+            throw new Forbidden("No delete access to duplicate records.");
+        }
+    }
+
+    private function deleteImportEntityRecord(string $importId, string $entityType, string $entityId): void
+    {
+        $delete = $this->entityManager
+            ->getQueryBuilder()
+            ->delete()
+            ->from(ImportEntityEntity::ENTITY_TYPE)
+            ->where([
+                'importId' => $importId,
+                'entityType' => $entityType,
+                'entityId' => $entityId,
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($delete);
     }
 
     /**
@@ -653,9 +563,27 @@ class Service
             throw new RuntimeException("No import attachment.");
         }
 
-        $filePath = $this->fileStorageManager->getLocalFilePath($importAttachment);
+        $rawContents = $this->fileStorageManager->getContents($importAttachment);
+        $contentsPrepared = CsvRowReader::prepareContents($rawContents);
 
-        $file = new SplFileObject($filePath);
+        $importParams = $import->getParams();
+        $delimiter = CsvRowReader::resolveDelimiter($importParams);
+        $enclosure = CsvRowReader::resolveEnclosure($importParams);
+
+        if (strlen($delimiter) !== 1 || $delimiter === "\n" || $delimiter === "\r") {
+            $delimiter = CsvRowReader::DEFAULT_DELIMITER;
+        }
+
+        if (
+            strlen($enclosure) !== 1 ||
+            $enclosure === "\n" ||
+            $enclosure === "\r" ||
+            $enclosure === $delimiter
+        ) {
+            $enclosure = $delimiter === CsvRowReader::DEFAULT_TEXT_QUALIFIER ?
+                "'" :
+                CsvRowReader::DEFAULT_TEXT_QUALIFIER;
+        }
 
         $resource = fopen('php://temp', 'w+');
 
@@ -674,30 +602,49 @@ class Service
             ->order('rowIndex')
             ->find();
 
-        if ($import->getParams()->headerRow()) {
-            $file->seek(0);
-
-            /** @var string|false $line */
-            $line = $file->current();
-
-            if ($line === false) {
-                throw new RuntimeException();
-            }
-
-            $stream->write($line);
-        }
+        $errorRowIndexMap = [];
+        $maxErrorRowIndex = -1;
 
         foreach ($errorList as $error) {
-            $file->seek($error->getRowIndex());
+            $idx = $error->getRowIndex();
+            $errorRowIndexMap[$idx] = true;
 
-            /** @var string|false $line */
-            $line = $file->current();
+            if ($idx > $maxErrorRowIndex) {
+                $maxErrorRowIndex = $idx;
+            }
+        }
 
-            if ($line === false) {
-                throw new RuntimeException();
+        $hasHeader = $importParams->headerRow();
+        $offset = 0;
+        $contentsLength = strlen($contentsPrepared);
+        $rowIndex = -1;
+
+        while (
+            ($rawRecord = CsvRowReader::readRawRecord(
+                $contentsPrepared,
+                $offset,
+                $contentsLength,
+                $delimiter,
+                $enclosure
+            )) !== null
+        ) {
+            $rowIndex++;
+
+            $shouldWrite =
+                ($hasHeader && $rowIndex === 0) ||
+                isset($errorRowIndexMap[$rowIndex]);
+
+            if ($shouldWrite) {
+                if (!str_ends_with($rawRecord, "\n")) {
+                    $rawRecord .= "\n";
+                }
+
+                $stream->write($rawRecord);
             }
 
-            $stream->write($line);
+            if ($rowIndex >= $maxErrorRowIndex) {
+                break;
+            }
         }
 
         $name = 'Errors_' . substr($importAttachment->getName() ?? '', 0, -4) . '.csv';
@@ -735,10 +682,5 @@ class Service
         }
 
         return $import;
-    }
-
-    private function isAdminOrSystem(): bool
-    {
-        return $this->user->isSystem() || $this->acl->checkAdmin();
     }
 }

@@ -44,19 +44,14 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
-use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use RuntimeException;
-use stdClass;
 
 /**
  * @noinspection PhpUnused
  */
 class ConvertCurrency implements Action
 {
-    private const float MIN_RATE = 1e-12;
-    private const float MAX_RATE = 1e12;
-
     public function __construct(
         private EntityConverterFactory $converterFactory,
         private Acl $acl,
@@ -71,28 +66,8 @@ class ConvertCurrency implements Action
         $entityType = $params->getEntityType();
         $id = $params->getId();
 
-        if (
-            $entityType === '' ||
-            trim($entityType) !== $entityType ||
-            $id === '' ||
-            trim($id) !== $id
-        ) {
-            throw new BadRequest();
-        }
-
-        if (
-            !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
-            !$this->acl->tryCheck($entityType, Table::ACTION_EDIT)
-        ) {
+        if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
             throw new Forbidden();
-        }
-
-        if (
-            !$this->entityManager->hasRepository($entityType) ||
-            !$this->entityManager->getRepository($entityType) instanceof RDBRepository ||
-            $this->metadata->get(['entityDefs', $entityType, 'skipRebuild'])
-        ) {
-            throw new Forbidden("Entity type '{$entityType}' is not supported.");
         }
 
         $this->checkFieldAccess($entityType);
@@ -100,15 +75,11 @@ class ConvertCurrency implements Action
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
         $targetCurrency = $data->get('targetCurrency');
 
-        if (
-            !is_string($targetCurrency) ||
-            $targetCurrency === '' ||
-            trim($targetCurrency) !== $targetCurrency
-        ) {
+        if (!is_string($targetCurrency) || $targetCurrency === '') {
             throw new BadRequest("No target currency.");
         }
 
-        if (strlen($targetCurrency) !== 3 || !$this->configDataProvider->hasCurrency($targetCurrency)) {
+        if (!$this->configDataProvider->hasCurrency($targetCurrency)) {
             throw new BadRequest("Unknown target currency '{$targetCurrency}'.");
         }
 
@@ -119,17 +90,22 @@ class ConvertCurrency implements Action
             throw new BadRequest("Target currency rate is not specified.");
         }
 
+        if ($rates->hasRate($targetCurrency)) {
+            $targetRate = $rates->getRate($targetCurrency);
+
+            if (!is_finite($targetRate) || $targetRate <= 0.0) {
+                throw new BadRequest("Invalid target currency rate.");
+            }
+        }
+
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity) {
             throw new NotFound();
         }
 
-        if (
-            !$this->acl->tryCheck($entity, Table::ACTION_READ) ||
-            !$this->acl->tryCheck($entity, Table::ACTION_EDIT)
-        ) {
-            throw new Forbidden("No read or edit access.");
+        if (!$this->acl->checkEntityEdit($entity)) {
+            throw new Forbidden("No 'edit' access.");
         }
 
         if (!$entity instanceof CoreEntity) {
@@ -148,45 +124,36 @@ class ConvertCurrency implements Action
      */
     private function getRatesFromData(Data $data): ?CurrencyRates
     {
-        $ratesRaw = $data->get('rates');
+        $rawRates = $data->get('rates');
 
-        if ($ratesRaw === null) {
+        if ($rawRates === null) {
             return null;
         }
 
-        if (!$ratesRaw instanceof stdClass) {
-            throw new BadRequest("Invalid 'rates'.");
+        if (!is_object($rawRates)) {
+            throw new BadRequest("Invalid rates.");
         }
 
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
+        /** @var array<string, float> $ratesArray */
+        $ratesArray = [];
 
-        $ratesArray = $this->configDataProvider->getCurrencyRates()->toAssoc();
-
-        /** @var array<int|string, mixed> $ratesVars */
-        $ratesVars = get_object_vars($ratesRaw);
-
-        foreach ($ratesVars as $code => $rate) {
-            if (
-                !is_string($code) ||
-                $code === '' ||
-                trim($code) !== $code ||
-                strlen($code) !== 3 ||
-                !$this->configDataProvider->hasCurrency($code)
-            ) {
-                throw new BadRequest("Unknown currency code '{$code}'.");
+        foreach (get_object_vars($rawRates) as $code => $rate) {
+            if (is_numeric($code) || trim($code) === '') {
+                throw new BadRequest("Invalid currency code.");
             }
 
-            if (!is_int($rate) && !is_float($rate)) {
+            if (
+                !is_int($rate) &&
+                !is_float($rate) &&
+                !(is_string($rate) && is_numeric($rate))
+            ) {
                 throw new BadRequest("Invalid currency rate for '{$code}'.");
             }
 
             $floatRate = (float) $rate;
 
-            if (
-                !is_finite($floatRate) ||
-                $floatRate < self::MIN_RATE ||
-                $floatRate > self::MAX_RATE
-            ) {
+            if (!is_finite($floatRate) || $floatRate <= 0.0) {
                 throw new BadRequest("Invalid currency rate for '{$code}'.");
             }
 
@@ -211,11 +178,8 @@ class ConvertCurrency implements Action
         }
 
         foreach ($requiredFieldList as $field) {
-            if (
-                !$this->acl->checkField($entityType, $field, Table::ACTION_READ) ||
-                !$this->acl->checkField($entityType, $field, Table::ACTION_EDIT)
-            ) {
-                throw new Forbidden("No read or edit access to field `$field`.");
+            if (!$this->acl->checkField($entityType, $field, Table::ACTION_EDIT)) {
+                throw new Forbidden("No edit access to field `$field`.");
             }
         }
     }

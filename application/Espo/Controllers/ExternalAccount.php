@@ -56,17 +56,26 @@ class ExternalAccount extends RecordBase
     /**
      * @throws BadRequest
      * @throws Forbidden
+     * @throws NotFound
      */
     public function getActionGetOAuth2Info(Request $request): ?stdClass
     {
-        $id = $request->getQueryParam('id') ?? throw new BadRequest();
+        $id = $request->getQueryParam('id');
+
+        if (!is_string($id) || $id === '') {
+            throw new BadRequest();
+        }
 
         return $this->createService()->getActionGetOAuth2Info($id);
     }
 
     public function getActionRead(Request $request, Response $response): stdClass
     {
-        $id = $request->getRouteParam('id') ?: throw new BadRequest();
+        $id = $request->getRouteParam('id');
+
+        if (!is_string($id) || $id === '') {
+            throw new BadRequest();
+        }
 
         return $this->getRecordService()
             ->read($id, ReadParams::create())
@@ -75,11 +84,40 @@ class ExternalAccount extends RecordBase
 
     public function putActionUpdate(Request $request, Response $response): stdClass
     {
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
+        $id = $request->getRouteParam('id');
+
+        if (!is_string($id) || $id === '') {
+            throw new BadRequest();
+        }
 
         $data = $request->getParsedBody();
 
         return $this->createService()->update($id, $data);
+    }
+
+    public function patchActionUpdate(Request $request, Response $response): stdClass
+    {
+        return $this->putActionUpdate($request, $response);
+    }
+
+    public function postActionCreate(Request $request, Response $response): stdClass
+    {
+        throw new Forbidden();
+    }
+
+    public function deleteActionDelete(Request $request, Response $response): bool
+    {
+        throw new Forbidden();
+    }
+
+    public function postActionGetDuplicateAttributes(Request $request): stdClass
+    {
+        throw new Forbidden();
+    }
+
+    public function postActionRestoreDeleted(Request $request): bool
+    {
+        throw new Forbidden();
     }
 
     /**
@@ -92,8 +130,16 @@ class ExternalAccount extends RecordBase
     {
         $data = $request->getParsedBody();
 
-        $id = $data->id ?? throw new BadRequest("No ID.");
-        $code = $data->code ?? throw new BadRequest("No code.");
+        $id = $data->id ?? null;
+        $code = $data->code ?? null;
+
+        if (!is_string($id) || $id === '') {
+            throw new BadRequest("No ID.");
+        }
+
+        if (!is_string($code) || $code === '') {
+            throw new BadRequest("No code.");
+        }
 
         $this->createService()->authorizationCode($id, $code);
 

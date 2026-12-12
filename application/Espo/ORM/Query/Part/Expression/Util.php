@@ -83,6 +83,6 @@ class Util
            return strval($argument);
        }
 
-       return '\'' . str_replace('\'', '\\\'', $argument) . '\'';
+       return '\'' . strtr($argument, ['\\' => '\\\\', '\'' => '\\\'']) . '\'';
     }
 }

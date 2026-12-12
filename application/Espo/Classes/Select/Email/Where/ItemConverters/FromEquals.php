@@ -29,9 +29,14 @@
 
 namespace Espo\Classes\Select\Email\Where\ItemConverters;
 
+use Espo\Classes\Select\Email\Helpers\EmailAddressHelper;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Select\Where\ItemConverter;
-use Espo\Classes\Select\Email\Helpers\EmailAddressHelper;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Entities\Email;
+use Espo\Entities\User;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem as WhereClauseItem;
 use Espo\ORM\Query\SelectBuilder as QueryBuilder;
@@ -39,16 +44,46 @@ use Espo\ORM\Query\SelectBuilder as QueryBuilder;
 class FromEquals implements ItemConverter
 {
     public function __construct(
-        private EmailAddressHelper $emailAddressHelper
+        private EmailAddressHelper $emailAddressHelper,
+        private User $user,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function convert(QueryBuilder $queryBuilder, Item $item): WhereClauseItem
     {
         $value = $item->getValue();
 
-        if (!$value) {
+        if (!is_string($value) || $value === '') {
             return WhereClause::fromRaw([
-                'id' => null,
+                Attribute::ID => null,
+            ]);
+        }
+
+        try {
+            $acl = $this->userAclManagerProvider->get($this->user)->createUserAcl($this->user);
+        } catch (NotAvailable) {
+            return WhereClause::fromRaw([
+                Attribute::ID => null,
+            ]);
+        }
+
+        $forbiddenFields = $acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE);
+
+        if (
+            in_array('from', $forbiddenFields, true) ||
+            in_array('from', $forbiddenAttrs, true) ||
+            in_array('fromString', $forbiddenFields, true) ||
+            in_array('fromString', $forbiddenAttrs, true) ||
+            in_array('fromAddress', $forbiddenFields, true) ||
+            in_array('fromAddress', $forbiddenAttrs, true) ||
+            in_array('fromEmailAddress', $forbiddenFields, true) ||
+            in_array('fromEmailAddress', $forbiddenLinks, true) ||
+            in_array('fromEmailAddressId', $forbiddenAttrs, true)
+        ) {
+            return WhereClause::fromRaw([
+                Attribute::ID => null,
             ]);
         }
 
@@ -56,7 +91,7 @@ class FromEquals implements ItemConverter
 
         if (!$emailAddressId) {
             return WhereClause::fromRaw([
-                'id' => null,
+                Attribute::ID => null,
             ]);
         }
 

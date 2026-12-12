@@ -63,7 +63,6 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Acl\Table\TableFactory;
 
 use stdClass;
-use WeakMap;
 use InvalidArgumentException;
 
 /**
@@ -86,8 +85,6 @@ class AclManager
     protected $tableHashMap = [];
     /** @var array<string, Map> */
     protected $mapHashMap = [];
-    /** @var ?WeakMap<User, array{string, ?string[], string}> */
-    private ?WeakMap $userCacheKeyMap = null;
     /** @var class-string */
     protected $userAclClassName = Acl::class;
 
@@ -160,6 +157,41 @@ class AclManager
         return $this->ownershipCheckerHashMap[$scope];
     }
 
+    protected function getUserCacheKey(User $user): string
+    {
+        $baseKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $scopes = $user->getScopes();
+
+        if ($scopes === null) {
+            return $baseKey;
+        }
+
+        $normalized = array_values(array_unique($scopes));
+        sort($normalized, SORT_STRING);
+
+        return $baseKey . ':scopes:' . hash('xxh128', implode("\0", $normalized));
+    }
+
+    protected function clearUserCache(string $userId): void
+    {
+        $prefix = $userId . ':scopes:';
+
+        unset($this->tableHashMap[$userId]);
+        unset($this->mapHashMap[$userId]);
+
+        foreach (array_keys($this->tableHashMap) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->tableHashMap[$key]);
+            }
+        }
+
+        foreach (array_keys($this->mapHashMap) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->mapHashMap[$key]);
+            }
+        }
+    }
+
     protected function getTable(User $user): Table
     {
         $key = $this->getUserCacheKey($user);
@@ -180,38 +212,6 @@ class AclManager
         }
 
         return $this->mapHashMap[$key];
-    }
-
-    private function getUserCacheKey(User $user): string
-    {
-        $base = $user->hasId() ? $user->getId() : spl_object_hash($user);
-        $scopes = $user->getScopes();
-
-        if ($scopes === null) {
-            return $base;
-        }
-
-        if ($this->userCacheKeyMap === null) {
-            /** @var WeakMap<User, array{string, ?string[], string}> $map */
-            $map = new WeakMap();
-            $this->userCacheKeyMap = $map;
-        }
-
-        if ($this->userCacheKeyMap->offsetExists($user)) {
-            [$cachedBase, $cachedScopes, $cachedKey] = $this->userCacheKeyMap[$user];
-
-            if ($cachedBase === $base && $cachedScopes === $scopes) {
-                return $cachedKey;
-            }
-        }
-
-        $normalized = array_values(array_unique($scopes, SORT_STRING));
-        sort($normalized, SORT_STRING);
-
-        $key = $base . "\0" . count($normalized) . "\0" . implode("\0", $normalized);
-        $this->userCacheKeyMap[$user] = [$base, $scopes, $key];
-
-        return $key;
     }
 
     /**
@@ -668,7 +668,7 @@ class AclManager
             return false;
         }
 
-        if ($permission === Table::LEVEL_YES) {
+        if ($permission === Table::LEVEL_YES || $permission === Table::LEVEL_ALL) {
             return true;
         }
 
@@ -678,12 +678,10 @@ class AclManager
             /** @var \Espo\Repositories\User $userRepository */
             $userRepository = $this->entityManager->getRepository(User::ENTITY_TYPE);
 
-            if (!$userRepository->checkBelongsToAnyOfTeams($userId, $teamIdList)) {
-                return false;
-            }
+            return $userRepository->checkBelongsToAnyOfTeams($userId, $teamIdList);
         }
 
-        return true;
+        return false;
     }
 
     /**
@@ -837,23 +835,7 @@ class AclManager
     protected function initEventHandling(): void
     {
         $this->eventDispatcher->subscribe(UserRoleUpdate::class, function (UserRoleUpdate $event) {
-            $userId = $event->userId;
-            $prefix = $userId . "\0";
-
-            // Direct unset handles PHP int-key coercion for canonical numeric user IDs (e.g. '1').
-            unset($this->tableHashMap[$userId], $this->mapHashMap[$userId]);
-
-            foreach (array_keys($this->tableHashMap) as $key) {
-                if (is_string($key) && str_starts_with($key, $prefix)) {
-                    unset($this->tableHashMap[$key]);
-                }
-            }
-
-            foreach (array_keys($this->mapHashMap) as $key) {
-                if (is_string($key) && str_starts_with($key, $prefix)) {
-                    unset($this->mapHashMap[$key]);
-                }
-            }
+            $this->clearUserCache($event->userId);
         });
     }
 

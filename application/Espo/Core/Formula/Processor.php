@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula;
 
+use Espo\Core\Acl;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
 use Espo\Core\Formula\Exceptions\BadArgumentValue;
 use Espo\Core\Formula\Exceptions\ExecutionException;
@@ -44,6 +45,7 @@ use Espo\Core\Formula\Parser\Ast\Value;
 use Espo\Core\Formula\Parser\Ast\Variable;
 use Espo\Core\Formula\Exceptions\Error;
 use Espo\Core\InjectableFactory;
+use Espo\Entities\User;
 
 use Espo\ORM\Entity;
 
@@ -66,13 +68,17 @@ class Processor
         AttributeFetcher $attributeFetcher,
         ?array $functionClassNameMap = null,
         private ?Entity $entity = null,
-        ?stdClass $variables = null
+        ?stdClass $variables = null,
+        ?User $user = null,
+        ?Acl $acl = null,
     ) {
         $this->functionFactory = new FunctionFactory(
             $this,
             $injectableFactory,
             $attributeFetcher,
-            $functionClassNameMap
+            $functionClassNameMap,
+            $user,
+            $acl,
         );
 
         $this->variables = $variables ?? (object) [];

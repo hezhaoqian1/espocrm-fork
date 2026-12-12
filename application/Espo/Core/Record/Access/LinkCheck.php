@@ -51,6 +51,7 @@ use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 use stdClass;
@@ -126,66 +127,55 @@ class LinkCheck
             }
 
             $attribute = $name . 'Ids';
-            $columnsAttribute = $name . 'Columns';
             $namesAttribute = $name . 'Names';
+            $columnsAttribute = $name . 'Columns';
 
-            $idsChanged =
-                $entityDefs->hasAttribute($attribute) &&
-                $entity->isAttributeChanged($attribute);
+            $isIdsChanged = $entityDefs->hasAttribute($attribute) && $entity->isAttributeChanged($attribute);
+            $isColumnsChanged = $entityDefs->hasAttribute($columnsAttribute) && $entity->isAttributeChanged($columnsAttribute);
 
-            $columnsChanged =
-                $entityDefs->hasAttribute($columnsAttribute) &&
-                $entity->isAttributeChanged($columnsAttribute);
-
-            if (!$idsChanged && !$columnsChanged) {
+            if (!$isIdsChanged && !$isColumnsChanged) {
                 continue;
             }
 
-            $fromColumnsOnly = !$idsChanged && !$entity->has($attribute);
+            if ($isIdsChanged) {
+                $rawIds = $entity->get($attribute);
 
-            if ($fromColumnsOnly) {
-                $columnsValue = $entity->get($columnsAttribute);
+                if ($rawIds === null) {
+                    $ids = [];
+                } elseif (is_array($rawIds)) {
+                    $ids = $this->validateIdList($rawIds, $name);
+                } else {
+                    throw new ForbiddenSilent("Invalid IDs attribute for link '$name'.");
+                }
+            } elseif ($entity->has($attribute)) {
+                continue;
+            } else {
+                $rawColumns = $entity->get($columnsAttribute);
 
-                if ($columnsValue === null) {
+                if ($rawColumns === null) {
                     continue;
                 }
 
-                if (!$columnsValue instanceof stdClass) {
-                    throw new ForbiddenSilent("Invalid link-multiple columns for '$name'.");
+                if (!$rawColumns instanceof stdClass) {
+                    throw new ForbiddenSilent("Invalid columns attribute for link '$name'.");
                 }
 
-                /** @var string[] $ids */
-                $ids = array_map('strval', array_keys(get_object_vars($columnsValue)));
-            } else {
-                $rawIds = $entity->get($attribute) ?? [];
-
-                if (!is_array($rawIds)) {
-                    throw new ForbiddenSilent("Invalid link-multiple IDs for '$name'.");
-                }
-
-                /** @var string[] $ids */
-                $ids = $rawIds;
+                $columnKeys = array_map(
+                    static fn (int|string $key): string => (string) $key,
+                    array_keys(get_object_vars($rawColumns))
+                );
+                $ids = $this->validateIdList($columnKeys, $name);
             }
 
-            /** @var string[] $validatedIds */
-            $validatedIds = [];
-
-            foreach ($ids as $id) {
-                if (!is_string($id) || $id === '') {
-                    throw new ForbiddenSilent("Invalid foreign ID for link '$name'.");
-                }
-
-                $validatedIds[] = $id;
-            }
-
+            $rawOldIds = $entity->getFetched($attribute);
             /** @var string[] $oldIds */
-            $oldIds = $entity->getFetched($attribute) ?? [];
+            $oldIds = is_array($rawOldIds) ? $rawOldIds : [];
 
-            $setIds = $validatedIds;
-            $addedIds = array_values(array_diff($setIds, $oldIds));
-            $removedIds = $fromColumnsOnly ? [] : array_values(array_diff($oldIds, $setIds));
+            $setIds = $ids;
+            $ids = array_values(array_diff($ids, $oldIds));
+            $removedIds = $isIdsChanged ? array_values(array_diff($oldIds, $setIds)) : [];
 
-            if ($addedIds === [] && $removedIds === []) {
+            if ($ids === [] && $removedIds === []) {
                 continue;
             }
 
@@ -193,7 +183,7 @@ class LinkCheck
 
             $names = $this->prepareNames($entity, $namesAttribute, $setIds);
 
-            foreach ($addedIds as $id) {
+            foreach ($ids as $id) {
                 $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $id);
 
                 if ($foreignEntity) {
@@ -201,16 +191,34 @@ class LinkCheck
                 }
             }
 
-            if ($fromColumnsOnly) {
-                continue;
-            }
-
             if (!$entityDefs->tryGetAttribute($namesAttribute)?->getParam(AttributeParam::IS_LINK_MULTIPLE_NAME_MAP)) {
                 continue;
             }
 
-            $entity->set($namesAttribute, $names);
+            if ($isIdsChanged) {
+                $entity->set($namesAttribute, $names);
+            }
         }
+    }
+
+    /**
+     * @param array<mixed> $rawIds
+     * @return string[]
+     * @throws Forbidden
+     */
+    private function validateIdList(array $rawIds, string $link): array
+    {
+        $result = [];
+
+        foreach ($rawIds as $item) {
+            if (!is_string($item) || $item === '') {
+                throw new ForbiddenSilent("Invalid ID value for link '$link'.");
+            }
+
+            $result[] = $item;
+        }
+
+        return $result;
     }
 
     /**
@@ -279,11 +287,30 @@ class LinkCheck
             $foreignEntityType = $entity->get($link . 'Type');
         }
 
-        if (!$foreignEntityType && !$defs->hasForeignEntityType()) {
+        if (($foreignEntityType === null || $foreignEntityType === '') && !$defs->hasForeignEntityType()) {
             return null;
         }
 
         $foreignEntityType ??= $defs->getForeignEntityType();
+
+        if (
+            !is_string($foreignEntityType) ||
+            !$this->entityManager->hasRepository($foreignEntityType) ||
+            !$this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository ||
+            !$this->entityManager->getDefs()->hasEntity($foreignEntityType) ||
+            $this->entityManager->getDefs()->getEntity($foreignEntityType)->getParam('skipRebuild')
+        ) {
+            throw ForbiddenSilent::createWithBody(
+                "Can't relate with invalid entity type. entity type: $entityType, link: $link.",
+                ErrorBody::create()
+                    ->withMessageTranslation(
+                        'cannotRelateNonExisting',
+                        null,
+                        ['foreignEntityType' => is_string($foreignEntityType) ? $foreignEntityType : '']
+                    )
+                    ->encode()
+            );
+        }
 
         $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $id);
 
@@ -386,9 +413,13 @@ class LinkCheck
      *
      * @throws Forbidden
      */
-    private function processLinkForeignInternal(Entity $entity, string $link, Entity $foreignEntity): void
-    {
-        $toSkip = $this->linkForeignAccessCheckMany($entity, $link, $foreignEntity);
+    private function processLinkForeignInternal(
+        Entity $entity,
+        string $link,
+        Entity $foreignEntity,
+        bool $isUnlink = false,
+    ): void {
+        $toSkip = $this->linkForeignAccessCheckMany($entity, $link, $foreignEntity, isUnlink: $isUnlink);
 
         if ($toSkip) {
             return;
@@ -404,7 +435,7 @@ class LinkCheck
      */
     public function processUnlinkForeign(Entity $entity, string $link, Entity $foreignEntity): void
     {
-        $this->processLinkForeignInternal($entity, $link, $foreignEntity);
+        $this->processLinkForeignInternal($entity, $link, $foreignEntity, true);
         $this->processUnlinkForeignRequired($entity, $link, $foreignEntity);
     }
 
@@ -419,6 +450,7 @@ class LinkCheck
         string $link,
         Entity $foreignEntity,
         bool $fromUpdate = false,
+        bool $isUnlink = false,
     ): bool {
 
         $entityType = $entity->getEntityType();
@@ -457,7 +489,7 @@ class LinkCheck
         }
 
         // Check parent and related IDs instead?
-        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity, $link)) {
+        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity, $link, $isUnlink)) {
             throw ForbiddenSilent::createWithBody(
                 "Cannot link attachment ($entityType:$link).",
                 ErrorBody::create()
@@ -554,7 +586,7 @@ class LinkCheck
             return null;
         }
 
-        $checker = $this->linkCheckerFactory->create($entityType, $link);
+        $checker = $this->linkCheckerFactory->create($entityType, $link, $this->user, $this->acl);
 
         $this->linkCheckerCache[$key] = $checker;
 
@@ -642,44 +674,68 @@ class LinkCheck
             $name = $relationDefs->getName();
             $attribute = $name . 'Id';
             $nameAttribute = $name . 'Name';
+            $isBelongsToParent = $relationDefs->getType() === Entity::BELONGS_TO_PARENT;
+            $typeAttribute = $name . 'Type';
+            $isIdChanged = $entityDefs->hasAttribute($attribute) && $entity->isAttributeChanged($attribute);
+            $isParentTypeChanged = $isBelongsToParent &&
+                $entityDefs->hasAttribute($typeAttribute) &&
+                $entity->isAttributeChanged($typeAttribute);
 
             if (
                 !in_array($relationDefs->getType(), $typeList) ||
                 !$entityDefs->hasAttribute($attribute) ||
-                !$entity->isAttributeChanged($attribute) ||
-                $entity->get($attribute) === null
+                (!$isIdChanged && !$isParentTypeChanged)
             ) {
                 continue;
             }
 
-            $this->processCheckLinkWithoutField($entityDefs, $name, true);
+            $rawId = $entity->get($attribute);
+            $rawType = $isBelongsToParent ? $entity->get($typeAttribute) : null;
+            $hasIdValue = $rawId !== null && $rawId !== '';
+            $hasTypeValue = $isBelongsToParent && $rawType !== null && $rawType !== '';
 
-            $id = $entity->get($attribute);
-
-            if (!is_string($id) || $id === '') {
-                throw new ForbiddenSilent("Invalid foreign ID for link '$name'.");
+            if (
+                ($isIdChanged && ($rawId !== null || (!$entity->isNew() && $entity->getFetched($attribute) !== null))) ||
+                ($isParentTypeChanged && ($rawType !== null || (!$entity->isNew() && $entity->getFetched($typeAttribute) !== null)))
+            ) {
+                $this->processCheckLinkWithoutField($entityDefs, $name, true);
             }
 
-            $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $id, true);
+            if ($hasIdValue && !is_string($rawId)) {
+                throw new ForbiddenSilent("Invalid ID attribute for link '$name'.");
+            }
+
+            if ($hasTypeValue && !is_string($rawType)) {
+                throw new ForbiddenSilent("Invalid type attribute for link '$name'.");
+            }
+
+            $nameAttributeDefs = $entityDefs->tryGetAttribute($nameAttribute);
+            $canUpdateName = $nameAttributeDefs !== null && (
+                $nameAttributeDefs->getType() === AttributeType::FOREIGN ||
+                $nameAttributeDefs->isNotStorable()
+            );
+
+            if (!$hasIdValue || ($isBelongsToParent && !$hasTypeValue)) {
+                if ($canUpdateName) {
+                    $entity->set($nameAttribute, null);
+                }
+
+                continue;
+            }
+
+            $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $rawId, true);
 
             if (!$foreignEntity) {
                 continue;
             }
 
-            $nameAttributeDefs = $entityDefs->tryGetAttribute($nameAttribute);
-
-            if (!$nameAttributeDefs) {
+            if (!$canUpdateName) {
                 continue;
             }
 
-            if (
-                $nameAttributeDefs->getType() === AttributeType::FOREIGN ||
-                $nameAttributeDefs->isNotStorable()
-            ) {
-                $foreignName = $relationDefs->getParam('foreignName') ?? 'name';
+            $foreignName = $relationDefs->getParam('foreignName') ?? 'name';
 
-                $entity->set($nameAttribute, $foreignEntity->get($foreignName));
-            }
+            $entity->set($nameAttribute, $foreignEntity->get($foreignName));
         }
     }
 
@@ -746,12 +802,20 @@ class LinkCheck
         /** @var string[] $defaults */
         $defaults = $this->getDefault($fieldDefs,  $link . 'Ids') ?? [];
 
-        return in_array($foreignEntity->getId(), $defaults);
+        return in_array($foreignEntity->getId(), $defaults, true);
     }
 
     private function checkIsDefault(FieldDefs $fieldDefs, string $link, Entity $foreignEntity): bool
     {
-        return $foreignEntity->getId() === $this->getDefault($fieldDefs, $link . 'Id');
+        if ($foreignEntity->getId() !== $this->getDefault($fieldDefs, $link . 'Id')) {
+            return false;
+        }
+
+        if ($fieldDefs->getType() === FieldType::LINK_PARENT) {
+            return $foreignEntity->getEntityType() === $this->getDefault($fieldDefs, $link . 'Type');
+        }
+
+        return true;
     }
     private function getDefault(FieldDefs $fieldDefs, string $attribute): mixed
     {
@@ -819,16 +883,30 @@ class LinkCheck
         );
     }
 
-    private function checkAttachment(Entity $entity, Attachment $attachment, string $link): bool
-    {
+    private function checkAttachment(
+        Entity $entity,
+        Attachment $attachment,
+        string $link,
+        bool $isUnlink = false,
+    ): bool {
         if ($attachment->isBeingUploaded()) {
             return false;
         }
 
         $role = $attachment->getRole();
 
-        if ($role !== null && $role !== '' && $role !== Attachment::ROLE_ATTACHMENT) {
-            return false;
+        if (
+            $role !== null &&
+            $role !== '' &&
+            $role !== Attachment::ROLE_ATTACHMENT
+        ) {
+            if (
+                !$isUnlink ||
+                $role !== Attachment::ROLE_INLINE_ATTACHMENT ||
+                (!$this->acl->checkAdmin() && !$this->user->isSystem())
+            ) {
+                return false;
+            }
         }
 
         $parentType = $attachment->getParentType();
@@ -859,18 +937,20 @@ class LinkCheck
             }
         }
 
-        if ($parentType !== null && $parentType !== '' && $parentType !== $entity->getEntityType()) {
-            return false;
-        }
+        if (!$isUnlink) {
+            if ($parentType !== null && $parentType !== '' && $parentType !== $entity->getEntityType()) {
+                return false;
+            }
 
-        if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entity->getEntityType()) {
-            return false;
-        }
+            if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entity->getEntityType()) {
+                return false;
+            }
 
-        $targetField = $attachment->getTargetField();
+            $targetField = $attachment->getTargetField();
 
-        if ($targetField !== null && $targetField !== '' && $targetField !== $link) {
-            return false;
+            if ($targetField !== null && $targetField !== '' && $targetField !== $link) {
+                return false;
+            }
         }
 
         return true;

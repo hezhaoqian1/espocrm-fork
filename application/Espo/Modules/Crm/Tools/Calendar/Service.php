@@ -1041,28 +1041,49 @@ class Service
         ?string $entityType = null,
         ?string $ignoreId = null
     ): array {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
 
-        /** @var string[] $calendarEntityList */
-        $calendarEntityList = $this->config->get('calendarEntityList', []) ?? [];
         $scopeList = $this->getBusyRangesEntityList();
 
         if ($entityType !== null && $entityType !== '') {
-            $isCalendarScope =
-                in_array($entityType, $calendarEntityList, true) ||
-                in_array($entityType, $scopeList, true) ||
-                (bool) $this->metadata->get(['scopes', $entityType, 'calendar']);
-
             $hasEntityAccess =
                 $this->acl->tryCheck($entityType, Table::ACTION_READ) ||
                 $this->acl->tryCheck($entityType, Table::ACTION_CREATE);
 
-            if (!$isCalendarScope || !$hasEntityAccess) {
+            if (
+                !$this->metadata->get(['scopes', $entityType, 'calendar']) ||
+                !$hasEntityAccess
+            ) {
                 throw new Forbidden();
             }
 
             if (!in_array($entityType, $scopeList, true)) {
                 $scopeList[] = $entityType;
             }
+        }
+
+        $hasCalendarAccess = $this->acl->check('Calendar');
+
+        if (!$hasCalendarAccess) {
+            foreach ($scopeList as $scope) {
+                if (
+                    $this->metadata->get(['scopes', $scope, 'calendar']) &&
+                    (
+                        $this->acl->tryCheck($scope, Table::ACTION_READ) ||
+                        $this->acl->tryCheck($scope, Table::ACTION_CREATE)
+                    )
+                ) {
+                    $hasCalendarAccess = true;
+
+                    break;
+                }
+            }
+        }
+
+        if (!$hasCalendarAccess) {
+            throw new Forbidden();
         }
 
         $toReturn = true;
@@ -1079,7 +1100,7 @@ class Service
 
         $ignoreList = [];
 
-        if ($entityType !== null && $entityType !== '' && $ignoreId) {
+        if ($entityType && $ignoreId) {
             $ignoreList[] = new Event(
                 DateTimeField::createNow(),
                 DateTimeField::createNow(),

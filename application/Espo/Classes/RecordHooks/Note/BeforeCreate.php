@@ -39,6 +39,7 @@ use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\NoteUtil;
 
 /**
@@ -137,7 +138,15 @@ class BeforeCreate implements SaveHook
      */
     private function checkParent(Note $entity): void
     {
-        if (!$entity->getParentType() || !$entity->getParentId()) {
+        $parentType = $entity->getParentType();
+        $parentId = $entity->getParentId();
+
+        if (
+            $parentType === null ||
+            $parentType === '' ||
+            $parentId === null ||
+            $parentId === ''
+        ) {
             return;
         }
 
@@ -145,7 +154,16 @@ class BeforeCreate implements SaveHook
             throw new BadRequest("Target type is not allowed for notes with a parent.");
         }
 
-        $parent = $this->entityManager->getEntityById($entity->getParentType(), $entity->getParentId());
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->entityManager->getRepository($parentType) instanceof RDBRepository ||
+            !$this->entityManager->getDefs()->hasEntity($parentType) ||
+            $this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild')
+        ) {
+            throw new Forbidden("No access to parent.");
+        }
+
+        $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
         if ($parent && $this->acl->check($parent, AclTable::ACTION_READ)) {
             return;

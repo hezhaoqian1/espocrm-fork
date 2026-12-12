@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula\Functions\RecordGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\ArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
@@ -83,6 +84,20 @@ class UnrelateType extends BaseFunction implements
 
         if (!$entity) {
             return null;
+        }
+
+        $restriction = $this->injectableFactory->create(SystemRestriction::class);
+
+        try {
+            $restriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        try {
+            $restriction->assertRelationOperation($entity, $link, [$foreignId], isRelate: false);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
 
         $em->getRDBRepository($entityType)

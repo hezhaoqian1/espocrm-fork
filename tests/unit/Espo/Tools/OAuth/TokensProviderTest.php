@@ -270,7 +270,7 @@ class TokensProviderTest extends TestCase
         $inactiveProvider->method('isActive')->willReturn(false);
 
         $cases = [
-            'deleted' => [null, AccountNotFound::class],
+            'deleted' => [null, TokenObtainingFailure::class],
             'disconnected' => [$this->createAccountMock('acc-1', null, null, null), NoToken::class],
             'providerInactive' => [
                 $this->createAccountMock('acc-1', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5), $inactiveProvider),

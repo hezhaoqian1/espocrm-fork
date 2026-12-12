@@ -48,7 +48,7 @@ class Helper
     /**
      * @return string[]
      */
-    public function getOnlyTeamEntityTypeList(User $user): array
+    public function getOnlyTeamEntityTypeList(User $user, bool $forParent = false): array
     {
         if ($user->isPortal()) {
             return [];
@@ -71,9 +71,31 @@ class Helper
                 continue;
             }
 
+            if (!$forParent) {
+                if ($this->aclManager->checkReadOnlyTeam($user, $scope)) {
+                    $list[] = $scope;
+                }
+
+                continue;
+            }
+
+            try {
+                $readLevel = $this->aclManager->getLevel($user, $scope, Table::ACTION_READ);
+                $streamLevel = $this->aclManager->getLevel($user, $scope, Table::ACTION_STREAM);
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
             if (
-                $this->aclManager->checkReadOnlyTeam($user, $scope)
+                $readLevel === Table::LEVEL_NO ||
+                $streamLevel === Table::LEVEL_NO ||
+                $readLevel === Table::LEVEL_OWN ||
+                $streamLevel === Table::LEVEL_OWN
             ) {
+                continue;
+            }
+
+            if ($readLevel === Table::LEVEL_TEAM || $streamLevel === Table::LEVEL_TEAM) {
                 $list[] = $scope;
             }
         }
@@ -84,7 +106,7 @@ class Helper
     /**
      * @return string[]
      */
-    public function getOnlyOwnEntityTypeList(User $user): array
+    public function getOnlyOwnEntityTypeList(User $user, bool $forParent = false): array
     {
         if ($user->isPortal()) {
             return [];
@@ -107,7 +129,26 @@ class Helper
                 continue;
             }
 
-            if ($this->aclManager->checkReadOnlyOwn($user, $scope)) {
+            if (!$forParent) {
+                if ($this->aclManager->checkReadOnlyOwn($user, $scope)) {
+                    $list[] = $scope;
+                }
+
+                continue;
+            }
+
+            try {
+                $readLevel = $this->aclManager->getLevel($user, $scope, Table::ACTION_READ);
+                $streamLevel = $this->aclManager->getLevel($user, $scope, Table::ACTION_STREAM);
+            } catch (AclNotImplemented) {
+                continue;
+            }
+
+            if ($readLevel === Table::LEVEL_NO || $streamLevel === Table::LEVEL_NO) {
+                continue;
+            }
+
+            if ($readLevel === Table::LEVEL_OWN || $streamLevel === Table::LEVEL_OWN) {
                 $list[] = $scope;
             }
         }

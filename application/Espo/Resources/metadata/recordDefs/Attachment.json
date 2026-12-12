@@ -1,7 +1,8 @@
 {
     "massActions": {
         "delete": {
-            "allowed": true
+            "allowed": true,
+            "implementationClassName": "Espo\\Classes\\MassAction\\Attachment\\MassDelete"
         }
     },
     "createInputFilterClassNameList": [
@@ -18,5 +19,8 @@
     ],
     "beforeUpdateHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Attachment\\BeforeUpdate"
+    ],
+    "beforeDeleteHookClassNameList": [
+        "Espo\\Classes\\RecordHooks\\Attachment\\BeforeDelete"
     ]
 }

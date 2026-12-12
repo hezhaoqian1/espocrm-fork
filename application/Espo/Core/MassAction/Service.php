@@ -71,6 +71,8 @@ class Service
             throw new ForbiddenSilent();
         }
 
+        $this->factory->check($action, $entityType);
+
         $params = $serviceParams->getParams();
 
         if ($params->getEntityType() !== $entityType) {
@@ -81,8 +83,6 @@ class Service
             if ($this->user->isPortal()) {
                 throw new Forbidden("Idle mass actions are not allowed for portal users.");
             }
-
-            $this->factory->assertAvailable($action, $entityType);
 
             return $this->schedule($entityType, $action, $params, $data);
         }

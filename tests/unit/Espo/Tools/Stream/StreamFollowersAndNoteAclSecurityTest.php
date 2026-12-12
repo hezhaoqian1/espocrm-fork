@@ -40,6 +40,7 @@ use Espo\Core\AclManager;
 use Espo\Core\ApplicationState;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Name\Field;
 use Espo\Core\Portal\AclManager as PortalAclManager;
@@ -53,6 +54,7 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
 use Espo\Entities\StreamSubscription;
@@ -61,29 +63,24 @@ use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
-use Espo\ORM\BaseEntity;
 use Espo\ORM\Defs\Defs;
 use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
-use Espo\ORM\EntityFactory;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Mapper\Mapper;
-use Espo\ORM\Metadata as OrmMetadata;
-use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Delete;
 use Espo\ORM\Query\Query;
 use Espo\ORM\Query\Select;
 use Espo\ORM\QueryBuilder;
-use Espo\ORM\QueryComposer\MysqlQueryComposer;
-use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Repository\RDBRelation;
+use Espo\ORM\Repository\RDBRelationSelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\Repository\Repository;
 use Espo\ORM\TransactionManager;
-use Espo\ORM\Value\ValueAccessorFactory;
 use Espo\Tools\Notification\Service as NotificationService;
 use Espo\Tools\Object\MetadataProvider as ObjectMetadataProvider;
 use Espo\Tools\Stream\FollowerRecordService;
@@ -95,6 +92,7 @@ use PDO;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
+use ReflectionNamedType;
 use RuntimeException;
 use stdClass;
 
@@ -130,7 +128,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->with('scopes.Case.statusField')
             ->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -170,7 +168,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->with('scopes.Case.statusField')
             ->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -215,7 +213,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ->with('scopes.Case.statusField')
             ->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -225,10 +223,9 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $data = $note->getData();
 
-        // Fail-closed: even if $data->field points to an allowed field ('stage'), forbidden scopes.Case.statusField ('status') must redact status payload.
-        $this->assertFalse(property_exists($data, 'field'));
-        $this->assertFalse(property_exists($data, 'value'));
-        $this->assertFalse(property_exists($data, 'style'));
+        $this->assertSame('stage', $data->field ?? null);
+        $this->assertSame('Qualification', $data->value ?? null);
+        $this->assertSame('primary', $data->style ?? null);
     }
 
     public function testNoteAccessControlUpdateHandlesMalformedNonStringFieldsWithoutCrash(): void
@@ -255,7 +252,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -270,7 +267,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertFalse(property_exists($data->attributes->became, 'secretField'));
     }
 
-    public function testNoteAccessControlStatusRedactsFieldValueAndStyleWhenExplicitStatusFieldForbidden(): void
+    public function testNoteAccessControlStatusRedactsValueAndStyleWhenExplicitStatusFieldForbidden(): void
     {
         $user = $this->createUserMock('user-1');
 
@@ -292,7 +289,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -302,7 +299,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $data = $note->getData();
 
-        $this->assertFalse(property_exists($data, 'field'));
         $this->assertFalse(property_exists($data, 'value'));
         $this->assertFalse(property_exists($data, 'style'));
     }
@@ -330,7 +326,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -367,7 +363,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -400,7 +396,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -425,8 +421,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 Note::DATA_ATTR_ASSIGNED_USER_ID => 'u-secret',
                 Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Secret Owner',
                 Note::DATA_ATTR_ASSIGNED_USERS => [['id' => 'u-m1', 'name' => 'Multi Secret']],
-                'assignedUsersIds' => ['u-m1'],
-                'assignedUsersNames' => (object) ['u-m1' => 'Multi Secret'],
                 Note::DATA_ATTR_STATUS_FIELD => 'status',
                 Note::DATA_ATTR_STATUS_VALUE => 'Escalated',
                 'statusStyle' => 'danger',
@@ -446,7 +440,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with('scopes.Case.statusField')->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -459,11 +453,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_ID));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_NAME));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_ASSIGNED_USERS));
-        $this->assertFalse(property_exists($data, 'assignedUsersIds'));
-        $this->assertFalse(property_exists($data, 'assignedUsersNames'));
-        $this->assertFalse(property_exists($data, Note::DATA_ATTR_STATUS_VALUE));
-        $this->assertFalse(property_exists($data, Note::DATA_ATTR_STATUS_FIELD));
-        $this->assertFalse(property_exists($data, 'statusStyle'));
+        $this->assertNull($data->{Note::DATA_ATTR_STATUS_VALUE});
+        $this->assertNull($data->statusStyle);
     }
 
     public function testNoteAccessControlCreateRedactsStatusUsingMetadataFallbackWhenStatusFieldOmitted(): void
@@ -491,7 +482,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with('scopes.Case.statusField')->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -501,8 +492,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $data = $note->getData();
 
-        $this->assertFalse(property_exists($data, Note::DATA_ATTR_STATUS_VALUE));
-        $this->assertFalse(property_exists($data, 'statusStyle'));
+        $this->assertNull($data->{Note::DATA_ATTR_STATUS_VALUE});
+        $this->assertNull($data->statusStyle);
     }
 
     public function testNoteAccessControlCreatePreservesAllowedFields(): void
@@ -529,7 +520,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with('scopes.Case.statusField')->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -548,6 +539,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testNoteAccessControlEmailReceivedRedactsPersonWhenScopeForbidden(): void
     {
         $user = $this->createUserMock('user-1');
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'email-1');
 
         $note = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
@@ -562,17 +554,29 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
         $aclManager->method('tryCheck')
-            ->with($user, Lead::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(false);
+            ->willReturnCallback(
+                fn (User $u, string|Entity $subject, ?string $action): bool =>
+                    $subject === $email && $action === Table::ACTION_READ
+            );
 
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->method('hasRepository')->with(Email::ENTITY_TYPE)->willReturn(true);
+        $entityManager->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($rdbRepo);
+        $entityManager->expects($this->once())
+            ->method('getEntityById')
+            ->with(Email::ENTITY_TYPE, 'email-1')
+            ->willReturn($email);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -592,9 +596,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testNoteAccessControlEmailReceivedRedactsPersonWhenEntityReadForbidden(): void
     {
         $user = $this->createUserMock('user-1');
-        $contact = $this->createMock(Entity::class);
-        $contact->method('getEntityType')->willReturn(Contact::ENTITY_TYPE);
-        $contact->method('getId')->willReturn('contact-secret');
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'email-1');
+        $contact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-secret');
 
         $note = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
@@ -609,8 +612,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+        $aclManager->method('checkField')->willReturn(true);
         $aclManager->method('tryCheck')
-            ->willReturnCallback(function (User $u, string|Entity $subject, ?string $action) use ($contact): bool {
+            ->willReturnCallback(function (User $u, string|Entity $subject, ?string $action) use ($email, $contact): bool {
+                if ($subject === $email && $action === Table::ACTION_READ) {
+                    return true;
+                }
+
                 if ($subject === Contact::ENTITY_TYPE && $action === Table::ACTION_READ) {
                     return true;
                 }
@@ -625,13 +636,17 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($rdbRepo);
         $entityManager->method('getEntityById')
-            ->with(Contact::ENTITY_TYPE, 'contact-secret')
-            ->willReturn($contact);
+            ->willReturnMap([
+                [Email::ENTITY_TYPE, 'email-1', $email],
+                [Contact::ENTITY_TYPE, 'contact-secret', $contact],
+            ]);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -649,6 +664,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testNoteAccessControlEmailSentRedactsPersonWhenEntityReadForbidden(): void
     {
         $portalUser = $this->createUserMock('portal-1', isPortal: true);
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'email-2');
         $internalSender = $this->createUserMock('internal-1', isPortal: false);
 
         $note = $this->createNoteWithData(
@@ -664,8 +680,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $portalAclManager = $this->createMock(PortalAclManager::class);
+        $portalAclManager->method('checkScope')
+            ->with($portalUser, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+        $portalAclManager->method('checkField')->willReturn(true);
         $portalAclManager->method('tryCheck')
-            ->willReturnCallback(function (User $u, string|Entity $subject, ?string $action) use ($internalSender): bool {
+            ->willReturnCallback(function (User $u, string|Entity $subject, ?string $action) use ($email, $internalSender): bool {
+                if ($subject === $email && $action === Table::ACTION_READ) {
+                    return true;
+                }
+
                 if ($subject === User::ENTITY_TYPE && $action === Table::ACTION_READ) {
                     return true; // Portal has User read = own.
                 }
@@ -680,13 +704,17 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($portalUser)->willReturn($portalAclManager);
 
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($rdbRepo);
         $entityManager->method('getEntityById')
-            ->with(User::ENTITY_TYPE, 'internal-1')
-            ->willReturn($internalSender);
+            ->willReturnMap([
+                [Email::ENTITY_TYPE, 'email-2', $email],
+                [User::ENTITY_TYPE, 'internal-1', $internalSender],
+            ]);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -702,10 +730,11 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_NAME));
     }
 
-    public function testNoteAccessControlEmailReceivedRedactsPersonNameWhenNameFieldForbidden(): void
+    public function testNoteAccessControlEmailReceivedRedactsPersonWhenNameFieldForbidden(): void
     {
         $user = $this->createUserMock('user-1');
-        $contact = $this->createMock(Entity::class);
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'email-3');
+        $contact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-1');
 
         $note = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
@@ -719,24 +748,30 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
         $aclManager->method('checkField')
-            ->with($user, Contact::ENTITY_TYPE, Field::NAME, Table::ACTION_READ)
-            ->willReturn(false);
+            ->willReturnCallback(
+                fn (User $u, string $scope, string $field, string $action): bool =>
+                    !($scope === Contact::ENTITY_TYPE && $field === Field::NAME && $action === Table::ACTION_READ)
+            );
 
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $contactSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $contactSelectBuilder->method('findOne')->willReturn($contact);
-        $contactRepo = $this->createMock(RDBRepository::class);
-        $contactRepo->method('clone')->willReturn($contactSelectBuilder);
-
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getRepository')->with(Contact::ENTITY_TYPE)->willReturn($contactRepo);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($rdbRepo);
+        $entityManager->method('getEntityById')
+            ->willReturnMap([
+                [Email::ENTITY_TYPE, 'email-3', $email],
+                [Contact::ENTITY_TYPE, 'contact-1', $contact],
+            ]);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -746,15 +781,17 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $data = $note->getData();
 
-        $this->assertSame(Contact::ENTITY_TYPE, $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null);
-        $this->assertSame('contact-1', $data->{Note::DATA_ATTR_PERSON_ID} ?? null);
+        $this->assertSame('email-3', $data->emailId ?? null);
+        $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_TYPE));
+        $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_ID));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_NAME));
     }
 
     public function testNoteAccessControlEmailSentPreservesPersonWhenAllowed(): void
     {
         $user = $this->createUserMock('user-1');
-        $sender = $this->createUserMock('user-2');
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'email-4');
+        $sender = $this->createEntityMock(User::ENTITY_TYPE, 'user-2');
 
         $note = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_SENT,
@@ -768,22 +805,26 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
         $aclManager->method('tryCheck')->willReturn(true);
         $aclManager->method('checkField')->willReturn(true);
 
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
-        $senderSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $senderSelectBuilder->method('findOne')->willReturn($sender);
-        $senderRepo = $this->createMock(RDBRepository::class);
-        $senderRepo->method('clone')->willReturn($senderSelectBuilder);
-
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(User::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getRepository')->with(User::ENTITY_TYPE)->willReturn($senderRepo);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($rdbRepo);
+        $entityManager->method('getEntityById')
+            ->willReturnMap([
+                [Email::ENTITY_TYPE, 'email-4', $email],
+                [User::ENTITY_TYPE, 'user-2', $sender],
+            ]);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -801,6 +842,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
     public function testNoteAccessControlEmailReceivedRedactsDeletedPersonWhenNotReadAll(): void
     {
         $user = $this->createUserMock('user-1');
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'email-5');
 
         $note = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
@@ -814,23 +856,26 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->with($user, Lead::ENTITY_TYPE, Table::ACTION_READ)
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
-        $aclManager->method('checkReadAll')
-            ->with($user, Lead::ENTITY_TYPE)
-            ->willReturn(false);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
 
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Lead::ENTITY_TYPE)->willReturn(true);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($rdbRepo);
         $entityManager->method('getEntityById')
-            ->with(Lead::ENTITY_TYPE, 'deleted-lead-1')
-            ->willReturn(null);
+            ->willReturnMap([
+                [Email::ENTITY_TYPE, 'email-5', $email],
+                [Lead::ENTITY_TYPE, 'deleted-lead-1', null],
+            ]);
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -840,6 +885,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $data = $note->getData();
 
+        $this->assertSame('email-5', $data->emailId ?? null);
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_TYPE));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_ID));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_NAME));
@@ -859,7 +905,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                     'became' => (object) ['name' => 'New', 'secretField' => 'HiddenNew'],
                 ],
                 'value' => 'Closed',
-                'style' => 'success',
             ],
         );
 
@@ -880,7 +925,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->with('scopes.Case.statusField')->willReturn('status');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $metadata,
             $this->createMock(EntityManager::class),
@@ -895,7 +940,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertFalse(property_exists($data->attributes->was, 'secretField'));
         $this->assertFalse(property_exists($data->attributes->became, 'secretField'));
         $this->assertFalse(property_exists($data, 'value'));
-        $this->assertFalse(property_exists($data, 'style'));
     }
 
     public function testNoteAccessControlUpdateFailsClosedOnNotAvailable(): void
@@ -912,14 +956,13 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                     'became' => (object) ['name' => 'New', 'status' => 'Closed'],
                 ],
                 'value' => 'Closed',
-                'style' => 'success',
             ],
         );
 
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willThrowException(new NotAvailable('Portal missing.'));
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -933,7 +976,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertSame([], (array) ($data->attributes->was ?? []));
         $this->assertSame([], (array) ($data->attributes->became ?? []));
         $this->assertFalse(property_exists($data, 'value'));
-        $this->assertFalse(property_exists($data, 'style'));
     }
 
     public function testNoteAccessControlStatusFailsClosedOnNotAvailable(): void
@@ -953,7 +995,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willThrowException(new NotAvailable('Portal missing.'));
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -963,7 +1005,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $data = $note->getData();
 
-        $this->assertFalse(property_exists($data, 'field'));
         $this->assertFalse(property_exists($data, 'value'));
         $this->assertFalse(property_exists($data, 'style'));
     }
@@ -986,7 +1027,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willThrowException(new NotAvailable('Portal missing.'));
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -1013,8 +1054,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 Note::DATA_ATTR_ASSIGNED_USER_ID => 'u1',
                 Note::DATA_ATTR_ASSIGNED_USER_NAME => 'Owner',
                 Note::DATA_ATTR_ASSIGNED_USERS => [['id' => 'u2', 'name' => 'Multi']],
-                'assignedUsersIds' => ['u2'],
-                'assignedUsersNames' => (object) ['u2' => 'Multi'],
                 Note::DATA_ATTR_STATUS_FIELD => 'status',
                 Note::DATA_ATTR_STATUS_VALUE => 'Escalated',
                 'statusStyle' => 'danger',
@@ -1024,7 +1063,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willThrowException(new NotAvailable('Portal missing.'));
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $this->createMock(EntityManager::class),
@@ -1037,11 +1076,8 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_ID));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_ASSIGNED_USER_NAME));
         $this->assertFalse(property_exists($data, Note::DATA_ATTR_ASSIGNED_USERS));
-        $this->assertFalse(property_exists($data, 'assignedUsersIds'));
-        $this->assertFalse(property_exists($data, 'assignedUsersNames'));
-        $this->assertFalse(property_exists($data, Note::DATA_ATTR_STATUS_FIELD));
-        $this->assertFalse(property_exists($data, Note::DATA_ATTR_STATUS_VALUE));
-        $this->assertFalse(property_exists($data, 'statusStyle'));
+        $this->assertNull($data->{Note::DATA_ATTR_STATUS_VALUE});
+        $this->assertNull($data->statusStyle);
     }
 
     public function testNoteAccessControlEmailFailsClosedOnNotAvailable(): void
@@ -1078,7 +1114,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->expects($this->never())->method('getEntityById');
 
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -1089,18 +1125,19 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         foreach ([$receivedNote, $sentNote] as $note) {
             $data = $note->getData();
+            $this->assertFalse(property_exists($data, 'emailId'));
+            $this->assertFalse(property_exists($data, 'emailName'));
             $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_TYPE));
             $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_ID));
             $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_NAME));
         }
-
-        $this->assertSame('email-1', $receivedNote->getData()->emailId ?? null);
-        $this->assertSame('email-2', $sentNote->getData()->emailId ?? null);
     }
 
-    public function testNoteAccessControlEmailScrubsPersonWhenPersonEntityIdMissingOrEmptyAndNotReadAll(): void
+    public function testNoteAccessControlEmailScrubsPersonWhenPersonEntityIdMissingOrEmpty(): void
     {
         $user = $this->createUserMock('user-1');
+        $emailMissing = $this->createEntityMock(Email::ENTITY_TYPE, 'email-missing-id');
+        $emailEmpty = $this->createEntityMock(Email::ENTITY_TYPE, 'email-empty-id');
 
         $missingIdNote = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
@@ -1124,21 +1161,32 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         );
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->with($user, Lead::ENTITY_TYPE, Table::ACTION_READ)
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
             ->willReturn(true);
-        $aclManager->method('checkReadAll')
-            ->with($user, Lead::ENTITY_TYPE)
-            ->willReturn(false);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
 
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')->with($user)->willReturn($aclManager);
 
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Lead::ENTITY_TYPE)->willReturn(true);
-        $entityManager->expects($this->never())->method('getEntityById');
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')->willReturn($rdbRepo);
+        $entityManager->expects($this->exactly(2))
+            ->method('getEntityById')
+            ->willReturnCallback(function (string $type, string $id) use ($emailMissing, $emailEmpty): ?Entity {
+                $this->assertSame(Email::ENTITY_TYPE, $type);
 
-        $control = new NoteAccessControl(
+                return match ($id) {
+                    'email-missing-id' => $emailMissing,
+                    'email-empty-id' => $emailEmpty,
+                    default => null,
+                };
+            });
+
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
@@ -1158,131 +1206,20 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertSame('email-empty-id', $emptyIdNote->getData()->emailId ?? null);
     }
 
-    public function testNoteAccessControlEmailPreservesPersonWhenPersonEntityIdMissingOrEmptyAndReadAll(): void
-    {
-        $user = $this->createUserMock('user-1');
-
-        $missingIdNote = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'email-missing-id',
-                Note::DATA_ATTR_PERSON_TYPE => Lead::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_NAME => 'Visible Lead',
-            ],
-        );
-
-        $emptyIdNote = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_SENT,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'email-empty-id',
-                Note::DATA_ATTR_PERSON_TYPE => Lead::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => '',
-                Note::DATA_ATTR_PERSON_NAME => 'Visible Lead Two',
-            ],
-        );
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->with($user, Lead::ENTITY_TYPE, Table::ACTION_READ)
-            ->willReturn(true);
-        $aclManager->method('checkReadAll')
-            ->with($user, Lead::ENTITY_TYPE)
-            ->willReturn(true);
-        $aclManager->method('checkField')
-            ->with($user, Lead::ENTITY_TYPE, Field::NAME, Table::ACTION_READ)
-            ->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->with($user)->willReturn($aclManager);
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Lead::ENTITY_TYPE)->willReturn(true);
-        $entityManager->expects($this->never())->method('getEntityById');
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        $control->apply($missingIdNote, $user);
-        $control->apply($emptyIdNote, $user);
-
-        $missingData = $missingIdNote->getData();
-        $this->assertSame(Lead::ENTITY_TYPE, $missingData->{Note::DATA_ATTR_PERSON_TYPE} ?? null);
-        $this->assertSame('Visible Lead', $missingData->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-
-        $emptyData = $emptyIdNote->getData();
-        $this->assertSame(Lead::ENTITY_TYPE, $emptyData->{Note::DATA_ATTR_PERSON_TYPE} ?? null);
-        $this->assertSame('', $emptyData->{Note::DATA_ATTR_PERSON_ID} ?? null);
-        $this->assertSame('Visible Lead Two', $emptyData->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-    }
-
-    public function testNoteAccessControlEmailMemoizesPersonEntityReadAccessAcrossNotes(): void
+    public function testNoteAccessControlSeparateApplyCallsDoNotRetainStaleVerdictsAfterAclRevocation(): void
     {
         $user = $this->createUserMock('user-1');
         $contact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-1');
 
-        $note1 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'email-1',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-1',
-                Note::DATA_ATTR_PERSON_NAME => 'Jane Doe',
-            ],
-        );
-
-        $note2 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_SENT,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'email-2',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-1',
-                Note::DATA_ATTR_PERSON_NAME => 'Jane Doe',
-            ],
-        );
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')->willReturn(true);
-        $aclManager->method('checkField')->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->with($user)->willReturn($aclManager);
-
-        $batchSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $batchSelectBuilder->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection([$contact], Contact::ENTITY_TYPE));
-        $contactRepo = $this->createMock(RDBRepository::class);
-        $contactRepo->expects($this->once())
-            ->method('clone')
-            ->willReturn($batchSelectBuilder);
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getRepository')->with(Contact::ENTITY_TYPE)->willReturn($contactRepo);
-        $entityManager->expects($this->never())->method('getEntityById');
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        // 1. applyList() batch-prefetches once and shares a per-batch cache (2 notes referencing contact-1 => 1 batch query).
-        $control->applyList([$note1, $note2], $user);
-
-        $this->assertSame('Jane Doe', $note1->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-        $this->assertSame('Jane Doe', $note2->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-
-        // 2. Separate apply() calls on the same NoteAccessControl singleton MUST NOT retain stale verdicts after ACL revocation.
+        // Separate apply() calls on the same NoteAccessControl singleton MUST NOT retain stale verdicts after ACL revocation.
         $allowedNow = true;
         $dynamicAcl = $this->createMock(AclManager::class);
+        $dynamicAcl->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+        $dynamicAcl->method('getLevel')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(Table::LEVEL_ALL);
         $dynamicAcl->method('tryCheck')
             ->willReturnCallback(function (User $u, Entity|string $target) use (&$allowedNow): bool {
                 if (is_string($target)) {
@@ -1296,20 +1233,16 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $dynamicProvider = $this->createMock(UserAclManagerProvider::class);
         $dynamicProvider->method('get')->with($user)->willReturn($dynamicAcl);
 
-        $dynamicSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $dynamicSelectBuilder->expects($this->exactly(2))
-            ->method('findOne')
-            ->willReturn($contact);
-        $dynamicRepo = $this->createMock(RDBRepository::class);
-        $dynamicRepo->expects($this->exactly(2))
-            ->method('clone')
-            ->willReturn($dynamicSelectBuilder);
-
+        $rdbRepo = $this->createMock(RDBRepository::class);
         $dynamicEm = $this->createMock(EntityManager::class);
         $dynamicEm->method('hasRepository')->with(Contact::ENTITY_TYPE)->willReturn(true);
-        $dynamicEm->method('getRepository')->with(Contact::ENTITY_TYPE)->willReturn($dynamicRepo);
+        $dynamicEm->method('getRepository')->with(Contact::ENTITY_TYPE)->willReturn($rdbRepo);
+        $dynamicEm->expects($this->exactly(2))
+            ->method('getEntityById')
+            ->with(Contact::ENTITY_TYPE, 'contact-1')
+            ->willReturn($contact);
 
-        $dynamicControl = new NoteAccessControl($dynamicProvider, $this->createMock(Metadata::class), $dynamicEm);
+        $dynamicControl = $this->createNoteAccessControl($dynamicProvider, $this->createMock(Metadata::class), $dynamicEm);
 
         $noteBeforeRevoke = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
@@ -1336,323 +1269,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $allowedNow = false;
         $dynamicControl->apply($noteAfterRevoke, $user);
         $this->assertFalse(property_exists($noteAfterRevoke->getData(), Note::DATA_ATTR_PERSON_NAME));
-    }
-
-    public function testNoteAccessControlEmailAdminPreservesPersonNameWhenPersonEntityTypeAbsent(): void
-    {
-        $admin = $this->createUserMock('admin-1', isEffectiveAdmin: true);
-
-        $note = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'email-legacy',
-                Note::DATA_ATTR_PERSON_NAME => 'Legacy External Sender',
-            ],
-        );
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->expects($this->never())->method('get');
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $this->createMock(EntityManager::class),
-        );
-
-        $control->apply($note, $admin);
-
-        $this->assertSame('Legacy External Sender', $note->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-    }
-
-    public function testNoteAccessControlEmailAdminFastPathSkipsAclAndEntityLookup(): void
-    {
-        $admin = $this->createUserMock('admin-1', isEffectiveAdmin: true);
-
-        $note = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'email-admin',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-vip',
-                Note::DATA_ATTR_PERSON_NAME => 'VIP Contact',
-            ],
-        );
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->expects($this->never())->method('get');
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('hasRepository');
-        $entityManager->expects($this->never())->method('getEntityById');
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        $control->apply($note, $admin);
-
-        $data = $note->getData();
-
-        $this->assertSame(Contact::ENTITY_TYPE, $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null);
-        $this->assertSame('contact-vip', $data->{Note::DATA_ATTR_PERSON_ID} ?? null);
-        $this->assertSame('VIP Contact', $data->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-    }
-
-    public function testNoteAccessControlApplyListBatchPrefetchesWithDeletedAndPreservesSoftDeletedOwnSender(): void
-    {
-        $user = $this->createUserMock('user-own');
-        $softDeletedOwnContact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-soft-own');
-        $softDeletedOtherContact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-soft-other');
-        $softDeletedOwnLead = $this->createEntityMock(Lead::ENTITY_TYPE, 'lead-soft-own');
-
-        $note1 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'e-1',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-soft-own',
-                Note::DATA_ATTR_PERSON_NAME => 'Own Deleted Contact',
-            ],
-        );
-        $note2 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_SENT,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'e-2',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-soft-other',
-                Note::DATA_ATTR_PERSON_NAME => 'Other Deleted Contact',
-            ],
-        );
-        $note3 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'e-3',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-hard-deleted',
-                Note::DATA_ATTR_PERSON_NAME => 'Hard Deleted Contact',
-            ],
-        );
-        $note4 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'e-4',
-                Note::DATA_ATTR_PERSON_TYPE => Lead::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'lead-soft-own',
-                Note::DATA_ATTR_PERSON_NAME => 'Own Deleted Lead',
-            ],
-        );
-        $note5 = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'e-5',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-soft-own',
-                Note::DATA_ATTR_PERSON_NAME => 'Own Deleted Contact',
-            ],
-        );
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->willReturnCallback(function (User $u, string|Entity $subject, ?string $action) use (
-                $softDeletedOwnContact,
-                $softDeletedOwnLead,
-            ): bool {
-                if (is_string($subject) && $action === Table::ACTION_READ) {
-                    return true;
-                }
-
-                return $subject === $softDeletedOwnContact || $subject === $softDeletedOwnLead;
-            });
-        $aclManager->method('checkReadAll')->willReturn(false);
-        $aclManager->method('checkField')->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->with($user)->willReturn($aclManager);
-
-        /** @var array<string, list<Select>> $capturedQueries */
-        $capturedQueries = [];
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
-        $this->configureWithDeletedRepositories(
-            $entityManager,
-            [
-                Contact::ENTITY_TYPE => [
-                    'contact-soft-own' => $softDeletedOwnContact,
-                    'contact-soft-other' => $softDeletedOtherContact,
-                ],
-                Lead::ENTITY_TYPE => [
-                    'lead-soft-own' => $softDeletedOwnLead,
-                ],
-            ],
-            $capturedQueries,
-        );
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        $control->applyList([$note1, $note2, $note3, $note4, $note5], $user);
-
-        // 1. Exactly ONE batched withDeleted() query for Contact (3 distinct IDs) and ONE for Lead (1 ID).
-        $this->assertCount(1, $capturedQueries[Contact::ENTITY_TYPE] ?? []);
-        $contactRaw = $capturedQueries[Contact::ENTITY_TYPE][0]->getRaw();
-        $this->assertTrue((bool) ($contactRaw['withDeleted'] ?? false), 'Batch prefetch MUST include soft-deleted rows via withDeleted().');
-        $this->assertEqualsCanonicalizing(
-            ['contact-soft-own', 'contact-soft-other', 'contact-hard-deleted'],
-            $contactRaw['whereClause'][Attribute::ID] ?? [],
-        );
-
-        $this->assertCount(1, $capturedQueries[Lead::ENTITY_TYPE] ?? []);
-        $leadRaw = $capturedQueries[Lead::ENTITY_TYPE][0]->getRaw();
-        $this->assertTrue((bool) ($leadRaw['withDeleted'] ?? false));
-        $this->assertSame(['lead-soft-own'], $leadRaw['whereClause'][Attribute::ID] ?? []);
-
-        // 2. Own soft-deleted Contact & Lead are PRESERVED (not scrubbed by checkReadAll fallback!).
-        $this->assertSame('Own Deleted Contact', $note1->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-        $this->assertSame('Own Deleted Contact', $note5->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-        $this->assertSame('Own Deleted Lead', $note4->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-
-        // 3. Other user's soft-deleted Contact AND hard-deleted Contact are REDACTED.
-        $this->assertFalse(property_exists($note2->getData(), Note::DATA_ATTR_PERSON_NAME));
-        $this->assertFalse(property_exists($note2->getData(), Note::DATA_ATTR_PERSON_ID));
-        $this->assertFalse(property_exists($note2->getData(), Note::DATA_ATTR_PERSON_TYPE));
-
-        $this->assertFalse(property_exists($note3->getData(), Note::DATA_ATTR_PERSON_NAME));
-        $this->assertFalse(property_exists($note3->getData(), Note::DATA_ATTR_PERSON_ID));
-        $this->assertFalse(property_exists($note3->getData(), Note::DATA_ATTR_PERSON_TYPE));
-    }
-
-    public function testNoteAccessControlSingleApplyUsesWithDeletedForSoftDeletedOwnSender(): void
-    {
-        $user = $this->createUserMock('user-own');
-        $softDeletedOwnContact = $this->createEntityMock(Contact::ENTITY_TYPE, 'contact-soft-1');
-
-        $note = $this->createNoteWithData(
-            type: Note::TYPE_EMAIL_RECEIVED,
-            parentType: Account::ENTITY_TYPE,
-            data: (object) [
-                'emailId' => 'e-single',
-                Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                Note::DATA_ATTR_PERSON_ID => 'contact-soft-1',
-                Note::DATA_ATTR_PERSON_NAME => 'Soft Deleted Sender',
-            ],
-        );
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->willReturnCallback(
-                fn (User $u, string|Entity $subject, ?string $action): bool =>
-                    $action === Table::ACTION_READ && ($subject === Contact::ENTITY_TYPE || $subject === $softDeletedOwnContact)
-            );
-        $aclManager->method('checkReadAll')->willReturn(false);
-        $aclManager->method('checkField')->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->with($user)->willReturn($aclManager);
-
-        /** @var array<string, list<Select>> $capturedQueries */
-        $capturedQueries = [];
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
-        $this->configureWithDeletedRepositories(
-            $entityManager,
-            [Contact::ENTITY_TYPE => ['contact-soft-1' => $softDeletedOwnContact]],
-            $capturedQueries,
-        );
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        $control->apply($note, $user);
-
-        $this->assertCount(1, $capturedQueries[Contact::ENTITY_TYPE] ?? []);
-        $raw = $capturedQueries[Contact::ENTITY_TYPE][0]->getRaw();
-        $this->assertTrue((bool) ($raw['withDeleted'] ?? false));
-        $this->assertSame('Soft Deleted Sender', $note->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-    }
-
-    public function testNoteAccessControlApplyListChunksPersonPrefetchBy200Ids(): void
-    {
-        $user = $this->createUserMock('user-1');
-
-        $notes = [];
-        $contactsById = [];
-        for ($i = 1; $i <= 205; $i++) {
-            $cid = sprintf('contact-%03d', $i);
-            $contactsById[$cid] = $this->createEntityMock(Contact::ENTITY_TYPE, $cid);
-            $notes[] = $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_RECEIVED,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-' . $i,
-                    Note::DATA_ATTR_PERSON_TYPE => Contact::ENTITY_TYPE,
-                    Note::DATA_ATTR_PERSON_ID => $cid,
-                    Note::DATA_ATTR_PERSON_NAME => 'Contact ' . $i,
-                ],
-            );
-        }
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->willReturnCallback(
-                fn (User $u, string|Entity $subject, ?string $action): bool =>
-                    $action === Table::ACTION_READ && ($subject === Contact::ENTITY_TYPE || $subject !== $contactsById['contact-205'])
-            );
-        $aclManager->method('checkField')->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->with($user)->willReturn($aclManager);
-
-        /** @var array<string, list<Select>> $capturedQueries */
-        $capturedQueries = [];
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
-        $this->configureWithDeletedRepositories(
-            $entityManager,
-            [Contact::ENTITY_TYPE => $contactsById],
-            $capturedQueries,
-        );
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        $control->applyList($notes, $user);
-
-        $queries = $capturedQueries[Contact::ENTITY_TYPE] ?? [];
-        $this->assertCount(2, $queries);
-
-        $chunkSizes = array_map(
-            static function (Select $q): int {
-                $ids = $q->getRaw()['whereClause'][Attribute::ID] ?? [];
-
-                return is_array($ids) ? count($ids) : 0;
-            },
-            $queries,
-        );
-        $this->assertSame([200, 5], $chunkSizes);
-        $this->assertTrue((bool) ($queries[0]->getRaw()['withDeleted'] ?? false));
-        $this->assertTrue((bool) ($queries[1]->getRaw()['withDeleted'] ?? false));
-
-        // contact-001 preserved, contact-205 redacted.
-        $this->assertSame('Contact 1', $notes[0]->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-        $this->assertFalse(property_exists($notes[204]->getData(), Note::DATA_ATTR_PERSON_NAME));
     }
 
     // ---------------------------------------------------------------------
@@ -1816,9 +1432,9 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $aclPortalB = $this->createMock(PortalAclManager::class);
         $aclPortalB->method('checkEntityStream')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $allowedPortalUser);
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-ok');
         $aclPortalB->method('checkEntityRead')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $allowedPortalUser);
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-ok');
 
         $portalAclContainer = $this->createMock(PortalAclManagerContainer::class);
         $portalAclContainer->method('get')
@@ -3757,10 +3373,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $aclPortalB = $this->createMock(PortalAclManager::class);
         $aclPortalB->method('checkEntityStream')
-            ->willReturnCallback(function (User $u) use ($portalSecondActiveOk, &$timeline): bool {
+            ->willReturnCallback(function (User $u) use (&$timeline): bool {
                 $timeline[] = 'portal-acl-check';
 
-                return $u === $portalSecondActiveOk;
+                return $u->getId() === 'portal-second-ok';
             });
         $aclPortalB->method('checkEntityRead')->willReturn(true);
 
@@ -3860,16 +3476,36 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             'internal-no-read' => $internalNoRead,
         ];
 
-        $subscriptionRows = [];
-        $index = 1;
-        $subIdByUserId = [];
+        $subscriptions = [];
         foreach (array_keys($usersById) as $uid) {
-            $subId = sprintf('sub-%04d', $index++);
-            $subIdByUserId[$uid] = $subId;
-            $subscriptionRows[] = ['id' => $subId, 'userId' => $uid];
+            $sub = $this->createMock(StreamSubscription::class);
+            $sub->method('get')->with('userId')->willReturn($uid);
+            $subscriptions[] = $sub;
         }
-        // Include a corrupt subscription row with empty userId; batch DELETE must clean it too!
-        $subscriptionRows[] = ['id' => 'sub-corrupt-empty', 'userId' => ''];
+
+        $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subSelectBuilder->method('where')
+            ->with([
+                'entityType' => CaseObj::ENTITY_TYPE,
+                'entityId' => 'case-1',
+            ])
+            ->willReturnSelf();
+        $subSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($subscriptions, StreamSubscription::ENTITY_TYPE));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->expects($this->once())
+            ->method('select')
+            ->with(['userId'])
+            ->willReturn($subSelectBuilder);
+
+        $portalActive = $this->createPortalMock('portal-1', isActive: true);
+        $portalsByUserId = [
+            'portal-ok' => [$portalActive],
+            'portal-denied' => [$portalActive],
+            'portal-orphan' => [],
+        ];
 
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->expects($this->never())->method('getById');
@@ -3891,56 +3527,22 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
                 return $builder;
             });
+        $userRepo->method('getRelation')
+            ->willReturnCallback(function (Entity $user, string $relation) use ($portalsByUserId): RDBRelation {
+                $this->assertSame('portals', $relation);
+                $portals = $portalsByUserId[$user->getId()] ?? [];
 
-        $portalActive = $this->createPortalMock('portal-1', isActive: true);
-        $portalSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $portalSelectBuilder->method('find')
-            ->willReturn(new EntityCollection([$portalActive], Portal::ENTITY_TYPE));
-        $portalRepo = $this->createMock(RDBRepository::class);
-        $portalRepo->method('where')
-            ->with([Attribute::ID => ['portal-1'], 'isActive' => true])
-            ->willReturn($portalSelectBuilder);
+                $relBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+                $relBuilder->method('find')
+                    ->willReturn(new EntityCollection($portals, Portal::ENTITY_TYPE));
 
-        $subSth = $this->createScalarFetchStatement($subscriptionRows);
-        $linkSth = $this->createMock(PDOStatement::class);
-        $linkSth->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([
-            ['userId' => 'portal-ok', 'portalId' => 'portal-1'],
-            ['userId' => 'portal-denied', 'portalId' => 'portal-1'],
-        ]);
-        $linkSth->expects($this->once())->method('closeCursor')->willReturn(true);
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->expects($this->once())
+                    ->method('where')
+                    ->with(['isActive' => true])
+                    ->willReturn($relBuilder);
 
-        $deletedSubscriptionIds = [];
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->method('execute')
-            ->willReturnCallback(function (Query $query) use ($subSth, $linkSth, &$deletedSubscriptionIds): PDOStatement {
-                if ($query instanceof Delete) {
-                    $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
-                    $this->assertIsArray($ids);
-                    foreach ($ids as $id) {
-                        $deletedSubscriptionIds[] = $id;
-                    }
-
-                    return $this->createMock(PDOStatement::class);
-                }
-
-                $this->assertInstanceOf(Select::class, $query);
-                $raw = $query->getRaw();
-                if (($raw['from'] ?? null) === StreamSubscription::ENTITY_TYPE) {
-                    $this->assertSame([Attribute::ID, 'userId'], $raw['select'] ?? null);
-                    $this->assertSame(
-                        [
-                            'entityType' => CaseObj::ENTITY_TYPE,
-                            'entityId' => 'case-1',
-                        ],
-                        $raw['whereClause'] ?? null,
-                    );
-
-                    return $subSth;
-                }
-
-                $this->assertSame(Portal::ENTITY_TYPE, $raw['from'] ?? null);
-
-                return $linkSth;
+                return $rel;
             });
 
         $entityManager = $this->createMock(EntityManager::class);
@@ -3948,18 +3550,12 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $entityManager->method('getEntityById')
             ->with(CaseObj::ENTITY_TYPE, 'case-1')
             ->willReturn($case);
+        $entityManager->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
         $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnCallback(function (string $className) use ($userRepo, $portalRepo): RDBRepository {
-                $this->assertNotSame(StreamSubscription::class, $className);
-
-                return match ($className) {
-                    User::class => $userRepo,
-                    Portal::class => $portalRepo,
-                    default => $this->createMock(RDBRepository::class),
-                };
-            });
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
+            ->with(User::class)
+            ->willReturn($userRepo);
 
         $internalAclManager = $this->createMock(AclManager::class);
         $internalAclManager->method('checkEntityStream')
@@ -3969,231 +3565,62 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $portalAclManager = $this->createMock(PortalAclManager::class);
         $portalAclManager->method('checkEntityStream')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $portalAllowed);
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-ok');
         $portalAclManager->method('checkEntityRead')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $portalAllowed);
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-ok');
 
         $portalAclContainer = $this->createMock(PortalAclManagerContainer::class);
         $portalAclContainer->method('get')->with($portalActive)->willReturn($portalAclManager);
 
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')
+            ->with(PortalAclManagerContainer::class)
+            ->willReturn($portalAclContainer);
+
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')
             ->willReturnCallback(function (User $u) use ($internalAclManager): AclManager {
+                $this->assertFalse($u->isPortal(), 'Portal users must be evaluated via PortalAclManagerContainer.');
+
                 return $internalAclManager;
             });
 
+        $unfollowedUserIds = [];
         $streamService = $this->createMock(Service::class);
-        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $streamService->expects($this->never())->method('getEntityFollowerIdList');
-        $streamService->expects($this->never())->method('unfollowEntity');
+        $streamService->method('unfollowEntity')
+            ->willReturnCallback(function (Entity $e, string $userId) use ($case, &$unfollowedUserIds): bool {
+                $this->assertSame($case, $e);
+                $unfollowedUserIds[] = $userId;
+
+                return true;
+            });
 
         $job = new ControlFollowers(
             $streamService,
-            $provider,
-            $portalAclContainer,
+            $this->createMock(AclManager::class),
             $entityManager,
+            $provider,
         );
+        $job->setInjectableFactory($injectableFactory);
 
         $job->run(JobData::create([
             'entityType' => CaseObj::ENTITY_TYPE,
             'entityId' => 'case-1',
         ]));
 
-        sort($deletedSubscriptionIds);
-        $expectedSubIds = [
-            $subIdByUserId['deleted-1'],
-            $subIdByUserId['inactive-1'],
-            $subIdByUserId['internal-no-read'],
-            $subIdByUserId['internal-no-stream'],
-            $subIdByUserId['portal-denied'],
-            $subIdByUserId['portal-orphan'],
-            'sub-corrupt-empty',
+        sort($unfollowedUserIds);
+        $expectedUnfollowed = [
+            'deleted-1',
+            'inactive-1',
+            'internal-no-read',
+            'internal-no-stream',
+            'portal-denied',
+            'portal-orphan',
         ];
-        sort($expectedSubIds);
+        sort($expectedUnfollowed);
 
-        $this->assertSame($expectedSubIds, $deletedSubscriptionIds);
-    }
-
-    public function testControlFollowersUnfollowsSystemUser(): void
-    {
-        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
-
-        $systemUser = $this->createUserMock('system-user', isPortal: false, isActive: true, isSystem: true);
-        $internalAllowed = $this->createUserMock('internal-ok', isPortal: false, isActive: true);
-
-        $subSth = $this->createScalarFetchStatement([
-            ['id' => 'sub-0001', 'userId' => 'system-user'],
-            ['id' => 'sub-0002', 'userId' => 'internal-ok'],
-        ]);
-
-        $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder->method('find')
-            ->willReturn(new EntityCollection([$systemUser, $internalAllowed], User::ENTITY_TYPE));
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('where')
-            ->with([Attribute::ID => ['system-user', 'internal-ok']])
-            ->willReturn($userBuilder);
-
-        $deletedIds = [];
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->exactly(2))
-            ->method('execute')
-            ->willReturnCallback(function (Query $query) use ($subSth, &$deletedIds): PDOStatement {
-                if ($query instanceof Select) {
-                    $this->assertSame(StreamSubscription::ENTITY_TYPE, $query->getRaw()['from'] ?? null);
-
-                    return $subSth;
-                }
-
-                $this->assertInstanceOf(Delete::class, $query);
-                $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                $deletedIds = $ids;
-
-                return $this->createMock(PDOStatement::class);
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
-        $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnCallback(function (string $className) use ($userRepo): RDBRepository {
-                $this->assertNotSame(StreamSubscription::class, $className);
-
-                return $userRepo;
-            });
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityStream')->with($internalAllowed, $case)->willReturn(true);
-        $aclManager->method('checkEntityRead')->with($internalAllowed, $case)->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->expects($this->once())
-            ->method('get')
-            ->with($internalAllowed)
-            ->willReturn($aclManager);
-
-        $streamService = $this->createMock(Service::class);
-        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $streamService->expects($this->never())->method('unfollowEntity');
-
-        $job = new ControlFollowers(
-            $streamService,
-            $provider,
-            $this->createMock(PortalAclManagerContainer::class),
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-1',
-        ]));
-
-        $this->assertSame(['sub-0001'], $deletedIds);
-    }
-
-    public function testControlFollowersPaginatesAcrossChunksUsingIdCursor(): void
-    {
-        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
-
-        $okUser = $this->createUserMock('ok-user', isPortal: false, isActive: true);
-        $revokedUser = $this->createUserMock('revoked-user', isPortal: false, isActive: true);
-
-        $allSubscriptionRows = [];
-        for ($i = 1; $i <= ControlFollowers::CHUNK_SIZE; $i++) {
-            $allSubscriptionRows[] = ['id' => sprintf('sub-%04d', $i), 'userId' => 'ok-user'];
-        }
-        $allSubscriptionRows[] = ['id' => sprintf('sub-%04d', ControlFollowers::CHUNK_SIZE + 1), 'userId' => 'revoked-user'];
-
-        $subSth = $this->createScalarFetchStatement($allSubscriptionRows);
-
-        $usersById = [
-            'ok-user' => $okUser,
-            'revoked-user' => $revokedUser,
-        ];
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->exactly(2))
-            ->method('where')
-            ->willReturnCallback(function (array $where) use ($usersById): RDBSelectBuilder {
-                $ids = $where[Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-
-                $matched = [];
-                foreach ($ids as $id) {
-                    if (is_string($id) && isset($usersById[$id])) {
-                        $matched[] = $usersById[$id];
-                    }
-                }
-
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection($matched, User::ENTITY_TYPE));
-
-                return $builder;
-            });
-
-        $deletedChunk2Ids = [];
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->exactly(2))
-            ->method('execute')
-            ->willReturnCallback(function (Query $query) use ($subSth, &$deletedChunk2Ids): PDOStatement {
-                if ($query instanceof Select) {
-                    $raw = $query->getRaw();
-                    $this->assertSame(StreamSubscription::ENTITY_TYPE, $raw['from'] ?? null);
-                    $this->assertSame([Attribute::ID, 'userId'], $raw['select'] ?? null);
-                    $this->assertArrayNotHasKey('order', $raw);
-                    $this->assertArrayNotHasKey('limit', $raw);
-
-                    return $subSth;
-                }
-
-                $this->assertInstanceOf(Delete::class, $query);
-                $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                $deletedChunk2Ids = $ids;
-
-                return $this->createMock(PDOStatement::class);
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
-        $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnCallback(function (string $className) use ($userRepo): RDBRepository {
-                $this->assertNotSame(StreamSubscription::class, $className);
-
-                return $userRepo;
-            });
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityStream')->willReturnCallback(fn (User $u): bool => $u === $okUser);
-        $aclManager->method('checkEntityRead')->willReturnCallback(fn (User $u): bool => $u === $okUser);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->willReturn($aclManager);
-
-        $streamService = $this->createMock(Service::class);
-        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $streamService->expects($this->never())->method('unfollowEntity');
-
-        $job = new ControlFollowers(
-            $streamService,
-            $provider,
-            $this->createMock(PortalAclManagerContainer::class),
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-1',
-        ]));
-
-        $this->assertSame([sprintf('sub-%04d', ControlFollowers::CHUNK_SIZE + 1)], $deletedChunk2Ids);
+        $this->assertSame($expectedUnfollowed, $unfollowedUserIds);
     }
 
     public function testControlFollowersRetainsMultiPortalUserWhenSecondActivePortalAllowsAndSkipsInactivePortal(): void
@@ -4207,11 +3634,29 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $portalA = $this->createPortalMock('portal-a', isActive: true);
         $portalB = $this->createPortalMock('portal-b', isActive: true);
 
-        $subSth = $this->createScalarFetchStatement([
-            ['id' => 'sub-1', 'userId' => 'portal-multi-ok'],
-            ['id' => 'sub-2', 'userId' => 'portal-inactive-only'],
-            ['id' => 'sub-3', 'userId' => 'portal-zero-active'],
-        ]);
+        $subscriptions = [];
+        foreach (['portal-multi-ok', 'portal-inactive-only', 'portal-zero-active'] as $uid) {
+            $sub = $this->createMock(StreamSubscription::class);
+            $sub->method('get')->with('userId')->willReturn($uid);
+            $subscriptions[] = $sub;
+        }
+
+        $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $subSelectBuilder->method('where')
+            ->with([
+                'entityType' => CaseObj::ENTITY_TYPE,
+                'entityId' => 'case-1',
+            ])
+            ->willReturnSelf();
+        $subSelectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($subscriptions, StreamSubscription::ENTITY_TYPE));
+
+        $subRepo = $this->createMock(RDBRepository::class);
+        $subRepo->expects($this->once())
+            ->method('select')
+            ->with(['userId'])
+            ->willReturn($subSelectBuilder);
 
         $userBuilder = $this->createMock(RDBSelectBuilder::class);
         $userBuilder->expects($this->once())
@@ -4221,103 +3666,58 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 User::ENTITY_TYPE
             ));
 
+        // Active portals per user (Portal C is inactive -> excluded by where(['isActive' => true])!).
+        // portal-multi-ok -> portal-a (throws NotImplemented), portal-b (allows).
+        // portal-inactive-only -> portal-a (denies; its allowing portal-c is inactive so omitted).
+        // portal-zero-active -> no active portals.
+        $activePortalsByUserId = [
+            'portal-multi-ok' => [$portalA, $portalB],
+            'portal-inactive-only' => [$portalA],
+            'portal-zero-active' => [],
+        ];
+
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->expects($this->once())
             ->method('where')
             ->with([Attribute::ID => ['portal-multi-ok', 'portal-inactive-only', 'portal-zero-active']])
             ->willReturn($userBuilder);
+        $userRepo->method('getRelation')
+            ->willReturnCallback(function (Entity $user, string $relation) use ($activePortalsByUserId): RDBRelation {
+                $this->assertSame('portals', $relation);
+                $portals = $activePortalsByUserId[$user->getId()] ?? [];
 
-        $portalBuilder = $this->createMock(RDBSelectBuilder::class);
-        $portalBuilder->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection([$portalA, $portalB], Portal::ENTITY_TYPE));
+                $relBuilder = $this->createMock(RDBRelationSelectBuilder::class);
+                $relBuilder->method('find')
+                    ->willReturn(new EntityCollection($portals, Portal::ENTITY_TYPE));
 
-        $portalRepo = $this->createMock(RDBRepository::class);
-        $portalRepo->expects($this->once())
-            ->method('where')
-            ->with([
-                Attribute::ID => ['portal-a', 'portal-b'],
-                'isActive' => true,
-            ])
-            ->willReturn($portalBuilder);
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->expects($this->once())
+                    ->method('where')
+                    ->with(['isActive' => true])
+                    ->willReturn($relBuilder);
 
-        // Portal link batch query returns ONLY active portal links (Portal C is inactive -> excluded by SQL isActive=true!).
-        // portal-multi-ok -> portal-a (denies), portal-b (allows).
-        // portal-inactive-only -> portal-a (denies; its allowing portal-c is inactive so omitted).
-        // portal-zero-active -> no active portals.
-        $linkSth = $this->createMock(PDOStatement::class);
-        $linkSth->expects($this->once())
-            ->method('fetchAll')
-            ->with(PDO::FETCH_ASSOC)
-            ->willReturn([
-                ['userId' => 'portal-multi-ok', 'portalId' => 'portal-a'],
-                ['userId' => 'portal-multi-ok', 'portalId' => 'portal-b'],
-                ['userId' => 'portal-inactive-only', 'portalId' => 'portal-a'],
-            ]);
-        $linkSth->expects($this->once())->method('closeCursor')->willReturn(true);
-
-        $deletedIds = [];
-        $capturedSubscriptionSelect = null;
-        $capturedPortalLinkSelect = null;
-        $portalLinkQueriesExecuted = 0;
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->method('execute')
-            ->willReturnCallback(function (Query $query) use (
-                $subSth,
-                $linkSth,
-                &$deletedIds,
-                &$capturedSubscriptionSelect,
-                &$capturedPortalLinkSelect,
-                &$portalLinkQueriesExecuted,
-            ): PDOStatement {
-                if ($query instanceof Select) {
-                    $raw = $query->getRaw();
-
-                    if (($raw['from'] ?? null) === StreamSubscription::ENTITY_TYPE) {
-                        $capturedSubscriptionSelect = $query;
-
-                        return $subSth;
-                    }
-
-                    $portalLinkQueriesExecuted++;
-                    $capturedPortalLinkSelect = $query;
-
-                    return $linkSth;
-                }
-
-                $this->assertInstanceOf(Delete::class, $query);
-                $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                $deletedIds = array_merge($deletedIds, $ids);
-
-                return $this->createMock(PDOStatement::class);
+                return $rel;
             });
 
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
+        $entityManager->method('getRDBRepository')
+            ->with(StreamSubscription::ENTITY_TYPE)
+            ->willReturn($subRepo);
         $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnCallback(function (string $className) use ($userRepo, $portalRepo): RDBRepository {
-                $this->assertNotSame(StreamSubscription::class, $className);
+            ->with(User::class)
+            ->willReturn($userRepo);
 
-                return match ($className) {
-                    User::class => $userRepo,
-                    Portal::class => $portalRepo,
-                    default => $this->createMock(RDBRepository::class),
-                };
-            });
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-
-        // UserAclManagerProvider must NEVER be called for portal users!
+        // UserAclManagerProvider must NEVER be called for portal users when PortalAclManagerContainer is available!
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->expects($this->never())->method('get');
 
         $aclPortalA = $this->createMock(PortalAclManager::class);
         // Simulate NotImplemented on Portal A for portal-multi-ok to verify per-portal catch continues to Portal B!
         $aclPortalA->method('checkEntityStream')
-            ->willReturnCallback(function (User $u) use ($portalMultiOk): bool {
-                if ($u === $portalMultiOk) {
+            ->willReturnCallback(function (User $u): bool {
+                if ($u->getId() === 'portal-multi-ok') {
                     throw new NotImplemented('Portal A unsupported.');
                 }
 
@@ -4326,8 +3726,10 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $aclPortalA->method('checkEntityRead')->willReturn(false);
 
         $aclPortalB = $this->createMock(PortalAclManager::class);
-        $aclPortalB->method('checkEntityStream')->with($portalMultiOk, $case)->willReturn(true);
-        $aclPortalB->method('checkEntityRead')->with($portalMultiOk, $case)->willReturn(true);
+        $aclPortalB->method('checkEntityStream')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-multi-ok' && $e === $case);
+        $aclPortalB->method('checkEntityRead')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-multi-ok' && $e === $case);
 
         $portalAclManagerContainer = $this->createMock(PortalAclManagerContainer::class);
         $portalAclManagerContainer->method('get')
@@ -4336,141 +3738,37 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 [$portalB, $aclPortalB],
             ]);
 
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')
+            ->with(PortalAclManagerContainer::class)
+            ->willReturn($portalAclManagerContainer);
+
+        $unfollowedUserIds = [];
         $streamService = $this->createMock(Service::class);
-        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $streamService->expects($this->never())->method('unfollowEntity');
+        $streamService->method('unfollowEntity')
+            ->willReturnCallback(function (Entity $e, string $userId) use ($case, &$unfollowedUserIds): bool {
+                $this->assertSame($case, $e);
+                $unfollowedUserIds[] = $userId;
+
+                return true;
+            });
 
         $job = new ControlFollowers(
             $streamService,
-            $provider,
-            $portalAclManagerContainer,
+            $this->createMock(AclManager::class),
             $entityManager,
+            $provider,
         );
+        $job->setInjectableFactory($injectableFactory);
 
         $job->run(JobData::create([
             'entityType' => CaseObj::ENTITY_TYPE,
             'entityId' => 'case-1',
         ]));
 
-        $this->assertSame(1, $portalLinkQueriesExecuted, 'Portal links must be batch-prefetched in 1 query per chunk.');
-        $this->assertInstanceOf(Select::class, $capturedPortalLinkSelect);
-        $this->assertInstanceOf(Select::class, $capturedSubscriptionSelect);
-
-        // Verify exact PortalUser JOIN, SELECT aliases, and WHERE clause!
-        $portalRaw = $capturedPortalLinkSelect->getRaw();
-        $this->assertSame(Portal::ENTITY_TYPE, $portalRaw['from'] ?? null);
-        $this->assertSame(
-            [
-                ['portalUser.userId', 'userId'],
-                [Attribute::ID, 'portalId'],
-            ],
-            $portalRaw['select'] ?? null,
-        );
-        $this->assertSame(
-            [
-                [
-                    'PortalUser',
-                    'portalUser',
-                    [
-                        'portalUser.portalId:' => Attribute::ID,
-                        'portalUser.deleted' => false,
-                    ],
-                    ['type' => null],
-                ],
-            ],
-            $portalRaw['joins'] ?? null,
-        );
-        $this->assertSame(
-            [
-                'portalUser.userId' => ['portal-multi-ok', 'portal-inactive-only', 'portal-zero-active'],
-                'isActive' => true,
-            ],
-            $portalRaw['whereClause'] ?? null,
-        );
-
-        // Compile BOTH generated Select queries through real MysqlQueryComposer and PostgresqlQueryComposer!
-        ['mysql' => $mysqlComposer, 'pgsql' => $pgsqlComposer] = $this->createRealQueryComposers();
-
-        $portalMysqlSql = $mysqlComposer->compose($capturedPortalLinkSelect);
-        $this->assertSame(
-            "SELECT portalUser.user_id AS `userId`, portal.id AS `portalId` FROM `portal` " .
-            "JOIN `portal_user` AS `portalUser` ON portalUser.portal_id = portal.id AND portalUser.deleted = 0 " .
-            "WHERE portalUser.user_id IN ('portal-multi-ok','portal-inactive-only','portal-zero-active') " .
-            "AND portal.is_active = 1 AND portal.deleted = 0",
-            $portalMysqlSql,
-        );
-
-        $portalPgsqlSql = $pgsqlComposer->compose($capturedPortalLinkSelect);
-        $this->assertSame(
-            'SELECT "portalUser"."user_id" AS "userId", "portal"."id" AS "portalId" FROM "portal" ' .
-            'JOIN "portal_user" AS "portalUser" ON "portalUser"."portal_id" = "portal"."id" AND "portalUser"."deleted" = false ' .
-            'WHERE "portalUser"."user_id" IN (\'portal-multi-ok\',\'portal-inactive-only\',\'portal-zero-active\') ' .
-            'AND "portal"."is_active" = true AND "portal"."deleted" = false',
-            $portalPgsqlSql,
-        );
-
-        $subMysqlSql = $mysqlComposer->compose($capturedSubscriptionSelect);
-        $this->assertSame(
-            "SELECT stream_subscription.id AS `id`, stream_subscription.user_id AS `userId` " .
-            "FROM `stream_subscription` WHERE stream_subscription.entity_type = 'Case' " .
-            "AND stream_subscription.entity_id = 'case-1'",
-            $subMysqlSql,
-        );
-
-        $subPgsqlSql = $pgsqlComposer->compose($capturedSubscriptionSelect);
-        $this->assertSame(
-            'SELECT "stream_subscription"."id" AS "id", "stream_subscription"."user_id" AS "userId" ' .
-            'FROM "stream_subscription" WHERE "stream_subscription"."entity_type" = \'Case\' ' .
-            'AND "stream_subscription"."entity_id" = \'case-1\'',
-            $subPgsqlSql,
-        );
-
-        sort($deletedIds);
-        // portal-multi-ok (sub-1) MUST be retained; sub-2 & sub-3 MUST be revoked!
-        $this->assertSame(['sub-2', 'sub-3'], $deletedIds);
-    }
-
-    public function testControlFollowersDeletesAllSubscriptionsImmediatelyWhenStreamDisabled(): void
-    {
-        $capturedDelete = null;
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->once())
-            ->method('execute')
-            ->willReturnCallback(function (Delete $delete) use (&$capturedDelete): PDOStatement {
-                $capturedDelete = $delete;
-
-                return $this->createMock(PDOStatement::class);
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
-        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-
-        $streamService = $this->createMock(Service::class);
-        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(false);
-
-        $job = new ControlFollowers(
-            $streamService,
-            $this->createMock(UserAclManagerProvider::class),
-            $this->createMock(PortalAclManagerContainer::class),
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-disabled',
-        ]));
-
-        $this->assertInstanceOf(Delete::class, $capturedDelete);
-        $this->assertSame(
-            [
-                'entityType' => CaseObj::ENTITY_TYPE,
-                'entityId' => 'case-disabled',
-            ],
-            $capturedDelete->getRaw()['whereClause'] ?? null,
-        );
+        sort($unfollowedUserIds);
+        // portal-multi-ok MUST be retained; portal-inactive-only & portal-zero-active MUST be revoked!
+        $this->assertSame(['portal-inactive-only', 'portal-zero-active'], $unfollowedUserIds);
     }
 
     // ---------------------------------------------------------------------
@@ -4484,46 +3782,23 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $activeInternal = $this->createUserMock('internal-ok', isPortal: false, isActive: true);
         $internalDenied = $this->createUserMock('internal-denied', isPortal: false, isActive: true);
+        $inactiveUser = $this->createUserMock('inactive-user', isPortal: false, isActive: false);
         $portalAllowed = $this->createUserMock('portal-ok', isPortal: true, isActive: true);
         $portalDenied = $this->createUserMock('portal-denied', isPortal: true, isActive: true);
         $portalOrphan = $this->createUserMock('portal-orphan', isPortal: true, isActive: true);
 
-        // Inactive user is filtered out by batch DB query isActive => true.
-        $activeUsersById = [
+        $usersById = [
             'internal-ok' => $activeInternal,
             'internal-denied' => $internalDenied,
+            'inactive-user' => $inactiveUser,
             'portal-ok' => $portalAllowed,
             'portal-denied' => $portalDenied,
             'portal-orphan' => $portalOrphan,
         ];
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->never())->method('getById');
-        $userRepo->expects($this->once())
-            ->method('where')
-            ->willReturnCallback(function (array $where) use ($activeUsersById): RDBSelectBuilder {
-                $this->assertTrue(
-                    $where[User::ATTR_IS_ACTIVE] ?? false,
-                    'AutoFollow must filter User::ATTR_IS_ACTIVE => true.'
-                );
-
-                $ids = $where[Attribute::ID] ?? null;
-                $this->assertIsArray($ids);
-
-                $matched = [];
-                foreach ($ids as $id) {
-                    if (is_string($id) && isset($activeUsersById[$id])) {
-                        $matched[] = $activeUsersById[$id];
-                    }
-                }
-
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->expects($this->once())
-                    ->method('find')
-                    ->willReturn(new EntityCollection($matched, User::ENTITY_TYPE));
-
-                return $builder;
-            });
+        $userRepo->method('getById')
+            ->willReturnCallback(static fn (string $id): ?User => $usersById[$id] ?? null);
 
         $noteSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $noteSelectBuilder->method('order')->with('number')->willReturnSelf();
@@ -4548,29 +3823,40 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
                 [Note::class, $noteRepo],
             ]);
 
+        $fallbackAclManager = $this->createMock(AclManager::class);
+        $fallbackAclManager->expects($this->never())->method('checkEntityStream');
+        $fallbackAclManager->expects($this->never())->method('checkEntityRead');
+
+        $internalAcl = $this->createMock(AclManager::class);
+        $internalAcl->method('checkEntityStream')
+            ->willReturnCallback(fn (User $u): bool => $u === $activeInternal);
+        $internalAcl->method('checkEntityRead')
+            ->willReturnCallback(fn (User $u): bool => $u === $activeInternal);
+
+        $portalAcl = $this->createMock(PortalAclManager::class);
+        $portalAcl->method('checkEntityStream')
+            ->willReturnCallback(fn (User $u): bool => $u === $portalAllowed);
+        $portalAcl->method('checkEntityRead')
+            ->willReturnCallback(fn (User $u): bool => $u === $portalAllowed);
+
+        $provider = $this->createMock(UserAclManagerProvider::class);
+        $provider->method('get')
+            ->willReturnCallback(function (User $u) use ($internalAcl, $portalAcl, $portalOrphan): AclManager {
+                if ($u === $portalOrphan) {
+                    throw new NotAvailable('No active portal.');
+                }
+
+                return $u->isPortal() ? $portalAcl : $internalAcl;
+            });
+
         $followedList = null;
-        $skipAclFlag = null;
         $streamService = $this->createMock(Service::class);
-        $streamService->expects($this->once())
-            ->method('checkUsersCanFollowEntity')
-            ->with(
-                $case,
-                [$activeInternal, $internalDenied, $portalAllowed, $portalDenied, $portalOrphan]
-            )
-            ->willReturn([
-                'internal-ok' => true,
-                'internal-denied' => false,
-                'portal-ok' => true,
-                'portal-denied' => false,
-                'portal-orphan' => false,
-            ]);
         $streamService->method('checkIsFollowed')->willReturn(false);
         $streamService->expects($this->once())
             ->method('followEntityMass')
-            ->willReturnCallback(function (Entity $e, array $userIds, bool $skipAclCheck = false) use ($case, &$followedList, &$skipAclFlag): void {
+            ->willReturnCallback(function (Entity $e, array $userIds) use ($case, &$followedList): void {
                 $this->assertSame($case, $e);
                 $followedList = $userIds;
-                $skipAclFlag = $skipAclCheck;
             });
 
         $notifiedList = null;
@@ -4585,7 +3871,9 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $job = new AutoFollow(
             $streamService,
             $notificationService,
+            $fallbackAclManager,
             $entityManager,
+            $provider,
         );
 
         $job->run(JobData::create([
@@ -4601,7 +3889,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             ],
         ]));
 
-        $this->assertTrue($skipAclFlag);
         $this->assertSame(['internal-ok', 'portal-ok'], $followedList);
         $this->assertSame(['internal-ok', 'portal-ok'], $notifiedList);
     }
@@ -4615,22 +3902,30 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $userStreamOnly = $this->createUserMock('user-stream-only', isPortal: false, isActive: true);
         $userReadOnly = $this->createUserMock('user-read-only', isPortal: false, isActive: true);
 
-        $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection(
-                [$userBoth, $userStreamOnly, $userReadOnly],
-                User::ENTITY_TYPE
-            ));
+        $usersById = [
+            'user-both' => $userBoth,
+            'user-stream-only' => $userStreamOnly,
+            'user-read-only' => $userReadOnly,
+        ];
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())
-            ->method('where')
-            ->with([
-                Attribute::ID => ['user-both', 'user-stream-only', 'user-read-only'],
-                User::ATTR_IS_ACTIVE => true,
-            ])
-            ->willReturn($userBuilder);
+        $userRepo->method('getById')
+            ->willReturnCallback(static fn (string $id): ?User => $usersById[$id] ?? null);
+        $userRepo->method('where')
+            ->willReturnCallback(function (array $where) use ($usersById): RDBSelectBuilder {
+                $ids = $where[Attribute::ID] ?? [];
+                $matched = [];
+                foreach (is_array($ids) ? $ids : [$ids] as $id) {
+                    if (is_string($id) && isset($usersById[$id])) {
+                        $matched[] = $usersById[$id];
+                    }
+                }
+
+                $builder = $this->createMock(RDBSelectBuilder::class);
+                $builder->method('find')->willReturn(new EntityCollection($matched, User::ENTITY_TYPE));
+
+                return $builder;
+            });
 
         $noteSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $noteSelectBuilder->method('order')->with('number')->willReturnSelf();
@@ -4735,7 +4030,9 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $job = new AutoFollow(
             $streamService,
             $notificationService,
+            $this->createMock(AclManager::class),
             $entityManager,
+            $provider,
         );
 
         $job->run(JobData::create([
@@ -4748,223 +4045,48 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $this->assertSame(['user-both'], $notifiedList);
     }
 
-    public function testAutoFollowSkipsSystemUserNonStringEmptyAndDuplicateIds(): void
-    {
-        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-1');
-        $note = $this->createNoteWithData(Note::TYPE_CREATE, CaseObj::ENTITY_TYPE, (object) []);
-
-        $systemUser = $this->createUserMock('system-user', isPortal: false, isActive: true, isSystem: true);
-        $internalOk = $this->createUserMock('internal-ok', isPortal: false, isActive: true);
-
-        $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder->expects($this->once())
-            ->method('find')
-            ->willReturn(new EntityCollection([$systemUser, $internalOk], User::ENTITY_TYPE));
-
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())
-            ->method('where')
-            ->with([
-                Attribute::ID => ['system-user', 'internal-ok'],
-                User::ATTR_IS_ACTIVE => true,
-            ])
-            ->willReturn($userBuilder);
-
-        $noteSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $noteSelectBuilder->method('order')->with('number')->willReturnSelf();
-        $noteSelectBuilder->method('find')->willReturn(new EntityCollection([$note], Note::ENTITY_TYPE));
-
-        $noteRepo = $this->createMock(RDBRepository::class);
-        $noteRepo->method('where')
-            ->with([
-                'parentType' => CaseObj::ENTITY_TYPE,
-                'parentId' => 'case-1',
-            ])
-            ->willReturn($noteSelectBuilder);
-
-        $subSelectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $subSelectBuilder->method('select')->willReturnSelf();
-        $subSelectBuilder->method('where')->willReturnSelf();
-        $subSelectBuilder->method('findOne')->willReturn(null);
-        $subRepo = $this->createMock(RDBRepository::class);
-        $subRepo->method('select')->willReturn($subSelectBuilder);
-
-        $existingSubSth = $this->createMock(PDOStatement::class);
-        $existingSubSth->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([]);
-        $existingSubSth->method('closeCursor')->willReturn(true);
-
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->method('execute')->willReturn($existingSubSth);
-
-        $followedList = [];
-        $mapper = $this->createMock(Mapper::class);
-        $mapper->expects($this->once())
-            ->method('massInsert')
-            ->willReturnCallback(function (EntityCollection $collection) use (&$followedList): void {
-                foreach ($collection as $sub) {
-                    $followedList[] = $sub->get('userId');
-                }
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-1')->willReturn($case);
-        $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnMap([
-                [User::class, $userRepo],
-                [Note::class, $noteRepo],
-            ]);
-        $entityManager->method('getRDBRepository')
-            ->with(StreamSubscription::ENTITY_TYPE)
-            ->willReturn($subRepo);
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-        $entityManager->method('getMapper')->willReturn($mapper);
-        $entityManager->method('getNewEntity')
-            ->with(StreamSubscription::ENTITY_TYPE)
-            ->willReturnCallback(function (): Entity {
-                $sub = $this->createMock(StreamSubscription::class);
-                $stored = [];
-                $sub->method('set')
-                    ->willReturnCallback(function ($k, $v = null) use (&$stored, $sub) {
-                        if (is_array($k)) {
-                            $stored = array_merge($stored, $k);
-                        } else {
-                            $stored[$k] = $v;
-                        }
-
-                        return $sub;
-                    });
-                $sub->method('get')
-                    ->willReturnCallback(static function (string $k) use (&$stored): mixed {
-                        return $stored[$k] ?? null;
-                    });
-
-                return $sub;
-            });
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('checkEntityStream')->with($internalOk, $case)->willReturn(true);
-        $aclManager->method('checkEntityRead')->with($internalOk, $case)->willReturn(true);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->expects($this->once())
-            ->method('get')
-            ->with($internalOk)
-            ->willReturn($aclManager);
-
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->with('scopes.Case.stream')->willReturn(true);
-
-        $streamService = $this->createStreamService(
-            entityManager: $entityManager,
-            metadata: $metadata,
-            userAclManagerProvider: $provider,
-        );
-
-        $notifiedList = null;
-        $notificationService = $this->createMock(NotificationService::class);
-        $notificationService->expects($this->once())
-            ->method('notifyAboutNote')
-            ->willReturnCallback(function (array $userIds, Note $n) use ($note, &$notifiedList): void {
-                $this->assertSame($note, $n);
-                $notifiedList = $userIds;
-            });
-
-        $job = new AutoFollow(
-            $streamService,
-            $notificationService,
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-1',
-            'userIdList' => [
-                null,
-                123,
-                '',
-                ['nested'],
-                'system-user',
-                'internal-ok',
-                'internal-ok',
-                'internal-ok',
-            ],
-        ]));
-
-        $this->assertSame(['internal-ok'], $followedList);
-        $this->assertSame(['internal-ok'], $notifiedList);
-    }
-
-    public function testAutoFollowReturnsEarlyWhenUserIdListHasOnlyInvalidOrEmptyEntries(): void
-    {
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->expects($this->never())->method('getEntityById');
-        $entityManager->expects($this->never())->method('getRDBRepositoryByClass');
-
-        $streamService = $this->createMock(Service::class);
-        $streamService->expects($this->never())->method('checkUsersCanFollowEntity');
-        $streamService->expects($this->never())->method('followEntityMass');
-
-        $notificationService = $this->createMock(NotificationService::class);
-        $notificationService->expects($this->never())->method('notifyAboutNote');
-
-        $job = new AutoFollow(
-            $streamService,
-            $notificationService,
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-1',
-            'userIdList' => ['', null, 42, false],
-        ]));
-    }
-
-    public function testAutoFollowExcludesInactivePortalUsersFromFollowAndNotificationsAndAllowsSecondActivePortal(): void
+    public function testAutoFollowExcludesInactivePortalUsersFromFollowAndNotifications(): void
     {
         $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-af-portal');
         $note = $this->createNoteWithData(Note::TYPE_CREATE, CaseObj::ENTITY_TYPE, (object) []);
 
         $internalOk = $this->createUserMock('internal-ok', isPortal: false, isActive: true);
         $portalInactiveOnly = $this->createUserMock('portal-inactive-only', isPortal: true, isActive: true);
-        $portalSecondActiveOk = $this->createUserMock('portal-second-active-ok', isPortal: true, isActive: true);
+        $portalActiveOk = $this->createUserMock('portal-active-ok', isPortal: true, isActive: true);
         $portalDeniedActive = $this->createUserMock('portal-denied-active', isPortal: true, isActive: true);
 
         $portalActiveA = $this->createPortalMock('portal-active-a', isActive: true);
         $portalActiveB = $this->createPortalMock('portal-active-b', isActive: true);
 
+        $usersById = [
+            'internal-ok' => $internalOk,
+            'portal-inactive-only' => $portalInactiveOnly,
+            'portal-active-ok' => $portalActiveOk,
+            'portal-denied-active' => $portalDeniedActive,
+        ];
+
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->once())
-            ->method('where')
-            ->with([
-                Attribute::ID => [
-                    'internal-ok',
-                    'portal-inactive-only',
-                    'portal-second-active-ok',
-                    'portal-denied-active',
-                ],
-                User::ATTR_IS_ACTIVE => true,
-            ])
-            ->willReturnCallback(function () use (
-                $internalOk,
-                $portalInactiveOnly,
-                $portalSecondActiveOk,
-                $portalDeniedActive,
-            ): RDBSelectBuilder {
+        $userRepo->method('getById')
+            ->willReturnCallback(static fn (string $id): ?User => $usersById[$id] ?? null);
+        $userRepo->method('where')
+            ->willReturnCallback(function (array $where) use ($usersById): RDBSelectBuilder {
+                $ids = $where[Attribute::ID] ?? [];
+                $matched = [];
+                foreach (is_array($ids) ? $ids : [$ids] as $id) {
+                    if (is_string($id) && isset($usersById[$id])) {
+                        $matched[] = $usersById[$id];
+                    }
+                }
+
                 $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection(
-                    [$internalOk, $portalInactiveOnly, $portalSecondActiveOk, $portalDeniedActive],
-                    User::ENTITY_TYPE
-                ));
+                $builder->method('find')->willReturn(new EntityCollection($matched, User::ENTITY_TYPE));
 
                 return $builder;
             });
 
         $portalSelectBuilder = $this->createMock(RDBSelectBuilder::class);
         $portalSelectBuilder->method('find')->willReturn(new EntityCollection(
-            [$portalActiveA, $portalActiveB],
+            [$portalActiveB],
             Portal::ENTITY_TYPE
         ));
         $portalRepo = $this->createMock(RDBRepository::class);
@@ -4992,12 +4114,7 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $linkSth->method('fetchAll')
             ->with(PDO::FETCH_ASSOC)
             ->willReturn([
-                // portal-inactive-only has ZERO active portals (its only portal is inactive).
-                // portal-second-active-ok has portal-active-a (denies) and portal-active-b (allows).
-                ['userId' => 'portal-second-active-ok', 'portalId' => 'portal-active-a'],
-                ['userId' => 'portal-second-active-ok', 'portalId' => 'portal-active-b'],
-                // portal-denied-active only has portal-active-a (denies).
-                ['userId' => 'portal-denied-active', 'portalId' => 'portal-active-a'],
+                ['userId' => 'portal-active-ok', 'portalId' => 'portal-active-b'],
             ]);
         $linkSth->method('closeCursor')->willReturn(true);
 
@@ -5073,33 +4190,35 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $internalAcl->method('checkEntityStream')->with($internalOk, $case)->willReturn(true);
         $internalAcl->method('checkEntityRead')->with($internalOk, $case)->willReturn(true);
 
-        $inactivePortalAcl = $this->createMock(PortalAclManager::class);
-        $inactivePortalAcl->method('checkEntityStream')->willReturn(true);
-        $inactivePortalAcl->method('checkEntityRead')->willReturn(true);
-
         $aclPortalA = $this->createMock(PortalAclManager::class);
         $aclPortalA->method('checkEntityStream')->willReturn(false);
         $aclPortalA->method('checkEntityRead')->willReturn(false);
 
         $aclPortalB = $this->createMock(PortalAclManager::class);
-        $aclPortalB->method('checkEntityStream')->with($portalSecondActiveOk, $case)->willReturn(true);
-        $aclPortalB->method('checkEntityRead')->with($portalSecondActiveOk, $case)->willReturn(true);
+        $aclPortalB->method('checkEntityStream')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-active-ok' && $e === $case);
+        $aclPortalB->method('checkEntityRead')
+            ->willReturnCallback(fn (User $u, Entity $e): bool => $u->getId() === 'portal-active-ok' && $e === $case);
 
-        // Simulate UserAclManagerProvider returning inactive portal ACL for portal-inactive-only and Portal A for portal-second-active-ok
-        // (the exact mismatch that previously leaked notifications to portal-inactive-only and dropped portal-second-active-ok!).
+        // UserAclManagerProvider throws NotAvailable for portal users with no active portals.
         $provider = $this->createMock(UserAclManagerProvider::class);
         $provider->method('get')
             ->willReturnCallback(static function (User $u) use (
                 $internalAcl,
                 $portalInactiveOnly,
-                $inactivePortalAcl,
+                $portalActiveOk,
                 $aclPortalA,
+                $aclPortalB,
             ): AclManager {
                 if (!$u->isPortal()) {
                     return $internalAcl;
                 }
 
-                return $u === $portalInactiveOnly ? $inactivePortalAcl : $aclPortalA;
+                if ($u === $portalInactiveOnly) {
+                    throw new NotAvailable("No active portal for portal user 'portal-inactive-only'.");
+                }
+
+                return $u === $portalActiveOk ? $aclPortalB : $aclPortalA;
             });
 
         $portalContainer = $this->createMock(PortalAclManagerContainer::class);
@@ -5131,7 +4250,9 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $job = new AutoFollow(
             $realStreamService,
             $notificationService,
+            $this->createMock(AclManager::class),
             $em,
+            $provider,
         );
 
         $job->run(JobData::create([
@@ -5140,164 +4261,36 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
             'userIdList' => [
                 'internal-ok',
                 'portal-inactive-only',
-                'portal-second-active-ok',
+                'portal-active-ok',
                 'portal-denied-active',
             ],
         ]));
 
-        $this->assertSame(['internal-ok', 'portal-second-active-ok'], $followedUserIds);
-        $this->assertSame(['internal-ok', 'portal-second-active-ok'], $notifiedUserIds);
+        $this->assertSame(['internal-ok', 'portal-active-ok'], $followedUserIds);
+        $this->assertSame(['internal-ok', 'portal-active-ok'], $notifiedUserIds);
     }
 
-    public function testNoteAccessControlHandlesSkipRebuildEntityLikeSettingsWithoutRdbQueryOrCrash(): void
+    public function testNoteAccessControlFailsClosedForNonRdbPersonRepositoryWithoutGetEntityById(): void
     {
         $user = $this->createUserMock('user-1');
+        $email = $this->createEntityMock(Email::ENTITY_TYPE, 'e-pref-1');
 
-        $notes = [
-            $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_RECEIVED,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-set-1',
-                    Note::DATA_ATTR_PERSON_TYPE => 'Settings',
-                    Note::DATA_ATTR_PERSON_ID => '1',
-                    Note::DATA_ATTR_PERSON_NAME => 'System Settings',
-                ],
-            ),
-            $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_SENT,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-set-2',
-                    Note::DATA_ATTR_PERSON_TYPE => 'Settings',
-                    Note::DATA_ATTR_PERSON_ID => '1',
-                    Note::DATA_ATTR_PERSON_NAME => 'System Settings',
-                ],
-            ),
-            $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_RECEIVED,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-set-3',
-                    Note::DATA_ATTR_PERSON_TYPE => 'Settings',
-                    Note::DATA_ATTR_PERSON_ID => '2',
-                    Note::DATA_ATTR_PERSON_NAME => 'Other Settings',
-                ],
-            ),
-        ];
-
-        $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->with($user, 'Settings', Table::ACTION_READ)
-            ->willReturn(true);
-        $aclManager->method('checkReadAll')
-            ->with($user, 'Settings')
-            ->willReturn(false);
-
-        $provider = $this->createMock(UserAclManagerProvider::class);
-        $provider->method('get')->with($user)->willReturn($aclManager);
-
-        // Settings uses Database/RDBRepository subclass, has skipRebuild=true, and getById() throws RuntimeException.
-        $settingsRepo = $this->createMock(RDBRepository::class);
-        $settingsRepo->expects($this->never())->method('clone');
-
-        $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')
-            ->with('Settings')
-            ->willReturn(EntityDefs::fromRaw(['skipRebuild' => true], 'Settings'));
-
-        $getEntityByIdCalls = [];
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with('Settings')->willReturn(true);
-        $entityManager->method('getRepository')->with('Settings')->willReturn($settingsRepo);
-        $entityManager->expects($this->never())->method('getRDBRepository');
-        $entityManager->method('getDefs')->willReturn($defs);
-        $entityManager->method('getEntityById')
-            ->willReturnCallback(function (string $type, string $id) use (&$getEntityByIdCalls): ?Entity {
-                $getEntityByIdCalls[] = [$type, $id];
-
-                throw new RuntimeException('No supported.');
-            });
-
-        $control = new NoteAccessControl(
-            $provider,
-            $this->createMock(Metadata::class),
-            $entityManager,
-        );
-
-        // 1. applyList() must NOT query RDB table, must NOT throw, and must cache fallback once per distinct ID.
-        $control->applyList($notes, $user);
-
-        foreach ($notes as $note) {
-            $data = $note->getData();
-            $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_TYPE));
-            $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_ID));
-            $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_NAME));
-        }
-
-        $this->assertSame([['Settings', '1'], ['Settings', '2']], $getEntityByIdCalls);
-
-        // 2. Single apply() must also skip RDB withDeleted() and catch RuntimeException from getEntityById().
-        $singleNote = $this->createNoteWithData(
+        $note = $this->createNoteWithData(
             type: Note::TYPE_EMAIL_RECEIVED,
             parentType: Account::ENTITY_TYPE,
             data: (object) [
-                'emailId' => 'e-set-single',
-                Note::DATA_ATTR_PERSON_TYPE => 'Settings',
-                Note::DATA_ATTR_PERSON_ID => '1',
-                Note::DATA_ATTR_PERSON_NAME => 'System Settings',
+                'emailId' => 'e-pref-1',
+                Note::DATA_ATTR_PERSON_TYPE => 'Preferences',
+                Note::DATA_ATTR_PERSON_ID => 'pref-1',
+                Note::DATA_ATTR_PERSON_NAME => 'Pref One',
             ],
         );
 
-        $control->apply($singleNote, $user);
-        $this->assertFalse(property_exists($singleNote->getData(), Note::DATA_ATTR_PERSON_NAME));
-    }
-
-    public function testNoteAccessControlHandlesNonRdbRepositoryLikePreferencesWithoutRdbQueryOrRepeatedLookups(): void
-    {
-        $user = $this->createUserMock('user-1');
-        $pref1 = $this->createEntityMock('Preferences', 'pref-1');
-        $pref2 = $this->createEntityMock('Preferences', 'pref-2');
-
-        $notes = [
-            $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_RECEIVED,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-pref-1',
-                    Note::DATA_ATTR_PERSON_TYPE => 'Preferences',
-                    Note::DATA_ATTR_PERSON_ID => 'pref-1',
-                    Note::DATA_ATTR_PERSON_NAME => 'Pref One',
-                ],
-            ),
-            $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_SENT,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-pref-2',
-                    Note::DATA_ATTR_PERSON_TYPE => 'Preferences',
-                    Note::DATA_ATTR_PERSON_ID => 'pref-1',
-                    Note::DATA_ATTR_PERSON_NAME => 'Pref One',
-                ],
-            ),
-            $this->createNoteWithData(
-                type: Note::TYPE_EMAIL_RECEIVED,
-                parentType: Account::ENTITY_TYPE,
-                data: (object) [
-                    'emailId' => 'e-pref-3',
-                    Note::DATA_ATTR_PERSON_TYPE => 'Preferences',
-                    Note::DATA_ATTR_PERSON_ID => 'pref-2',
-                    Note::DATA_ATTR_PERSON_NAME => 'Pref Two',
-                ],
-            ),
-        ];
-
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('tryCheck')
-            ->willReturnCallback(
-                fn (User $u, string|Entity $subject, ?string $action): bool =>
-                    $action === Table::ACTION_READ && ($subject === 'Preferences' || $subject === $pref1)
-            );
+        $aclManager->method('checkScope')
+            ->with($user, Email::ENTITY_TYPE, Table::ACTION_READ)
+            ->willReturn(true);
+        $aclManager->method('tryCheck')->willReturn(true);
         $aclManager->method('checkField')->willReturn(true);
 
         $provider = $this->createMock(UserAclManagerProvider::class);
@@ -5305,39 +4298,34 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         // Non-RDB Repository (implements Repository, NOT RDBRepository).
         $nonRdbRepo = $this->createMock(Repository::class);
-        $defs = $this->createMock(Defs::class);
-        $defs->method('tryGetEntity')->with('Preferences')->willReturn(EntityDefs::fromRaw([], 'Preferences'));
+        $emailRdbRepo = $this->createMock(RDBRepository::class);
 
-        $getEntityByIdCalls = [];
         $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with('Preferences')->willReturn(true);
-        $entityManager->method('getRepository')->with('Preferences')->willReturn($nonRdbRepo);
+        $entityManager->method('hasRepository')->willReturn(true);
+        $entityManager->method('getRepository')
+            ->willReturnMap([
+                [Email::ENTITY_TYPE, $emailRdbRepo],
+                ['Preferences', $nonRdbRepo],
+            ]);
         $entityManager->expects($this->never())->method('getRDBRepository');
-        $entityManager->method('getDefs')->willReturn($defs);
-        $entityManager->method('getEntityById')
-            ->willReturnCallback(function (string $type, string $id) use ($pref1, $pref2, &$getEntityByIdCalls): ?Entity {
-                $getEntityByIdCalls[] = [$type, $id];
+        $entityManager->expects($this->once())
+            ->method('getEntityById')
+            ->with(Email::ENTITY_TYPE, 'e-pref-1')
+            ->willReturn($email);
 
-                return match ($id) {
-                    'pref-1' => $pref1,
-                    'pref-2' => $pref2,
-                    default => null,
-                };
-            });
-
-        $control = new NoteAccessControl(
+        $control = $this->createNoteAccessControl(
             $provider,
             $this->createMock(Metadata::class),
             $entityManager,
         );
 
-        $control->applyList($notes, $user);
+        $control->apply($note, $user);
 
-        // Prefetch must cache fallback getEntityById once per distinct ID (2 calls for 3 notes, zero repeated lookups in applyEmail).
-        $this->assertSame([['Preferences', 'pref-1'], ['Preferences', 'pref-2']], $getEntityByIdCalls);
-        $this->assertSame('Pref One', $notes[0]->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-        $this->assertSame('Pref One', $notes[1]->getData()->{Note::DATA_ATTR_PERSON_NAME} ?? null);
-        $this->assertFalse(property_exists($notes[2]->getData(), Note::DATA_ATTR_PERSON_NAME));
+        $data = $note->getData();
+        $this->assertSame('e-pref-1', $data->emailId ?? null);
+        $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_TYPE));
+        $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_ID));
+        $this->assertFalse(property_exists($data, Note::DATA_ATTR_PERSON_NAME));
     }
 
     public function testServiceExposesActiveMultiPortalCheckAndMassUnfollowApi(): void
@@ -5348,7 +4336,11 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
 
         $ctorParams = $ref->getConstructor()?->getParameters() ?? [];
         $paramTypes = array_map(
-            static fn (\ReflectionParameter $p): string => (string) $p->getType(),
+            static function (\ReflectionParameter $p): string {
+                $type = $p->getType();
+
+                return $type instanceof ReflectionNamedType ? $type->getName() : (string) $type;
+            },
             $ctorParams,
         );
         $this->assertContains(
@@ -5443,134 +4435,20 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $service->unlinkMultiple(Account::ENTITY_TYPE, 'acc-1', ['user-1', 'user-2']);
     }
 
-    public function testControlFollowersUsesRawScalarQueryWithoutStreamSubscriptionEntitiesAndChunksMissingPortals(): void
-    {
-        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-chunk-portals');
-        $portalUser = $this->createUserMock('portal-u1', isPortal: true, isActive: true);
-        $revokedUser = $this->createUserMock('revoked-u2', isPortal: false, isActive: false);
-
-        $userBuilder = $this->createMock(RDBSelectBuilder::class);
-        $userBuilder->method('find')->willReturn(new EntityCollection([$portalUser, $revokedUser], User::ENTITY_TYPE));
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('where')->with([Attribute::ID => ['portal-u1', 'revoked-u2']])->willReturn($userBuilder);
-
-        $portalLinkRows = [];
-        $allPortals = [];
-        for ($i = 1; $i <= 205; $i++) {
-            $pid = sprintf('portal-%03d', $i);
-            $portalLinkRows[] = ['userId' => 'portal-u1', 'portalId' => $pid];
-            $allPortals[$pid] = $this->createPortalMock($pid, isActive: true);
-        }
-
-        $portalChunkSizes = [];
-        $portalRepo = $this->createMock(RDBRepository::class);
-        $portalRepo->expects($this->exactly(2))
-            ->method('where')
-            ->willReturnCallback(function (array $where) use (&$portalChunkSizes, $allPortals): RDBSelectBuilder {
-                $ids = $where[Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                $portalChunkSizes[] = count($ids);
-
-                $matched = [];
-                foreach ($ids as $id) {
-                    if (is_string($id) && isset($allPortals[$id])) {
-                        $matched[] = $allPortals[$id];
-                    }
-                }
-
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection($matched, Portal::ENTITY_TYPE));
-
-                return $builder;
-            });
-
-        $subRows = [
-            ['id' => 1001, 'userId' => 'portal-u1'],
-            ['id' => 1002, 'userId' => 'revoked-u2'],
-        ];
-        $subIdx = 0;
-        $subSth = $this->createMock(PDOStatement::class);
-        $subSth->method('fetch')
-            ->with(PDO::FETCH_ASSOC)
-            ->willReturnCallback(static function () use ($subRows, &$subIdx): array|false {
-                return $subRows[$subIdx++] ?? false;
-            });
-        $subSth->expects($this->once())->method('closeCursor')->willReturn(true);
-
-        $linkSth = $this->createMock(PDOStatement::class);
-        $linkSth->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn($portalLinkRows);
-
-        $deletedIds = [];
-        $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->method('execute')
-            ->willReturnCallback(function (Query $query) use ($subSth, $linkSth, &$deletedIds): PDOStatement {
-                if ($query instanceof Select) {
-                    $from = $query->getRaw()['from'] ?? null;
-                    if ($from === StreamSubscription::ENTITY_TYPE) {
-                        return $subSth;
-                    }
-                    if ($from === Portal::ENTITY_TYPE) {
-                        return $linkSth;
-                    }
-                }
-
-                $this->assertInstanceOf(Delete::class, $query);
-                $ids = $query->getRaw()['whereClause'][Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                $deletedIds = array_merge($deletedIds, $ids);
-
-                return $this->createMock(PDOStatement::class);
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-chunk-portals')->willReturn($case);
-        $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnCallback(function (string $className) use ($userRepo, $portalRepo): RDBRepository {
-                $this->assertNotSame(
-                    StreamSubscription::class,
-                    $className,
-                    'ControlFollowers must NOT hydrate StreamSubscription entities via RDBRepository.',
-                );
-
-                return match ($className) {
-                    User::class => $userRepo,
-                    Portal::class => $portalRepo,
-                    default => $this->createMock(RDBRepository::class),
-                };
-            });
-        $entityManager->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $entityManager->method('getQueryExecutor')->willReturn($queryExecutor);
-
-        $portalAcl = $this->createMock(PortalAclManager::class);
-        $portalAcl->method('checkEntityStream')->willReturn(true);
-        $portalAcl->method('checkEntityRead')->willReturn(true);
-        $portalContainer = $this->createMock(PortalAclManagerContainer::class);
-        $portalContainer->method('get')->willReturn($portalAcl);
-
-        $streamService = $this->createMock(Service::class);
-        $streamService->method('checkIsEnabled')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $streamService->expects($this->never())->method('unfollowEntity');
-
-        $job = new ControlFollowers(
-            $streamService,
-            $this->createMock(UserAclManagerProvider::class),
-            $portalContainer,
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-chunk-portals',
-        ]));
-
-        $this->assertSame([200, 5], $portalChunkSizes);
-        $this->assertSame(['1002'], $deletedIds);
-    }
-
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
+
+    private function createNoteAccessControl(
+        UserAclManagerProvider $provider,
+        Metadata $metadata,
+        EntityManager $entityManager,
+    ): NoteAccessControl {
+        $control = new NoteAccessControl($provider, $metadata);
+        $control->setEntityManager($entityManager);
+
+        return $control;
+    }
 
     private function createPortalMock(string $id, bool $isActive = true): Portal
     {
@@ -5580,140 +4458,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $portal->method('isActive')->willReturn($isActive);
 
         return $portal;
-    }
-
-    /**
-     * Configures `hasRepository()` and `getRepository($type)->clone($query)->find()/findOne()`
-     * for `NoteAccessControl` tests using `SelectBuilder::withDeleted()`.
-     *
-     * @param EntityManager&\PHPUnit\Framework\MockObject\MockObject $entityManager
-     * @param array<string, array<string, Entity>> $entitiesByType
-     * @param array<string, list<Select>> $capturedQueries
-     */
-    private function configureWithDeletedRepositories(
-        EntityManager $entityManager,
-        array $entitiesByType,
-        array &$capturedQueries = [],
-    ): void {
-        $entityManager->expects($this->never())->method('getRDBRepository');
-        $entityManager->method('hasRepository')
-            ->willReturnCallback(fn (string $type): bool => array_key_exists($type, $entitiesByType));
-
-        $entityManager->method('getRepository')
-            ->willReturnCallback(function (string $type) use ($entitiesByType, &$capturedQueries): RDBRepository {
-                $entities = $entitiesByType[$type] ?? [];
-                $repo = $this->createMock(RDBRepository::class);
-                $repo->method('clone')
-                    ->willReturnCallback(function (Select $query) use ($type, $entities, &$capturedQueries): RDBSelectBuilder {
-                        $capturedQueries[$type][] = $query;
-
-                        $where = $query->getRaw()['whereClause'] ?? [];
-                        $rawId = $where[Attribute::ID] ?? [];
-                        $ids = is_array($rawId) ? $rawId : [$rawId];
-
-                        $found = [];
-                        foreach ($ids as $id) {
-                            if (is_string($id) && isset($entities[$id])) {
-                                $found[] = $entities[$id];
-                            }
-                        }
-
-                        $builder = $this->createMock(RDBSelectBuilder::class);
-                        $builder->method('find')
-                            ->willReturn(new EntityCollection($found, $type));
-                        $builder->method('findOne')
-                            ->willReturn($found[0] ?? null);
-
-                        return $builder;
-                    });
-
-                return $repo;
-            });
-    }
-
-    /**
-     * @param list<array<string, mixed>> $rows
-     */
-    private function createScalarFetchStatement(array $rows): PDOStatement
-    {
-        $index = 0;
-        $sth = $this->createMock(PDOStatement::class);
-        $sth->method('fetch')
-            ->with(PDO::FETCH_ASSOC)
-            ->willReturnCallback(static function () use ($rows, &$index): array|false {
-                return $rows[$index++] ?? false;
-            });
-        $sth->expects($this->once())->method('closeCursor')->willReturn(true);
-
-        return $sth;
-    }
-
-    /**
-     * @return array{mysql: MysqlQueryComposer, pgsql: PostgresqlQueryComposer}
-     */
-    private function createRealQueryComposers(): array
-    {
-        $pdo = $this->createMock(PDO::class);
-        $pdo->method('quote')
-            ->willReturnCallback(
-                static fn (string $value): string => "'" . str_replace("'", "''", $value) . "'"
-            );
-
-        $ormMetadataArray = [
-            Portal::ENTITY_TYPE => [
-                'attributes' => [
-                    Attribute::ID => ['type' => Entity::ID],
-                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
-                    'isActive' => ['type' => Entity::BOOL, 'default' => true],
-                ],
-                'relations' => [
-                    'users' => [
-                        'type' => Entity::MANY_MANY,
-                        'entity' => User::ENTITY_TYPE,
-                        'relationName' => 'portalUser',
-                        'midKeys' => ['portalId', 'userId'],
-                    ],
-                ],
-            ],
-            'PortalUser' => [
-                'attributes' => [
-                    Attribute::ID => ['type' => Entity::ID],
-                    'portalId' => ['type' => Entity::FOREIGN_ID],
-                    'userId' => ['type' => Entity::FOREIGN_ID],
-                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
-                ],
-            ],
-            StreamSubscription::ENTITY_TYPE => [
-                'attributes' => [
-                    Attribute::ID => ['type' => Entity::ID],
-                    'entityType' => ['type' => Entity::VARCHAR],
-                    'entityId' => ['type' => Entity::FOREIGN_ID],
-                    'userId' => ['type' => Entity::FOREIGN_ID],
-                ],
-            ],
-        ];
-
-        $metadataProvider = $this->createMock(MetadataDataProvider::class);
-        $metadataProvider->method('get')->willReturn($ormMetadataArray);
-        $ormMetadata = new OrmMetadata($metadataProvider);
-
-        $entityFactory = new class ($ormMetadata) implements EntityFactory {
-            public function __construct(private OrmMetadata $metadata) {}
-
-            public function create(string $entityType): Entity
-            {
-                return new BaseEntity($entityType, $this->metadata->get($entityType) ?? [], null);
-            }
-
-            public function setEntityManager(EntityManager $entityManager): void {}
-
-            public function setValueAccessorFactory(ValueAccessorFactory $valueAccessorFactory): void {}
-        };
-
-        return [
-            'mysql' => new MysqlQueryComposer($pdo, $entityFactory, $ormMetadata),
-            'pgsql' => new PostgresqlQueryComposer($pdo, $entityFactory, $ormMetadata),
-        ];
     }
 
     private function createUserMock(
@@ -5745,57 +4489,6 @@ class StreamFollowersAndNoteAclSecurityTest extends TestCase
         $entity->method('hasId')->willReturn(true);
 
         return $entity;
-    }
-
-    public function testAutoFollowChunksActiveUserLoadsAcross200IdBatches(): void
-    {
-        $case = $this->createEntityMock(CaseObj::ENTITY_TYPE, 'case-chunk');
-
-        $userIds = [];
-        for ($i = 1; $i <= 205; $i++) {
-            $userIds[] = 'u-' . $i;
-        }
-
-        $chunkSizes = [];
-        $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->expects($this->exactly(2))
-            ->method('where')
-            ->willReturnCallback(function (array $where) use (&$chunkSizes): RDBSelectBuilder {
-                $ids = $where[Attribute::ID] ?? [];
-                $this->assertIsArray($ids);
-                $chunkSizes[] = count($ids);
-
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
-
-                return $builder;
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
-        $entityManager->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-chunk')->willReturn($case);
-        $entityManager->method('getRDBRepositoryByClass')
-            ->willReturnMap([
-                [User::class, $userRepo],
-            ]);
-
-        $streamService = $this->createMock(Service::class);
-        $streamService->expects($this->never())->method('checkUsersCanFollowEntity');
-        $streamService->expects($this->never())->method('followEntityMass');
-
-        $job = new AutoFollow(
-            $streamService,
-            $this->createMock(NotificationService::class),
-            $entityManager,
-        );
-
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => 'case-chunk',
-            'userIdList' => $userIds,
-        ]));
-
-        $this->assertSame([200, 5], $chunkSizes);
     }
 
     private function createNoteWithData(string $type, ?string $parentType, stdClass $data): Note

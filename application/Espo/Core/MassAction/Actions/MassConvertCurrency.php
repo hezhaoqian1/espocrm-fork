@@ -55,9 +55,6 @@ use RuntimeException;
  */
 class MassConvertCurrency implements MassAction
 {
-    private const float MIN_RATE = 1e-12;
-    private const float MAX_RATE = 1e12;
-
     public function __construct(
         private QueryBuilder $queryBuilder,
         private Acl $acl,
@@ -87,11 +84,11 @@ class MassConvertCurrency implements MassAction
 
         $targetCurrency = $dataRaw->targetCurrency ?? null;
 
-        if (!is_string($targetCurrency) || $targetCurrency === '' || trim($targetCurrency) !== $targetCurrency) {
+        if (!is_string($targetCurrency) || $targetCurrency === '') {
             throw new BadRequest("No target currency.");
         }
 
-        if (strlen($targetCurrency) !== 3 || !$this->configDataProvider->hasCurrency($targetCurrency)) {
+        if (!$this->configDataProvider->hasCurrency($targetCurrency)) {
             throw new BadRequest("Unknown target currency '{$targetCurrency}'.");
         }
 
@@ -102,6 +99,14 @@ class MassConvertCurrency implements MassAction
 
         if ($targetCurrency !== $baseCurrency && !$rates->hasRate($targetCurrency)) {
             throw new BadRequest("Target currency rate is not specified.");
+        }
+
+        if ($rates->hasRate($targetCurrency)) {
+            $targetRate = $rates->getRate($targetCurrency);
+
+            if (!is_finite($targetRate) || $targetRate <= 0.0) {
+                throw new BadRequest("Invalid target currency rate.");
+            }
         }
 
         $query = $this->queryBuilder->build($params);
@@ -151,51 +156,45 @@ class MassConvertCurrency implements MassAction
      */
     private function getRatesFromData(Data $data): ?CurrencyRates
     {
-        $ratesRaw = $data->get('rates');
+        $rawRates = $data->get('rates');
 
-        if ($ratesRaw === null) {
+        if ($rawRates === null) {
             return null;
         }
 
-        if (!is_object($ratesRaw)) {
-            throw new BadRequest("Bad currency rates.");
+        if (!is_object($rawRates)) {
+            throw new BadRequest("Invalid rates.");
         }
 
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
-        /** @var array<int|string, mixed> $ratesArray */
-        $ratesArray = get_object_vars($ratesRaw);
+        /** @var array<string, float> $ratesArray */
+        $ratesArray = [];
 
-        $validatedRates = $this->configDataProvider->getCurrencyRates()->toAssoc();
-
-        foreach ($ratesArray as $code => $rate) {
-            if (!is_string($code) || $code === '' || trim($code) !== $code) {
+        foreach (get_object_vars($rawRates) as $code => $rate) {
+            if (is_numeric($code) || trim($code) === '') {
                 throw new BadRequest("Invalid currency code.");
             }
 
-            if (strlen($code) !== 3 || !$this->configDataProvider->hasCurrency($code)) {
-                throw new BadRequest("Unknown currency code '{$code}'.");
-            }
-
-            if (!is_int($rate) && !is_float($rate)) {
+            if (
+                !is_int($rate) &&
+                !is_float($rate) &&
+                !(is_string($rate) && is_numeric($rate))
+            ) {
                 throw new BadRequest("Invalid currency rate for '{$code}'.");
             }
 
             $floatRate = (float) $rate;
 
-            if (
-                !is_finite($floatRate) ||
-                $floatRate < self::MIN_RATE ||
-                $floatRate > self::MAX_RATE
-            ) {
+            if (!is_finite($floatRate) || $floatRate <= 0.0) {
                 throw new BadRequest("Invalid currency rate for '{$code}'.");
             }
 
-            $validatedRates[$code] = $floatRate;
+            $ratesArray[$code] = $floatRate;
         }
 
-        $validatedRates[$baseCurrency] = 1.0;
+        $ratesArray[$baseCurrency] = 1.0;
 
-        return CurrencyRates::fromAssoc($validatedRates, $baseCurrency);
+        return CurrencyRates::fromAssoc($ratesArray, $baseCurrency);
     }
 
     /**

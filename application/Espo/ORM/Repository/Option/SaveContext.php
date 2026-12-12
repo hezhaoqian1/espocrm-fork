@@ -186,4 +186,40 @@ class SaveContext
     {
         return $this->isNew ?? throw new LogicException("Cannot access isNew before it's set.");
     }
+
+    /**
+     * Capture mutable save context state for transactional rollback restoration.
+     *
+     * @internal
+     * @return array{
+     *     linkUpdated: bool,
+     *     isNew: ?bool,
+     *     deferredActions: Closure[],
+     * }
+     */
+    public function captureState(): array
+    {
+        return [
+            'linkUpdated' => $this->linkUpdated,
+            'isNew' => $this->isNew,
+            'deferredActions' => $this->deferredActions,
+        ];
+    }
+
+    /**
+     * Restore mutable save context state captured before a rolled-back save.
+     *
+     * @internal
+     * @param array{
+     *     linkUpdated: bool,
+     *     isNew: ?bool,
+     *     deferredActions: Closure[],
+     * } $state
+     */
+    public function restoreState(array $state): void
+    {
+        $this->linkUpdated = $state['linkUpdated'];
+        $this->isNew = $state['isNew'];
+        $this->deferredActions = $state['deferredActions'];
+    }
 }

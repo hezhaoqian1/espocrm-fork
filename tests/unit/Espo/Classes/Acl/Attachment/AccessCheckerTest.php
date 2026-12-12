@@ -44,6 +44,9 @@ use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\Link;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Mail\Account\SendingAccountProvider;
+use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
@@ -52,6 +55,7 @@ use Espo\Core\Portal\AclManager as PortalAclManager;
 use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\Access\LinkCheck\WysiwygCheck;
 use Espo\Core\Record\Input\Data as InputData;
+use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Note;
@@ -100,6 +104,26 @@ class AccessCheckerTest extends TestCase
         $this->entityManager->method('hasRepository')->willReturnCallback(
             static fn (string $entityType): bool => $entityType !== 'UnknownEntity'
         );
+        $rdbRepo = $this->createMock(RDBRepository::class);
+        $this->entityManager->method('getRepository')->willReturnCallback(
+            static fn (string $entityType): ?RDBRepository => $entityType !== 'UnknownEntity' ? $rdbRepo : null
+        );
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(
+            static fn (string $entityType): bool => $entityType !== 'UnknownEntity'
+        );
+        $defs->method('getEntity')->willReturnCallback(
+            function (string $entityType): EntityDefs {
+                $entityDefs = $this->createMock(EntityDefs::class);
+                $entityDefs->method('getParam')->willReturnCallback(
+                    static fn (string $param): mixed =>
+                        $param === 'skipRebuild' ? ($entityType === Settings::ENTITY_TYPE) : null
+                );
+
+                return $entityDefs;
+            }
+        );
+        $this->entityManager->method('getDefs')->willReturn($defs);
         $this->streamService = $this->createMock(StreamService::class);
 
         $this->checker = new AccessChecker(
@@ -153,8 +177,8 @@ class AccessCheckerTest extends TestCase
         );
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         $this->assertTrue($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
         $this->assertFalse($this->checker->checkEntityEdit($user, $attachment, $this->scopeData));
@@ -164,13 +188,13 @@ class AccessCheckerTest extends TestCase
     public function testInternalOtherSettingsAttachmentDeniedForNonAdmin(): void
     {
         $user = $this->createUserMock('user-1');
-        $byRelated = $this->createAttachmentMock(relatedType: Settings::ENTITY_TYPE, field: 'secretLogo');
-        $byParent = $this->createAttachmentMock(parentType: Settings::ENTITY_TYPE, field: Settings::FIELD_COMPANY_LOGO);
+        $byRelated = $this->createAttachmentMock(relatedType: Settings::ENTITY_TYPE, relatedId: '1', field: 'secretLogo');
+        $byParent = $this->createAttachmentMock(parentType: Settings::ENTITY_TYPE, parentId: '1', field: Settings::FIELD_COMPANY_LOGO);
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         $this->assertFalse($this->checker->checkEntityRead($user, $byRelated, $this->scopeData));
         $this->assertFalse($this->checker->checkEntityEdit($user, $byRelated, $this->scopeData));
@@ -194,8 +218,8 @@ class AccessCheckerTest extends TestCase
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->entityManager->method('getEntityById')->willReturn(null);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         $this->assertFalse($this->checker->checkEntityRead($user, $danglingParent, $this->scopeData));
         $this->assertFalse($this->checker->checkEntityEdit($user, $danglingParent, $this->scopeData));
@@ -242,7 +266,7 @@ class AccessCheckerTest extends TestCase
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->entityManager->method('getEntityById')->with('Account', 'acc-1')->willReturn($parent);
-        $this->aclManager->method('checkEntity')->with($user, $parent)->willReturn(false);
+        $this->aclManager->method('tryCheck')->with($user, $parent, Table::ACTION_READ)->willReturn(false);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
 
         $this->assertFalse($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
@@ -256,9 +280,9 @@ class AccessCheckerTest extends TestCase
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->entityManager->method('getEntityById')->with('Document', 'doc-1')->willReturn($parent);
-        $this->aclManager->method('checkEntity')->with($user, $parent)->willReturn(true);
+        $this->aclManager->method('tryCheck')->with($user, $parent, Table::ACTION_READ)->willReturn(true);
         $this->aclManager->method('checkField')
-            ->with($user, 'Document', 'file')
+            ->with($user, 'Document', 'file', Table::ACTION_READ)
             ->willReturnOnConsecutiveCalls(false, true);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
 
@@ -274,11 +298,11 @@ class AccessCheckerTest extends TestCase
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->entityManager->method('getEntityById')->with('Document', 'doc-1')->willReturn($parent);
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
-        $this->aclManager->method('checkEntityEdit')
-            ->with($user, $parent)
+        $this->aclManager->method('tryCheck')
+            ->with($user, $parent, Table::ACTION_EDIT)
             ->willReturnOnConsecutiveCalls(false, true, true, true, false);
         $this->aclManager->method('checkField')
             ->with($user, 'Document', 'file', Table::ACTION_EDIT)
@@ -331,17 +355,21 @@ class AccessCheckerTest extends TestCase
 
         $this->entityManager->method('getEntityById')
             ->willReturnCallback(fn (string $type, string $id): ?Entity => $type === 'Case' && $id === 'case-1' ? $case : null);
-        $this->streamService->method('checkIsEnabled')->with('Case')->willReturn(true);
 
-        // Regular user-a has read+stream on Case, NO edit on Case, NO Case.attachments field edit.
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
+
+        // Regular user-a has read+stream on Case, NO edit on Case, NO Case.attachments field edit/read.
         // Regular user-b has FULL edit on Case (team colleague) but is NOT the creator.
         $this->aclManager->method('checkAdmin')->willReturn(false);
         $this->aclManager->method('tryCheck')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $e === $case);
-        $this->aclManager->method('checkEntityStream')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $e === $case);
-        $this->aclManager->method('checkEntityEdit')
-            ->willReturnCallback(fn (User $u, Entity $e): bool => $u === $otherRegular && $e === $case);
+            ->willReturnCallback(fn (User $u, string|Entity $e, ?string $action = null): bool => match ($action) {
+                Table::ACTION_READ, Table::ACTION_STREAM => $e === $case,
+                Table::ACTION_EDIT => $u === $otherRegular && $e === $case,
+                default => false,
+            });
         $this->aclManager->method('checkField')->willReturn(false);
 
         // 1. Regular creator with read+stream (edit=no, Case.attachments=no) MUST be allowed to read/edit/delete pending Note attachment.
@@ -355,9 +383,12 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($this->checker->checkEntityDelete($otherRegular, $inProgressCaseAtt, $this->scopeData));
 
         // 3. Portal creator with Case read+stream (edit=no, Case.attachments=no) MUST be allowed to read/edit/delete pending Note attachment.
-        $this->portalAclManager->method('tryCheck')->with($creatorPortal, $case)->willReturn(true);
-        $this->portalAclManager->method('checkEntityStream')->with($creatorPortal, $case)->willReturn(true);
-        $this->portalAclManager->method('checkEntityEdit')->willReturn(false);
+        $this->portalAclManager->method('tryCheck')
+            ->willReturnCallback(fn (User $u, string|Entity $e, ?string $action = null): bool =>
+                $u === $creatorPortal &&
+                $e === $case &&
+                in_array($action, [Table::ACTION_READ, Table::ACTION_STREAM], true)
+            );
         $this->portalAclManager->method('checkField')->willReturn(false);
 
         $this->assertTrue($this->portalChecker->checkEntityRead($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
@@ -385,10 +416,14 @@ class AccessCheckerTest extends TestCase
         );
 
         $this->entityManager->method('getEntityById')->with('Case', 'case-1')->willReturn($case);
-        $this->streamService->method('checkIsEnabled')->with('Case')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
-        $this->portalAclManager->method('tryCheck')->with($creatorPortal, $case)->willReturn(true);
-        $this->portalAclManager->method('checkEntityStream')->with($creatorPortal, $case)->willReturn(false);
+        $this->portalAclManager->method('tryCheck')
+            ->willReturnCallback(fn (User $u, string|Entity $e, ?string $action = null): bool =>
+                $u === $creatorPortal && $e === $case && $action === Table::ACTION_READ
+            );
+        $this->portalAclManager->method('checkField')->willReturn(true);
 
         $this->assertFalse($this->portalChecker->checkEntityRead($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
         $this->assertFalse($this->portalChecker->checkEntityEdit($creatorPortal, $pendingNoteAttPortal, $this->scopeData));
@@ -449,11 +484,13 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkField')->willReturn(true);
+        $this->aclManager->method('checkScope')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Note::ENTITY_TYPE, 'note-1', $note],
             ['Email', 'email-1', $relatedEntity],
         ]);
-        $this->aclManager->method('tryCheck')->with($user, $relatedEntity)->willReturn(false);
+        $this->aclManager->method('tryCheck')->with($user, $relatedEntity, Table::ACTION_READ)->willReturn(false);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
 
         $this->assertFalse($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
@@ -473,12 +510,15 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkField')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Note::ENTITY_TYPE, 'note-1', $note],
             ['Account', 'acc-1', $account],
         ]);
-        $this->streamService->method('checkIsEnabled')->with('Account')->willReturn(true);
-        $this->aclManager->method('checkEntityStream')->with($user, $account)->willReturn(false);
+        $this->aclManager->method('tryCheck')
+            ->willReturnCallback(fn (User $u, string|Entity $e, ?string $action = null): bool =>
+                $e === $account && $action === Table::ACTION_READ
+            );
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
 
         $this->assertFalse($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
@@ -491,6 +531,7 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkField')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Note::ENTITY_TYPE, 'note-1', $note],
             ['Account', 'deleted-acc', null],
@@ -500,7 +541,7 @@ class AccessCheckerTest extends TestCase
         $this->assertFalse($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
     }
 
-    public function testInternalNoteStreamNotImplementedFallsBackToCheckEntity(): void
+    public function testInternalNoteRequiresBothParentReadAndStreamFailClosed(): void
     {
         $user = $this->createUserMock('user-1');
         $custom = $this->createEntityMock('CustomEntity', 'c-1');
@@ -508,21 +549,28 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkField')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Note::ENTITY_TYPE, 'note-1', $note],
             ['CustomEntity', 'c-1', $custom],
         ]);
-        $this->streamService->method('checkIsEnabled')->with('CustomEntity')->willReturn(true);
-        $this->aclManager->method('checkEntityStream')->willThrowException(new NotImplemented());
-        $this->aclManager->method('checkEntity')->with($user, $custom)->willReturn(true);
+        $this->aclManager->method('tryCheck')
+            ->willReturnMap([
+                [$user, $custom, Table::ACTION_READ, true],
+                [$user, $custom, Table::ACTION_STREAM, false],
+            ]);
 
-        $this->assertTrue($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
+        // Stream denied / NotImplemented via tryCheck -> fails closed (no fallback to checkEntity).
+        $this->assertFalse($this->checker->checkEntityRead($user, $attachment, $this->scopeData));
     }
 
     public function testInternalStandaloneNoteRules(): void
     {
         $user = $this->createUserMock('user-1', teams: ['team-1']);
         $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkField')
+            ->with($user, Note::ENTITY_TYPE, Note::FIELD_ATTACHMENTS, Table::ACTION_READ)
+            ->willReturn(true);
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
 
         // 1. Standalone post created by user -> true
@@ -576,19 +624,38 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'note-1');
 
         $this->aclManager->method('checkAdmin')->willReturn(false);
+        $this->aclManager->method('checkField')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
         $this->entityManager->method('getEntityById')->willReturnMap([
             [Note::ENTITY_TYPE, 'note-1', $note],
             ['Account', 'acc-1', $account],
         ]);
-        $this->streamService->method('checkIsEnabled')->with('Account')->willReturn(true);
-        $this->aclManager->method('checkEntityStream')
-            ->with($user, $account)
-            ->willReturnOnConsecutiveCalls(false, true, true, true);
-        $this->aclManager->method('checkEntityEdit')
-            ->with($user, $note)
-            ->willReturnOnConsecutiveCalls(false, true, true);
+        $streamCalls = 0;
+        $editCalls = 0;
+        $this->aclManager->method('tryCheck')
+            ->willReturnCallback(function (User $u, string|Entity $e, ?string $action = null) use (
+                $account,
+                $note,
+                &$streamCalls,
+                &$editCalls,
+            ): bool {
+                if ($e === $account && $action === Table::ACTION_READ) {
+                    return true;
+                }
 
-        // 1. Stream read false -> edit false (short-circuits before checkEntityEdit)
+                if ($e === $account && $action === Table::ACTION_STREAM) {
+                    return (++$streamCalls) > 1;
+                }
+
+                if ($e === $note && $action === Table::ACTION_EDIT) {
+                    return (++$editCalls) > 1;
+                }
+
+                return false;
+            });
+
+        // 1. Stream read false -> edit false (short-circuits before note edit)
         $this->assertFalse($this->checker->checkEntityEdit($user, $attachment, $this->scopeData));
         // 2. Stream read true, note edit false -> edit false
         $this->assertFalse($this->checker->checkEntityEdit($user, $attachment, $this->scopeData));
@@ -610,9 +677,11 @@ class AccessCheckerTest extends TestCase
             relatedId: '1',
             field: Settings::FIELD_COMPANY_LOGO,
         );
-        $otherSettings = $this->createAttachmentMock(relatedType: Settings::ENTITY_TYPE, field: 'other');
+        $otherSettings = $this->createAttachmentMock(relatedType: Settings::ENTITY_TYPE, relatedId: '1', field: 'other');
 
         $this->portalAclManager->expects($this->never())->method('checkAdmin');
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         $this->assertTrue($this->portalChecker->checkEntityRead($user, $logo, $this->scopeData));
         $this->assertFalse($this->portalChecker->checkEntityEdit($user, $logo, $this->scopeData));
@@ -634,8 +703,8 @@ class AccessCheckerTest extends TestCase
 
         $this->entityManager->method('getEntityById')->with('Case', 'deleted-case')->willReturn(null);
         $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityRead');
-        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         $this->assertFalse($this->portalChecker->checkEntityRead($user, $attachment, $this->scopeData));
         $this->assertFalse($this->portalChecker->checkEntityEdit($user, $attachment, $this->scopeData));
@@ -650,12 +719,10 @@ class AccessCheckerTest extends TestCase
         $nullCreatorUnlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null, createdById: null);
         $emptyCreatorUnlinked = $this->createAttachmentMock(parentType: 'Case', parentId: null, createdById: '');
 
-        // Even if defaultAccessChecker would return false, creator CAN read/edit/delete own unlinked draft
+        // When defaultAccessChecker denies edit/delete, portal edit/delete respects scope ACL denial;
+        // checkEntityRead still evaluates creator ownership directly without calling defaultAccessChecker.
         $denyingDefault = $this->createMock(PortalDefaultAccessChecker::class);
         $denyingDefault->expects($this->never())->method('checkEntityRead');
-        $denyingDefault->expects($this->never())->method('checkEntityEdit');
-        $denyingDefault->expects($this->never())->method('checkEntityDelete');
-        $denyingDefault->method('checkEntityRead')->willReturn(false);
         $denyingDefault->method('checkEntityEdit')->willReturn(false);
         $denyingDefault->method('checkEntityDelete')->willReturn(false);
 
@@ -667,16 +734,13 @@ class AccessCheckerTest extends TestCase
         );
 
         $this->assertTrue($portalCheckerWithDenyDefault->checkEntityRead($user, $ownUnlinked, $this->scopeData));
-        $this->assertTrue($portalCheckerWithDenyDefault->checkEntityEdit($user, $ownUnlinked, $this->scopeData));
-        $this->assertTrue($portalCheckerWithDenyDefault->checkEntityDelete($user, $ownUnlinked, $this->scopeData));
+        $this->assertFalse($portalCheckerWithDenyDefault->checkEntityEdit($user, $ownUnlinked, $this->scopeData));
+        $this->assertFalse($portalCheckerWithDenyDefault->checkEntityDelete($user, $ownUnlinked, $this->scopeData));
 
-        // Even if defaultAccessChecker would return true (e.g. acl: false scope),
-        // portal user MUST be DENIED other users' / null-creator / empty-creator unlinked attachments
+        // Even if defaultAccessChecker returns true (e.g. permissive scope),
+        // portal user CAN edit/delete own unlinked draft and MUST be DENIED foreign / null-creator / empty-creator drafts!
         $allowingDefault = $this->createMock(PortalDefaultAccessChecker::class);
         $allowingDefault->expects($this->never())->method('checkEntityRead');
-        $allowingDefault->expects($this->never())->method('checkEntityEdit');
-        $allowingDefault->expects($this->never())->method('checkEntityDelete');
-        $allowingDefault->method('checkEntityRead')->willReturn(true);
         $allowingDefault->method('checkEntityEdit')->willReturn(true);
         $allowingDefault->method('checkEntityDelete')->willReturn(true);
 
@@ -686,6 +750,9 @@ class AccessCheckerTest extends TestCase
             $this->entityManager,
             $this->streamService,
         );
+
+        $this->assertTrue($portalCheckerWithAllowDefault->checkEntityEdit($user, $ownUnlinked, $this->scopeData));
+        $this->assertTrue($portalCheckerWithAllowDefault->checkEntityDelete($user, $ownUnlinked, $this->scopeData));
 
         foreach ([$otherUnlinked, $nullCreatorUnlinked, $emptyCreatorUnlinked] as $foreignDraft) {
             $this->assertFalse($portalCheckerWithAllowDefault->checkEntityRead($user, $foreignDraft, $this->scopeData));
@@ -719,17 +786,15 @@ class AccessCheckerTest extends TestCase
             ['Account', 'readable', $readableAccount],
         ]);
         $this->aclManager->method('checkAdmin')->willReturn(false);
-        $this->aclManager->method('checkEntity')->with($user, $readableAccount)->willReturn(true);
-        $this->aclManager->method('checkEntityEdit')->with($user, $readableAccount)->willReturn(true);
-        $this->portalAclManager->method('checkEntity')->with($portalUser, $readableAccount)->willReturn(true);
-        $this->portalAclManager->method('checkEntityEdit')->with($portalUser, $readableAccount)->willReturn(true);
+        $this->aclManager->method('tryCheck')->willReturn(true);
+        $this->portalAclManager->method('tryCheck')->willReturn(true);
 
         $this->defaultAccessChecker->expects($this->never())->method('checkEntityRead');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->defaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->defaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->defaultAccessChecker->method('checkEntityDelete')->willReturn(true);
         $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityRead');
-        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         foreach ([$orphanedParentWithReadableRelated, $orphanedRelatedOnly] as $attachment) {
             $this->assertFalse(
@@ -766,16 +831,25 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(parentType: 'Case', parentId: 'case-1', field: 'attachments');
 
         $this->entityManager->method('getEntityById')->with('Case', 'case-1')->willReturn($case);
-        $this->portalAclManager->method('checkEntity')->with($user, $case)->willReturn(false);
-        $this->portalAclManager->method('checkEntityEdit')
-            ->with($user, $case)
-            ->willReturnOnConsecutiveCalls(false, true, true);
+        $editCalls = 0;
+        $this->portalAclManager->method('tryCheck')
+            ->willReturnCallback(function (User $u, string|Entity $e, ?string $action = null) use ($case, &$editCalls): bool {
+                if ($e === $case && $action === Table::ACTION_READ) {
+                    return false;
+                }
+
+                if ($e === $case && $action === Table::ACTION_EDIT) {
+                    return (++$editCalls) > 1;
+                }
+
+                return false;
+            });
         $this->portalAclManager->method('checkField')
             ->with($user, 'Case', 'attachments', Table::ACTION_EDIT)
             ->willReturnOnConsecutiveCalls(false, true);
         $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityRead');
-        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityEdit');
-        $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityDelete');
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
+        $this->portalDefaultAccessChecker->method('checkEntityDelete')->willReturn(true);
 
         $this->assertFalse($this->portalChecker->checkEntityRead($user, $attachment, $this->scopeData));
         $this->assertFalse($this->portalChecker->checkEntityEdit($user, $attachment, $this->scopeData));
@@ -787,6 +861,7 @@ class AccessCheckerTest extends TestCase
     {
         $user = $this->createUserMock('portal-user-1', portalId: 'portal-1', portals: ['portal-1', 'portal-2']);
         $userNoActivePortal = $this->createUserMock('portal-user-2', portalId: null, portals: ['portal-2']);
+        $userPortal2 = $this->createUserMock('portal-user-3', portalId: 'portal-2', portals: ['portal-2']);
         $case = $this->createEntityMock('Case', 'case-1');
         $related = $this->createEntityMock('Email', 'email-1');
 
@@ -812,11 +887,16 @@ class AccessCheckerTest extends TestCase
             [Note::ENTITY_TYPE, 'n-portal2', $portal2Note],
             [Note::ENTITY_TYPE, 'n-own', $ownPostNote],
             ['Case', 'case-1', $case],
+            ['Email', 'email-1', $related],
         ]);
-        $this->portalAclManager->method('tryCheck')->with($user, $related)->willReturn(false);
-        $this->streamService->method('checkIsEnabled')->with('Case')->willReturn(true);
-        $this->portalAclManager->method('checkEntityStream')->with($user, $case)->willReturn(false);
+        $this->portalAclManager->method('checkScope')->willReturn(true);
+        $this->portalAclManager->method('checkField')->willReturn(true);
+        $this->portalAclManager->method('tryCheck')
+            ->willReturnCallback(fn (User $u, string|Entity $e, ?string $action = null): bool =>
+                $e === $case && $action === Table::ACTION_READ
+            );
         $this->portalDefaultAccessChecker->expects($this->never())->method('checkEntityRead');
+        $this->portalDefaultAccessChecker->method('checkEntityEdit')->willReturn(true);
 
         $this->assertFalse($this->portalChecker->checkEntityRead(
             $user,
@@ -844,9 +924,15 @@ class AccessCheckerTest extends TestCase
             $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'n-portal2'),
             $this->scopeData
         ));
-        // User without active portalId falls back to User::LINK_PORTALS intersect -> allowed
-        $this->assertTrue($this->portalChecker->checkEntityRead(
+        // User without active portalId fails closed under strict active portal comparison
+        $this->assertFalse($this->portalChecker->checkEntityRead(
             $userNoActivePortal,
+            $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'n-portal2'),
+            $this->scopeData
+        ));
+        // User with matching active portalId -> allowed
+        $this->assertTrue($this->portalChecker->checkEntityRead(
+            $userPortal2,
             $this->createAttachmentMock(parentType: Note::ENTITY_TYPE, parentId: 'n-portal2'),
             $this->scopeData
         ));
@@ -1017,25 +1103,46 @@ class AccessCheckerTest extends TestCase
         $attachmentChecker = $this->createMock(AttachmentChecker::class);
         $attachmentChecker->expects($this->exactly(2))->method('checkType');
 
-        $hook = new BeforeUpdate($attachmentChecker);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+        $injectableFactory->method('create')
+            ->with(AttachmentChecker::class)
+            ->willReturn($attachmentChecker);
+
+        $user = $this->createMock(User::class);
+        $user->method('getId')->willReturn('user-1');
+        $user->method('isSystem')->willReturn(false);
+
+        $hook = new BeforeUpdate(
+            $user,
+            $this->createMock(SendingAccountProvider::class),
+            $this->createMock(Acl::class),
+            $this->createMock(ConfigDataProvider::class),
+            $this->createMock(EntityManager::class),
+            $injectableFactory,
+        );
+
+        $params = UpdateParams::create();
 
         $nameChanged = $this->createMock(Attachment::class);
+        $nameChanged->method('hasId')->willReturn(false);
         $nameChanged->method('isAttributeChanged')->willReturnMap([
             ['name', true],
             ['type', false],
         ]);
-        $hook->process($nameChanged);
+        $hook->process($nameChanged, $params);
 
         $typeChanged = $this->createMock(Attachment::class);
+        $typeChanged->method('hasId')->willReturn(false);
         $typeChanged->method('isAttributeChanged')->willReturnMap([
             ['name', false],
             ['type', true],
         ]);
-        $hook->process($typeChanged);
+        $hook->process($typeChanged, $params);
 
         $unchanged = $this->createMock(Attachment::class);
+        $unchanged->method('hasId')->willReturn(false);
         $unchanged->method('isAttributeChanged')->willReturn(false);
-        $hook->process($unchanged);
+        $hook->process($unchanged, $params);
     }
 
     // -------------------------------------------------------------------------
@@ -1196,6 +1303,7 @@ class AccessCheckerTest extends TestCase
         $attachment = $this->createAttachmentMock(
             role: Attachment::ROLE_INLINE_ATTACHMENT,
             isBeingUploaded: true,
+            id: 'att-uploading',
         );
 
         $repo = $this->createMock(RDBRepository::class);
@@ -1232,7 +1340,7 @@ class AccessCheckerTest extends TestCase
         $wysiwygCheck = new WysiwygCheck($em, $acl, $metadata);
 
         $this->expectException(Forbidden::class);
-        $this->expectExceptionMessage("Inline attachment 'att-uploading' is still being uploaded.");
+        $this->expectExceptionMessage("Not allowed inline attachment 'att-uploading'. Attachment is still being uploaded.");
 
         $wysiwygCheck->process($entity);
     }
@@ -1288,9 +1396,10 @@ class AccessCheckerTest extends TestCase
         ?string $role = null,
         bool $isBeingUploaded = false,
         ?string $createdById = null,
+        string $id = 'att-1',
     ): Attachment {
         $attachment = $this->createMock(Attachment::class);
-        $attachment->method('getId')->willReturn('att-1');
+        $attachment->method('getId')->willReturn($id);
         $attachment->method('getParentType')->willReturn($parentType);
         $attachment->method('getParentId')->willReturn($parentId);
         $attachment->method('getRelatedType')->willReturn($relatedType);
@@ -1394,10 +1503,15 @@ class AccessCheckerTest extends TestCase
             ['Email', 'email-deleted', null],
         ]);
 
-        $this->streamService->method('checkIsEnabled')->with('Account')->willReturn(true);
         $this->aclManager->method('checkAdmin')->willReturn(false);
-        $this->aclManager->method('checkEntityStream')->with($user, $account)->willReturn(true);
-        $this->portalAclManager->method('checkEntityStream')->with($portalUser, $account)->willReturn(true);
+        $this->aclManager->method('checkField')->willReturn(true);
+        $this->aclManager->method('checkScope')->willReturn(true);
+        $this->aclManager->method('tryCheck')
+            ->willReturnCallback(fn (User $u, string|Entity $e): bool => $e === $account);
+        $this->portalAclManager->method('checkField')->willReturn(true);
+        $this->portalAclManager->method('checkScope')->willReturn(true);
+        $this->portalAclManager->method('tryCheck')
+            ->willReturnCallback(fn (User $u, string|Entity $e): bool => $e === $account);
 
         $this->assertFalse(
             $this->checker->checkEntityRead($user, $attDeleted, $this->scopeData),
@@ -1461,11 +1575,23 @@ class AccessCheckerTest extends TestCase
         $entityDefs->method('tryGetField')->with('attachments')->willReturn($fieldDefs);
         $entityDefs->method('tryGetAttribute')->willReturn(null);
 
-        $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Case')->willReturn($entityDefs);
+        $attEntityDefs = $this->createMock(EntityDefs::class);
+        $attEntityDefs->method('getParam')->willReturn(null);
 
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(
+            static fn (string $t): bool => in_array($t, ['Case', Attachment::ENTITY_TYPE], true)
+        );
+        $defs->method('getEntity')->willReturnMap([
+            ['Case', $entityDefs],
+            [Attachment::ENTITY_TYPE, $attEntityDefs],
+        ]);
+
+        $attRepo = $this->createMock(RDBRepository::class);
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);
+        $em->method('hasRepository')->with(Attachment::ENTITY_TYPE)->willReturn(true);
+        $em->method('getRepository')->with(Attachment::ENTITY_TYPE)->willReturn($attRepo);
         $em->method('getEntityById')->with(Attachment::ENTITY_TYPE, 'att-1')->willReturn($attachment);
 
         $acl = $this->createMock(Acl::class);
@@ -1533,11 +1659,23 @@ class AccessCheckerTest extends TestCase
         $entityDefs->method('tryGetField')->with('file')->willReturn($fieldDefs);
         $entityDefs->method('tryGetAttribute')->willReturn(null);
 
-        $defs = $this->createMock(Defs::class);
-        $defs->method('getEntity')->with('Document')->willReturn($entityDefs);
+        $attEntityDefs = $this->createMock(EntityDefs::class);
+        $attEntityDefs->method('getParam')->willReturn(null);
 
+        $defs = $this->createMock(Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(
+            static fn (string $t): bool => in_array($t, ['Document', Attachment::ENTITY_TYPE], true)
+        );
+        $defs->method('getEntity')->willReturnMap([
+            ['Document', $entityDefs],
+            [Attachment::ENTITY_TYPE, $attEntityDefs],
+        ]);
+
+        $attRepo = $this->createMock(RDBRepository::class);
         $em = $this->createMock(EntityManager::class);
         $em->method('getDefs')->willReturn($defs);
+        $em->method('hasRepository')->with(Attachment::ENTITY_TYPE)->willReturn(true);
+        $em->method('getRepository')->with(Attachment::ENTITY_TYPE)->willReturn($attRepo);
         $em->method('getEntityById')->with(Attachment::ENTITY_TYPE, 'att-1')->willReturn($attachment);
 
         $acl = $this->createMock(Acl::class);

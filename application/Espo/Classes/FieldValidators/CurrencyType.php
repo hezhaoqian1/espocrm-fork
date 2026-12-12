@@ -34,12 +34,60 @@ use Espo\Core\Utils\Config;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
+use stdClass;
 
 class CurrencyType extends FloatType
 {
     private const DEFAULT_PRECISION = 13;
 
     public function __construct(private Config $config) {}
+
+    public function rawCheckValid(stdClass $data, string $field): bool
+    {
+        if (!parent::rawCheckValid($data, $field)) {
+            return false;
+        }
+
+        if (!isset($data->$field)) {
+            return true;
+        }
+
+        $value = $data->$field;
+
+        if ($value === '') {
+            return true;
+        }
+
+        if (is_float($value) && !is_finite($value)) {
+            return false;
+        }
+
+        if (is_string($value)) {
+            $trimmed = trim($value, " \t\n\r\v\f");
+
+            if (stripos($trimmed, 'e') !== false) {
+                if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?[eE]([+-]?\d+)\z/', $trimmed, $m)) {
+                    return false;
+                }
+
+                $digits = $m[2] . $m[3];
+
+                if ($digits === '') {
+                    return false;
+                }
+
+                if (ltrim($digits, '0') !== '') {
+                    $exp = (int) $m[4];
+
+                    if ($exp > 1000 || $exp < -1000) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
 
     protected function isNotEmpty(Entity $entity, string $field): bool
     {
@@ -51,18 +99,21 @@ class CurrencyType extends FloatType
 
     public function checkValid(Entity $entity, string $field): bool
     {
-        if (!$this->isNotEmpty($entity, $field)) {
+        if (!$entity->has($field) || $entity->get($field) === null) {
             return true;
         }
 
-        if ($entity->getAttributeType($field) !== Entity::VARCHAR) {
-            return true;
-        }
-
-        /** @var string $value */
         $value = $entity->get($field);
 
-        if (preg_match('/^-?[0-9]+\.?[0-9]*$/', $value)) {
+        if ($entity->getAttributeType($field) !== Entity::VARCHAR) {
+            return !is_float($value) || is_finite($value);
+        }
+
+        if (!is_string($value)) {
+            return false;
+        }
+
+        if (preg_match('/^-?[0-9]+\.?[0-9]*\z/', $value)) {
             return true;
         }
 
@@ -71,7 +122,7 @@ class CurrencyType extends FloatType
 
     public function checkInPermittedRange(Entity $entity, string $field): bool
     {
-        if (!$this->isNotEmpty($entity, $field)) {
+        if (!$entity->has($field) || $entity->get($field) === null) {
             return true;
         }
 
@@ -83,21 +134,30 @@ class CurrencyType extends FloatType
             return true;
         }
 
-        /** @var int $precision */
-        $precision = $entity->getAttributeParam($field, AttributeParam::PRECISION) ?? self::DEFAULT_PRECISION;
-
         $value = $entity->get($field);
 
-        $currency = Currency::create($value, 'USD');
-
-        if ($currency->isNegative()) {
-            $currency = $currency->multiply(-1);
+        if (!is_string($value) || !is_numeric($value)) {
+            return false;
         }
 
-        $pad = str_pad('', $precision, '9');
+        $absValue = str_starts_with($value, '-') ? substr($value, 1) : $value;
+
+        if ($absValue === '' || !is_numeric($absValue) || str_starts_with($absValue, '-') || str_starts_with($absValue, '+')) {
+            return false;
+        }
+
+        /** @var int $precision */
+        $precision = $entity->getAttributeParam($field, AttributeParam::PRECISION) ?? self::DEFAULT_PRECISION;
+        $rawScale = $entity->getAttributeParam($field, AttributeParam::SCALE);
+        $scale = is_int($rawScale) && $rawScale >= 0 ? $rawScale : 0;
+        $intDigits = max(0, $precision - $scale);
+
+        $intPad = $intDigits > 0 ? str_repeat('9', $intDigits) : '0';
+        $pad = $scale > 0 ? ($intPad . '.' . str_repeat('9', $scale)) : $intPad;
 
         assert(is_numeric($pad));
 
+        $currency = Currency::create($absValue, 'USD');
         $limit = Currency::create($pad, 'USD');
 
         if ($currency->compare($limit) === 1) {

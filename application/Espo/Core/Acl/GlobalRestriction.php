@@ -29,6 +29,8 @@
 
 namespace Espo\Core\Acl;
 
+use Espo\Core\Acl\Map\DataBuilder;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Cache\DataCacheAccess;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
@@ -99,15 +101,29 @@ class GlobalRestriction
     private function buildData(): stdClass
     {
         /** @var string[] $scopeList */
-        $scopeList = array_keys($this->metadata->get(['entityDefs']) ?? []);
+        $scopeList = array_values(array_unique(array_merge(
+            array_keys($this->metadata->get(['entityDefs']) ?? []),
+            array_keys($this->metadata->get(['entityAcl']) ?? []),
+        )));
 
         $data = (object) [];
 
         foreach ($scopeList as $scope) {
             /** @var string[] $fieldList */
-            $fieldList = array_keys($this->metadata->get(['entityDefs', $scope, 'fields']) ?? []);
+            $fieldList = array_values(array_unique(array_merge(
+                array_keys($this->metadata->get(['entityDefs', $scope, 'fields']) ?? []),
+                array_keys($this->metadata->get(['entityAcl', $scope, 'fields']) ?? []),
+            )));
+
+            if ($this->metadata->get(['entityDefs', $scope, 'deleteId'])) {
+                $fieldList[] = 'deleteId';
+                $fieldList = array_values(array_unique($fieldList));
+            }
             /** @var string[] $linkList */
-            $linkList = array_keys($this->metadata->get(['entityDefs', $scope, 'links']) ?? []);
+            $linkList = array_values(array_unique(array_merge(
+                array_keys($this->metadata->get(['entityDefs', $scope, 'links']) ?? []),
+                array_keys($this->metadata->get(['entityAcl', $scope, 'links']) ?? []),
+            )));
 
             $isNotEmpty = false;
 
@@ -116,6 +132,11 @@ class GlobalRestriction
                 'attributes' => (object) [],
                 'links' => (object) [],
             ];
+
+            $fieldSet = array_flip($fieldList);
+            $linkSet = array_flip($linkList);
+            /** @var array<string, string[]> $propagatedLinksByType */
+            $propagatedLinksByType = [];
 
             foreach ($this->fieldTypeList as $type) {
                 $resultFieldList = [];
@@ -130,7 +151,17 @@ class GlobalRestriction
 
                     if (
                         $type === self::TYPE_FORBIDDEN &&
-                        $this->metadata->get("entityDefs.$scope.fields.$field.disabled")
+                        (
+                            $this->metadata->get("entityDefs.$scope.fields.$field.disabled") ||
+                            ($field === 'deleteId' && $this->metadata->get(['entityDefs', $scope, 'deleteId']))
+                        )
+                    ) {
+                        $value = true;
+                    }
+
+                    if (
+                        $type === self::TYPE_INTERNAL &&
+                        $this->metadata->get("entityDefs.$scope.fields.$field.type") === FieldType::PASSWORD
                     ) {
                         $value = true;
                     }
@@ -143,13 +174,74 @@ class GlobalRestriction
 
                     $resultFieldList[] = $field;
 
-                    foreach ($this->fieldUtil->getAttributeList($scope, $field) as $attribute) {
+                    $attributeList = $this->fieldUtil->getAttributeList($scope, $field);
+
+                    if ($attributeList === []) {
+                        $attributeList = [$field];
+                    }
+
+                    foreach ($attributeList as $attribute) {
                         $resultAttributeList[] = $attribute;
                     }
                 }
 
+                // Propagate global field restrictions to dependent fields (Email headers,
+                // Opportunity converted/weighted amounts, and all currency -> <field>Converted pairs).
+                $addedFields = array_flip($resultFieldList);
+                $queue = $resultFieldList;
+
+                for ($i = 0; $i < count($queue); $i++) {
+                    $restrictedField = $queue[$i];
+                    $dependents = DataBuilder::SCOPE_DEPENDENT_FIELD_MAP[$scope][$restrictedField] ?? [];
+
+                    if ($this->fieldUtil->getFieldType($scope, $restrictedField) === FieldType::CURRENCY) {
+                        $convertedField = $restrictedField . 'Converted';
+
+                        if (
+                            isset($fieldSet[$convertedField]) &&
+                            $this->fieldUtil->getFieldType($scope, $convertedField) === FieldType::CURRENCY_CONVERTED
+                        ) {
+                            $dependents[] = $convertedField;
+                        }
+
+                        $currencySubField = $restrictedField . 'Currency';
+
+                        if (
+                            isset($fieldSet[$currencySubField]) &&
+                            $this->fieldUtil->getFieldType($scope, $currencySubField) === FieldType::ENUM
+                        ) {
+                            $dependents[] = $currencySubField;
+                        }
+                    }
+
+                    foreach ($dependents as $depField) {
+                        if (isset($linkSet[$depField])) {
+                            $propagatedLinksByType[$type][] = $depField;
+                        }
+
+                        if (isset($addedFields[$depField])) {
+                            continue;
+                        }
+
+                        $addedFields[$depField] = true;
+                        $resultFieldList[] = $depField;
+                        $queue[] = $depField;
+                        $isNotEmpty = true;
+
+                        $depAttrList = $this->fieldUtil->getAttributeList($scope, $depField);
+
+                        if ($depAttrList === []) {
+                            $depAttrList = [$depField];
+                        }
+
+                        foreach ($depAttrList as $depAttr) {
+                            $resultAttributeList[] = $depAttr;
+                        }
+                    }
+                }
+
                 $scopeData->fields->$type = $resultFieldList;
-                $scopeData->attributes->$type = $resultAttributeList;
+                $scopeData->attributes->$type = array_values(array_unique($resultAttributeList));
             }
 
             foreach ($this->linkTypeList as $type) {
@@ -178,7 +270,12 @@ class GlobalRestriction
                     $resultLinkList[] = $link;
                 }
 
-                $scopeData->links->$type = $resultLinkList;
+                foreach ($propagatedLinksByType[$type] ?? [] as $propLink) {
+                    $isNotEmpty = true;
+                    $resultLinkList[] = $propLink;
+                }
+
+                $scopeData->links->$type = array_values(array_unique($resultLinkList));
             }
 
             if ($isNotEmpty) {

@@ -43,6 +43,7 @@ use Espo\Core\MassAction\QueryBuilder;
 use Espo\Core\MassAction\Result;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Record\ServiceFactory;
+use Espo\ORM\Exceptions\DeadlockException;
 use Exception;
 
 class MassDelete implements MassAction
@@ -91,19 +92,40 @@ class MassDelete implements MassAction
                 continue;
             }
 
+            $wasInTransaction = $this->entityManager->getTransactionManager()->isStarted();
+
             try {
+                $service->processBeforeMassDelete($entity);
+
                 $repository->remove($entity, [
                     RemoveOption::MASS_REMOVE => true,
                     RemoveOption::MODIFIED_BY_ID => $this->user->getId(),
                     SaveOption::MASS_UPDATE => true, // Legacy.
                 ]);
             } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
                 $this->log->info("Mass delete exception. Record: {id}.", [
                     'exception' => $e,
                     'id' => $entity->getId(),
                 ]);
 
                 continue;
+            }
+
+            try {
+                $service->processAfterMassDelete($entity);
+            } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
+                $this->log->info("Mass delete after-delete exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
             }
 
             $id = $entity->getId();

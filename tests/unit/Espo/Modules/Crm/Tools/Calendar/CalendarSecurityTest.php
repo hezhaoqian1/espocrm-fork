@@ -942,6 +942,10 @@ class CalendarSecurityTest extends TestCase
             }
         );
 
+        $this->acl->method('check')
+            ->with('Calendar')
+            ->willReturn(true);
+
         $this->acl->method('checkUserPermission')
             ->with($unauthorizedUser, Permission::USER_CALENDAR)
             ->willReturn(false);
@@ -1142,18 +1146,46 @@ class CalendarSecurityTest extends TestCase
     // Requirement 5: Api/GetBusyRanges.php
     // -------------------------------------------------------------------------
 
-    public function testGetBusyRangesRejectsUnauthorizedCallerWithoutCalendarOrCalendarEntityRead(): void
+    public function testGetBusyRangesRejectsPortalUserAndUnauthorizedCallerWithoutCalendarOrCalendarEntityRead(): void
     {
-        $service = $this->createMock(Service::class);
-        $service->expects($this->never())->method('fetchBusyRangesForUsers');
+        // Case 1: Portal user rejected directly by GetBusyRanges before calling Service.
+        $serviceMock = $this->createMock(Service::class);
+        $serviceMock->expects($this->never())->method('fetchBusyRangesForUsers');
 
+        $portalUser = $this->createMock(User::class);
+        $portalUser->method('isPortal')->willReturn(true);
+
+        $portalAction = new GetBusyRanges($serviceMock, $portalUser);
+        $caughtPortal = false;
+        try {
+            $portalAction->process($this->createRequestMock([
+                'from' => '2026-06-01 00:00:00',
+                'to' => '2026-06-02 00:00:00',
+                'userIdList' => 'user-1',
+            ]));
+        } catch (Forbidden) {
+            $caughtPortal = true;
+        }
+        $this->assertTrue($caughtPortal, 'Portal user must be rejected with Forbidden.');
+
+        // Case 2: Non-portal caller without Calendar scope or any calendar entity READ/CREATE access.
         $this->acl->method('check')->with('Calendar')->willReturn(false);
-        $this->config->method('get')->willReturnMap([
-            ['calendarEntityList', [], [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE]],
-        ]);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList', 'busyRangesEntityList' => [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE],
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => in_array($path, [
+                ['scopes', Meeting::ENTITY_TYPE, 'calendar'],
+                ['scopes', Call::ENTITY_TYPE, 'calendar'],
+            ], true) ? true : null
+        );
         $this->acl->method('tryCheck')->willReturn(false);
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($this->createService(), $this->currentUser);
         $request = $this->createRequestMock([
             'from' => '2026-06-01 00:00:00',
             'to' => '2026-06-02 00:00:00',
@@ -1167,29 +1199,34 @@ class CalendarSecurityTest extends TestCase
 
     public function testGetBusyRangesAllowsCallerWithValidCalendarEntityReadWithoutCalendarScope(): void
     {
+        $u1 = $this->createUserMock('user-1');
+        $u2 = $this->createUserMock('user-2');
+        $this->stubUserRepository(['user-1' => $u1, 'user-2' => $u2]);
+
         $this->acl->method('check')->with('Calendar')->willReturn(false);
-        $this->config->method('get')->willReturnMap([
-            ['calendarEntityList', [], [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE]],
-        ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList', 'busyRangesEntityList' => [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE],
+                'busyRangesMaxRange' => 20,
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => $path === ['scopes', Meeting::ENTITY_TYPE, 'calendar'] ? true : null
+        );
         $this->acl->method('tryCheck')
             ->willReturnCallback(
                 static fn (string $scope, ?string $action = null): bool =>
                     $scope === Meeting::ENTITY_TYPE && $action === Table::ACTION_READ
             );
 
-        $service = $this->createMock(Service::class);
-        $service->expects($this->once())
-            ->method('fetchBusyRangesForUsers')
-            ->with(
-                ['user-1', 'user-2'],
-                $this->callback(static fn (DateTimeField $dt): bool => $dt->toString() === '2026-06-01 00:00:00'),
-                $this->callback(static fn (DateTimeField $dt): bool => $dt->toString() === '2026-06-02 00:00:00'),
-                Meeting::ENTITY_TYPE,
-                null
-            )
-            ->willReturn(['user-1' => [], 'user-2' => []]);
+        $workingCalendar = $this->createMock(UserCalendar::class);
+        $workingCalendar->method('isAvailable')->willReturn(false);
+        $this->workingCalendarFactory->method('createForUser')->willReturn($workingCalendar);
+        $this->stubCalendarQueryExecution([]);
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($this->createService(), $this->currentUser);
         $response = $action->process($this->createRequestMock([
             'from' => '2026-06-01 00:00:00',
             'to' => '2026-06-02 00:00:00',
@@ -1202,22 +1239,33 @@ class CalendarSecurityTest extends TestCase
 
     public function testGetBusyRangesAllowsCallerWithoutEntityTypeWhenCalendarEntityReadable(): void
     {
+        $u1 = $this->createUserMock('user-1');
+        $this->stubUserRepository(['user-1' => $u1]);
+
         $this->acl->method('check')->with('Calendar')->willReturn(false);
-        $this->config->method('get')->willReturnMap([
-            ['calendarEntityList', [], [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE]],
-        ]);
+        $this->acl->method('checkUserPermission')->willReturn(true);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList', 'busyRangesEntityList' => [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE],
+                'busyRangesMaxRange' => 20,
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturnCallback(
+            static fn (array $path): mixed => $path === ['scopes', Call::ENTITY_TYPE, 'calendar'] ? true : null
+        );
         $this->acl->method('tryCheck')
             ->willReturnCallback(
                 static fn (string $scope, ?string $action = null): bool =>
                     $scope === Call::ENTITY_TYPE && $action === Table::ACTION_READ
             );
 
-        $service = $this->createMock(Service::class);
-        $service->expects($this->once())
-            ->method('fetchBusyRangesForUsers')
-            ->willReturn(['user-1' => []]);
+        $workingCalendar = $this->createMock(UserCalendar::class);
+        $workingCalendar->method('isAvailable')->willReturn(false);
+        $this->workingCalendarFactory->method('createForUser')->willReturn($workingCalendar);
+        $this->stubCalendarQueryExecution([]);
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($this->createService(), $this->currentUser);
         $response = $action->process($this->createRequestMock([
             'from' => '2026-06-01 00:00:00',
             'to' => '2026-06-02 00:00:00',
@@ -1230,15 +1278,17 @@ class CalendarSecurityTest extends TestCase
     public function testGetBusyRangesRejectsNonCalendarEntityTypeWithoutCalendarScope(): void
     {
         $this->acl->method('check')->with('Calendar')->willReturn(false);
-        $this->config->method('get')->willReturnMap([
-            ['calendarEntityList', [], [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE]],
-        ]);
+        $this->config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => match ($key) {
+                'calendarEntityList', 'busyRangesEntityList' => [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE],
+                default => $default,
+            }
+        );
+        $this->metadata->method('get')->willReturn(null);
         $this->acl->method('tryCheck')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('getRDBRepositoryByClass');
 
-        $service = $this->createMock(Service::class);
-        $service->expects($this->never())->method('fetchBusyRangesForUsers');
-
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($this->createService(), $this->currentUser);
 
         $this->expectException(Forbidden::class);
 
@@ -1253,9 +1303,8 @@ class CalendarSecurityTest extends TestCase
     public function testGetBusyRangesMalformedDateThrowsBadRequest(): void
     {
         $service = $this->createMock(Service::class);
-        $this->acl->method('check')->with('Calendar')->willReturn(true);
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($service, $this->currentUser);
         $request = $this->createRequestMock([
             'from' => 'invalid-date',
             'to' => '2026-06-02 00:00:00',
@@ -1270,9 +1319,8 @@ class CalendarSecurityTest extends TestCase
     public function testGetBusyRangesInvertedRangeThrowsBadRequest(): void
     {
         $service = $this->createMock(Service::class);
-        $this->acl->method('check')->with('Calendar')->willReturn(true);
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($service, $this->currentUser);
         $request = $this->createRequestMock([
             'from' => '2026-06-10 00:00:00',
             'to' => '2026-06-01 00:00:00',
@@ -1287,9 +1335,8 @@ class CalendarSecurityTest extends TestCase
     public function testGetBusyRangesRangeExceedingMaxThrowsForbidden(): void
     {
         $service = $this->createMock(Service::class);
-        $this->acl->method('check')->with('Calendar')->willReturn(true);
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($service, $this->currentUser);
         $request = $this->createRequestMock([
             'from' => '2026-01-01 00:00:00',
             'to' => '2026-05-05 00:00:00', // 124 days > 123 MAX_CALENDAR_RANGE
@@ -1305,9 +1352,8 @@ class CalendarSecurityTest extends TestCase
     {
         $service = $this->createMock(Service::class);
         $service->expects($this->never())->method('fetchBusyRangesForUsers');
-        $this->acl->method('check')->with('Calendar')->willReturn(true);
 
-        $action = new GetBusyRanges($service, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($service, $this->currentUser);
 
         foreach ([',,,', 'user-1,,user-2', '   ', 'user-1,bad/id!'] as $badList) {
             $threw = false;
@@ -1470,7 +1516,7 @@ class CalendarSecurityTest extends TestCase
         $serviceMock = $this->createMock(Service::class);
         $serviceMock->expects($this->once())->method('fetchBusyRangesForUsers')->willReturn(['user-1' => []]);
 
-        $action = new GetBusyRanges($serviceMock, $this->acl, $this->config, $this->metadata);
+        $action = new GetBusyRanges($serviceMock, $this->currentUser);
         $response = $action->process($this->createRequestMock([
             'from' => '2026-06-01 00:00:00',
             'to' => '2026-06-02 00:00:00',
@@ -1638,8 +1684,6 @@ class CalendarSecurityTest extends TestCase
 
     public function testGetBusyRangesCapsUniqueUserIdListCount(): void
     {
-        $this->acl->method('check')->with('Calendar')->willReturn(true);
-
         // 50 unique users plus 5 duplicates -> allowed (deduplicated to 50)
         $fiftyIds = array_map(static fn (int $i): string => 'user-' . $i, range(1, 50));
         $withDuplicates = array_merge($fiftyIds, ['user-1', 'user-2', 'user-3', 'user-4', 'user-5']);
@@ -1656,7 +1700,7 @@ class CalendarSecurityTest extends TestCase
             )
             ->willReturn([]);
 
-        $actionAllow = new GetBusyRanges($serviceAllow, $this->acl, $this->config, $this->metadata);
+        $actionAllow = new GetBusyRanges($serviceAllow, $this->currentUser);
         $response = $actionAllow->process($this->createRequestMock([
             'from' => '2026-06-01 00:00:00',
             'to' => '2026-06-02 00:00:00',
@@ -1670,7 +1714,7 @@ class CalendarSecurityTest extends TestCase
         $serviceDeny = $this->createMock(Service::class);
         $serviceDeny->expects($this->never())->method('fetchBusyRangesForUsers');
 
-        $actionDeny = new GetBusyRanges($serviceDeny, $this->acl, $this->config, $this->metadata);
+        $actionDeny = new GetBusyRanges($serviceDeny, $this->currentUser);
 
         $this->expectException(Forbidden::class);
         $this->expectExceptionMessage('Too many users.');

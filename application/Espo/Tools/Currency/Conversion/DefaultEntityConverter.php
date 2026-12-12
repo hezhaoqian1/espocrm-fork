@@ -29,16 +29,25 @@
 
 namespace Espo\Tools\Currency\Conversion;
 
+use Doctrine\DBAL\Types\Types;
+use DivisionByZeroError;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Currency\CalculatorUtil;
 use Espo\Core\Currency\Converter;
 use Espo\Core\Currency\Rates;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Field\Currency;
 use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Metadata;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\Params\AttributeParam;
+use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Type\AttributeType;
+use InvalidArgumentException;
 use LogicException;
 
 /**
@@ -46,6 +55,9 @@ use LogicException;
  */
 class DefaultEntityConverter implements EntityConverter
 {
+    private const int DEFAULT_DECIMAL_PRECISION = 13;
+    private const int DEFAULT_DECIMAL_SCALE = 4;
+
     public function __construct(
         private Converter $converter,
         private EntityManager $entityManager,
@@ -58,18 +70,27 @@ class DefaultEntityConverter implements EntityConverter
      */
     public function convert(Entity $entity, string $targetCurrency, Rates $rates): void
     {
+        $entityType = $entity->getEntityType();
         $entityDefs = $this->entityManager
             ->getDefs()
-            ->getEntity($entity->getEntityType());
+            ->getEntity($entityType);
+        $isNew = $entity->isNew();
 
-        foreach ($this->getFieldList($entity->getEntityType()) as $field) {
+        /** @var array<string, Currency> $convertedMap */
+        $convertedMap = [];
+
+        foreach ($this->getFieldList($entityType, $isNew) as $field) {
             $disabled = $entityDefs->getField($field)->getParam('conversionDisabled');
 
             if ($disabled) {
                 continue;
             }
 
-            $value = $entity->getValueObject($field);
+            try {
+                $value = $entity->getValueObject($field);
+            } catch (InvalidArgumentException $e) {
+                throw new BadRequest($e->getMessage(), previous: $e);
+            }
 
             if (!$value) {
                 continue;
@@ -79,27 +100,113 @@ class DefaultEntityConverter implements EntityConverter
                 throw new LogicException();
             }
 
-            if ($targetCurrency === $value->getCode()) {
+            $sourceCurrency = $value->getCode();
+
+            if ($targetCurrency === $sourceCurrency) {
                 continue;
             }
 
-            $convertedValue = $this->converter->convertWithRates($value, $targetCurrency, $rates);
+            if (!$rates->hasRate($sourceCurrency)) {
+                throw new BadRequest("No currency rate for '{$sourceCurrency}'.");
+            }
 
+            if (!$rates->hasRate($targetCurrency)) {
+                throw new BadRequest("No currency rate for '{$targetCurrency}'.");
+            }
+
+            $sourceRate = $rates->getRate($sourceCurrency);
+            $targetRate = $rates->getRate($targetCurrency);
+
+            if (!is_finite($sourceRate) || $sourceRate <= 0.0) {
+                throw new BadRequest("Invalid currency rate for '{$sourceCurrency}'.");
+            }
+
+            if (!is_finite($targetRate) || $targetRate <= 0.0) {
+                throw new BadRequest("Invalid currency rate for '{$targetCurrency}'.");
+            }
+
+            try {
+                $convertedValue = $this->converter->convertWithRates($value, $targetCurrency, $rates);
+                $convertedValue = $this->normalizeAndAssertStorageBounds($entityDefs, $field, $convertedValue);
+            } catch (InvalidArgumentException | DivisionByZeroError $e) {
+                throw new BadRequest($e->getMessage(), previous: $e);
+            }
+
+            $convertedMap[$field] = $convertedValue;
+        }
+
+        foreach ($convertedMap as $field => $convertedValue) {
             $entity->setValueObject($field, $convertedValue);
         }
     }
 
     /**
+     * @throws BadRequest
+     */
+    private function normalizeAndAssertStorageBounds(
+        EntityDefs $entityDefs,
+        string $field,
+        Currency $convertedValue,
+    ): Currency {
+        if (!$entityDefs->hasAttribute($field)) {
+            return $convertedValue;
+        }
+
+        $fieldDefs = $entityDefs->getField($field);
+        $attrDefs = $entityDefs->getAttribute($field);
+
+        $isDecimal =
+            (bool) $fieldDefs->getParam(FieldParam::DECIMAL) ||
+            $attrDefs->getParam(AttributeParam::DB_TYPE) === Types::DECIMAL;
+
+        if ($isDecimal) {
+            $rawPrecision = $attrDefs->getParam(AttributeParam::PRECISION)
+                ?? $fieldDefs->getParam(FieldParam::PRECISION)
+                ?? self::DEFAULT_DECIMAL_PRECISION;
+            $rawScale = $attrDefs->getParam(AttributeParam::SCALE)
+                ?? $fieldDefs->getParam(FieldParam::SCALE)
+                ?? self::DEFAULT_DECIMAL_SCALE;
+
+            $precision = is_numeric($rawPrecision) ? (int) $rawPrecision : self::DEFAULT_DECIMAL_PRECISION;
+            $scale = is_numeric($rawScale) ? (int) $rawScale : self::DEFAULT_DECIMAL_SCALE;
+            $effectiveScale = max(0, $scale);
+            $maxIntegerDigits = max(0, $precision - $effectiveScale);
+
+            $rounded = CalculatorUtil::round($convertedValue->getAmountAsString(), $effectiveScale);
+
+            if (str_starts_with($rounded, '-') && ltrim($rounded, '-0.') === '') {
+                $rounded = substr($rounded, 1);
+            }
+
+            if (!is_numeric($rounded)) {
+                throw new BadRequest("Converted currency amount for '{$field}' is invalid.");
+            }
+
+            $unsigned = ltrim($rounded, '+-');
+            $dotPos = strpos($unsigned, '.');
+            $intPart = $dotPos === false ? $unsigned : substr($unsigned, 0, $dotPos);
+            $intPart = ltrim($intPart, '0');
+
+            if (strlen($intPart) > $maxIntegerDigits) {
+                throw new BadRequest("Converted currency amount for '{$field}' is out of range.");
+            }
+
+            return Currency::create($rounded, $convertedValue->getCode());
+        }
+
+        if ($attrDefs->getType() === AttributeType::FLOAT && !is_finite($convertedValue->getAmount())) {
+            throw new BadRequest("Converted currency amount for '{$field}' is out of range.");
+        }
+
+        return $convertedValue;
+    }
+
+    /**
      * @return string[]
      */
-    private function getFieldList(string $entityType): array
+    private function getFieldList(string $entityType, bool $isNew): array
     {
         $resultList = [];
-
-        /** @var string[] $requiredFieldList */
-        $requiredFieldList = $this->metadata->get(['scopes', $entityType, 'currencyConversionAccessRequiredFieldList']);
-
-        $allFields = $requiredFieldList !== null;
 
         $fieldDefsList = $this->entityManager
             ->getDefs()
@@ -115,8 +222,25 @@ class DefaultEntityConverter implements EntityConverter
             }
 
             if (
-                !$allFields &&
-                !$this->acl->checkField($entityType, $field, Table::ACTION_EDIT)
+                $fieldDefs->getParam('notStorable') ||
+                $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'notStorable'])
+            ) {
+                continue;
+            }
+
+            if (
+                !$isNew &&
+                (
+                    $fieldDefs->getParam('readOnlyAfterCreate') ||
+                    $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])
+                )
+            ) {
+                continue;
+            }
+
+            if (
+                !$this->acl->checkField($entityType, $field, Table::ACTION_EDIT) ||
+                !$this->acl->checkField($entityType, $field, Table::ACTION_READ)
             ) {
                 continue;
             }

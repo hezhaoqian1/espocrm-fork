@@ -319,6 +319,337 @@ class BodyInlineAttachmentTest extends BaseTestCase
         }
     }
 
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testB1n1ReplyToNonImportedOrSystemEmailBlocksPrivateNonEmailInlineAttachment(): void
+    {
+        $user = $this->createTestUser();
+        $em = $this->getEntityManager();
+
+        // Create a private Note (unreadable by 'test' user) owning an inline attachment.
+        $privateNote = $em->createEntity(\Espo\Entities\Note::ENTITY_TYPE, [
+            'type' => \Espo\Entities\Note::TYPE_POST,
+            'post' => 'Private admin note',
+        ]);
+        $secretAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+        $secretAtt
+            ->setName('secret-note.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setContents('SECRET-NOTE-BYTES')
+            ->setTargetField('post')
+            ->setRelated($privateNote);
+        $em->saveEntity($secretAtt);
+
+        // Case A: Non-imported Espo HTML email mentioning the secret ID in plain text.
+        $plainRefEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $plainRefEmail
+            ->setSubject('Plain ref email')
+            ->setStatus(Email::STATUS_SENT)
+            ->setIsHtml()
+            ->setFromAddress(self::SENDER_ADDRESS)
+            ->setToAddressList([self::USER_ADDRESS])
+            ->setDateSent(DateTime::createNow())
+            ->setIsImported(false)
+            ->setBody('<p>Ref: ?entryPoint=attachment&amp;id=' . $secretAtt->getId() . '</p>');
+        $plainRefEmail->addUserId($user->getId());
+        $em->saveEntity($plainRefEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        // Case B: System HTML email containing <img src="...?id=secret"> directly.
+        $systemEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $systemEmail
+            ->setSubject('System notification')
+            ->setStatus(Email::STATUS_SENT)
+            ->setIsHtml()
+            ->set('isSystem', true)
+            ->setFromAddress(self::SENDER_ADDRESS)
+            ->setToAddressList([self::USER_ADDRESS])
+            ->setDateSent(DateTime::createNow())
+            ->setIsImported(false)
+            ->setBody('<p><img src="?entryPoint=attachment&amp;id=' . $secretAtt->getId() . '"></p>');
+        $systemEmail->addUserId($user->getId());
+        $em->saveEntity($systemEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        // Positive control: Espo-sent HTML email with a legitimate EmailTemplate inline image
+        // (even though 'test' user has no EmailTemplate scope access).
+        $tpl = $em->createEntity(\Espo\Entities\EmailTemplate::ENTITY_TYPE, [
+            'name' => 'B1n1 Tpl',
+            'subject' => 'Hi',
+            'body' => '<p>Logo</p>',
+            'isHtml' => true,
+        ]);
+        $tplLogoAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+        $tplLogoAtt
+            ->setName('tpl-logo.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setContents('TPL-LOGO')
+            ->setTargetField('body')
+            ->setRelated($tpl);
+        $em->saveEntity($tplLogoAtt);
+
+        $tplSentEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $tplSentEmail
+            ->setSubject('Promo with logo')
+            ->setStatus(Email::STATUS_SENT)
+            ->setIsHtml()
+            ->setFromAddress(self::SENDER_ADDRESS)
+            ->setToAddressList([self::USER_ADDRESS])
+            ->setDateSent(DateTime::createNow())
+            ->setIsImported(false)
+            ->setBody('<p><img src="?entryPoint=attachment&amp;id=' . $tplLogoAtt->getId() . '"></p>');
+        $tplSentEmail->addUserId($user->getId());
+        $em->saveEntity($tplSentEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        $this->authenticate('test');
+        $service = $this->getEmailService();
+        $attackBody = '<p>Reply</p><img src="?entryPoint=attachment&amp;id=' . $secretAtt->getId() . '">';
+
+        // Replying to Case A (non-imported plain-text mention) must throw Forbidden.
+        $blockedPlain = false;
+        try {
+            $service->create($this->composeDraftData($attackBody, $plainRefEmail->getId()), CreateParams::create());
+        } catch (Forbidden) {
+            $blockedPlain = true;
+        }
+        $this->assertTrue(
+            $blockedPlain,
+            'B1n-1/DEFECT-1: Replying to non-imported email mentioning private Note attachment must throw Forbidden.'
+        );
+
+        // Replying to Case B (isSystem email) must throw Forbidden.
+        $blockedSystem = false;
+        try {
+            $service->create($this->composeDraftData($attackBody, $systemEmail->getId()), CreateParams::create());
+        } catch (Forbidden) {
+            $blockedSystem = true;
+        }
+        $this->assertTrue(
+            $blockedSystem,
+            'B1n-1/DEFECT-1: Replying to isSystem email referencing private Note attachment must throw Forbidden.'
+        );
+
+        // Positive control: Replying to Espo-sent email with legitimate EmailTemplate inline logo still succeeds.
+        $okBody = '<p>Thanks</p><img src="?entryPoint=attachment&amp;id=' . $tplLogoAtt->getId() . '">';
+        $okReply = $service
+            ->create($this->composeDraftData($okBody, $tplSentEmail->getId()), CreateParams::create())
+            ->getEntity();
+        $this->assertBodyEquals($okReply->getId(), $okBody);
+
+        // R1 BLOCKER-2: Updating an editable HTML draft to promote a plain-text mention of an inaccessible
+        // EmailTemplate inline attachment into <img src="..."> must throw Forbidden.
+        $this->authenticate(null);
+        $plainDraft = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $plainDraft
+            ->setSubject('Shared Draft')
+            ->setStatus(Email::STATUS_DRAFT)
+            ->setIsHtml()
+            ->set('createdById', $user->getId())
+            ->set('assignedUserId', $user->getId())
+            ->setBody('<p>See template logo: ?entryPoint=attachment&amp;id=' . $tplLogoAtt->getId() . '</p>');
+        $plainDraft->addUserId($user->getId());
+        $em->saveEntity($plainDraft, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        $this->authenticate('test');
+        $service2 = $this->getEmailService();
+        $promoteBlocked = false;
+        try {
+            $service2->update(
+                $plainDraft->getId(),
+                (object) ['body' => '<p><img src="?entryPoint=attachment&amp;id=' . $tplLogoAtt->getId() . '"></p>'],
+                \Espo\Core\Record\UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $promoteBlocked = true;
+        }
+        $this->assertTrue(
+            $promoteBlocked,
+            'B1n-1/R1-BLOCKER-2: Promoting plain-text attachment mention in draft update to <img src> must throw Forbidden.'
+        );
+
+        // R1 BLOCKER-3: Multi-hop reply chain (E1 -> E2 -> E3) quoting E1 inline image must succeed in BodyCheck & Email::getInlineAttachmentList(),
+        // while breaking the chain (soft-deleting E1 -> R1 BLOCKER-1) must fail closed in Email::getInlineAttachmentList().
+        $this->authenticate(null);
+        $e1 = $this->createReceivedEmail(readable: true, userId: $user->getId(), imported: true);
+        $e1Ids = $this->parseIds($e1->getBody() ?? '');
+        $e1InlineId = $e1Ids[1]; // inline-role attachment related to $e1
+
+        $this->authenticate('test');
+        $service3 = $this->getEmailService();
+        $e2Body = $this->composeQuote($e1);
+        $e2 = $service3->create($this->composeDraftData($e2Body, $e1->getId()), CreateParams::create())->getEntity();
+
+        $e3Body = $this->composeQuote($e2);
+        $e3 = $service3->create($this->composeDraftData($e3Body, $e2->getId()), CreateParams::create())->getEntity();
+        $this->assertBodyEquals($e3->getId(), $e3Body);
+
+        $e3Reloaded = $em->getRDBRepositoryByClass(Email::class)->getById($e3->getId());
+        $e3InlineIds = array_map(static fn (Attachment $a): string => $a->getId(), $e3Reloaded->getInlineAttachmentList());
+        $this->assertContains(
+            $e1InlineId,
+            $e3InlineIds,
+            'B1n-1/R1-BLOCKER-3: Multi-hop reply E3 must still resolve E1 inline attachment through valid ancestor chain.'
+        );
+
+        // R1 BLOCKER-1: Soft-deleting E1 breaks the ancestor chain -> E3 must fail CLOSED and no longer extract $e1InlineId.
+        $this->authenticate(null);
+        $em->removeEntity($e1);
+        $e3AfterDelete = $em->getRDBRepositoryByClass(Email::class)->getById($e3->getId());
+        $e3InlineIdsAfterDelete = array_map(
+            static fn (Attachment $a): string => $a->getId(),
+            $e3AfterDelete->getInlineAttachmentList()
+        );
+        $this->assertNotContains(
+            $e1InlineId,
+            $e3InlineIdsAfterDelete,
+            'B1n-1/R1-BLOCKER-1: Soft-deleted ancestor E1 must fail closed in Email::getInlineAttachmentList().'
+        );
+
+        // R2 BLOCKER-2: Built-in KnowledgeBaseArticle "Send in Email" copies body inline images verbatim:
+        // - Authorized user (admin or user with KB read) MUST be able to compose an email referencing bound KB inline image.
+        // - Unauthorized user (no KB read) MUST receive Forbidden when referencing a private KB inline image.
+        $this->authenticate(null);
+        $kbArticle = $em->createEntity('KnowledgeBaseArticle', [
+            'name' => 'KB Send-in-Email Article',
+            'status' => 'Published',
+        ]);
+        $kbInline = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'kb-guide.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'relatedType' => 'KnowledgeBaseArticle',
+            'relatedId' => $kbArticle->getId(),
+            'field' => 'body',
+            'contents' => 'PNGDATA',
+        ]);
+        $kbInlineId = $kbInline->getId();
+        $kbBody = '<p>KB guide</p><img src="?entryPoint=attachment&amp;id=' . $kbInlineId . '">';
+
+        // Unauthorized user ('test' has no KnowledgeBaseArticle read access) -> Forbidden.
+        $this->authenticate('test');
+        $serviceUnauthKb = $this->getEmailService();
+        $kbBlocked = false;
+        try {
+            $serviceUnauthKb->create($this->composeDraftData($kbBody), CreateParams::create());
+        } catch (Forbidden) {
+            $kbBlocked = true;
+        }
+        $this->assertTrue(
+            $kbBlocked,
+            'B1n-1/R2-BLOCKER-2: Unauthorized user without KnowledgeBaseArticle read access must NOT embed KB inline attachment.'
+        );
+
+        // Authorized admin -> succeeds AND Email::getInlineAttachmentList() includes $kbInlineId.
+        $this->authenticate(null);
+        $serviceAuthKb = $this->getEmailService();
+        $kbEmail = $serviceAuthKb->create($this->composeDraftData($kbBody), CreateParams::create())->getEntity();
+        $this->assertBodyEquals($kbEmail->getId(), $kbBody);
+        $kbEmailReloaded = $em->getRDBRepositoryByClass(Email::class)->getById($kbEmail->getId());
+        $kbInlineIds = array_map(
+            static fn (Attachment $a): string => $a->getId(),
+            $kbEmailReloaded->getInlineAttachmentList()
+        );
+        $this->assertContains(
+            $kbInlineId,
+            $kbInlineIds,
+            'B1n-1/R2-BLOCKER-2: Authorized KB Send-in-Email must preserve bound KnowledgeBaseArticle inline image.'
+        );
+    }
+
+    public function testAudit2EmailBodyCheckBlocksEntityEncodedTabObfuscatedAndCommentedAttachments(): void
+    {
+        $em = $this->getEntityManager();
+        $user = $this->createTestUser();
+        $otherUser = $this->createUser('audit2_email_other');
+
+        $privateInlineId = $this->createAttachment(Attachment::ROLE_INLINE_ATTACHMENT, $otherUser->getId());
+
+        // Create a readable received Email whose body only mentions $privateInlineId inside an HTML comment.
+        $repliedEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $repliedEmail
+            ->setSubject('Commented Received Email')
+            ->setStatus(Email::STATUS_ARCHIVED)
+            ->setIsHtml()
+            ->setFromAddress(self::SENDER_ADDRESS)
+            ->setToAddressList([self::USER_ADDRESS])
+            ->setDateSent(DateTime::createNow())
+            ->setBody("<!-- <img src=\"?entryPoint=attachment&id=$privateInlineId\"> -->");
+        $repliedEmail->addUserId($user->getId());
+        $em->saveEntity($repliedEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        // Email::getInlineAttachmentList() must NOT resolve commented-out inline images.
+        $this->assertSame(
+            [],
+            $repliedEmail->getInlineAttachmentList(),
+            'AUDIT2-F4/BLOCKER-4: Email::getInlineAttachmentList() must ignore commented-out <img> tags.'
+        );
+
+        // Also create an existing Draft owned by $user containing $privateInlineId inside an HTML comment.
+        $draftEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $draftEmail
+            ->setSubject('Commented Draft')
+            ->setStatus(Email::STATUS_DRAFT)
+            ->setIsHtml()
+            ->setFromAddress(self::USER_ADDRESS)
+            ->setToAddressList([self::SENDER_ADDRESS])
+            ->setBody("<!-- <img src=\"?entryPoint=attachment&id=$privateInlineId\"> -->");
+        $draftEmail->set('createdById', $user->getId());
+        $draftEmail->addUserId($user->getId());
+        $em->saveEntity($draftEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        $this->authenticate('test');
+        $service = $this->getEmailService();
+
+        // 1. AUDIT2-F3/BLOCKER-4: Entity-encoded, semicolon-less &amp, and tab/newline payloads must throw Forbidden in Email\BodyCheck.
+        foreach (
+            [
+                "<img src=\"&#63;entryPoint=attachment&amp;id=$privateInlineId\">",
+                "<img src=\"?entryPoint=attachment&amp&#105;d=$privateInlineId\">",
+                "<img src=\"?entryPoint=attach&#9;ment&amp;id=$privateInlineId\">",
+                "<img src=\"?entryPoint=attach\tment&id=$privateInlineId\">",
+            ] as $payload
+        ) {
+            $blocked = false;
+            try {
+                $service->create($this->composeDraftData($payload), CreateParams::create());
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue($blocked, "AUDIT2-F3/BLOCKER-4: Email\\BodyCheck must reject obfuscated payload: {$payload}");
+        }
+
+        // 2. AUDIT2-F4/BLOCKER-4: Uncommenting a commented attachment in an existing draft or replied email must throw Forbidden.
+        $uncommentDraftBlocked = false;
+        try {
+            $service->update(
+                $draftEmail->getId(),
+                (object) [self::FIELD_BODY => "<img src=\"?entryPoint=attachment&id=$privateInlineId\">"],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $uncommentDraftBlocked = true;
+        }
+        $this->assertTrue(
+            $uncommentDraftBlocked,
+            'AUDIT2-F4/BLOCKER-4: Email\\BodyCheck must not exempt commented-out $previousContents inline attachments.'
+        );
+
+        $replyCommentBlocked = false;
+        try {
+            $service->create(
+                $this->composeDraftData("<img src=\"?entryPoint=attachment&id=$privateInlineId\">", $repliedEmail->getId()),
+                CreateParams::create()
+            );
+        } catch (Forbidden) {
+            $replyCommentBlocked = true;
+        }
+        $this->assertTrue(
+            $replyCommentBlocked,
+            'AUDIT2-F4/BLOCKER-4: Email\\BodyCheck must not exempt commented-out replied email inline attachments.'
+        );
+    }
+
     private function createTestUser(): User
     {
         return $this->createUser([

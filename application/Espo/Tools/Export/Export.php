@@ -49,7 +49,7 @@ use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Service as RecordService;
-use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
@@ -85,7 +85,7 @@ class Export
         private ProcessorParamsHandlerFactory $processorParamsHandlerFactory,
         private AdditionalFieldsLoaderFactory $additionalFieldsLoaderFactory,
         private SelectBuilderFactory $selectBuilderFactory,
-        private ServiceContainer $serviceContainer,
+        private RecordServiceFactory $recordServiceFactory,
         private Acl $acl,
         private EntityManager $entityManager,
         private Metadata $metadata,
@@ -168,7 +168,7 @@ class Export
         $loaderParams = LoaderParams::create()
             ->withSelect($processorParams->getAttributeList());
 
-        $recordService = $this->serviceContainer->get($entityType);
+        $recordService = $this->recordServiceFactory->createForUser($entityType, $this->user);
 
         $loader = $this->additionalFieldsLoaderFactory->isCreatable($format) ?
             $this->additionalFieldsLoaderFactory->create($format) : null;
@@ -195,31 +195,35 @@ class Export
 
         $stream = $processor->process($processorParams, $exportCollection);
 
-        $mimeType = $this->metadata->get(['app', 'export', 'formatDefs', $format, 'mimeType']);
-
-        /** @var Attachment $attachment */
-        $attachment = $this->entityManager->getRepositoryByClass(Attachment::class)->getNew();
-
-        $attachment
-            ->setName($processorParams->getFileName())
-            ->setRole(Attachment::ROLE_EXPORT_FILE)
-            ->setType($mimeType)
-            ->setSize($stream->getSize());
-
-        $this->entityManager->saveEntity($attachment, [
-            SaveOption::CREATED_BY_ID => $this->user->getId(),
-        ]);
-
         try {
-            $this->fileStorageManager->putStream($attachment, $stream);
-        } catch (Throwable $e) {
-            try {
-                $this->entityManager->removeEntity($attachment);
-            } catch (Throwable) {
-                // Preserve the original storage failure exception.
-            }
+            $mimeType = $this->metadata->get(['app', 'export', 'formatDefs', $format, 'mimeType']);
 
-            throw $e;
+            /** @var Attachment $attachment */
+            $attachment = $this->entityManager->getRepositoryByClass(Attachment::class)->getNew();
+
+            $attachment
+                ->setName($processorParams->getFileName())
+                ->setRole(Attachment::ROLE_EXPORT_FILE)
+                ->setType($mimeType)
+                ->setSize($stream->getSize());
+
+            $this->entityManager->saveEntity($attachment, [
+                SaveOption::CREATED_BY_ID => $this->user->getId(),
+            ]);
+
+            try {
+                $this->fileStorageManager->putStream($attachment, $stream);
+            } catch (Throwable $e) {
+                try {
+                    $this->entityManager->removeEntity($attachment);
+                } catch (Throwable) {
+                    // Preserve the original storage failure exception.
+                }
+
+                throw $e;
+            }
+        } finally {
+            $stream->close();
         }
 
         return new Result($attachment->getId());
@@ -1179,6 +1183,15 @@ class Export
                 }
 
                 $fieldType = $fieldDefs->getType();
+
+                if (
+                    $params->allFields() &&
+                    in_array($fieldType, [FieldType::LINK_MULTIPLE, FieldType::ATTACHMENT_MULTIPLE], true)
+                ) {
+                    unset($fieldList[$i]);
+
+                    continue;
+                }
 
                 if ($fieldType === FieldType::FOREIGN) {
                     $link = $fieldDefs->getParam('link');

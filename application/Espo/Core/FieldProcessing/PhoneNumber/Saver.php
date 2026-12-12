@@ -35,6 +35,7 @@ use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\SystemUser;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\User;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\Repositories\PhoneNumber as PhoneNumberRepository;
@@ -272,20 +273,11 @@ class Saver implements SaverInterface
             $this->entityManager->getQueryExecutor()->execute($delete);
         }
 
-        $actorUser = null;
-        $isActorUserResolved = false;
-
         foreach ($toUpdateList as $number) {
             $phoneNumber = $this->getByNumber($number);
 
             if ($phoneNumber) {
-                $skipSave = $this->checkChangeIsForbiddenWithCache(
-                    $phoneNumber,
-                    $entity,
-                    $params,
-                    $actorUser,
-                    $isActorUserResolved
-                );
+                $skipSave = $this->checkChangeIsForbidden($phoneNumber, $entity, $params);
 
                 if (!$skipSave) {
                     $phoneNumber->set([
@@ -320,13 +312,7 @@ class Saver implements SaverInterface
 
                 $this->entityManager->saveEntity($phoneNumber);
             } else {
-                $skipSave = $this->checkChangeIsForbiddenWithCache(
-                    $phoneNumber,
-                    $entity,
-                    $params,
-                    $actorUser,
-                    $isActorUserResolved
-                );
+                $skipSave = $this->checkChangeIsForbidden($phoneNumber, $entity, $params);
 
                 if (!$skipSave) {
                     if (
@@ -410,7 +396,7 @@ class Saver implements SaverInterface
 
         if (!empty($revertData)) {
             foreach ($phoneNumberData as $row) {
-                $key = trim($row->phoneNumber);
+                $key = trim((string) $row->phoneNumber);
 
                 if (empty($revertData[$key])) {
                     continue;
@@ -419,6 +405,16 @@ class Saver implements SaverInterface
                 $row->type = $revertData[$key]['type'];
                 $row->optOut = $revertData[$key]['optOut'];
                 $row->invalid = $revertData[$key]['invalid'];
+
+                if (!empty($row->primary)) {
+                    if ($entity->has(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT)) {
+                        $entity->set(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT, $revertData[$key]['optOut']);
+                    }
+
+                    if ($entity->has(self::ATTR_PHONE_NUMBER_IS_INVALID)) {
+                        $entity->set(self::ATTR_PHONE_NUMBER_IS_INVALID, $revertData[$key]['invalid']);
+                    }
+                }
             }
 
             $entity->set(self::ATTR_PHONE_NUMBER_DATA, $phoneNumberData);
@@ -432,8 +428,6 @@ class Saver implements SaverInterface
         }
 
         $number = trim($entity->get(self::ATTR_PHONE_NUMBER) ?? '');
-
-        $entityRepository = $this->entityManager->getRDBRepository($entity->getEntityType());
 
         if ($number) {
             if ($number !== $entity->getFetched(self::ATTR_PHONE_NUMBER)) {
@@ -474,86 +468,57 @@ class Saver implements SaverInterface
         $repository->markNumberInvalid($number, $isInvalid);
     }
 
+    private function isFlagExplicitlySet(Entity $entity, string $attribute): bool
+    {
+        if (!$entity->has($attribute)) {
+            return false;
+        }
+
+        if ($entity instanceof BaseEntity) {
+            return $entity->isAttributeWritten($attribute);
+        }
+
+        return $entity->isNew() || !$entity->hasFetched($attribute) || $entity->isAttributeChanged($attribute);
+    }
+
     private function checkChangeIsForbidden(PhoneNumber $phoneNumber, Entity $entity, Params $params): bool
     {
-        $user = $this->resolveUser($params);
+        $user = $this->resolveActorUser($entity, $params);
 
         if (!$user) {
+            return true;
+        }
+
+        if ($user->isSystem()) {
+            return false;
+        }
+
+        if (!$user->isActive()) {
             return true;
         }
 
         return !$this->accessChecker->checkEdit($user, $phoneNumber, $entity);
     }
 
-    private function checkChangeIsForbiddenWithCache(
-        PhoneNumber $phoneNumber,
-        Entity $entity,
-        Params $params,
-        ?User &$cachedUser,
-        bool &$isUserResolved,
-    ): bool {
-        if (!$isUserResolved) {
-            $cachedUser = $this->resolveUser($params);
-            $isUserResolved = true;
-        }
-
-        if (!$cachedUser) {
-            return true;
-        }
-
-        return !$this->accessChecker->checkEdit($cachedUser, $phoneNumber, $entity);
-    }
-
-    private function resolveUser(Params $params): ?User
+    private function resolveActorUser(Entity $entity, Params $params): ?User
     {
-        $user = $this->findActorUser($params);
+        $actorId = $params->getOption(SaveOption::MODIFIED_BY_ID);
 
-        if (!$user) {
-            return null;
+        if ((!is_string($actorId) || $actorId === '') && $entity->isNew()) {
+            $actorId = $params->getOption(SaveOption::CREATED_BY_ID);
         }
-
-        if (!$user->isSystem() && !$user->isActive()) {
-            return null;
-        }
-
-        return $user;
-    }
-
-    private function findActorUser(Params $params): ?User
-    {
-        $actorUser = $params->getOption('actorUser');
-
-        if ($actorUser instanceof User) {
-            return $actorUser;
-        }
-
-        $actorId = $params->getOption(SaveOption::MODIFIED_BY_ID) ?? $params->getOption(SaveOption::CREATED_BY_ID);
 
         if (is_string($actorId) && $actorId !== '') {
-            if ($this->applicationState->hasUser() && $this->applicationState->getUserId() === $actorId) {
-                return $this->applicationState->getUser();
-            }
-
-            if (
-                $actorId === SystemUser::NAME &&
-                $this->applicationState->hasUser() &&
-                $this->applicationState->getUser()->isSystem()
-            ) {
-                return $this->applicationState->getUser();
-            }
-
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->getById($actorId);
-
-            if (!$user && $actorId === SystemUser::NAME) {
-                $user = $this->entityManager
+            if ($actorId === SystemUser::NAME) {
+                return $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
                     ->where(['userName' => SystemUser::NAME])
                     ->findOne();
             }
 
-            return $user;
+            return $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getById($actorId);
         }
 
         if (!$this->applicationState->hasUser()) {
@@ -574,20 +539,26 @@ class Saver implements SaverInterface
             ])
             ->findOne();
 
-        $isNewNumber = false;
+        $optOutExplicit = $this->isFlagExplicitlySet($entity, self::ATTR_PHONE_NUMBER_IS_OPTED_OUT);
+        $invalidExplicit = $this->isFlagExplicitlySet($entity, self::ATTR_PHONE_NUMBER_IS_INVALID);
+
+        $isNewPhoneNumber = !$phoneNumberNew;
 
         if (!$phoneNumberNew) {
-            $isNewNumber = true;
             $phoneNumberNew = $this->entityManager->getRDBRepositoryByClass(PhoneNumber::class)->getNew();
 
             $phoneNumberNew->setNumber($phoneNumberValue);
 
-            if ($entity->has(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT)) {
+            if ($optOutExplicit) {
                 $phoneNumberNew->setOptedOut((bool) $entity->get(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT));
+            } elseif ($entity->has(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT)) {
+                $entity->set(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT, false);
             }
 
-            if ($entity->has(self::ATTR_PHONE_NUMBER_IS_INVALID)) {
+            if ($invalidExplicit) {
                 $phoneNumberNew->setInvalid((bool) $entity->get(self::ATTR_PHONE_NUMBER_IS_INVALID));
+            } elseif ($entity->has(self::ATTR_PHONE_NUMBER_IS_INVALID)) {
+                $entity->set(self::ATTR_PHONE_NUMBER_IS_INVALID, false);
             }
 
             $defaultType = $this->metadata
@@ -614,17 +585,26 @@ class Saver implements SaverInterface
             ->getRelation($entity, 'phoneNumbers')
             ->relate($phoneNumberNew, null, [SaveOption::SKIP_HOOKS => true]);
 
-        $hasFlags =
-            $entity->has(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT) ||
-            $entity->has(self::ATTR_PHONE_NUMBER_IS_INVALID);
+        if (!$isNewPhoneNumber) {
+            $changeForbidden = ($optOutExplicit || $invalidExplicit) &&
+                $this->checkChangeIsForbidden($phoneNumberNew, $entity, $params);
 
-        if ($hasFlags && ($isNewNumber || !$this->checkChangeIsForbidden($phoneNumberNew, $entity, $params))) {
-            if ($entity->has(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT)) {
-                $this->markNumberOptedOut($phoneNumberValue, (bool)$entity->get(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT));
+            if ($optOutExplicit && !$changeForbidden) {
+                $this->markNumberOptedOut(
+                    $phoneNumberValue,
+                    (bool) $entity->get(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT)
+                );
+            } elseif ($entity->has(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT)) {
+                $entity->set(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT, $phoneNumberNew->isOptedOut());
             }
 
-            if ($entity->has(self::ATTR_PHONE_NUMBER_IS_INVALID)) {
-                $this->markNumberInvalid($phoneNumberValue, (bool)$entity->get(self::ATTR_PHONE_NUMBER_IS_INVALID));
+            if ($invalidExplicit && !$changeForbidden) {
+                $this->markNumberInvalid(
+                    $phoneNumberValue,
+                    (bool) $entity->get(self::ATTR_PHONE_NUMBER_IS_INVALID)
+                );
+            } elseif ($entity->has(self::ATTR_PHONE_NUMBER_IS_INVALID)) {
+                $entity->set(self::ATTR_PHONE_NUMBER_IS_INVALID, $phoneNumberNew->isInvalid());
             }
         }
 
@@ -669,9 +649,17 @@ class Saver implements SaverInterface
             return;
         }
 
-        $existingNumber = $this->getByNumber($phoneNumberValue);
+        $existingPhoneNumber = $this->getByNumber($phoneNumberValue);
 
-        if ($existingNumber && $this->checkChangeIsForbidden($existingNumber, $entity, $params)) {
+        if ($existingPhoneNumber && $this->checkChangeIsForbidden($existingPhoneNumber, $entity, $params)) {
+            if ($optOutChanged) {
+                $entity->set(self::ATTR_PHONE_NUMBER_IS_OPTED_OUT, $existingPhoneNumber->isOptedOut());
+            }
+
+            if ($invalidChanged) {
+                $entity->set(self::ATTR_PHONE_NUMBER_IS_INVALID, $existingPhoneNumber->isInvalid());
+            }
+
             return;
         }
 

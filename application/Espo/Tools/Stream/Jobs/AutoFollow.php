@@ -29,57 +29,56 @@
 
 namespace Espo\Tools\Stream\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Note;
-use Espo\Entities\User;
 use Espo\ORM\EntityManager;
-use Espo\ORM\Name\Attribute;
 use Espo\Tools\Notification\HookProcessor\Params;
-use Espo\Tools\Notification\Service as NotificationService;
 use Espo\Tools\Stream\Service as Service;
+use Espo\Tools\Notification\Service as NotificationService;
+use Espo\Entities\User;
 
 /**
  * Handles auto-follow.
  */
-class AutoFollow implements Job
+class AutoFollow implements Job, InjectableFactoryAware
 {
+    private ?InjectableFactory $injectableFactory = null;
+
     public function __construct(
         private Service $service,
         private NotificationService $notificationService,
+        private AclManager $aclManager,
         private EntityManager $entityManager,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function run(Data $data): void
     {
-        $rawUserIdList = $data->get('userIdList');
-
-        if (!is_array($rawUserIdList)) {
-            return;
-        }
-
+        /** @var string[] $userIdList */
+        $userIdList = $data->get('userIdList') ?? [];
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!is_string($entityId) || $entityId === '' || !is_string($entityType) || $entityType === '') {
-            return;
-        }
-
-        $userIdList = array_values(
-            array_unique(
-                array_filter(
-                    $rawUserIdList,
-                    static fn (mixed $id): bool => is_string($id) && $id !== ''
-                )
-            )
-        );
-
-        if ($userIdList === []) {
-            return;
-        }
-
-        if (!$this->entityManager->hasRepository($entityType)) {
+        if (
+            !is_string($entityId) ||
+            $entityId === '' ||
+            !is_string($entityType) ||
+            $entityType === '' ||
+            !$this->entityManager->hasRepository($entityType)
+        ) {
             return;
         }
 
@@ -89,38 +88,43 @@ class AutoFollow implements Job
             return;
         }
 
-        $usersById = $this->loadActiveUsersById($userIdList);
+        foreach ($userIdList as $i => $userId) {
+            $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if ($usersById === []) {
-            return;
-        }
+            if (!$user || !$user->isActive()) {
+                unset($userIdList[$i]);
 
-        $accessMap = $this->service->checkUsersCanFollowEntity($entity, array_values($usersById));
-
-        $authorizedUserIdList = [];
-
-        foreach ($userIdList as $userId) {
-            if (!($accessMap[$userId] ?? false)) {
                 continue;
             }
 
-            $authorizedUserIdList[] = $userId;
+            try {
+                $aclManager = $this->resolveUserAclManager($user);
+                $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity);
+            } catch (NotAvailable|AclNotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
+                unset($userIdList[$i]);
+            }
         }
 
-        if ($authorizedUserIdList === []) {
+        $userIdList = array_values($userIdList);
+
+        foreach ($userIdList as $i => $userId) {
+            if ($this->service->checkIsFollowed($entity, $userId)) {
+                unset($userIdList[$i]);
+            }
+        }
+
+        $userIdList = array_values($userIdList);
+
+        if (!count($userIdList)) {
             return;
         }
 
-        /** @var ?list<string> $newlyFollowedUserIdList */
-        $newlyFollowedUserIdList = null;
-
-        $this->service->followEntityMass($entity, $authorizedUserIdList, true, $newlyFollowedUserIdList);
-
-        $notifyUserIdList = $newlyFollowedUserIdList ?? $authorizedUserIdList;
-
-        if ($notifyUserIdList === []) {
-            return;
-        }
+        $this->service->followEntityMass($entity, $userIdList);
 
         $notes = $this->entityManager
             ->getRDBRepositoryByClass(Note::class)
@@ -135,32 +139,27 @@ class AutoFollow implements Job
         $params = new Params(Util::generateId());
 
         foreach ($notes as $note) {
-            $this->notificationService->notifyAboutNote($notifyUserIdList, $note, $params);
+            $this->notificationService->notifyAboutNote($userIdList, $note, $params);
         }
     }
 
     /**
-     * @param string[] $userIdList
-     * @return array<string, User>
+     * @throws NotAvailable
      */
-    private function loadActiveUsersById(array $userIdList): array
+    private function resolveUserAclManager(User $user): AclManager
     {
-        $usersById = [];
-
-        foreach (array_chunk($userIdList, 200) as $chunk) {
-            $userList = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    Attribute::ID => $chunk,
-                    User::ATTR_IS_ACTIVE => true,
-                ])
-                ->find();
-
-            foreach ($userList as $user) {
-                $usersById[$user->getId()] = $user;
-            }
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
         }
 
-        return $usersById;
+        if ($this->userAclManagerProvider !== null) {
+            return $this->userAclManagerProvider->get($user);
+        }
+
+        if ($user->isPortal()) {
+            throw new NotAvailable('UserAclManagerProvider is not available for portal user.');
+        }
+
+        return $this->aclManager;
     }
 }

@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Console\Commands;
 
+use Espo\Core\Application\ApplicationParams;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Entities\User;
@@ -40,6 +41,7 @@ use Espo\Core\Console\IO;
 use Espo\Core\Container;
 use Espo\Core\Portal\Application as PortalApplication;
 use Espo\Core\Acl\Table;
+use Espo\Core\Utils\Metadata;
 
 /**
  * Checks access for websocket topic subscription. Prints `true` if access allowed.
@@ -73,7 +75,7 @@ class AclCheck implements Command
 
         $user = $entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || !$user->isActive()) {
             return;
         }
 
@@ -86,6 +88,8 @@ class AclCheck implements Command
                 id: $id,
                 user: $user,
             );
+
+            return;
         }
 
         if (!$this->check($user, $scope, $id, $action, $this->container)) {
@@ -111,10 +115,20 @@ class AclCheck implements Command
         if (!$id) {
             $aclManager = $container->getByClass(AclManager::class);
 
-            return $aclManager->check($user, $scope, $action);
+            return $aclManager->tryCheck($user, $scope, $action);
         }
 
         $entityManager = $container->getByClass(EntityManager::class);
+
+        if (!$entityManager->hasRepository($scope)) {
+            return false;
+        }
+
+        $defs = $entityManager->getDefs();
+
+        if ($defs->hasEntity($scope) && $defs->getEntity($scope)->getParam('skipRebuild')) {
+            return false;
+        }
 
         $entity = $entityManager->getEntityById($scope, $id);
 
@@ -124,7 +138,19 @@ class AclCheck implements Command
 
         $aclManager = $container->getByClass(AclManager::class);
 
-        return $aclManager->check($user, $entity, $action);
+        if ($action === Table::ACTION_STREAM) {
+            $metadata = $container->getByClass(Metadata::class);
+
+            if (!$metadata->get(['scopes', $scope, 'stream'])) {
+                return false;
+            }
+
+            return
+                $aclManager->tryCheck($user, $entity, Table::ACTION_READ) &&
+                $aclManager->tryCheck($user, $entity, Table::ACTION_STREAM);
+        }
+
+        return $aclManager->tryCheck($user, $entity, $action);
     }
 
     /**
@@ -144,21 +170,26 @@ class AclCheck implements Command
 
         foreach ($portalIds as $portalId) {
             try {
-                $application = new PortalApplication($portalId);
+                $application = new PortalApplication(
+                    $portalId,
+                    new ApplicationParams(noErrorHandler: true)
+                );
             } catch (Forbidden|NotFound) {
-                return;
+                continue;
             }
 
             $containerPortal = $application->getContainer();
             $entityManager = $containerPortal->getByClass(EntityManager::class);
 
-            $user = $entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+            $portalUser = $entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-            if (!$user) {
+            if (!$portalUser || !$portalUser->isActive()) {
                 return;
             }
 
-            $result = $this->check($user, $scope, $id, $action, $containerPortal);
+            $portalUser->set('portalId', $portalId);
+
+            $result = $this->check($portalUser, $scope, $id, $action, $containerPortal);
 
             if (!$result) {
                 continue;

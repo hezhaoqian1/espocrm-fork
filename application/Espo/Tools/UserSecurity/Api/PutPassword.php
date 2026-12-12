@@ -34,6 +34,7 @@ use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Entities\User;
 use Espo\Tools\UserSecurity\Password\Service;
 use SensitiveParameter;
@@ -52,6 +53,14 @@ class PutPassword implements Action
 
     public function process(#[SensitiveParameter] Request $request): Response
     {
+        if (
+            $this->user->getScopes() !== null ||
+            $this->user->isApi() ||
+            $this->user->isSystem()
+        ) {
+            throw new Forbidden("Allowed only for an interactive user.");
+        }
+
         $data = $request->getParsedBody();
 
         $password = $data->password ?? null;

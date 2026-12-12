@@ -41,6 +41,7 @@ use Espo\ORM\QueryComposer\QueryComposerWrapper;
 use Espo\ORM\Mapper\Mapper;
 use Espo\ORM\Mapper\MapperFactory;
 use Espo\ORM\Mapper\BaseMapper;
+use Espo\ORM\Relation\RDBRelations;
 use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RepositoryFactory;
@@ -58,6 +59,7 @@ use Espo\ORM\PDO\PDOProvider;
 use PDO;
 use RuntimeException;
 use stdClass;
+use WeakReference;
 
 /**
  * A central access point to ORM functionality.
@@ -192,7 +194,9 @@ class EntityManager
                 $this->entityFactory,
                 $this->collectionFactory,
                 $this->metadata,
-                $this->queryExecutor
+                $this->queryExecutor,
+                $this->transactionManager,
+                $this->relationsMap,
             );
 
             $this->mappers[$name] = $mapper;
@@ -291,6 +295,32 @@ class EntityManager
 
         if (!$fetchedEntity) {
             throw new RuntimeException("Can't refresh a non-existent entity.");
+        }
+
+        if ($this->transactionManager->isStarted()) {
+            $entityRef = $entity instanceof BaseEntity ? WeakReference::create($entity) : null;
+            $entityState = $entity instanceof BaseEntity ? $entity->captureSaveState() : null;
+            $relations = $this->relationsMap->get($entity);
+            $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
+            $relationsSetData = $relations instanceof RDBRelations ? $relations->captureSetData() : null;
+
+            if ($entityRef !== null || $relationsRef !== null) {
+                $this->transactionManager->addAfterRollbackCallback(
+                    static function () use ($entityRef, $entityState, $relationsRef, $relationsSetData): void {
+                        $restoredEntity = $entityRef?->get();
+
+                        if ($restoredEntity !== null && $entityState !== null) {
+                            $restoredEntity->restoreSaveState($entityState);
+                        }
+
+                        $restoredRelations = $relationsRef?->get();
+
+                        if ($restoredRelations !== null && $relationsSetData !== null) {
+                            $restoredRelations->restoreSetData($relationsSetData);
+                        }
+                    }
+                );
+            }
         }
 
         $this->relationsMap->get($entity)?->resetAll();

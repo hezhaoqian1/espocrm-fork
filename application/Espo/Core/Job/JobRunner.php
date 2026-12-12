@@ -57,7 +57,7 @@ class JobRunner
         try {
             $this->runInternal($jobEntity);
         } catch (Throwable $e) {
-            throw new LogicException($e->getMessage());
+            throw new LogicException($e->getMessage(), previous: $e);
         }
     }
 
@@ -144,10 +144,6 @@ class JobRunner
 
         $this->entityManager->saveEntity($jobEntity);
 
-        if ($throwException && $exception) {
-            throw new $exception($exception->getMessage());
-        }
-
         if ($jobEntity->getScheduledJobId()) {
             $this->scheduleUtil->addLogRecord(
                 scheduledJobId: $jobEntity->getScheduledJobId(),
@@ -155,6 +151,10 @@ class JobRunner
                 targetId: $jobEntity->getTargetId(),
                 targetType: $jobEntity->getTargetType(),
             );
+        }
+
+        if ($throwException && $exception) {
+            throw $exception;
         }
     }
 

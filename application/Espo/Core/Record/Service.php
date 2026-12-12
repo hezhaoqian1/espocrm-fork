@@ -59,14 +59,17 @@ use Espo\Core\Record\Input\Data;
 use Espo\Core\Record\Input\Filter;
 use Espo\Core\Record\Input\FilterProvider;
 use Espo\Core\Select\Primary\Filters\One;
+use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Json;
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Duplicate\Finder as DuplicateFinder;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
 use Espo\Core\FieldProcessing\ReadLoadProcessor;
+use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\FieldValidation\FieldValidationParams as FieldValidationParams;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\Duplicator\EntityDuplicator;
@@ -192,7 +195,10 @@ class Service implements Crud,
     private function getActionLogger(): ActionLogger
     {
         if (!$this->actionLogger) {
-            $this->actionLogger = $this->injectableFactory->createResolved(ActionLogger::class);
+            $this->actionLogger = $this->injectableFactory->createResolved(
+                ActionLogger::class,
+                $this->createBinding()
+            );
         }
 
         return $this->actionLogger;
@@ -239,7 +245,7 @@ class Service implements Crud,
     public function getEntity(string $id): ?Entity
     {
         try {
-            $builder = $this->selectBuilderFactory->create()
+            $builder = $this->createUserSelectBuilder()
                 ->from($this->entityType)
                 ->withSearchParams(
                     SearchParams::create()
@@ -287,7 +293,8 @@ class Service implements Crud,
     protected function getStreamService(): StreamService
     {
         if (empty($this->streamService)) {
-            $this->streamService = $this->injectableFactory->create(StreamService::class);
+            $this->streamService =
+                $this->injectableFactory->createWithBinding(StreamService::class, $this->createBinding());
         }
 
         return $this->streamService;
@@ -345,7 +352,22 @@ class Service implements Crud,
     {
         $params = FieldValidationParams::create();
 
-        $this->fieldValidationManager->process($entity, $data, $params);
+        $this->getUserFieldValidationManager()->process($entity, $data, $params);
+    }
+
+    private function getUserFieldValidationManager(): FieldValidationManager
+    {
+        return $this->injectableFactory->createWithBinding(
+            FieldValidationManager::class,
+            $this->createBinding()
+        );
+    }
+
+    private function createUserSelectBuilder(): SelectBuilder
+    {
+        return $this->injectableFactory
+            ->createWithBinding(SelectBuilderFactory::class, $this->createBinding())
+            ->create();
     }
 
     /**
@@ -866,7 +888,7 @@ class Service implements Crud,
         $preparedSearchParams = $this->prepareSearchParams($searchParams);
 
         try {
-            $query = $this->selectBuilderFactory->create()
+            $query = $this->createUserSelectBuilder()
                 ->from($this->entityType)
                 ->withStrictAccessControl()
                 ->withSearchParams($preparedSearchParams)
@@ -932,13 +954,13 @@ class Service implements Crud,
      */
     public function restoreDeleted(string $id): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->acl->checkAdmin()) {
             throw new Forbidden("Only admin can restore.");
         }
 
         $entity = $this->getEntityEvenDeleted($id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -948,6 +970,14 @@ class Service implements Crud,
 
         if ($entity->get(Attribute::DELETED) !== true) {
             throw new Conflict("Record type is not soft-deleted.");
+        }
+
+        if (
+            !$this->acl->tryCheck($entity, AclTable::ACTION_CREATE) ||
+            !$this->acl->tryCheck($entity, AclTable::ACTION_EDIT) ||
+            !$this->acl->tryCheck($entity, AclTable::ACTION_DELETE)
+        ) {
+            throw new Forbidden("No access to restore.");
         }
 
         $factory = $this->injectableFactory->createWithBinding(RestorerFactory::class, $this->createBinding());
@@ -1036,7 +1066,7 @@ class Service implements Crud,
             $link
         );
 
-        $selectBuilder = $this->selectBuilderFactory->create();
+        $selectBuilder = $this->createUserSelectBuilder();
 
         $selectBuilder
             ->from($foreignEntityType)
@@ -1244,7 +1274,7 @@ class Service implements Crud,
             throw new Forbidden();
         }
 
-        $query = $this->selectBuilderFactory->create()
+        $query = $this->createUserSelectBuilder()
             ->from($foreignEntityType)
             ->withStrictAccessControl()
             ->withSearchParams($searchParams->withSelect(null))
@@ -1292,10 +1322,10 @@ class Service implements Crud,
      */
     protected function processForbiddenLinkReadCheck(string $link): void
     {
-        $forbiddenLinkList = $this->acl
-            ->getScopeForbiddenLinkList($this->entityType);
-
-        if (in_array($link, $forbiddenLinkList)) {
+        if (
+            in_array($link, $this->acl->getScopeForbiddenLinkList($this->entityType), true) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($this->entityType, AclTable::ACTION_READ), true)
+        ) {
             throw new Forbidden();
         }
     }
@@ -1305,11 +1335,11 @@ class Service implements Crud,
      */
     protected function processForbiddenLinkEditCheck(string $link): void
     {
-        $type = $this->entityManager
+        $relationDefs = $this->entityManager
             ->getDefs()
             ->getEntity($this->entityType)
-            ->tryGetRelation($link)
-            ?->getType();
+            ->tryGetRelation($link);
+        $type = $relationDefs?->getType();
 
         if (
             $type &&
@@ -1322,9 +1352,78 @@ class Service implements Crud,
             throw new Forbidden("Only manyMany, hasMany & hasChildren relations are allowed.");
         }
 
-        $forbiddenLinkList = $this->acl->getScopeForbiddenLinkList($this->entityType, AclTable::ACTION_EDIT);
+        $mapData = $this->acl->getMapData();
 
-        if (in_array($link, $forbiddenLinkList)) {
+        $this->assertLinkAndFieldEditAllowed($this->entityType, $link, $mapData);
+
+        if (
+            $relationDefs !== null &&
+            $relationDefs->hasForeignEntityType() &&
+            $relationDefs->hasForeignRelationName()
+        ) {
+            $this->assertLinkAndFieldEditAllowed(
+                $relationDefs->getForeignEntityType(),
+                $relationDefs->getForeignRelationName(),
+                $mapData,
+            );
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertLinkAndFieldEditAllowed(string $scope, string $link, stdClass $mapData): void
+    {
+        if (
+            in_array($link, $this->acl->getScopeForbiddenLinkList($scope, AclTable::ACTION_EDIT), true) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($scope, AclTable::ACTION_READ), true)
+        ) {
+            throw new Forbidden();
+        }
+
+        $isAdmin = $this->acl->checkAdmin();
+
+        $restrictionTypes = [
+            GlobalRestriction::TYPE_FORBIDDEN,
+        ];
+
+        $allowAdminNonAdminReadOnlyLink =
+            $isAdmin &&
+            in_array(
+                $link,
+                $this->acl->getScopeRestrictedLinkList(
+                    $scope,
+                    [GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY]
+                ),
+                true
+            ) &&
+            !in_array(
+                $link,
+                $this->acl->getScopeRestrictedLinkList(
+                    $scope,
+                    [GlobalRestriction::TYPE_READ_ONLY]
+                ),
+                true
+            );
+
+        if (!$allowAdminNonAdminReadOnlyLink) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_READ_ONLY;
+        }
+
+        if (!$isAdmin) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_ONLY_ADMIN;
+            $restrictionTypes[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
+        }
+
+        if (in_array($link, $this->acl->getScopeRestrictedFieldList($scope, $restrictionTypes), true)) {
+            throw new Forbidden();
+        }
+
+        $fieldTable = $mapData->fieldTable ?? null;
+        $scopeTable = is_object($fieldTable) ? ($fieldTable->$scope ?? null) : null;
+        $fieldRule = is_object($scopeTable) ? ($scopeTable->$link ?? null) : null;
+
+        if (is_object($fieldRule) && ($fieldRule->edit ?? null) === AclTable::LEVEL_NO) {
             throw new Forbidden();
         }
     }
@@ -1387,7 +1486,8 @@ class Service implements Crud,
     private function getDuplicateFinder(): DuplicateFinder
     {
         if (!$this->duplicateFinder) {
-            $this->duplicateFinder = $this->injectableFactory->create(DuplicateFinder::class);
+            $this->duplicateFinder =
+                $this->injectableFactory->createWithBinding(DuplicateFinder::class, $this->createBinding());
         }
 
         return $this->duplicateFinder;
@@ -1467,8 +1567,9 @@ class Service implements Crud,
     private function getOutputFilterList(): array
     {
         if ($this->outputFilterList === null) {
-            $this->outputFilterList =
-                $this->injectableFactory->create(Output\FilterProvider::class)->get($this->entityType);
+            $this->outputFilterList = $this->injectableFactory
+                ->createWithBinding(Output\FilterProvider::class, $this->createBinding())
+                ->get($this->entityType);
         }
 
         return $this->outputFilterList;
@@ -1633,7 +1734,7 @@ class Service implements Crud,
      */
     private function processApiBeforeCreateApiScript(Entity $entity, CreateParams $params): void
     {
-        $processor = $this->injectableFactory->create(FormulaProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(FormulaProcessor::class, $this->createBinding());
 
         $processor->processBeforeCreate($entity, $params);
     }
@@ -1646,7 +1747,7 @@ class Service implements Crud,
      */
     private function processApiBeforeUpdateApiScript(Entity $entity, UpdateParams $params): void
     {
-        $processor = $this->injectableFactory->create(FormulaProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(FormulaProcessor::class, $this->createBinding());
 
         $processor->processBeforeUpdate($entity, $params);
     }
@@ -1741,8 +1842,97 @@ class Service implements Crud,
      */
     public function filterInputReadOnlySaved(Entity $entity, stdClass $data): void
     {
-        $processor = $this->injectableFactory->create(InputFilterProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(InputFilterProcessor::class, $this->createBinding());
 
         $processor->process($entity, $data);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processEarlyBeforeMassUpdate(Entity $entity): void
+    {
+        $this->getRecordHookManager()->processEarlyBeforeUpdate(
+            $entity,
+            UpdateParams::create()->withIsMassUpdate()
+        );
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @throws DuplicateConflict
+     * @internal
+     */
+    public function processBeforeMassUpdate(Entity $entity, stdClass $data): void
+    {
+        $params = UpdateParams::create()->withIsMassUpdate();
+
+        $checkForDuplicates =
+            $this->metadata->get(['recordDefs', $this->entityType, 'updateDuplicateCheck']) ?? false;
+
+        if ($checkForDuplicates) {
+            $this->processDuplicateCheck($entity);
+        }
+
+        $this->processApiBeforeUpdateApiScript($entity, $params);
+        $this->getRecordHookManager()->processBeforeUpdate($entity, $params);
+        $this->beforeUpdateEntity($entity, $data);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processAfterMassUpdate(Entity $entity, stdClass $data): void
+    {
+        $params = UpdateParams::create()->withIsMassUpdate();
+
+        try {
+            $this->getRecordHookManager()->processAfterUpdate($entity, $params);
+        } finally {
+            $entity->updateFetchedValues();
+        }
+
+        $this->afterUpdateEntity($entity, $data);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processBeforeMassDelete(Entity $entity): void
+    {
+        $params = DeleteParams::create();
+
+        $this->getRecordHookManager()->processBeforeDelete($entity, $params);
+        $this->beforeDeleteEntity($entity);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processAfterMassDelete(Entity $entity): void
+    {
+        $params = DeleteParams::create();
+
+        $this->afterDeleteEntity($entity);
+        $this->getRecordHookManager()->processAfterDelete($entity, $params);
     }
 }

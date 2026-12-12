@@ -103,6 +103,42 @@ class RDBRelations implements Relations
         $this->setData = [];
     }
 
+    /**
+     * Capture set-relation assignments for transactional rollback restoration.
+     *
+     * @internal
+     * @return array<string, Entity|null>
+     */
+    public function captureSetData(): array
+    {
+        return $this->setData;
+    }
+
+    /**
+     * Restore set-relation assignments after a rolled-back save or partial-load hydration.
+     *
+     * @internal
+     * @param array<string, Entity|null> $setData
+     */
+    public function restoreSetData(array $setData, bool $clearLoadedData = true): void
+    {
+        if ($clearLoadedData) {
+            $this->data = [];
+        }
+
+        $this->setData = $setData;
+    }
+
+    /**
+     * Invalidate cached loaded relation data while preserving staged set-relation assignments.
+     *
+     * @internal
+     */
+    public function clearLoadedData(): void
+    {
+        $this->data = [];
+    }
+
     public function isSet(string $relation): bool
     {
         return array_key_exists($relation, $this->setData);

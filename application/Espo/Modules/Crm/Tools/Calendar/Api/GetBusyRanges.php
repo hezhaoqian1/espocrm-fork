@@ -29,8 +29,6 @@
 
 namespace Espo\Modules\Crm\Tools\Calendar\Api;
 
-use Espo\Core\Acl;
-use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -38,8 +36,7 @@ use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\DateTime;
-use Espo\Core\Utils\Config;
-use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Tools\Calendar\Item as CalendarItem;
 use Espo\Modules\Crm\Tools\Calendar\Service;
 
@@ -51,21 +48,17 @@ use stdClass;
  */
 class GetBusyRanges implements Action
 {
-    private const MAX_CALENDAR_RANGE = 123;
+    private const int MAX_CALENDAR_RANGE = 123;
     private const int MAX_USER_LIST_COUNT = 50;
 
     public function __construct(
         private Service $calendarService,
-        private Acl $acl,
-        private Config $config,
-        private Metadata $metadata,
+        private ?User $user = null,
     ) {}
 
     public function process(Request $request): Response
     {
-        $entityType = $request->getQueryParam('entityType');
-
-        if (!$this->checkAccess($entityType)) {
+        if ($this->user?->isPortal()) {
             throw new Forbidden();
         }
 
@@ -104,7 +97,7 @@ class GetBusyRanges implements Action
         foreach (explode(',', $userIdListString) as $rawUserId) {
             $userId = trim($rawUserId);
 
-            if ($userId === '' || !preg_match('/^[A-Za-z0-9_=\-\.]+$/', $userId)) {
+            if ($userId === '' || preg_match('/\A[A-Za-z0-9_=\-\.]+\z/', $userId) !== 1) {
                 throw new BadRequest('Invalid userIdList.');
             }
 
@@ -121,7 +114,7 @@ class GetBusyRanges implements Action
             $userIdList,
             $fromDateTime,
             $toDateTime,
-            $entityType,
+            $request->getQueryParam('entityType'),
             $request->getQueryParam('entityId')
         );
 
@@ -132,45 +125,6 @@ class GetBusyRanges implements Action
         }
 
         return ResponseComposer::json($result);
-    }
-
-    private function checkAccess(?string $entityType): bool
-    {
-        if ($this->acl->check('Calendar')) {
-            return true;
-        }
-
-        /** @var string[] $calendarEntityList */
-        $calendarEntityList = $this->config->get('calendarEntityList', []) ?? [];
-        /** @var string[] $busyRangesEntityList */
-        $busyRangesEntityList = $this->config->get('busyRangesEntityList', []) ?? [];
-
-        if ($entityType !== null && $entityType !== '') {
-            $isCalendarScope =
-                in_array($entityType, $calendarEntityList, true) ||
-                in_array($entityType, $busyRangesEntityList, true) ||
-                (bool) $this->metadata->get(['scopes', $entityType, 'calendar']);
-
-            if (!$isCalendarScope) {
-                return false;
-            }
-
-            return $this->acl->tryCheck($entityType, Table::ACTION_READ) ||
-                $this->acl->tryCheck($entityType, Table::ACTION_CREATE);
-        }
-
-        $candidateScopeList = array_values(array_unique(array_merge($calendarEntityList, $busyRangesEntityList)));
-
-        foreach ($candidateScopeList as $scope) {
-            if (
-                $this->acl->tryCheck($scope, Table::ACTION_READ) ||
-                $this->acl->tryCheck($scope, Table::ACTION_CREATE)
-            ) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**

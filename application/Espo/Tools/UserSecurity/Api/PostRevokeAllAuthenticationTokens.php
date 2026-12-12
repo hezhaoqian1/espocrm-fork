@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\EntityProvider;
+use Espo\Core\Acl;
 use Espo\Entities\User;
 use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
 
@@ -49,6 +50,7 @@ class PostRevokeAllAuthenticationTokens implements Action
         private EntityProvider $entityProvider,
         private User $user,
         private RevokeAuthenticationTokensService $service,
+        private ?Acl $acl = null,
     ) {}
 
     public function process(Request $request): Response
@@ -68,21 +70,29 @@ class PostRevokeAllAuthenticationTokens implements Action
     private function fetchUser(Request $request): User
     {
         $id = $request->getRouteParam('id');
-
-        if ($id === null || $id === '' || trim($id) !== $id) {
+        if (!is_string($id) || $id === '' || trim($id) !== $id) {
             throw new BadRequest();
         }
 
-        if ($id !== $this->user->getId() && !$this->user->isEffectiveAdmin()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if ($id !== $this->user->getId() && !$isAdmin) {
             throw new Forbidden();
         }
 
         $user = $this->entityProvider->getByClass(User::class, $id);
 
-        if (
-            ($user->isSuperAdmin() && !$this->user->isSuperAdmin()) ||
-            $user->isSystem()
-        ) {
+        if ($user->getId() !== $id) {
+            throw new NotFound();
+        }
+
+        if ($user->isSystem() || $user->isApi()) {
+            throw new Forbidden();
+        }
+
+        if ($user->isSuperAdmin() && !$this->user->isSuperAdmin()) {
             throw new Forbidden();
         }
 

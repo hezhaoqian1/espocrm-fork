@@ -45,6 +45,7 @@ use Espo\ORM\Defs;
 use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -81,6 +82,15 @@ class LinkCheckSecurityTest extends TestCase
         $this->entityManager
             ->method('getDefs')
             ->willReturn($this->ormDefs);
+        $this->entityManager
+            ->method('hasRepository')
+            ->willReturn(true);
+        $this->entityManager
+            ->method('getRepository')
+            ->willReturn($this->createMock(RDBRepository::class));
+        $this->ormDefs
+            ->method('hasEntity')
+            ->willReturn(true);
 
         $this->user
             ->method('isPortal')
@@ -160,8 +170,11 @@ class LinkCheckSecurityTest extends TestCase
 
         $this->ormDefs
             ->method('getEntity')
-            ->with('TestEntity')
-            ->willReturn($entityDefs);
+            ->willReturnCallback(
+                fn (string $name): EntityDefs => $name === 'TestEntity'
+                    ? $entityDefs
+                    : EntityDefs::fromRaw([], $name)
+            );
 
         $firstForeign = new BaseEntity('Account', [
             'attributes' => [
@@ -249,8 +262,11 @@ class LinkCheckSecurityTest extends TestCase
 
         $this->ormDefs
             ->method('getEntity')
-            ->with('TestEntity')
-            ->willReturn($entityDefs);
+            ->willReturnCallback(
+                fn (string $name): EntityDefs => $name === 'TestEntity'
+                    ? $entityDefs
+                    : EntityDefs::fromRaw([], $name)
+            );
 
         $owner = new BaseEntity('Account', [
             'attributes' => [
@@ -335,8 +351,11 @@ class LinkCheckSecurityTest extends TestCase
 
         $this->ormDefs
             ->method('getEntity')
-            ->with('TestEntity')
-            ->willReturn($entityDefs);
+            ->willReturnCallback(
+                fn (string $name): EntityDefs => $name === 'TestEntity'
+                    ? $entityDefs
+                    : EntityDefs::fromRaw([], $name)
+            );
 
         $firstForeign = new BaseEntity('Account', [
             'attributes' => [
@@ -392,7 +411,7 @@ class LinkCheckSecurityTest extends TestCase
         $this->assertSame('Second Account', $entity->get('secondRelName'));
     }
 
-    public function testProcessLinkFieldsRejectsEmptyStringForeignId(): void
+    public function testProcessLinkFieldsClearsNameAndSkipsLookupForEmptyStringForeignId(): void
     {
         $entityDefs = EntityDefs::fromRaw([
             'attributes' => [
@@ -413,8 +432,11 @@ class LinkCheckSecurityTest extends TestCase
 
         $this->ormDefs
             ->method('getEntity')
-            ->with('TestEntity')
-            ->willReturn($entityDefs);
+            ->willReturnCallback(
+                fn (string $name): EntityDefs => $name === 'TestEntity'
+                    ? $entityDefs
+                    : EntityDefs::fromRaw([], $name)
+            );
 
         $this->entityManager
             ->expects($this->never())
@@ -428,12 +450,11 @@ class LinkCheckSecurityTest extends TestCase
         $entity->method('get')->willReturnCallback(
             fn (string $attr): mixed => $attr === 'accountId' ? '' : null
         );
+        $entity->expects($this->once())
+            ->method('set')
+            ->with('accountName', null);
 
         $linkCheck = $this->createLinkCheck();
-
-        $this->expectException(ForbiddenSilent::class);
-        $this->expectExceptionMessage("Invalid foreign ID for link 'account'.");
-
         $linkCheck->processFields($entity);
     }
 
@@ -459,8 +480,11 @@ class LinkCheckSecurityTest extends TestCase
 
         $this->ormDefs
             ->method('getEntity')
-            ->with('TestEntity')
-            ->willReturn($entityDefs);
+            ->willReturnCallback(
+                fn (string $name): EntityDefs => $name === 'TestEntity'
+                    ? $entityDefs
+                    : EntityDefs::fromRaw([], $name)
+            );
 
         $this->entityManager
             ->expects($this->never())
@@ -478,7 +502,7 @@ class LinkCheckSecurityTest extends TestCase
         $linkCheck = $this->createLinkCheck();
 
         $this->expectException(ForbiddenSilent::class);
-        $this->expectExceptionMessage("Invalid foreign ID for link 'account'.");
+        $this->expectExceptionMessage("Invalid ID attribute for link 'account'.");
 
         $linkCheck->processFields($entity);
     }

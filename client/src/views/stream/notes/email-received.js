@@ -144,12 +144,15 @@ class EmailReceivedNoteStreamView extends NoteStreamView {
             }
         }
 
-        this.messageData['email'] =
+        const emailLabel = data.emailName ?? '';
+
+        this.messageData['email'] = data.emailId ?
             $('<a>')
                 .attr('href', `#Email/view/${data.emailId}`)
-                .text(data.emailName)
+                .text(emailLabel)
                 .attr('data-scope', 'Email')
-                .attr('data-id', data.emailId);
+                .attr('data-id', data.emailId) :
+            $('<span>').text(emailLabel);
 
         this.setupEmailMessage(data);
 
@@ -178,13 +181,13 @@ class EmailReceivedNoteStreamView extends NoteStreamView {
             this.messageName += 'Initial';
         }
 
-        if (data.personEntityId) {
+        if (data.personEntityType && data.personEntityId) {
             this.messageName += 'From';
 
             this.messageData['from'] =
                 $('<a>')
                     .attr('href', `#${data.personEntityType}/view/${data.personEntityId}`)
-                    .text(data.personEntityName)
+                    .text(data.personEntityName ?? '')
                     .attr('data-scope', data.personEntityType)
                     .attr('data-id', data.personEntityId);
         }

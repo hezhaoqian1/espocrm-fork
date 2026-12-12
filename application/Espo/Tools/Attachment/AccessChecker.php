@@ -61,14 +61,13 @@ class AccessChecker
         Attachment::ROLE_INLINE_ATTACHMENT,
     ];
 
-    /**
-     * @phpstan-ignore constructor.unusedParameter
-     */
     public function __construct(
         User $user,
         private Acl $acl,
         private Metadata $metadata
-    ) {}
+    ) {
+        unset($user);
+    }
 
     /**
      * Check access to a field and role allowance.
@@ -88,12 +87,15 @@ class AccessChecker
             throw new Forbidden();
         }
 
-        if (
-            $this->acl->checkAdmin() &&
-            $role === Attachment::ROLE_INLINE_ATTACHMENT &&
-            in_array($relatedEntityType, $this->adminOnlyHavingInlineAttachmentsEntityTypeList)
-        ) {
-            return;
+        if (in_array($relatedEntityType, $this->adminOnlyHavingInlineAttachmentsEntityTypeList)) {
+            if (
+                $this->acl->checkAdmin() &&
+                $role === Attachment::ROLE_INLINE_ATTACHMENT
+            ) {
+                return;
+            }
+
+            throw new Forbidden("No access to " . $relatedEntityType . ".");
         }
 
         $fieldType = $this->metadata->get(['entityDefs', $relatedEntityType, 'fields', $field, 'type']);
@@ -110,13 +112,17 @@ class AccessChecker
             throw new Forbidden("Field type '$fieldType' is not allowed for $role.");
         }
 
-        if ($this->acl->checkAdmin() && $relatedEntityType === Settings::ENTITY_TYPE) {
+        if ($relatedEntityType === Settings::ENTITY_TYPE) {
+            if (!$this->acl->checkAdmin()) {
+                throw new Forbidden("No access to Settings.");
+            }
+
             return;
         }
 
         if (
-            !$this->acl->checkScope($relatedEntityType, Table::ACTION_CREATE) &&
-            !$this->acl->checkScope($relatedEntityType, Table::ACTION_EDIT)
+            !$this->acl->tryCheck($relatedEntityType, Table::ACTION_CREATE) &&
+            !$this->acl->tryCheck($relatedEntityType, Table::ACTION_EDIT)
         ) {
             throw new Forbidden("No access to " . $relatedEntityType . ".");
         }

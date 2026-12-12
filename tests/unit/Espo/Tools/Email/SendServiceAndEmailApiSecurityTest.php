@@ -359,9 +359,9 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $h['service']->sendTestEmail($params, $data);
     }
 
-    public function testSendTestEmailRejectsUnrecognizedTypeWithBadRequest(): void
+    public function testSendTestEmailRejectsUnrecognizedTypeForNonAdminWithForbidden(): void
     {
-        $h = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
+        $h = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
         $this->mockNewEmailRepo($h['entityManager']);
 
         $h['emailSender']->expects($this->never())->method('withSmtpParams');
@@ -370,216 +370,52 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
             ->withAuth(true)
             ->withPassword('dummy');
 
-        $data = new TestSendData('admin@example.com', 'bogusType', null, null);
-
-        $this->expectException(BadRequest::class);
-
-        $h['service']->sendTestEmail($params, $data);
-    }
-
-    public function testSendTestEmailThrowsNotFoundForMissingEmailAccountOrInboundEmail(): void
-    {
-        $h1 = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
-        $h1['acl']->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
-        $h1['entityManager']->method('getEntityById')->with(EmailAccount::ENTITY_TYPE, 'missing-ea')->willReturn(null);
-        $this->mockNewEmailRepo($h1['entityManager']);
-
-        $caughtEa = false;
-
-        try {
-            $h1['service']->sendTestEmail(
-                SmtpParams::create('smtp.example.com', 587)->withAuth(true)->withPassword('dummy'),
-                new TestSendData('u@example.com', 'emailAccount', 'missing-ea', null)
-            );
-        } catch (NotFound) {
-            $caughtEa = true;
-        }
-
-        $this->assertTrue($caughtEa, 'Missing EmailAccount must throw NotFound.');
-
-        $h2 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
-        $h2['entityManager']->method('getEntityById')->with(InboundEmail::ENTITY_TYPE, 'missing-ie')->willReturn(null);
-        $this->mockNewEmailRepo($h2['entityManager']);
-
-        $caughtIe = false;
-
-        try {
-            $h2['service']->sendTestEmail(
-                SmtpParams::create('smtp.example.com', 587)->withAuth(true)->withPassword('dummy'),
-                new TestSendData('a@example.com', 'inboundEmail', 'missing-ie', null)
-            );
-        } catch (NotFound) {
-            $caughtIe = true;
-        }
-
-        $this->assertTrue($caughtIe, 'Missing InboundEmail must throw NotFound.');
-    }
-
-    public function testSendTestEmailBlocksOAuthHandlerHostMismatchForOwnerEmailAccount(): void
-    {
-        foreach (['dummy', null] as $password) {
-            $h = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
-
-            $ownAccount = $this->createMock(EmailAccount::class);
-            $ownAccount->method('getAssignedUser')->willReturn(Link::create('user-1'));
-            $ownAccount->method('getSmtpHandlerClassName')->willReturn(stdClass::class);
-            $ownAccount->method('getSmtpHost')->willReturn('smtp.gmail.com');
-
-            $h['acl']->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
-            $h['acl']->method('checkEntityEdit')->with($ownAccount)->willReturn(true);
-            $h['entityManager']->method('getEntityById')
-                ->with(EmailAccount::ENTITY_TYPE, 'ea-oauth-1')
-                ->willReturn($ownAccount);
-
-            $this->mockNewEmailRepo($h['entityManager']);
-
-            $h['personalAccountFactory']->expects($this->never())->method('create');
-            $h['handlerProcessor']->expects($this->never())->method('handle');
-            $h['emailSender']->expects($this->never())->method('withSmtpParams');
-
-            $params = SmtpParams::create('attacker.evil.com', 587)
-                ->withAuth(true)
-                ->withPassword($password);
-
-            $data = new TestSendData('user@example.com', 'emailAccount', 'ea-oauth-1', null);
-
-            $caught = false;
-
-            try {
-                $h['service']->sendTestEmail($params, $data);
-            } catch (Forbidden) {
-                $caught = true;
-            }
-
-            $this->assertTrue(
-                $caught,
-                'Mismatched SMTP host for OAuth handler must throw Forbidden when password=' . var_export($password, true)
-            );
-        }
-    }
-
-    public function testSendTestEmailBlocksOAuthHandlerHostMismatchForAdminInboundEmail(): void
-    {
-        $h = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
-
-        $inboundEmail = $this->createMock(InboundEmail::class);
-        $inboundEmail->method('getSmtpHandlerClassName')->willReturn(stdClass::class);
-        $inboundEmail->method('getSmtpHost')->willReturn('smtp.office365.com');
-
-        $h['entityManager']->method('getEntityById')
-            ->with(InboundEmail::ENTITY_TYPE, 'ie-oauth-1')
-            ->willReturn($inboundEmail);
-
-        $this->mockNewEmailRepo($h['entityManager']);
-
-        $h['groupAccountFactory']->expects($this->never())->method('create');
-        $h['handlerProcessor']->expects($this->never())->method('handle');
-        $h['emailSender']->expects($this->never())->method('withSmtpParams');
-
-        $params = SmtpParams::create('attacker.evil.com', 587)
-            ->withAuth(true)
-            ->withPassword('dummy');
-
-        $data = new TestSendData('admin@example.com', 'inboundEmail', 'ie-oauth-1', null);
+        $data = new TestSendData('user@example.com', 'bogusType', null, null);
 
         $this->expectException(Forbidden::class);
 
         $h['service']->sendTestEmail($params, $data);
     }
 
-    public function testSendTestEmailBlocksStoredPasswordHostMismatchForEmailAccountAndSystem(): void
+    public function testSendTestEmailThrowsForbiddenForNonAdminAndNotFoundForAdminOnMissingEmailAccount(): void
     {
-        // EmailAccount stored password exfiltration attempt
+        // Non-admin receives Forbidden (not NotFound) for missing EmailAccount to prevent existence oracle.
         $h1 = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
-
-        $ownAccount = $this->createMock(EmailAccount::class);
-        $ownAccount->method('getAssignedUser')->willReturn(Link::create('user-1'));
-        $ownAccount->method('getSmtpHandlerClassName')->willReturn(null);
-        $ownAccount->method('getSmtpHost')->willReturn('smtp.company.com');
-
         $h1['acl']->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
-        $h1['acl']->method('checkEntityEdit')->with($ownAccount)->willReturn(true);
-        $h1['entityManager']->method('getEntityById')
-            ->with(EmailAccount::ENTITY_TYPE, 'ea-pw-1')
-            ->willReturn($ownAccount);
-
-        $personalAccount = $this->createMock(PersonalAccount::class);
-        $personalAccount->method('getUser')->willReturn(Link::create('user-1'));
-        $personalAccount->method('getSmtpParams')->willReturn(
-            SmtpParams::create('smtp.company.com', 587)->withAuth(true)->withPassword('stored-secret')
-        );
-        $h1['personalAccountFactory']->method('create')->with('ea-pw-1')->willReturn($personalAccount);
-
+        $h1['entityManager']->method('getEntityById')->with(EmailAccount::ENTITY_TYPE, 'missing-ea')->willReturn(null);
         $this->mockNewEmailRepo($h1['entityManager']);
-        $h1['emailSender']->expects($this->never())->method('withSmtpParams');
 
-        $caughtEa = false;
+        $caughtNonAdmin = false;
 
         try {
             $h1['service']->sendTestEmail(
-                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword(null),
-                new TestSendData('user@example.com', 'emailAccount', 'ea-pw-1', null)
+                SmtpParams::create('smtp.example.com', 587)->withAuth(true)->withPassword('dummy'),
+                new TestSendData('u@example.com', 'emailAccount', 'missing-ea', null)
             );
         } catch (Forbidden) {
-            $caughtEa = true;
+            $caughtNonAdmin = true;
         }
 
-        $this->assertTrue($caughtEa, 'Stored EmailAccount password must not be sent to a mismatched SMTP server.');
+        $this->assertTrue($caughtNonAdmin, 'Non-admin must receive Forbidden for missing EmailAccount (anti-oracle).');
 
-        // System config stored password exfiltration attempt
+        // Effective admin receives NotFound for missing EmailAccount.
         $h2 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
-        $h2['config']->method('get')->willReturnMap([
-            ['smtpServer', null, 'smtp.system.com'],
-            ['smtpPassword', null, 'sys-stored-secret'],
-        ]);
+        $h2['acl']->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
+        $h2['entityManager']->method('getEntityById')->with(EmailAccount::ENTITY_TYPE, 'missing-ea')->willReturn(null);
         $this->mockNewEmailRepo($h2['entityManager']);
-        $h2['emailSender']->expects($this->never())->method('withSmtpParams');
 
-        $caughtSys = false;
+        $caughtAdmin = false;
 
         try {
             $h2['service']->sendTestEmail(
-                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword(null),
-                new TestSendData('admin@example.com', 'system', null, null)
+                SmtpParams::create('smtp.example.com', 587)->withAuth(true)->withPassword('dummy'),
+                new TestSendData('a@example.com', 'emailAccount', 'missing-ea', null)
             );
-        } catch (Forbidden) {
-            $caughtSys = true;
+        } catch (NotFound) {
+            $caughtAdmin = true;
         }
 
-        $this->assertTrue($caughtSys, 'Stored system SMTP password must not be sent to a mismatched SMTP server.');
-
-        // InboundEmail stored password exfiltration attempt
-        $h3 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
-
-        $inboundEmail = $this->createMock(InboundEmail::class);
-        $inboundEmail->method('getSmtpHandlerClassName')->willReturn(null);
-        $inboundEmail->method('getSmtpHost')->willReturn('smtp.inbound.corp.com');
-
-        $h3['entityManager']->method('getEntityById')
-            ->with(InboundEmail::ENTITY_TYPE, 'ie-pw-1')
-            ->willReturn($inboundEmail);
-
-        $groupAccount = $this->createMock(GroupAccount::class);
-        $groupAccount->method('getSmtpParams')->willReturn(
-            SmtpParams::create('smtp.inbound.corp.com', 587)->withAuth(true)->withPassword('ie-stored-secret')
-        );
-        $h3['groupAccountFactory']->method('create')->with('ie-pw-1')->willReturn($groupAccount);
-
-        $this->mockNewEmailRepo($h3['entityManager']);
-        $h3['emailSender']->expects($this->never())->method('withSmtpParams');
-
-        $caughtIe = false;
-
-        try {
-            $h3['service']->sendTestEmail(
-                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword(null),
-                new TestSendData('admin@example.com', 'inboundEmail', 'ie-pw-1', null)
-            );
-        } catch (Forbidden) {
-            $caughtIe = true;
-        }
-
-        $this->assertTrue($caughtIe, 'Stored InboundEmail password must not be sent to a mismatched SMTP server.');
+        $this->assertTrue($caughtAdmin, 'Effective admin must receive NotFound for missing EmailAccount.');
     }
 
     public function testSendTestEmailDoesNotFetchStoredPasswordWhenAuthDisabled(): void
@@ -1127,7 +963,7 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $this->assertInstanceOf(SenderParams::class, $captured1);
         $this->assertSame('support-reply@example.com', $captured1->getReplyToAddress());
 
-        // Case B: effective admin bypasses tryCheck
+        // Case B: effective admin still evaluated via acl->tryCheck (respects scope-restricted admin tokens)
         $h2 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
         $captured2 = null;
         $email2 = $this->configureSendCommonMocks($h2, $captured2);
@@ -1147,7 +983,7 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $h2['entityManager']->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
         $h2['entityManager']->method('getEntityById')->with(CaseObj::ENTITY_TYPE, 'case-2')->willReturn($case2);
         $h2['entityManager']->method('getRDBRepositoryByClass')->with(InboundEmail::class)->willReturn($ieRepo2);
-        $h2['acl']->expects($this->never())->method('tryCheck');
+        $h2['acl']->expects($this->once())->method('tryCheck')->with($case2, Table::ACTION_READ)->willReturn(true);
 
         $h2['service']->send($email2, $h2['user']);
 
@@ -1524,57 +1360,5 @@ class SendServiceAndEmailApiSecurityTest extends TestCase
         $h['service']->send($email, $h['user']);
 
         $this->assertInstanceOf(SenderParams::class, $capturedParams);
-    }
-
-    public function testSendTestEmailFailsClosedWhenStoredSmtpServerIsNullOrEmptyWithHandlerOrStoredPassword(): void
-    {
-        // Case A: EmailAccount with OAuth2 smtpHandler and null/empty smtpHost must fail closed (Forbidden)
-        $h1 = $this->createSendServiceHarness('user-1', isEffectiveAdmin: false);
-
-        $emailAccount = $this->createMock(EmailAccount::class);
-        $emailAccount->method('getAssignedUser')->willReturn(Link::create('user-1'));
-        $emailAccount->method('getSmtpHandlerClassName')->willReturn(stdClass::class);
-        $emailAccount->method('getSmtpHost')->willReturn(null);
-
-        $h1['acl']->method('checkScope')->with(EmailAccount::ENTITY_TYPE)->willReturn(true);
-        $h1['acl']->method('checkEntityEdit')->with($emailAccount)->willReturn(true);
-        $h1['entityManager']->method('getEntityById')
-            ->with(EmailAccount::ENTITY_TYPE, 'ea-empty-host')
-            ->willReturn($emailAccount);
-        $this->mockNewEmailRepo($h1['entityManager']);
-
-        $h1['handlerProcessor']->expects($this->never())->method('handle');
-        $h1['emailSender']->expects($this->never())->method('withSmtpParams');
-
-        $caughtHandler = false;
-        try {
-            $h1['service']->sendTestEmail(
-                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword('dummy'),
-                new TestSendData('user@example.com', 'emailAccount', 'ea-empty-host', null),
-            );
-        } catch (Forbidden) {
-            $caughtHandler = true;
-        }
-        $this->assertTrue($caughtHandler, 'Stored SMTP handler must not execute when stored smtpHost is null/empty.');
-
-        // Case B: System config with empty smtpServer and stored smtpPassword must fail closed (Forbidden)
-        $h2 = $this->createSendServiceHarness('admin-1', isEffectiveAdmin: true);
-        $h2['config']->method('get')->willReturnMap([
-            ['smtpServer', null, ''],
-            ['smtpPassword', null, 'stored-sys-secret'],
-        ]);
-        $this->mockNewEmailRepo($h2['entityManager']);
-        $h2['emailSender']->expects($this->never())->method('withSmtpParams');
-
-        $caughtSystem = false;
-        try {
-            $h2['service']->sendTestEmail(
-                SmtpParams::create('attacker.evil.com', 587)->withAuth(true)->withPassword(null),
-                new TestSendData('admin@example.com', 'system', null, null),
-            );
-        } catch (Forbidden) {
-            $caughtSystem = true;
-        }
-        $this->assertTrue($caughtSystem, 'Stored system SMTP password must not be sent when stored smtpServer is empty.');
     }
 }

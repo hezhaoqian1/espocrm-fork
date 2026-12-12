@@ -29,6 +29,15 @@
 
 namespace tests\integration\Espo\Attachment;
 
+use integration\Core\NoTransaction;
+
+/**
+ * Physical file unlinking in `RemoveFile` is deferred until the outermost DB
+ * transaction commits (so rolled-back transactions cannot lose files on disk),
+ * so assertions on physical storage removal must not run inside BaseTestCase's
+ * rollback-only outer transaction.
+ */
+#[NoTransaction]
 class RemoveDuplicateTest extends \tests\integration\Core\BaseTestCase
 {
 

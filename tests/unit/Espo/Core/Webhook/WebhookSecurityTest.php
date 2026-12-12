@@ -846,10 +846,7 @@ class WebhookSecurityTest extends TestCase
         $sender->expects($this->never())->method('send');
 
         $aclManager = $this->createAclManagerMock();
-        $aclManager->expects($this->once())
-            ->method('checkScope')
-            ->with($user, Webhook::ENTITY_TYPE, null)
-            ->willReturn(false);
+        $aclManager->expects($this->never())->method('checkScope');
         $aclManager->method('checkEntity')->willReturn(true);
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
 

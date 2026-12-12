@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Tools\UserSecurity\Service as Service;
 use Espo\Entities\User;
 
+use Espo\Core\Acl;
 use stdClass;
 
 class UserSecurity
@@ -47,12 +48,15 @@ class UserSecurity
     public function __construct(
         private Service $service,
         private User $user,
+        private ?Acl $acl = null,
     ) {
-
         if (
-            !$this->user->isAdmin() &&
-            !$this->user->isRegular() &&
-            !$this->user->isPortal()
+            $this->user->isSystem() ||
+            (
+                !$this->user->isAdmin() &&
+                !$this->user->isRegular() &&
+                !$this->user->isPortal()
+            )
         ) {
             throw new Forbidden();
         }
@@ -67,11 +71,11 @@ class UserSecurity
     {
         $id = $request->getRouteParam('id');
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest();
         }
 
-        if (!$this->user->isEffectiveAdmin() && $id !== $this->user->getId()) {
+        if (!$this->isAdmin() && $id !== $this->user->getId()) {
             throw new Forbidden();
         }
 
@@ -90,11 +94,11 @@ class UserSecurity
 
         $id = $data->id ?? null;
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest("No 'id'.");
         }
 
-        if (!$this->user->isEffectiveAdmin() && $id !== $this->user->getId()) {
+        if (!$this->isAdmin() && $id !== $this->user->getId()) {
             throw new Forbidden();
         }
 
@@ -112,14 +116,21 @@ class UserSecurity
 
         $data = $request->getParsedBody();
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest();
         }
 
-        if (!$this->user->isEffectiveAdmin() && $id !== $this->user->getId()) {
+        if (!$this->isAdmin() && $id !== $this->user->getId()) {
             throw new Forbidden();
         }
 
         return $this->service->update($id, $data);
+    }
+
+    private function isAdmin(): bool
+    {
+        return $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
     }
 }

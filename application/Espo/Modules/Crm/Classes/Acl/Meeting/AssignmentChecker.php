@@ -38,6 +38,7 @@ use Espo\Modules\Crm\Entities\Meeting;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use stdClass;
 
 /**
  * @implements AssignmentCheckerInterface<Meeting|Call>
@@ -72,7 +73,28 @@ class AssignmentChecker implements AssignmentCheckerInterface
      */
     private function getUserIds(Meeting|Call $entity): array
     {
-        $userIdList = $entity->getUsers()->getIdList();
+        if ($entity->has('usersIds')) {
+            $rawIds = $entity->get('usersIds');
+            $userIdList = is_array($rawIds) ?
+                array_values(array_filter(
+                    $rawIds,
+                    static fn ($id): bool => is_string($id) && $id !== ''
+                )) :
+                [];
+        } elseif ($entity->has('usersColumns')) {
+            $rawColumns = $entity->get('usersColumns');
+            $userIdList = $rawColumns instanceof stdClass ?
+                array_values(array_filter(
+                    array_map(
+                        static fn ($id): string => (string) $id,
+                        array_keys(get_object_vars($rawColumns))
+                    ),
+                    static fn (string $id): bool => $id !== ''
+                )) :
+                [];
+        } else {
+            return [];
+        }
 
         if ($entity->isNew()) {
             return $userIdList;
@@ -92,7 +114,7 @@ class AssignmentChecker implements AssignmentCheckerInterface
         }
 
         foreach ($userIdList as $id) {
-            if (!in_array($id, $existingIdList)) {
+            if (!in_array($id, $existingIdList, true)) {
                 $newIdList[] = $id;
             }
         }
