@@ -1692,6 +1692,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
         $phpOnly = [];
         $checkerKey = $isPortalAcl ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+        $resolverKey = $isPortalAcl
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+        $allFilterKey = $isPortalAcl ? 'portalAll' : 'all';
 
         foreach ($scopes as $scope => $item) {
             if (
@@ -1718,22 +1722,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 continue;
             }
 
-            if ($this->metadata->get(['selectDefs', $scope, 'accessControlFilterResolverClassName'])) {
+            if ($this->metadata->get(['selectDefs', $scope, $resolverKey])) {
                 continue;
             }
 
             $filterMap = $this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']);
-            $hasLevelSqlFilter = false;
-
-            if (is_array($filterMap)) {
-                foreach ($filterMap as $filterKey => $filterClass) {
-                    if ($filterKey !== 'mandatory' && !empty($filterClass)) {
-                        $hasLevelSqlFilter = true;
-
-                        break;
-                    }
-                }
-            }
+            $hasLevelSqlFilter = is_array($filterMap) && !empty($filterMap[$allFilterKey]);
 
             if (!$hasLevelSqlFilter && $this->metadata->get(['aclDefs', $scope, $checkerKey])) {
                 $phpOnly[] = $scope;
