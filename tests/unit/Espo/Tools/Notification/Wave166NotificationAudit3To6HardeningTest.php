@@ -501,7 +501,7 @@ class Wave166NotificationAudit3To6HardeningTest extends TestCase
         $captured = [];
         $sbf = $this->createSelectBuilderFactoryCapturingParams($captured);
 
-        $acl = $this->createMock(Acl::class);
+        $acl = $this->createMock(\Espo\Core\Portal\Acl::class);
         $acl->method('checkScope')->willReturnCallback(static fn (string $s): bool => $s !== 'Case');
         $acl->method('checkAdmin')->willReturn(false);
         $acl->method('getLevel')->willReturnCallback(
@@ -699,8 +699,21 @@ class Wave166NotificationAudit3To6HardeningTest extends TestCase
         }
         $this->assertTrue($threwNoCurrentUser, 'QA #167 M1: Portal user with internal AclManager must throw Forbidden even when currentUser is null.');
 
-        // Pure 7-arg BC (neither setUser() nor setAclManager() called) preserves injected $this->acl.
-        $svcLegacyBc = new RecordService(
+        // Pure 7-arg BC (neither setUser() nor setAclManager() called):
+        // - PortalAcl with Portal user preserves 7-arg Portal BC.
+        // - CRM Acl with Portal user MUST fail closed with Forbidden (no Portal-in-CRM-ACL bypass!).
+        $svcLegacyPortalBc = new RecordService(
+            $this->createMock(EntityManager::class),
+            $this->createMock(\Espo\Core\Portal\Acl::class),
+            $this->createMock(Metadata::class),
+            $this->createMock(NoteAccessControl::class),
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(Config::class),
+            $this->createMock(PreferencesProvider::class),
+        );
+        $this->assertCount(0, $svcLegacyPortalBc->prepareCollection(new EntityCollection([], Notification::ENTITY_TYPE), $portalUser));
+
+        $svcLegacyCrmMismatch = new RecordService(
             $this->createMock(EntityManager::class),
             $this->createMock(Acl::class),
             $this->createMock(Metadata::class),
@@ -709,7 +722,13 @@ class Wave166NotificationAudit3To6HardeningTest extends TestCase
             $this->createMock(Config::class),
             $this->createMock(PreferencesProvider::class),
         );
-        $this->assertCount(0, $svcLegacyBc->prepareCollection(new EntityCollection([], Notification::ENTITY_TYPE), $portalUser));
+        $threwLegacyMismatch = false;
+        try {
+            $svcLegacyCrmMismatch->prepareCollection(new EntityCollection([], Notification::ENTITY_TYPE), $portalUser);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwLegacyMismatch = true;
+        }
+        $this->assertTrue($threwLegacyMismatch, 'QA #170 M3: 7-arg BC RecordService with CRM Acl must fail closed for Portal user.');
     }
 
     public function testR1Blocker2EmailReceivedEnforcesEmailScopeRegardlessOfRelatedTypeAndChecksBothRelatedIdAndDataEmailId(): void
