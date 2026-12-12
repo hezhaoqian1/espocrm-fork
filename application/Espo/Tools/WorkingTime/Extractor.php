@@ -45,32 +45,37 @@ class Extractor
      */
     public function extract(Calendar $calendar, DateTime $from, DateTime $to): array
     {
+        if ($from->isGreaterThan($to)) {
+            return [];
+        }
+
         $calendarTimezone = $calendar->getTimezone();
         $pointer = $from->withTimezone($calendarTimezone)->withTime(0, 0, 0);
 
         $fromDate = Date::fromDateTime($pointer->modify('-1 day')->toDateTime());
         $toDate = Date::fromDateTime($to->withTimezone($calendarTimezone)->modify('+1 day')->toDateTime());
 
-        $workingDates = $calendar->getWorkingDates($fromDate, $toDate);
-        $nonWorkingDates = $calendar->getNonWorkingDates($fromDate, $toDate);
-        $workingWeekdays = $calendar->getWorkingWeekdays();
+        $workingDateMap = $this->indexWorkingDates($calendar->getWorkingDates($fromDate, $toDate));
+        $nonWorkingDateMap = $this->indexNonWorkingDates($calendar->getNonWorkingDates($fromDate, $toDate));
+        $workingWeekdayMap = $this->indexWorkingWeekdays($calendar->getWorkingWeekdays());
 
         $list = [];
 
         $end = $to->withTimezone($calendarTimezone)->withTime(23, 59, 59);
 
         while ($pointer->toTimestamp() < $end->toTimestamp()) {
-            $list = array_merge(
-                $list,
+            foreach (
                 $this->extractIteration(
                     $pointer,
-                    $workingDates,
-                    $nonWorkingDates,
-                    $workingWeekdays,
-                ),
-            );
+                    $workingDateMap,
+                    $nonWorkingDateMap,
+                    $workingWeekdayMap,
+                ) as $pair
+            ) {
+                $list[] = $pair;
+            }
 
-            $pointer = $pointer->modify('+1 day');
+            $pointer = $pointer->modify('+1 day')->withTime(0, 0, 0);
         }
 
         return $this->trim($list, $from, $to, $calendar);
@@ -145,6 +150,9 @@ class Extractor
         DateTime $to,
         ?DateTimeZone $timezone = null
     ): array {
+        if ($from->isGreaterThan($to)) {
+            return [];
+        }
 
         $timezone ??= $calendar->getTimezone();
 
@@ -155,9 +163,9 @@ class Extractor
         $fromDate = Date::fromDateTime($from->withTimezone($timezone)->modify('-1 day')->toDateTime());
         $toDate = Date::fromDateTime($to->withTimezone($timezone)->modify('+1 day')->toDateTime());
 
-        $workingDates = $calendar->getWorkingDates($fromDate, $toDate);
-        $nonWorkingDates = $calendar->getNonWorkingDates($fromDate, $toDate);
-        $workingWeekdays = $calendar->getWorkingWeekdays();
+        $workingDateMap = $this->indexWorkingDates($calendar->getWorkingDates($fromDate, $toDate));
+        $nonWorkingDateMap = $this->indexNonWorkingDates($calendar->getNonWorkingDates($fromDate, $toDate));
+        $workingWeekdayMap = $this->indexWorkingWeekdays($calendar->getWorkingWeekdays());
 
         $list = [];
 
@@ -166,12 +174,12 @@ class Extractor
         while ($pointer->toTimestamp() < $end->toTimestamp()) {
             $isWorkingDay = $this->isWorkingDay(
                 $pointer,
-                $workingDates,
-                $nonWorkingDates,
-                $workingWeekdays,
+                $workingDateMap,
+                $nonWorkingDateMap,
+                $workingWeekdayMap,
             );
 
-            $nextPointer = $pointer->modify('+1 day');
+            $nextPointer = $pointer->modify('+1 day')->withTime(0, 0, 0);
 
             if ($isWorkingDay) {
                 $list[] = [
@@ -191,6 +199,10 @@ class Extractor
      */
     public function extractInversion(Calendar $calendar, DateTime $from, DateTime $to): array
     {
+        if ($from->isGreaterThan($to)) {
+            return [];
+        }
+
         $list = $this->extract($calendar, $from, $to);
 
         $timezone = $calendar->getTimezone();
@@ -240,6 +252,9 @@ class Extractor
         DateTime $to,
         ?DateTimeZone $timezone = null
     ): array {
+        if ($from->isGreaterThan($to)) {
+            return [];
+        }
 
         $list = $this->extractAllDay($calendar, $from, $to, $timezone);
 
@@ -275,60 +290,54 @@ class Extractor
     }
 
     /**
-     * @param WorkingDate[] $workingDates
-     * @param WorkingDate[] $nonWorkingDates
-     * @param WorkingWeekday[] $workingWeekdays
+     * @param array<string, WorkingDate> $workingDateMap
+     * @param array<string, true> $nonWorkingDateMap
+     * @param array<int, WorkingWeekday> $workingWeekdayMap
      */
     private function isWorkingDay(
         DateTime $pointer,
-        array $workingDates,
-        array $nonWorkingDates,
-        array $workingWeekdays
+        array $workingDateMap,
+        array $nonWorkingDateMap,
+        array $workingWeekdayMap
     ): bool {
+        $dateKey = $pointer->toDateTime()->format('Y-m-d');
 
-        if ($this->findInDateList($pointer, $nonWorkingDates)) {
+        if (isset($nonWorkingDateMap[$dateKey])) {
             return false;
         }
 
-        $day1 = $this->findInDateList($pointer, $workingDates);
-
-        if ($day1) {
+        if (isset($workingDateMap[$dateKey])) {
             return true;
         }
 
-        $day2 = $this->findInWeekdayList($pointer, $workingWeekdays);
-
-        if ($day2) {
-            return true;
-        }
-
-        return false;
+        return isset($workingWeekdayMap[$pointer->getDayOfWeek()]);
     }
 
     /**
-     * @param WorkingDate[] $workingDates
-     * @param WorkingDate[] $nonWorkingDates
-     * @param WorkingWeekday[] $workingWeekdays
+     * @param array<string, WorkingDate> $workingDateMap
+     * @param array<string, true> $nonWorkingDateMap
+     * @param array<int, WorkingWeekday> $workingWeekdayMap
      * @return array{DateTime,DateTime}[]
      */
     private function extractIteration(
         DateTime $pointer,
-        array $workingDates,
-        array $nonWorkingDates,
-        array $workingWeekdays
+        array $workingDateMap,
+        array $nonWorkingDateMap,
+        array $workingWeekdayMap
     ): array {
+        $dateKey = $pointer->toDateTime()->format('Y-m-d');
 
-        if ($this->findInDateList($pointer, $nonWorkingDates)) {
+        if (isset($nonWorkingDateMap[$dateKey])) {
             return [];
         }
 
-        $day1 = $this->findInDateList($pointer, $workingDates);
+        $day1 = $workingDateMap[$dateKey] ?? null;
 
         if ($day1) {
             return $this->extractFromDay($pointer, $day1);
         }
 
-        $day2 = $this->findInWeekdayList($pointer, $workingWeekdays);
+        $day2 = $workingWeekdayMap[$pointer->getDayOfWeek()] ?? null;
 
         if ($day2) {
             return $this->extractFromDay($pointer, $day2);
@@ -338,45 +347,48 @@ class Extractor
     }
 
     /**
-     * @param DateTime $pointer
-     * @param WorkingDate[] $dateList
+     * @param WorkingDate[] $workingDates
+     * @return array<string, WorkingDate>
      */
-    private function findInDateList(DateTime $pointer, array $dateList): ?WorkingDate
+    private function indexWorkingDates(array $workingDates): array
     {
-        $day = $pointer->getDay();
-        $month = $pointer->getMonth();
-        $year = $pointer->getYear();
+        $map = [];
 
-        foreach ($dateList as $item) {
-            $date = $item->getDate();
-
-            if (
-                $date->getDay() === $day &&
-                $date->getMonth() === $month &&
-                $date->getYear() === $year
-            ) {
-                return $item;
-            }
+        foreach ($workingDates as $item) {
+            $map[$item->getDate()->toString()] ??= $item;
         }
 
-        return null;
+        return $map;
     }
 
     /**
-     * @param DateTime $pointer
-     * @param WorkingWeekday[] $dayList
+     * @param WorkingDate[] $nonWorkingDates
+     * @return array<string, true>
      */
-    private function findInWeekdayList(DateTime $pointer, array $dayList): ?WorkingWeekday
+    private function indexNonWorkingDates(array $nonWorkingDates): array
     {
-        $dow = $pointer->getDayOfWeek();
+        $map = [];
 
-        foreach ($dayList as $item) {
-            if ($item->getWeekday() === $dow) {
-                return $item;
-            }
+        foreach ($nonWorkingDates as $item) {
+            $map[$item->getDate()->toString()] = true;
         }
 
-        return null;
+        return $map;
+    }
+
+    /**
+     * @param WorkingWeekday[] $workingWeekdays
+     * @return array<int, WorkingWeekday>
+     */
+    private function indexWorkingWeekdays(array $workingWeekdays): array
+    {
+        $map = [];
+
+        foreach ($workingWeekdays as $item) {
+            $map[$item->getWeekday()] ??= $item;
+        }
+
+        return $map;
     }
 
     /**

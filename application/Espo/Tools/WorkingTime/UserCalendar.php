@@ -182,6 +182,10 @@ class UserCalendar implements Calendar
      */
     private function getDates(Date $from, Date $to): array
     {
+        if ($from->isGreaterThan($to)) {
+            return [[], []];
+        }
+
         $cacheKey = $from->toString() . '-' . $to->toString();
 
         if ($this->cacheKey === $cacheKey) {
@@ -196,39 +200,43 @@ class UserCalendar implements Calendar
         $listForUser = $this->fetchUserRanges($from, $to);
         $list = $this->fetchRanges($from, $to);
 
+        $metMap = [];
+
         foreach ($listForUser as $range) {
             $dates = $this->rangeToDates($range);
 
             if ($range->getType() === WorkingTimeRange::TYPE_NON_WORKING) {
-                $notWorkingList = array_merge($notWorkingList, $dates);
+                foreach ($dates as $date) {
+                    $notWorkingList[] = $date;
+                    $metMap[$date->getDate()->toString()] = true;
+                }
 
                 continue;
             }
 
-            $workingList = array_merge($workingList, $dates);
-        }
-
-        $metMap = [];
-
-        foreach (array_merge($notWorkingList, $workingList) as $date) {
-            $metMap[$date->getDate()->getString()] = true;
+            foreach ($dates as $date) {
+                $workingList[] = $date;
+                $metMap[$date->getDate()->toString()] = true;
+            }
         }
 
         foreach ($list as $range) {
-            $dates = array_filter(
-                $this->rangeToDates($range),
-                function (WorkingDate $date) use ($metMap) {
-                    return !array_key_exists($date->getDate()->toString(), $metMap);
+            $dates = $this->rangeToDates($range);
+            $isNonWorking = $range->getType() === WorkingTimeRange::TYPE_NON_WORKING;
+
+            foreach ($dates as $date) {
+                if (isset($metMap[$date->getDate()->toString()])) {
+                    continue;
                 }
-            );
 
-            if ($range->getType() === WorkingTimeRange::TYPE_NON_WORKING) {
-                $notWorkingList = array_merge($notWorkingList, $dates);
+                if ($isNonWorking) {
+                    $notWorkingList[] = $date;
 
-                continue;
+                    continue;
+                }
+
+                $workingList[] = $date;
             }
-
-            $workingList = array_merge($workingList, $dates);
         }
 
         $this->cacheKey = $cacheKey;

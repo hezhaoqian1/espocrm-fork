@@ -92,6 +92,10 @@ class CalendarUtility
             $from = $point;
             $to = $point->modify('+' . $step . ' days');
 
+            if ($to->isGreaterThan($max)) {
+                $to = $max;
+            }
+
             $ranges = $this->extractor->extract($this->calendar, $from, $to);
 
             if (count($ranges)) {
@@ -117,7 +121,7 @@ class CalendarUtility
             throw new InvalidArgumentException("Can't add non-positive days number.");
         }
 
-        $step = max(30, $days);
+        $step = min(max(30, $days), self::MAX_YEARS_PERIOD * 366);
         $max = $time->modify('+' . self::MAX_YEARS_PERIOD . ' years');
 
         $point = $time
@@ -126,14 +130,30 @@ class CalendarUtility
             ->withTime(0, 0, 0);
 
         $counter = 0;
+        $lastChunkMaxDate = null;
 
         while ($point->isLessThan($max)) {
             $from = $point;
             $to = $point->modify('+' . $step . ' days');
 
+            if ($to->isGreaterThan($max)) {
+                $to = $max;
+            }
+
             $ranges = $this->extractor->extractAllDay($this->calendar, $from, $to);
+            $chunkMaxDate = $lastChunkMaxDate;
 
             foreach ($ranges as $range) {
+                $dateKey = $range[0]->toDateTime()->format('Y-m-d');
+
+                if ($lastChunkMaxDate !== null && $dateKey <= $lastChunkMaxDate) {
+                    continue;
+                }
+
+                if ($chunkMaxDate === null || $dateKey > $chunkMaxDate) {
+                    $chunkMaxDate = $dateKey;
+                }
+
                 $counter++;
 
                 if ($counter === $days) {
@@ -141,6 +161,7 @@ class CalendarUtility
                 }
             }
 
+            $lastChunkMaxDate = $chunkMaxDate;
             $point = $to;
         }
 

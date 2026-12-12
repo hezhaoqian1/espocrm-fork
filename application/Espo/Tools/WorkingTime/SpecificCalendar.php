@@ -113,6 +113,10 @@ class SpecificCalendar implements Calendar
      */
     private function getDates(Date $from, Date $to): array
     {
+        if ($from->isGreaterThan($to)) {
+            return [[], []];
+        }
+
         $cacheKey = $from->toString() . '-' . $to->toString();
 
         if ($this->cacheKey === $cacheKey) {
@@ -130,12 +134,16 @@ class SpecificCalendar implements Calendar
             $dates = $this->rangeToDates($range);
 
             if ($range->getType() === WorkingTimeRange::TYPE_NON_WORKING) {
-                $notWorkingList = array_merge($notWorkingList, $dates);
+                foreach ($dates as $date) {
+                    $notWorkingList[] = $date;
+                }
 
                 continue;
             }
 
-            $workingList = array_merge($workingList, $dates);
+            foreach ($dates as $date) {
+                $workingList[] = $date;
+            }
         }
 
         $this->cacheKey = $cacheKey;

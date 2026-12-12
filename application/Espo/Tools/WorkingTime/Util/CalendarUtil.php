@@ -48,23 +48,29 @@ class CalendarUtil
      */
     public function rangeToDates(WorkingTimeRange $range): array
     {
+        $pointer = $range->getDateStart();
+        $dateEnd = $range->getDateEnd();
+
+        if ($dateEnd->isLessThan($pointer)) {
+            return [];
+        }
+
         $isWorking = $range->getType() === WorkingTimeRange::TYPE_WORKING;
+
+        $timeRanges = [];
+
+        if ($isWorking) {
+            $timeRanges = $range->getTimeRanges() ?? $this->workingTimeCalendar->getTimeRanges();
+        }
 
         $list = [];
 
-        $pointer = $range->getDateStart();
-        $endPlusOne = $range->getDateEnd()->modify('+1 day');
+        while (true) {
+            $list[] = new WorkingDate($pointer, $timeRanges);
 
-        $defaultTimeRanges = $this->workingTimeCalendar->getTimeRanges();
-
-        while ($pointer->isLessThan($endPlusOne)) {
-            $timeRanges = $isWorking ? $range->getTimeRanges() : [];
-
-            if ($isWorking && $timeRanges === null) {
-                $timeRanges = $defaultTimeRanges;
+            if ($pointer->isEqualTo($dateEnd)) {
+                break;
             }
-
-            $list[] = new WorkingDate($pointer, $timeRanges ?? []);
 
             $pointer = $pointer->modify('+1 day');
         }
