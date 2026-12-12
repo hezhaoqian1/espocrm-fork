@@ -37,12 +37,22 @@ use Espo\Core\Api\Response;
 use Espo\Core\EntryPoint\EntryPoint;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\EntityManager;
 
 class Attachment implements EntryPoint
 {
+    private const string TYPE_SVG = 'image/svg+xml';
+
+    /**
+     * @var string[]
+     */
+    private array $noInlineTypeList = [
+        self::TYPE_SVG,
+    ];
+
     public function __construct(
         private FileStorageManager $fileStorageManager,
         private EntityManager $entityManager,
@@ -70,33 +80,52 @@ class Attachment implements EntryPoint
             throw new Forbidden("No access to attachment.");
         }
 
-        if (!$this->fileStorageManager->exists($attachment)) {
-            throw new NotFound("File not found.");
+        if ($attachment->isBeingUploaded()) {
+            throw new ForbiddenSilent("Attachment is being uploaded.");
         }
 
         $fileType = $attachment->getType();
 
-        if (!in_array($fileType, $this->getAllowedFileTypeList())) {
-            throw new Forbidden("Not allowed file type '{$fileType}'.");
+        if (!$this->isAllowedAttachmentType($fileType)) {
+            if (!is_string($fileType) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $fileType) === 1) {
+                throw new ForbiddenSilent("Not allowed file type.");
+            }
+
+            throw new ForbiddenSilent("Not allowed file type '$fileType'.");
         }
 
-        if ($attachment->isBeingUploaded()) {
-            throw new Forbidden("Attachment is being-uploaded.");
+        if (!$this->fileStorageManager->exists($attachment)) {
+            throw new NotFound("File not found.");
         }
 
-        if ($fileType) {
-            $response->setHeader('Content-Type', $fileType);
-        }
+        $normalizedFileType = self::normalizeMimeType($fileType);
 
         $stream = $this->fileStorageManager->getStream($attachment);
 
         $size = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 
+        $fileName = self::sanitizeFileName($attachment->getName());
+
+        $csp =
+            "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; " .
+            "style-src 'unsafe-inline'; sandbox;";
+
+        $isNoInline = $this->isNoInlineMimeType($normalizedFileType);
+        $disposition = $this->chooseDisposition($isNoInline, $request);
+
         $response
+            ->setHeader('Content-Type', $normalizedFileType)
+            ->setHeader('Content-Disposition', "$disposition;filename=\"$fileName\"")
             ->setHeader('Content-Length', (string) $size)
             ->setHeader('Cache-Control', 'private, max-age=864000, immutable')
-            ->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'none'; object-src 'none';")
-            ->setBody($stream);
+            ->setHeader('Content-Security-Policy', $csp)
+            ->setHeader('X-Content-Type-Options', 'nosniff');
+
+        if ($isNoInline) {
+            $response->setHeader('Vary', 'Sec-Fetch-Dest');
+        }
+
+        $response->setBody($stream);
     }
 
     /**
@@ -105,5 +134,62 @@ class Attachment implements EntryPoint
     private function getAllowedFileTypeList(): array
     {
         return $this->metadata->get(['app', 'image', 'allowedFileTypeList']) ?? [];
+    }
+
+    private function isAllowedAttachmentType(?string $fileType): bool
+    {
+        if (!is_string($fileType) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $fileType) === 1) {
+            return false;
+        }
+
+        $normalizedFileType = self::normalizeMimeType($fileType);
+        $allowedFileTypeList = array_map(
+            static fn (string $type): string => self::normalizeMimeType($type),
+            $this->getAllowedFileTypeList(),
+        );
+
+        return $normalizedFileType !== '' && in_array($normalizedFileType, $allowedFileTypeList, true);
+    }
+
+    private function isNoInlineMimeType(string $normalizedFileType): bool
+    {
+        return in_array($normalizedFileType, $this->noInlineTypeList, true);
+    }
+
+    private function chooseDisposition(bool $isNoInline, Request $request): string
+    {
+        if ($isNoInline) {
+            $secFetchDest = strtolower(trim($request->getHeader('Sec-Fetch-Dest') ?? ''));
+
+            return $secFetchDest === 'image' ? 'inline' : 'attachment';
+        }
+
+        return 'inline';
+    }
+
+    private static function normalizeMimeType(?string $fileType): string
+    {
+        return strtolower(trim(explode(';', $fileType ?? '')[0]));
+    }
+
+    private static function sanitizeFileName(?string $fileName): string
+    {
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]/', '', $fileName ?? '') ?? '';
+        $sanitized = str_replace('\\', '/', $sanitized);
+        $sanitized = rtrim($sanitized, '/');
+
+        $lastSlash = strrpos($sanitized, '/');
+
+        if ($lastSlash !== false) {
+            $sanitized = substr($sanitized, $lastSlash + 1);
+        }
+
+        if ($sanitized === '.' || $sanitized === '..') {
+            $sanitized = '';
+        }
+
+        $sanitized = str_replace('"', '\\"', $sanitized);
+
+        return $sanitized;
     }
 }
