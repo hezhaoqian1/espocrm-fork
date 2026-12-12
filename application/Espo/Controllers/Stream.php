@@ -45,6 +45,7 @@ use Espo\Tools\Stream\RecordService;
 
 use Espo\Tools\Stream\UserRecordService;
 use Espo\Tools\UserReaction\ReactionStreamService;
+use InvalidArgumentException;
 use stdClass;
 
 class Stream
@@ -207,12 +208,52 @@ class Stream
     private function getReactionUpdates(Request $request, ?string $id): array
     {
         $reactionsAfter = $request->getQueryParam('reactionsAfter');
-        $noteIds = explode(',', $request->getQueryParam('reactionsCheckNoteIds') ?? '');
 
-        if (!$reactionsAfter || !$noteIds) {
+        if ($reactionsAfter === null || $reactionsAfter === '') {
             return [];
         }
 
-        return $this->reactionStreamService->getReactionUpdates(DateTime::fromString($reactionsAfter), $noteIds, $id);
+        try {
+            $after = DateTime::fromString($reactionsAfter);
+        } catch (InvalidArgumentException) {
+            throw new BadRequest("Invalid 'reactionsAfter' parameter.");
+        }
+
+        $rawNoteIds = $request->getQueryParam('reactionsCheckNoteIds');
+
+        if ($rawNoteIds === null || $rawNoteIds === '') {
+            return [];
+        }
+
+        $maxCount = $this->reactionStreamService->getMaxCount();
+
+        if ($maxCount < 1) {
+            if (trim($rawNoteIds, ',') === '') {
+                return [];
+            }
+
+            throw new Forbidden("Too many note IDs.");
+        }
+
+        $parts = explode(',', $rawNoteIds, $maxCount + 1);
+
+        if (
+            count($parts) > $maxCount &&
+            isset($parts[$maxCount]) &&
+            str_contains($parts[$maxCount], ',')
+        ) {
+            throw new Forbidden("Too many note IDs.");
+        }
+
+        $noteIds = array_values(array_filter(
+            $parts,
+            static fn (string $noteId): bool => $noteId !== '',
+        ));
+
+        if ($noteIds === []) {
+            return [];
+        }
+
+        return $this->reactionStreamService->getReactionUpdates($after, $noteIds, $id);
     }
 }

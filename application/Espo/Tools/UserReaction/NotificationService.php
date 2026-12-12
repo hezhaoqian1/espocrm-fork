@@ -37,6 +37,7 @@ use Espo\Entities\Notification;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\Tools\Notification\AccessChecker as NotificationAccessChecker;
 use Espo\Tools\Stream\Service;
 
 class NotificationService
@@ -48,6 +49,7 @@ class NotificationService
         private EntityManager $entityManager,
         private User $user,
         private Service $streamService,
+        private NotificationAccessChecker $accessChecker,
     ) {}
 
     public function notifyNote(Note $note, string $type): void
@@ -58,12 +60,16 @@ class NotificationService
             return;
         }
 
-        $parent = $note->getParent();
+        $recipient = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getById($recipientId);
 
         if (
-            $parent &&
-            !$this->isEnabledForUserForNotFollowed($recipientId) &&
-            !$this->streamService->checkIsFollowed($parent, $note->getCreatedById())
+            !$recipient ||
+            !$recipient->isActive() ||
+            (bool) $recipient->get('deleted') ||
+            $recipient->isSystem() ||
+            $recipient->isApi()
         ) {
             return;
         }
@@ -72,13 +78,79 @@ class NotificationService
             return;
         }
 
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
+
+        if ($hasParentType !== $hasParentId) {
+            return;
+        }
+
+        $parent = null;
+        $canReadParentName = false;
+        $canReadActorName = false;
+
+        try {
+            if (!$this->accessChecker->checkNote($recipient, $note)) {
+                return;
+            }
+
+            $noteForbiddenAttributes = $this->accessChecker->getScopeForbiddenAttributeList(
+                $recipient,
+                Note::ENTITY_TYPE,
+            );
+
+            if (
+                !$this->accessChecker->checkFieldRead($recipient, Note::ENTITY_TYPE, Note::FIELD_POST) ||
+                in_array(Note::FIELD_POST, $noteForbiddenAttributes, true)
+            ) {
+                return;
+            }
+
+            if ($hasParentType && $hasParentId) {
+                $parent = $this->accessChecker->getLoadedEntity($parentType, $parentId)
+                    ?? $this->entityManager->getEntityById($parentType, $parentId);
+
+                if (!$parent) {
+                    return;
+                }
+
+                if (
+                    !$this->isEnabledForUserForNotFollowed($recipientId) &&
+                    !$this->streamService->checkIsFollowed($parent, $recipientId)
+                ) {
+                    return;
+                }
+
+                $parentForbiddenAttributes = $this->accessChecker->getScopeForbiddenAttributeList(
+                    $recipient,
+                    $parentType,
+                );
+
+                $canReadParentName =
+                    $this->accessChecker->checkEntityNameRead($recipient, $parentType) &&
+                    !in_array(Field::NAME, $parentForbiddenAttributes, true);
+            }
+
+            $canReadActorName = $this->accessChecker->checkActorUserNameRead(
+                $recipient,
+                $this->user->getId(),
+            );
+        } finally {
+            $this->accessChecker->clearCache();
+        }
+
         $notification = $this->entityManager->getRDBRepositoryByClass(Notification::class)->getNew();
 
         $data = [
             'type' => $type,
             'userId' => $this->user->getId(),
-            'userName' => $this->user->getName(),
         ];
+
+        if ($canReadActorName) {
+            $data['userName'] = $this->user->getName();
+        }
 
         $notification
             ->setType(Notification::TYPE_USER_REACTION)
@@ -87,7 +159,10 @@ class NotificationService
 
         if ($parent instanceof Entity) {
             $notification->setRelatedParent($parent);
-            $data['entityName'] = $parent->get(Field::NAME);
+
+            if ($canReadParentName) {
+                $data['entityName'] = $parent->get(Field::NAME);
+            }
         }
 
         $notification->setData($data);

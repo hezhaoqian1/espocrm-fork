@@ -29,13 +29,20 @@
 
 namespace Espo\Tools\UserReaction;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Permission;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
@@ -43,20 +50,27 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\UserRecordService;
+use PDO;
+use RuntimeException;
 use stdClass;
 
 class ReactionStreamService
 {
-    private const MAX_NOTE_COUNT = 100;
-    private const MAX_PERIOD = '2 hours';
+    private const int MAX_NOTE_COUNT = 100;
+    private const string MAX_PERIOD = '2 hours';
+    private const string FIELD_MY_REACTIONS = 'myReactions';
+    private const string FIELD_REACTION_COUNTS = 'reactionCounts';
+    private const int USER_VISIBILITY_CHUNK_SIZE = 500;
 
     public function __construct(
         private EntityManager $entityManager,
         private UserRecordService $userRecordService,
         private User $user,
         private Config $config,
+        private Acl $acl,
+        private Metadata $metadata,
+        private SelectBuilderFactory $selectBuilderFactory,
     ) {}
-
 
     /**
      * Get reaction updates.
@@ -74,36 +88,67 @@ class ReactionStreamService
             throw new Forbidden("Too many note IDs.");
         }
 
+        /** @var list<string> $filteredNoteIds */
+        $filteredNoteIds = [];
+        /** @var array<string, true> $seenNoteIds */
+        $seenNoteIds = [];
+
+        foreach ($noteIds as $noteId) {
+            if ($noteId === '' || isset($seenNoteIds[$noteId])) {
+                continue;
+            }
+
+            $seenNoteIds[$noteId] = true;
+            $filteredNoteIds[] = $noteId;
+        }
+
+        if ($filteredNoteIds === []) {
+            return [];
+        }
+
+        $availableReactions = $this->getAvailableReactions();
+
+        if ($availableReactions === []) {
+            return [];
+        }
+
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList(Note::ENTITY_TYPE);
+
+        $canReadPost =
+            $this->acl->checkField(Note::ENTITY_TYPE, Note::FIELD_POST) &&
+            !in_array(Note::FIELD_POST, $forbiddenAttributeList, true);
+
+        $canReadMyReactions =
+            $canReadPost &&
+            $this->acl->checkField(Note::ENTITY_TYPE, self::FIELD_MY_REACTIONS) &&
+            !in_array(self::FIELD_MY_REACTIONS, $forbiddenAttributeList, true);
+
+        $canReadReactionCounts =
+            $canReadPost &&
+            $this->acl->checkField(Note::ENTITY_TYPE, self::FIELD_REACTION_COUNTS) &&
+            !in_array(self::FIELD_REACTION_COUNTS, $forbiddenAttributeList, true);
+
+        if (!$canReadMyReactions && !$canReadReactionCounts) {
+            return [];
+        }
+
         $userId ??= $this->user->getId();
 
         $after = $this->getAfter($after);
 
-        $updatedIds = [];
+        $updatedIds = $this->findUpdatedNoteIds(
+            $filteredNoteIds,
+            $after,
+            $availableReactions,
+            $canReadReactionCounts,
+        );
 
-        $query = SelectBuilder::create()
-            ->from(UserReaction::ENTITY_TYPE)
-            ->select('parentId')
-            ->where([
-                'parentId' => $noteIds,
-                'parentType' => Note::ENTITY_TYPE,
-                'createdAt>=' => $after->toString(),
-            ])
-            ->group('parentId')
-            ->build();
-
-        /** @var array{parentId: string}[] $rows */
-        $rows = $this->entityManager->getQueryExecutor()->execute($query)->fetchAll();
-
-        foreach ($rows as $row) {
-            $updatedIds[] = $row['parentId'];
-        }
-
-        if (!$updatedIds) {
+        if ($updatedIds === []) {
             return [];
         }
 
         $searchParams = SearchParams::create()
-            ->withSelect([Attribute::ID, 'reactionCounts', 'myReactions'])
+            ->withSelect([Attribute::ID, self::FIELD_REACTION_COUNTS, self::FIELD_MY_REACTIONS])
             ->withWhereAdded(
                 Item::createBuilder()
                     ->setType(Item\Type::IN)
@@ -114,17 +159,390 @@ class ReactionStreamService
 
         $updatedNotes = $this->userRecordService->find($userId, $searchParams);
 
+        /** @var array<string, bool> $parentAccessCache */
+        $parentAccessCache = [];
+        /** @var array<string, bool> $relatedAccessCache */
+        $relatedAccessCache = [];
+
         $result = [];
 
         foreach ($updatedNotes->getCollection() as $note) {
-            $result[] = (object) [
+            if ($note->getType() !== Note::TYPE_POST) {
+                continue;
+            }
+
+            if (!$this->canAccessNote($note, $parentAccessCache, $relatedAccessCache)) {
+                continue;
+            }
+
+            $item = (object) [
                 'id' => $note->getId(),
-                'myReactions' => $note->get('myReactions'),
-                'reactionCounts' => $note->get('reactionCounts')
             ];
+
+            $hasPayload = false;
+
+            if ($canReadMyReactions && $note->has(self::FIELD_MY_REACTIONS)) {
+                $item->myReactions = $note->get(self::FIELD_MY_REACTIONS);
+                $hasPayload = true;
+            }
+
+            if ($canReadReactionCounts && $note->has(self::FIELD_REACTION_COUNTS)) {
+                $item->reactionCounts = $note->get(self::FIELD_REACTION_COUNTS);
+                $hasPayload = true;
+            }
+
+            if (!$hasPayload) {
+                continue;
+            }
+
+            $result[] = $item;
         }
 
         return $result;
+    }
+
+    public function getMaxCount(): int
+    {
+        $maxCount = $this->config->get('streamReactionsCheckMaxSize');
+
+        if (!is_int($maxCount)) {
+            return self::MAX_NOTE_COUNT;
+        }
+
+        return max(0, $maxCount);
+    }
+
+    /**
+     * @param list<string> $noteIds
+     * @param list<string> $availableReactions
+     * @return list<string>
+     */
+    private function findUpdatedNoteIds(
+        array $noteIds,
+        DateTime $after,
+        array $availableReactions,
+        bool $canReadReactionCounts,
+    ): array {
+        $currentUserId = $this->getCurrentUserId();
+        $selfOnly = !$canReadReactionCounts || $this->isSelfOnlyReactionScope();
+
+        if ($selfOnly) {
+            if ($currentUserId === '') {
+                return [];
+            }
+
+            $query = SelectBuilder::create()
+                ->from(UserReaction::ENTITY_TYPE)
+                ->select('parentId')
+                ->where([
+                    'parentId' => $noteIds,
+                    'parentType' => Note::ENTITY_TYPE,
+                    'type' => $availableReactions,
+                    'userId' => $currentUserId,
+                    'createdAt>=' => $after->toString(),
+                ])
+                ->group('parentId')
+                ->build();
+
+            /** @var array<int, array{parentId?: mixed}> $rows */
+            $rows = $this->entityManager
+                ->getQueryExecutor()
+                ->execute($query)
+                ->fetchAll(PDO::FETCH_ASSOC);
+
+            /** @var list<string> $updatedIds */
+            $updatedIds = [];
+            /** @var array<string, true> $seenUpdatedIds */
+            $seenUpdatedIds = [];
+
+            foreach ($rows as $row) {
+                $parentId = $row['parentId'] ?? null;
+
+                if (!is_string($parentId) || $parentId === '' || isset($seenUpdatedIds[$parentId])) {
+                    continue;
+                }
+
+                $seenUpdatedIds[$parentId] = true;
+                $updatedIds[] = $parentId;
+            }
+
+            return $updatedIds;
+        }
+
+        $query = SelectBuilder::create()
+            ->from(UserReaction::ENTITY_TYPE)
+            ->select(['parentId', 'userId'])
+            ->distinct()
+            ->where([
+                'parentId' => $noteIds,
+                'parentType' => Note::ENTITY_TYPE,
+                'type' => $availableReactions,
+                'createdAt>=' => $after->toString(),
+            ])
+            ->build();
+
+        /** @var array<int, array{parentId?: mixed, userId?: mixed}> $rows */
+        $rows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($rows === []) {
+            return [];
+        }
+
+        /** @var list<array{parentId: string, userId: string}> $validRows */
+        $validRows = [];
+        /** @var array<string, true> $otherUserIdSet */
+        $otherUserIdSet = [];
+        /** @var list<string> $otherUserIds */
+        $otherUserIds = [];
+
+        foreach ($rows as $row) {
+            $parentId = $row['parentId'] ?? null;
+            $reactorId = $row['userId'] ?? null;
+
+            if (!is_string($parentId) || $parentId === '' || !is_string($reactorId) || $reactorId === '') {
+                continue;
+            }
+
+            $validRows[] = [
+                'parentId' => $parentId,
+                'userId' => $reactorId,
+            ];
+
+            if ($currentUserId !== '' && $reactorId === $currentUserId) {
+                continue;
+            }
+
+            if (!isset($otherUserIdSet[$reactorId])) {
+                $otherUserIdSet[$reactorId] = true;
+                $otherUserIds[] = $reactorId;
+            }
+        }
+
+        /** @var array<string, true> $visibleUserIdSet */
+        $visibleUserIdSet = [];
+
+        if ($currentUserId !== '') {
+            $visibleUserIdSet[$currentUserId] = true;
+        }
+
+        if ($otherUserIds !== []) {
+            foreach ($this->resolveVisibleOtherUserIds($otherUserIds) as $visibleId) {
+                $visibleUserIdSet[$visibleId] = true;
+            }
+        }
+
+        /** @var list<string> $updatedIds */
+        $updatedIds = [];
+        /** @var array<string, true> $seenUpdatedIds */
+        $seenUpdatedIds = [];
+
+        foreach ($validRows as $row) {
+            $parentId = $row['parentId'];
+            $reactorId = $row['userId'];
+
+            if (!isset($visibleUserIdSet[$reactorId]) || isset($seenUpdatedIds[$parentId])) {
+                continue;
+            }
+
+            $seenUpdatedIds[$parentId] = true;
+            $updatedIds[] = $parentId;
+        }
+
+        return $updatedIds;
+    }
+
+    /**
+     * @param array<string, bool> $parentAccessCache
+     * @param array<string, bool> $relatedAccessCache
+     */
+    private function canAccessNote(
+        Note $note,
+        array &$parentAccessCache,
+        array &$relatedAccessCache,
+    ): bool {
+        if ($this->user->isPortal() && $note->isInternal()) {
+            return false;
+        }
+
+        if ($this->acl->checkAdmin()) {
+            return true;
+        }
+
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+
+        $hasParentType = $parentType !== null && $parentType !== '';
+        $hasParentId = $parentId !== null && $parentId !== '';
+        $hasRelatedType = $relatedType !== null && $relatedType !== '';
+        $hasRelatedId = $relatedId !== null && $relatedId !== '';
+
+        if ($hasParentType !== $hasParentId || $hasRelatedType !== $hasRelatedId) {
+            return false;
+        }
+
+        if (!$this->acl->tryCheck(Note::ENTITY_TYPE, Table::ACTION_READ)) {
+            return false;
+        }
+
+        if ($hasRelatedType && $hasRelatedId) {
+            $relatedKey = $relatedType . ':' . $relatedId;
+
+            if (!array_key_exists($relatedKey, $relatedAccessCache)) {
+                $relatedAllowed = false;
+
+                if (
+                    $this->entityManager->hasRepository($relatedType) &&
+                    $this->acl->tryCheck($relatedType, Table::ACTION_READ)
+                ) {
+                    $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+                    $relatedAllowed = $related !== null && $this->acl->tryCheck($related, Table::ACTION_READ);
+                }
+
+                $relatedAccessCache[$relatedKey] = $relatedAllowed;
+            }
+
+            if (!$relatedAccessCache[$relatedKey]) {
+                return false;
+            }
+        }
+
+        if ($hasParentType && $hasParentId) {
+            $parentKey = $parentType . ':' . $parentId;
+
+            if (!array_key_exists($parentKey, $parentAccessCache)) {
+                $parentAllowed = false;
+
+                if (
+                    $this->metadata->get(['scopes', $parentType, 'stream']) &&
+                    $this->entityManager->hasRepository($parentType) &&
+                    $this->acl->tryCheck($parentType, Table::ACTION_READ) &&
+                    $this->acl->tryCheck($parentType, Table::ACTION_STREAM)
+                ) {
+                    $parent = $this->entityManager->getEntityById($parentType, $parentId);
+                    $parentAllowed =
+                        $parent !== null &&
+                        $this->acl->tryCheck($parent, Table::ACTION_READ) &&
+                        $this->acl->tryCheck($parent, Table::ACTION_STREAM);
+                }
+
+                $parentAccessCache[$parentKey] = $parentAllowed;
+            }
+
+            return $parentAccessCache[$parentKey];
+        }
+
+        return $this->acl->checkEntityRead($note);
+    }
+
+    private function isSelfOnlyReactionScope(): bool
+    {
+        if ($this->user->isPortal()) {
+            return true;
+        }
+
+        try {
+            if (!$this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ)) {
+                return true;
+            }
+
+            if (
+                $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_OWN &&
+                $this->acl->getPermissionLevel(Permission::PORTAL) !== Table::LEVEL_YES
+            ) {
+                return true;
+            }
+        } catch (Forbidden|BadRequest|NotAvailable|NotImplemented|RuntimeException) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<string> $userIds
+     * @return list<string>
+     */
+    private function resolveVisibleOtherUserIds(array $userIds): array
+    {
+        try {
+            $baseQuery = $this->selectBuilderFactory
+                ->create()
+                ->from(User::ENTITY_TYPE)
+                ->forUser($this->user)
+                ->withAccessControlFilter()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->build();
+
+            $visibleIds = [];
+
+            foreach (array_chunk($userIds, self::USER_VISIBILITY_CHUNK_SIZE) as $chunk) {
+                $query = SelectBuilder::create()
+                    ->clone($baseQuery)
+                    ->where([Attribute::ID => $chunk])
+                    ->build();
+
+                /** @var array<int, array{id?: mixed}> $userRows */
+                $userRows = $this->entityManager
+                    ->getQueryExecutor()
+                    ->execute($query)
+                    ->fetchAll(PDO::FETCH_ASSOC);
+
+                foreach ($userRows as $userRow) {
+                    $id = $userRow['id'] ?? null;
+
+                    if (is_string($id) && $id !== '') {
+                        $visibleIds[] = $id;
+                    }
+                }
+            }
+
+            return $visibleIds;
+        } catch (Forbidden|BadRequest|NotAvailable|NotImplemented|RuntimeException) {
+            return [];
+        }
+    }
+
+    private function getCurrentUserId(): string
+    {
+        try {
+            return $this->user->hasId() ? $this->user->getId() : '';
+        } catch (RuntimeException) {
+            return '';
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function getAvailableReactions(): array
+    {
+        $raw = $this->config->get('availableReactions');
+
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        /** @var list<string> $list */
+        $list = [];
+        /** @var array<string, true> $seen */
+        $seen = [];
+
+        foreach ($raw as $item) {
+            if (!is_string($item) || $item === '' || isset($seen[$item])) {
+                continue;
+            }
+
+            $seen[$item] = true;
+            $list[] = $item;
+        }
+
+        return $list;
     }
 
     private function getAfter(DateTime $after): DateTime
@@ -136,10 +554,5 @@ class ReactionStreamService
         }
 
         return $after;
-    }
-
-    private function getMaxCount(): int
-    {
-        return $this->config->get('streamReactionsCheckMaxSize') ?? self::MAX_NOTE_COUNT;
     }
 }
