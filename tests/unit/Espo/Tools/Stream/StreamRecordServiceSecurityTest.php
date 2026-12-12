@@ -582,12 +582,13 @@ class StreamRecordServiceSecurityTest extends TestCase
         $service->find(Account::ENTITY_TYPE, 'acc-1', SearchParams::create()->withMaxSize(20));
 
         $this->assertNotEmpty($capturedSelects);
-        $whereJson = json_encode($capturedSelects[0]->getRaw()['whereClause'] ?? []);
-        $this->assertIsString($whereJson);
+        $rawWhere = $capturedSelects[0]->getRaw()['whereClause'] ?? [];
+        $ignoreClauseJson = json_encode($rawWhere[0] ?? []);
+        $this->assertIsString($ignoreClauseJson);
 
-        $this->assertStringContainsString('parentType!=', $whereJson);
-        $this->assertStringContainsString('Opportunity', $whereJson);
-        $this->assertStringNotContainsString('relatedType!=', $whereJson);
+        $this->assertStringContainsString('parentType!=', $ignoreClauseJson);
+        $this->assertStringContainsString('Opportunity', $ignoreClauseJson);
+        $this->assertStringNotContainsString('relatedType!=', $ignoreClauseJson);
     }
 
     public function testRecordServiceApplyIgnoreDoesNotEmitEmptyParentIgnoreWhenOnlyRelatedIgnoreIsSet(): void

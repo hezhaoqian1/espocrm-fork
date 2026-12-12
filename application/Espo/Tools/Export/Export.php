@@ -50,6 +50,7 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
+use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
@@ -180,7 +181,8 @@ class Export
                 loaderParams: $loaderParams,
                 additionalFieldsLoader: $loader,
                 recordService: $recordService,
-                processorParams: $processorParams
+                processorParams: $processorParams,
+                applyAccessControl: $params->applyAccessControl(),
             ) :
             $this->createForeignAclExportCollection(
                 collection: $collection,
@@ -190,7 +192,8 @@ class Export
                 processorParams: $processorParams,
                 restrictedForeignRelationMap: $restrictedForeignRelationMap,
                 deniedForeignAttributeList: $deniedForeignAttributeList,
-                needsPerRowForeignLookup: $needsPerRowForeignLookup
+                needsPerRowForeignLookup: $needsPerRowForeignLookup,
+                applyAccessControl: $params->applyAccessControl(),
             );
 
         $stream = $processor->process($processorParams, $exportCollection);
@@ -675,7 +678,7 @@ class Export
 
         $entityType = $params->getEntityType();
 
-        $searchParams = $params->getSearchParams();
+        $searchParams = $this->prepareSearchParams($params);
 
         if ($requiredKeyAttributeList !== []) {
             $select = $searchParams->getSelect();
@@ -722,6 +725,37 @@ class Export
             ->clone($query)
             ->sth()
             ->find();
+    }
+
+    private function prepareSearchParams(Params $params): SearchParams
+    {
+        $entityType = $params->getEntityType();
+        $searchParams = $params->getSearchParams();
+
+        if ($this->metadata->get(['recordDefs', $entityType, 'forceSelectAllAttributes'])) {
+            return $searchParams->withSelect(['*']);
+        }
+
+        $select = $searchParams->getSelect();
+
+        if (!$select || in_array('*', $select, true)) {
+            return $searchParams->withSelect(['*']);
+        }
+
+        /** @var string[] $mandatoryAttributeList */
+        $mandatoryAttributeList = $this->metadata->get(['recordDefs', $entityType, 'mandatoryAttributeList']) ?? [];
+
+        if ($mandatoryAttributeList === []) {
+            return $searchParams;
+        }
+
+        $select = array_values(
+            array_unique(
+                array_merge($select, $mandatoryAttributeList)
+            )
+        );
+
+        return $searchParams->withSelect($select);
     }
 
     /**
@@ -1662,6 +1696,7 @@ class Export
         array $restrictedForeignRelationMap,
         array $deniedForeignAttributeList = [],
         bool $needsPerRowForeignLookup = true,
+        bool $applyAccessControl = true,
     ): ExportCollection {
         /** @var array<string, array<string, bool>> $foreignReadCache */
         $foreignReadCache = [];
@@ -1861,6 +1896,7 @@ class Export
             $additionalFieldsLoader,
             $recordService,
             $processorParams,
+            $applyAccessControl,
             $scrubEntity,
         ) extends ExportCollection {
             /**
@@ -1875,6 +1911,7 @@ class Export
                 ?AdditionalFieldsLoader $additionalFieldsLoader,
                 RecordService $recordService,
                 ProcessorParams $processorParams,
+                bool $applyAccessControl,
                 private Closure $scrubEntity,
             ) {
                 parent::__construct(
@@ -1884,6 +1921,7 @@ class Export
                     additionalFieldsLoader: $additionalFieldsLoader,
                     recordService: $recordService,
                     processorParams: $processorParams,
+                    applyAccessControl: $applyAccessControl,
                 );
             }
 

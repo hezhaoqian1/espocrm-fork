@@ -34,6 +34,8 @@ use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Repository\Option\RemoveOptions;
 
 /**
@@ -41,7 +43,7 @@ use Espo\ORM\Repository\Option\RemoveOptions;
  */
 class NoteRemove implements AfterRemove
 {
-    private const int LIMIT = 5;
+    private const int BATCH_SIZE = 100;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -49,22 +51,45 @@ class NoteRemove implements AfterRemove
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void
     {
-        $notes = $this->entityManager
-            ->getRDBRepositoryByClass(Note::class)
-            ->sth()
-            ->where([
+        $repository = $this->entityManager->getRDBRepositoryByClass(Note::class);
+
+        /** @var ?string $lastId */
+        $lastId = null;
+
+        do {
+            $where = [
                 'relatedId' => $entity->getId(),
                 'relatedType' => $entity->getEntityType(),
                 'type' => [
                     Note::TYPE_EMAIL_RECEIVED,
                     Note::TYPE_EMAIL_SENT,
                 ],
-            ])
-            ->limit(self::LIMIT)
-            ->find();
+            ];
 
-        foreach ($notes as $note) {
-            $this->entityManager->removeEntity($note);
-        }
+            if ($lastId !== null) {
+                $where[Attribute::ID . '>'] = $lastId;
+            }
+
+            $notes = $repository
+                ->where($where)
+                ->order(Attribute::ID, Order::ASC)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $count = 0;
+            $batchLastId = $lastId;
+
+            foreach ($notes as $note) {
+                $count++;
+                $batchLastId = $note->getId();
+                $this->entityManager->removeEntity($note);
+            }
+
+            if ($batchLastId === $lastId) {
+                break;
+            }
+
+            $lastId = $batchLastId;
+        } while ($count >= self::BATCH_SIZE);
     }
 }

@@ -132,25 +132,24 @@ class StreamSecurityTest extends TestCase
             ])
             ->willReturn($noteBuilder);
 
-        $existingSth = $this->createMock(PDOStatement::class);
-        $existingSth->expects($this->once())
-            ->method('fetchAll')
-            ->with(PDO::FETCH_ASSOC)
-            ->willReturn([]);
-        $existingSth->expects($this->once())->method('closeCursor')->willReturn(true);
+        $caseLockSelect = $this->createMock(RDBSelectBuilder::class);
+        $caseLockSelect->method('where')->willReturnSelf();
+        $caseLockSelect->expects($this->once())->method('forUpdate')->willReturnSelf();
+        $caseLockSelect->method('findOne')->willReturn($case);
+        $caseRepo = $this->createMock(RDBRepository::class);
+        $caseRepo->method('select')->willReturn($caseLockSelect);
 
-        // Chunked SELECT ... FOR UPDATE query for the newly followed users.
+        // Transactional DELETE + massInsert for the newly followed users under FOR UPDATE entity lock.
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->expects($this->once())
             ->method('execute')
-            ->willReturnCallback(function (Query $query) use ($existingSth): PDOStatement {
-                $this->assertInstanceOf(Select::class, $query);
+            ->willReturnCallback(function (Query $query): PDOStatement {
+                $this->assertInstanceOf(\Espo\ORM\Query\Delete::class, $query);
                 $raw = $query->getRaw();
                 $this->assertSame(StreamSubscription::ENTITY_TYPE, $raw['from'] ?? null);
-                $this->assertTrue($query->isForUpdate(), 'followEntityMass SELECT must use FOR UPDATE.');
                 $this->assertSame(['u-new-1', 'u-new-2'], $raw['whereClause']['userId'] ?? null);
 
-                return $existingSth;
+                return $this->createMock(PDOStatement::class);
             });
 
         $insertedUserIds = [];
@@ -164,10 +163,9 @@ class StreamSecurityTest extends TestCase
             });
 
         $txManager = $this->createMock(TransactionManager::class);
-        $txManager->method('isStarted')->willReturn(false);
-        $txManager->expects($this->once())->method('start');
-        $txManager->expects($this->once())->method('commit');
-        $txManager->expects($this->never())->method('rollback');
+        $txManager->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(fn (callable $fn): mixed => $fn());
 
         $em = $this->createMock(EntityManager::class);
         $em->method('hasRepository')->with(CaseObj::ENTITY_TYPE)->willReturn(true);
@@ -178,8 +176,10 @@ class StreamSecurityTest extends TestCase
                 [Note::class, $noteRepo],
             ]);
         $em->method('getRDBRepository')
-            ->with(StreamSubscription::ENTITY_TYPE)
-            ->willReturn($subRepo);
+            ->willReturnMap([
+                [StreamSubscription::ENTITY_TYPE, $subRepo],
+                [CaseObj::ENTITY_TYPE, $caseRepo],
+            ]);
         $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -293,54 +293,54 @@ class StreamSecurityTest extends TestCase
         ]));
     }
 
-    public function testFollowEntityMassWrapsChunkInTransactionWithForUpdateAndRetriesOnDeadlockWithoutDuplicateInsert(): void
+    public function testFollowEntityMassRunsInsideTransactionManagerWithEntityForUpdateLockAndPropagatesErrors(): void
     {
         $entity = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-race');
         $timeline = [];
-        $attempt = 0;
+
+        $accLockSelect = $this->createMock(RDBSelectBuilder::class);
+        $accLockSelect->method('where')->willReturnSelf();
+        $accLockSelect->expects($this->once())
+            ->method('forUpdate')
+            ->willReturnCallback(function () use ($accLockSelect, &$timeline): RDBSelectBuilder {
+                $timeline[] = 'entity-for-update';
+
+                return $accLockSelect;
+            });
+        $accLockSelect->method('findOne')->willReturn($entity);
+        $accRepo = $this->createMock(RDBRepository::class);
+        $accRepo->method('select')->willReturn($accLockSelect);
 
         $txManager = $this->createMock(TransactionManager::class);
-        $txManager->method('isStarted')->willReturn(false);
-        $txManager->method('start')->willReturnCallback(function () use (&$timeline): void {
-            $timeline[] = 'tx-start';
-        });
-        $txManager->method('commit')->willReturnCallback(function () use (&$timeline): void {
-            $timeline[] = 'tx-commit';
-        });
-        $txManager->method('rollback')->willReturnCallback(function () use (&$timeline): void {
-            $timeline[] = 'tx-rollback';
-        });
+        $txManager->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(function (callable $fn) use (&$timeline): mixed {
+                $timeline[] = 'tx-run-start';
+                $res = $fn();
+                $timeline[] = 'tx-run-end';
+
+                return $res;
+            });
 
         $queryExecutor = $this->createMock(QueryExecutor::class);
-        $queryExecutor->expects($this->exactly(2))
+        $queryExecutor->expects($this->once())
             ->method('execute')
-            ->willReturnCallback(function (Query $query) use (&$timeline, &$attempt): PDOStatement {
-                $this->assertInstanceOf(Select::class, $query);
-                $this->assertTrue($query->isForUpdate(), 'Chunk query must lock via FOR UPDATE.');
+            ->willReturnCallback(function (Query $query) use (&$timeline): PDOStatement {
+                $this->assertInstanceOf(\Espo\ORM\Query\Delete::class, $query);
+                $timeline[] = 'sub-delete';
 
-                $attempt++;
-                $timeline[] = "select-for-update:#{$attempt}";
-
-                $sth = $this->createMock(PDOStatement::class);
-                // Attempt 1 sees no existing row (race window); attempt 2 sees concurrently committed 'u-race'.
-                $sth->method('fetchAll')
-                    ->with(PDO::FETCH_ASSOC)
-                    ->willReturn($attempt === 1 ? [] : [['userId' => 'u-race']]);
-                $sth->method('closeCursor')->willReturn(true);
-
-                return $sth;
+                return $this->createMock(PDOStatement::class);
             });
 
         $mapper = $this->createMock(Mapper::class);
         $mapper->expects($this->once())
             ->method('massInsert')
             ->willReturnCallback(function () use (&$timeline): void {
-                $timeline[] = 'mass-insert-deadlock';
-
-                throw new DeadlockException('Deadlock found when trying to get lock');
+                $timeline[] = 'sub-mass-insert';
             });
 
         $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepository')->with(Account::ENTITY_TYPE)->willReturn($accRepo);
         $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
@@ -353,154 +353,56 @@ class StreamSecurityTest extends TestCase
         $metadata->method('get')->with('scopes.Account.stream')->willReturn(true);
 
         $service = $this->createStreamService(entityManager: $em, metadata: $metadata);
+        $service->followEntityMass($entity, ['u-race'], true);
 
-        $added = null;
-        $service->followEntityMass($entity, ['u-race'], true, $added);
-
-        $this->assertSame([], $added);
         $this->assertSame([
-            'tx-start',
-            'select-for-update:#1',
-            'mass-insert-deadlock',
-            'tx-rollback',
-            'tx-start',
-            'select-for-update:#2',
-            'tx-commit',
+            'tx-run-start',
+            'entity-for-update',
+            'sub-delete',
+            'sub-mass-insert',
+            'tx-run-end',
         ], $timeline);
-    }
 
-    public function testFollowEntityMassRollsBackOnNonDeadlockErrorAndReusesActiveOuterTransaction(): void
-    {
-        $entity = $this->createEntityMock(Account::ENTITY_TYPE, 'acc-tx');
+        // Non-deadlock DB write error inside TransactionManager::run() propagates cleanly.
+        $accLockSelectErr = $this->createMock(RDBSelectBuilder::class);
+        $accLockSelectErr->method('where')->willReturnSelf();
+        $accLockSelectErr->method('forUpdate')->willReturnSelf();
+        $accLockSelectErr->method('findOne')->willReturn($entity);
+        $accRepoErr = $this->createMock(RDBRepository::class);
+        $accRepoErr->method('select')->willReturn($accLockSelectErr);
 
-        // Case 1: non-deadlock failure rolls back cleanly and rethrows.
-        $isStarted1 = false;
-        $txManager1 = $this->createMock(TransactionManager::class);
-        $txManager1->method('isStarted')->willReturnCallback(static function () use (&$isStarted1): bool {
-            return $isStarted1;
-        });
-        $txManager1->expects($this->once())->method('start')->willReturnCallback(static function () use (&$isStarted1): void {
-            $isStarted1 = true;
-        });
-        $txManager1->expects($this->once())->method('rollback')->willReturnCallback(static function () use (&$isStarted1): void {
-            $isStarted1 = false;
-        });
-        $txManager1->expects($this->never())->method('commit');
+        $txManagerErr = $this->createMock(TransactionManager::class);
+        $txManagerErr->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn): mixed => $fn());
 
-        $sth1 = $this->createMock(PDOStatement::class);
-        $sth1->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([]);
-        $sth1->method('closeCursor')->willReturn(true);
+        $qeErr = $this->createMock(QueryExecutor::class);
+        $qeErr->expects($this->once())->method('execute')->willReturn($this->createMock(PDOStatement::class));
 
-        $qe1 = $this->createMock(QueryExecutor::class);
-        $qe1->expects($this->once())->method('execute')->willReturn($sth1);
-
-        $mapper1 = $this->createMock(Mapper::class);
-        $mapper1->expects($this->once())
+        $mapperErr = $this->createMock(Mapper::class);
+        $mapperErr->expects($this->once())
             ->method('massInsert')
             ->willThrowException(new RuntimeException('DB write failed'));
 
-        $em1 = $this->createMock(EntityManager::class);
-        $em1->method('getTransactionManager')->willReturn($txManager1);
-        $em1->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $em1->method('getQueryExecutor')->willReturn($qe1);
-        $em1->method('getMapper')->willReturn($mapper1);
-        $em1->method('getNewEntity')
+        $emErr = $this->createMock(EntityManager::class);
+        $emErr->method('getRDBRepository')->with(Account::ENTITY_TYPE)->willReturn($accRepoErr);
+        $emErr->method('getTransactionManager')->willReturn($txManagerErr);
+        $emErr->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $emErr->method('getQueryExecutor')->willReturn($qeErr);
+        $emErr->method('getMapper')->willReturn($mapperErr);
+        $emErr->method('getNewEntity')
             ->with(StreamSubscription::ENTITY_TYPE)
             ->willReturnCallback(fn (): Entity => $this->createSubscriptionStub());
 
-        $metadata = $this->createMock(Metadata::class);
-        $metadata->method('get')->with('scopes.Account.stream')->willReturn(true);
-
-        $service1 = $this->createStreamService(entityManager: $em1, metadata: $metadata);
+        $serviceErr = $this->createStreamService(entityManager: $emErr, metadata: $metadata);
 
         $threw = false;
 
         try {
-            $service1->followEntityMass($entity, ['u-1'], true);
+            $serviceErr->followEntityMass($entity, ['u-1'], true);
         } catch (RuntimeException $e) {
             $threw = $e->getMessage() === 'DB write failed';
         }
 
-        $this->assertTrue($threw, 'Expected non-deadlock RuntimeException to propagate after rollback.');
-
-        // Case 2: already inside an outer transaction -> skips start/commit, still runs SELECT ... FOR UPDATE.
-        $txManager2 = $this->createMock(TransactionManager::class);
-        $txManager2->method('isStarted')->willReturn(true);
-        $txManager2->expects($this->never())->method('start');
-        $txManager2->expects($this->never())->method('commit');
-        $txManager2->expects($this->never())->method('rollback');
-
-        $sth2 = $this->createMock(PDOStatement::class);
-        $sth2->method('fetchAll')->with(PDO::FETCH_ASSOC)->willReturn([]);
-        $sth2->method('closeCursor')->willReturn(true);
-
-        $qe2 = $this->createMock(QueryExecutor::class);
-        $qe2->expects($this->once())
-            ->method('execute')
-            ->willReturnCallback(function (Query $query) use ($sth2): PDOStatement {
-                $this->assertInstanceOf(Select::class, $query);
-                $this->assertTrue($query->isForUpdate());
-
-                return $sth2;
-            });
-
-        $mapper2 = $this->createMock(Mapper::class);
-        $mapper2->expects($this->once())->method('massInsert');
-
-        $em2 = $this->createMock(EntityManager::class);
-        $em2->method('getTransactionManager')->willReturn($txManager2);
-        $em2->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $em2->method('getQueryExecutor')->willReturn($qe2);
-        $em2->method('getMapper')->willReturn($mapper2);
-        $em2->method('getNewEntity')
-            ->with(StreamSubscription::ENTITY_TYPE)
-            ->willReturnCallback(fn (): Entity => $this->createSubscriptionStub());
-
-        $service2 = $this->createStreamService(entityManager: $em2, metadata: $metadata);
-        $service2->followEntityMass($entity, ['u-1'], true);
-
-        // 3. Commit failure after TransactionManager::commit() transitions isStarted() to false
-        // MUST propagate the original commit exception without calling rollback()!
-        $isStarted3 = false;
-        $txManager3 = $this->createMock(TransactionManager::class);
-        $txManager3->method('isStarted')->willReturnCallback(static function () use (&$isStarted3): bool {
-            return $isStarted3;
-        });
-        $txManager3->expects($this->once())->method('start')->willReturnCallback(static function () use (&$isStarted3): void {
-            $isStarted3 = true;
-        });
-        $txManager3->expects($this->once())->method('commit')->willReturnCallback(static function () use (&$isStarted3): void {
-            // Mirrors real TransactionManager::commit() decrementing $level to 0 before PDO::commit().
-            $isStarted3 = false;
-            throw new \RuntimeException('Original commit failure');
-        });
-        $txManager3->expects($this->never())->method('rollback');
-
-        $stmt3 = $this->createMock(PDOStatement::class);
-        $stmt3->method('fetchAll')->willReturn([]);
-        $qe3 = $this->createMock(QueryExecutor::class);
-        $qe3->method('execute')->willReturn($stmt3);
-        $mapper3 = $this->createMock(Mapper::class);
-        $mapper3->expects($this->once())->method('massInsert');
-
-        $em3 = $this->createMock(EntityManager::class);
-        $em3->method('getTransactionManager')->willReturn($txManager3);
-        $em3->method('getQueryBuilder')->willReturn(new QueryBuilder());
-        $em3->method('getQueryExecutor')->willReturn($qe3);
-        $em3->method('getMapper')->willReturn($mapper3);
-        $em3->method('getNewEntity')
-            ->with(StreamSubscription::ENTITY_TYPE)
-            ->willReturnCallback(fn (): Entity => $this->createSubscriptionStub());
-
-        $service3 = $this->createStreamService(entityManager: $em3, metadata: $metadata);
-
-        $caughtCommitMessage = null;
-        try {
-            $service3->followEntityMass($entity, ['u-1'], true);
-        } catch (\RuntimeException $e) {
-            $caughtCommitMessage = $e->getMessage();
-        }
-        $this->assertSame('Original commit failure', $caughtCommitMessage);
+        $this->assertTrue($threw, 'Expected DB write RuntimeException to propagate from TransactionManager::run().');
     }
 
     public function testFollowerReadQueriesUseSemiJoinSubqueryWithoutDistinctJoinConflict(): void

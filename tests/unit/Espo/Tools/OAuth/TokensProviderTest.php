@@ -30,16 +30,40 @@
 namespace tests\unit\Espo\Tools\OAuth;
 
 use Closure;
+use Espo\Core\ApplicationState;
+use Espo\Core\Currency\ConfigDataProvider as CurrencyConfigDataProvider;
 use Espo\Core\Field\DateTime;
+use Espo\Core\HookManager;
+use Espo\Core\ORM\Entity as CoreEntity;
+use Espo\Core\ORM\EntityFactory as CoreEntityFactory;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\Repositories\CategoryTree;
+use Espo\Core\Utils\Config\ConfigWriter;
+use Espo\Core\Utils\Config\SystemConfig;
 use Espo\Core\Utils\Crypt;
+use Espo\Core\Utils\DataCache;
+use Espo\Core\Utils\Event\EventDispatcher;
+use Espo\Core\Utils\Id\RecordIdGenerator;
+use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\SystemUser;
+use Espo\Entities\CurrencyRecord;
+use Espo\Entities\Email;
+use Espo\Entities\Note;
 use Espo\Entities\OAuthAccount;
 use Espo\Entities\OAuthProvider;
-use Espo\ORM\EntityManager;
-use Espo\ORM\Name\Attribute;
+use Espo\Hooks\Email\NoteRemove;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\Exceptions\DeadlockException;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Relation\RelationsMap;
+use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\TransactionManager;
-use Espo\Tools\OAuth\Exceptions\AccountNotFound;
+use Espo\Tools\Currency\RateEntryProvider;
+use Espo\Tools\Currency\SyncManager;
 use Espo\Tools\OAuth\Exceptions\NoToken;
 use Espo\Tools\OAuth\Exceptions\ProviderNotAvailable;
 use Espo\Tools\OAuth\Exceptions\TokenObtainingFailure;
@@ -49,242 +73,582 @@ use Espo\Tools\OAuth\TokensProvider;
 use InvalidArgumentException;
 use League\OAuth2\Client\Provider\GenericProvider;
 use League\OAuth2\Client\Token\AccessToken;
-use PHPUnit\Framework\MockObject\MockObject;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
 use RuntimeException;
 use UnexpectedValueException;
 
 class TokensProviderTest extends TestCase
 {
-    private function createCryptMock(): Crypt
+    public function testOAuthTokensProviderFetchUsesTransactionManagerRunToPreventLeakOnError(): void
     {
-        $crypt = $this->createMock(Crypt::class);
-        $crypt->method('encrypt')->willReturnCallback(fn (string $v): string => 'enc:' . $v);
-        $crypt->method('decrypt')->willReturnCallback(
-            fn (string $v): string => str_starts_with($v, 'enc:') ? substr($v, 4) : $v
-        );
-
-        return $crypt;
-    }
-
-    /**
-     * @return OAuthAccount&MockObject
-     */
-    private function createAccountMock(
-        string $id,
-        ?string $accessToken,
-        ?string $refreshToken,
-        ?DateTime $expiresAt,
-        ?OAuthProvider $provider = null,
-        bool $providerMissing = false,
-    ): OAuthAccount {
-        $account = $this->createMock(OAuthAccount::class);
-        $account->method('getId')->willReturn($id);
-
-        $state = (object) [
-            'accessToken' => $accessToken,
-            'refreshToken' => $refreshToken,
-            'expiresAt' => $expiresAt,
-        ];
-
-        $account->method('getAccessToken')->willReturnCallback(fn (): ?string => $state->accessToken);
-        $account->method('getRefreshToken')->willReturnCallback(fn (): ?string => $state->refreshToken);
-        $account->method('getExpiresAt')->willReturnCallback(fn (): ?DateTime => $state->expiresAt);
-        $account->method('setAccessToken')->willReturnCallback(function (?string $v) use ($state, $account): OAuthAccount {
-            $state->accessToken = $v;
-
-            return $account;
-        });
-        $account->method('setRefreshToken')->willReturnCallback(function (?string $v) use ($state, $account): OAuthAccount {
-            $state->refreshToken = $v;
-
-            return $account;
-        });
-        $account->method('setExpiresAt')->willReturnCallback(function (?DateTime $v) use ($state, $account): OAuthAccount {
-            $state->expiresAt = $v;
-
-            return $account;
-        });
-
-        if ($providerMissing) {
-            $account->method('getProvider')->willThrowException(new UnexpectedValueException('No provider.'));
-        } else {
-            if (!$provider) {
-                $provider = $this->createMock(OAuthProvider::class);
-                $provider->method('isActive')->willReturn(true);
-            }
-
-            $account->method('getProvider')->willReturn($provider);
-        }
-
-        return $account;
-    }
-
-    public function testFetchUsesTransactionManagerRunNotUnguardedStartCommit(): void
-    {
-        $tx = $this->createMock(TransactionManager::class);
-        $tx->expects($this->never())->method('start');
-        $tx->expects($this->never())->method('commit');
-        $tx->expects($this->once())
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->never())->method('start');
+        $txManager->expects($this->never())->method('commit');
+        $txManager->expects($this->once())
             ->method('run')
-            ->willReturnCallback(fn (Closure $fn): mixed => $fn());
+            ->willReturnCallback(fn (callable $fn) => $fn());
 
         $selectBuilder = $this->createMock(RDBSelectBuilder::class);
-        $selectBuilder->method('where')->with([Attribute::ID => 'acc-1'])->willReturnSelf();
-        $selectBuilder->method('findOne')->willThrowException(new RuntimeException('DB timeout'));
+        $selectBuilder->method('where')->willReturnSelf();
+        $selectBuilder->method('findOne')->willThrowException(new RuntimeException('DB read failure'));
 
         $repo = $this->createMock(RDBRepository::class);
-        $repo->expects($this->once())->method('forShare')->willReturn($selectBuilder);
+        $repo->method('forShare')->willReturn($selectBuilder);
 
         $em = $this->createMock(EntityManager::class);
-        $em->method('getTransactionManager')->willReturn($tx);
+        $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
 
-        $crypt = $this->createCryptMock();
         $provider = new TokensProvider(
             $em,
             $this->createMock(GenericProviderFactory::class),
-            new TokenSetter($crypt),
-            $crypt,
+            $this->createMock(TokenSetter::class),
+            $this->createMock(Crypt::class),
         );
 
         $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('DB read failure');
+
         $provider->get('acc-1');
     }
 
-    public function testRefreshExecutesForUpdateFindOneAndSkipsIdpWhenAlreadyRefreshedConcurrently(): void
+    public function testOAuthTokensProviderRefreshLocksRowAndSkipsProviderWhenAlreadyRefreshedByPeer(): void
     {
-        $staleAccount = $this->createAccountMock(
-            'acc-1',
-            'enc:AT1',
-            'enc:RT1',
-            DateTime::createNow()->addSeconds(10),
-        );
+        $expiredAt = DateTime::createNow()->modify('-5 minutes');
+        $freshExpiresAt = DateTime::createNow()->modify('+1 hour');
 
-        $freshExpiresAt = DateTime::createNow()->addSeconds(3600);
-        $freshAccount = $this->createAccountMock(
-            'acc-1',
-            'enc:AT2',
-            'enc:RT2',
-            $freshExpiresAt,
-        );
+        $providerEntity = $this->createMock(OAuthProvider::class);
+        $providerEntity->method('isActive')->willReturn(true);
 
-        $tx = $this->createMock(TransactionManager::class);
-        $tx->expects($this->exactly(2))
-            ->method('run')
-            ->willReturnCallback(fn (Closure $fn): mixed => $fn());
+        $staleAccount = $this->createMock(OAuthAccount::class);
+        $staleAccount->method('getId')->willReturn('oa-1');
+        $staleAccount->method('getProvider')->willReturn($providerEntity);
 
-        $shareBuilder = $this->createMock(RDBSelectBuilder::class);
-        $shareBuilder->method('where')->with([Attribute::ID => 'acc-1'])->willReturnSelf();
-        $shareBuilder->expects($this->once())->method('findOne')->willReturn($staleAccount);
+        /** @var ?string $currentAccess */
+        $currentAccess = 'enc-old-access';
+        /** @var ?string $currentRefresh */
+        $currentRefresh = 'enc-old-refresh';
+        /** @var ?DateTime $currentExpires */
+        $currentExpires = $expiredAt;
 
-        $updateBuilder = $this->createMock(RDBSelectBuilder::class);
-        $updateBuilder->expects($this->never())->method('sth');
-        $updateBuilder->expects($this->never())->method('find');
-        $updateBuilder->method('where')->with([Attribute::ID => 'acc-1'])->willReturnSelf();
-        $updateBuilder->expects($this->once())->method('findOne')->willReturn($freshAccount);
+        $staleAccount->method('getAccessToken')->willReturnCallback(function () use (&$currentAccess): ?string {
+            return $currentAccess;
+        });
+        $staleAccount->method('getRefreshToken')->willReturnCallback(function () use (&$currentRefresh): ?string {
+            return $currentRefresh;
+        });
+        $staleAccount->method('getExpiresAt')->willReturnCallback(function () use (&$currentExpires): ?DateTime {
+            return $currentExpires;
+        });
+        $staleAccount->method('setAccessToken')->willReturnCallback(function (?string $v) use (&$currentAccess, $staleAccount): OAuthAccount {
+            $currentAccess = $v;
+
+            return $staleAccount;
+        });
+        $staleAccount->method('setRefreshToken')->willReturnCallback(function (?string $v) use (&$currentRefresh, $staleAccount): OAuthAccount {
+            $currentRefresh = $v;
+
+            return $staleAccount;
+        });
+        $staleAccount->method('setExpiresAt')->willReturnCallback(function (?DateTime $v) use (&$currentExpires, $staleAccount): OAuthAccount {
+            $currentExpires = $v;
+
+            return $staleAccount;
+        });
+
+        // Fresh row read under FOR UPDATE was ALREADY refreshed by a concurrent worker!
+        $freshAccount = $this->createMock(OAuthAccount::class);
+        $freshAccount->method('getId')->willReturn('oa-1');
+        $freshAccount->method('getProvider')->willReturn($providerEntity);
+        $freshAccount->method('getAccessToken')->willReturn('enc-peer-new-access');
+        $freshAccount->method('getRefreshToken')->willReturn('enc-peer-new-refresh');
+        $freshAccount->method('getExpiresAt')->willReturn($freshExpiresAt);
+
+        $shareSelect = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect->method('where')->willReturnSelf();
+        $shareSelect->method('findOne')->willReturn($staleAccount);
+
+        // FOR UPDATE lock MUST call findOne() (not unconsumed sth()->find()) to execute SQL and read current state.
+        $forUpdateSelect = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateSelect->expects($this->never())->method('sth');
+        $forUpdateSelect->method('where')->with(['id' => 'oa-1'])->willReturnSelf();
+        $forUpdateSelect->expects($this->once())->method('findOne')->willReturn($freshAccount);
 
         $repo = $this->createMock(RDBRepository::class);
-        $repo->expects($this->once())->method('forShare')->willReturn($shareBuilder);
-        $repo->expects($this->once())->method('forUpdate')->willReturn($updateBuilder);
+        $repo->method('forShare')->willReturn($shareSelect);
+        $repo->expects($this->once())->method('forUpdate')->willReturn($forUpdateSelect);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(fn (callable $fn) => $fn());
 
         $em = $this->createMock(EntityManager::class);
-        $em->method('getTransactionManager')->willReturn($tx);
+        $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
         $em->expects($this->never())->method('saveEntity');
 
         $genericProviderFactory = $this->createMock(GenericProviderFactory::class);
         $genericProviderFactory->expects($this->never())->method('create');
 
-        $crypt = $this->createCryptMock();
-        $provider = new TokensProvider($em, $genericProviderFactory, new TokenSetter($crypt), $crypt);
+        $crypt = $this->createMock(Crypt::class);
+        $crypt->method('decrypt')->willReturnCallback(fn (string $v): string => str_replace('enc-', 'plain-', $v));
 
-        $tokens = $provider->get('acc-1');
+        $provider = new TokensProvider(
+            $em,
+            $genericProviderFactory,
+            $this->createMock(TokenSetter::class),
+            $crypt,
+        );
 
-        $this->assertEquals('AT2', $tokens->getAccessToken());
-        $this->assertEquals('RT2', $tokens->getRefreshToken());
-        $this->assertEquals($freshExpiresAt, $tokens->getExpiresAt());
+        $tokens = $provider->get('oa-1');
+
+        $this->assertSame('plain-peer-new-access', $tokens->getAccessToken());
+        $this->assertSame('plain-peer-new-refresh', $tokens->getRefreshToken());
     }
 
-    public function testRefreshUsesFreshRefreshTokenUnderLockAndPreservesItWhenIdpOmitsRefreshToken(): void
+    public function testOAuthTokensProviderRefreshUsesFreshLockedRefreshTokenWhenStillExpired(): void
     {
-        $staleAccount = $this->createAccountMock(
-            'acc-1',
-            'enc:AT1',
-            'enc:RT1',
-            DateTime::createNow()->addSeconds(10),
-        );
+        $expiredAt = DateTime::createNow()->modify('-5 minutes');
+        $newTimestamp = time() + 3600;
 
-        $lockedAccount = $this->createAccountMock(
-            'acc-1',
-            'enc:AT1',
-            'enc:RT2',
-            DateTime::createNow()->addSeconds(10),
-        );
+        $providerEntity = $this->createMock(OAuthProvider::class);
+        $providerEntity->method('isActive')->willReturn(true);
 
-        $tx = $this->createMock(TransactionManager::class);
-        $tx->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
+        $staleAccount = $this->createMock(OAuthAccount::class);
+        $staleAccount->method('getId')->willReturn('oa-2');
+        $staleAccount->method('getProvider')->willReturn($providerEntity);
+        /** @var ?string $staleAccess */
+        $staleAccess = 'enc-old-access';
+        /** @var ?string $staleRefresh */
+        $staleRefresh = 'enc-stale-refresh';
+        /** @var ?DateTime $staleExpires */
+        $staleExpires = $expiredAt;
 
-        $shareBuilder = $this->createMock(RDBSelectBuilder::class);
-        $shareBuilder->method('where')->with([Attribute::ID => 'acc-1'])->willReturnSelf();
-        $shareBuilder->method('findOne')->willReturn($staleAccount);
+        $staleAccount->method('getAccessToken')->willReturnCallback(function () use (&$staleAccess): ?string {
+            return $staleAccess;
+        });
+        $staleAccount->method('getRefreshToken')->willReturnCallback(function () use (&$staleRefresh): ?string {
+            return $staleRefresh;
+        });
+        $staleAccount->method('getExpiresAt')->willReturnCallback(function () use (&$staleExpires): ?DateTime {
+            return $staleExpires;
+        });
+        $staleAccount->method('setAccessToken')->willReturnCallback(function (?string $v) use (&$staleAccess, $staleAccount): OAuthAccount {
+            $staleAccess = $v;
 
-        $updateBuilder = $this->createMock(RDBSelectBuilder::class);
-        $updateBuilder->method('where')->with([Attribute::ID => 'acc-1'])->willReturnSelf();
-        $updateBuilder->method('findOne')->willReturn($lockedAccount);
+            return $staleAccount;
+        });
+        $staleAccount->method('setRefreshToken')->willReturnCallback(function (?string $v) use (&$staleRefresh, $staleAccount): OAuthAccount {
+            $staleRefresh = $v;
+
+            return $staleAccount;
+        });
+        $staleAccount->method('setExpiresAt')->willReturnCallback(function (?DateTime $v) use (&$staleExpires, $staleAccount): OAuthAccount {
+            $staleExpires = $v;
+
+            return $staleAccount;
+        });
+
+        /** @var ?string $freshAccess */
+        $freshAccess = 'enc-old-access';
+        /** @var ?string $freshRefresh */
+        $freshRefresh = 'enc-fresh-db-refresh';
+        /** @var ?DateTime $freshExpires */
+        $freshExpires = $expiredAt;
+
+        $freshAccount = $this->createMock(OAuthAccount::class);
+        $freshAccount->method('getId')->willReturn('oa-2');
+        $freshAccount->method('getProvider')->willReturn($providerEntity);
+        $freshAccount->method('getAccessToken')->willReturnCallback(function () use (&$freshAccess): ?string {
+            return $freshAccess;
+        });
+        $freshAccount->method('getRefreshToken')->willReturnCallback(function () use (&$freshRefresh): ?string {
+            return $freshRefresh;
+        });
+        $freshAccount->method('getExpiresAt')->willReturnCallback(function () use (&$freshExpires): ?DateTime {
+            return $freshExpires;
+        });
+        $freshAccount->method('setAccessToken')->willReturnCallback(function (?string $v) use (&$freshAccess, $freshAccount): OAuthAccount {
+            $freshAccess = $v;
+
+            return $freshAccount;
+        });
+        $freshAccount->method('setRefreshToken')->willReturnCallback(function (?string $v) use (&$freshRefresh, $freshAccount): OAuthAccount {
+            $freshRefresh = $v;
+
+            return $freshAccount;
+        });
+        $freshAccount->method('setExpiresAt')->willReturnCallback(function (?DateTime $v) use (&$freshExpires, $freshAccount): OAuthAccount {
+            $freshExpires = $v;
+
+            return $freshAccount;
+        });
+
+        $shareSelect = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect->method('where')->willReturnSelf();
+        $shareSelect->method('findOne')->willReturn($staleAccount);
+
+        $forUpdateSelect = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateSelect->expects($this->never())->method('sth');
+        $forUpdateSelect->method('where')->with(['id' => 'oa-2'])->willReturnSelf();
+        $forUpdateSelect->expects($this->once())->method('findOne')->willReturn($freshAccount);
 
         $repo = $this->createMock(RDBRepository::class);
-        $repo->method('forShare')->willReturn($shareBuilder);
-        $repo->method('forUpdate')->willReturn($updateBuilder);
+        $repo->method('forShare')->willReturn($shareSelect);
+        $repo->expects($this->once())->method('forUpdate')->willReturn($forUpdateSelect);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(fn (callable $fn) => $fn());
 
         $em = $this->createMock(EntityManager::class);
-        $em->method('getTransactionManager')->willReturn($tx);
+        $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
-        $em->expects($this->once())->method('saveEntity')->with($lockedAccount);
+        $em->expects($this->once())->method('saveEntity')->with($freshAccount);
+
+        $oauthToken = new AccessToken([
+            'access_token' => 'rotated-access',
+            'refresh_token' => 'rotated-refresh',
+            'expires' => $newTimestamp,
+        ]);
 
         $genericProvider = $this->createMock(GenericProvider::class);
         $genericProvider->expects($this->once())
             ->method('getAccessToken')
-            ->with('refresh_token', ['refresh_token' => 'RT2'])
-            ->willReturn(new AccessToken([
-                'access_token' => 'AT3',
-                'expires_in' => 3600,
-            ]));
+            ->with('refresh_token', ['refresh_token' => 'plain-fresh-db-refresh'])
+            ->willReturn($oauthToken);
 
         $genericProviderFactory = $this->createMock(GenericProviderFactory::class);
         $genericProviderFactory->expects($this->once())->method('create')->willReturn($genericProvider);
 
-        $crypt = $this->createCryptMock();
-        $provider = new TokensProvider($em, $genericProviderFactory, new TokenSetter($crypt), $crypt);
+        $crypt = $this->createMock(Crypt::class);
+        $crypt->method('decrypt')->willReturnCallback(fn (string $v): string => str_replace('enc-', 'plain-', $v));
+        $crypt->method('encrypt')->willReturnCallback(fn (string $v): string => 'enc-' . $v);
 
-        $tokens = $provider->get('acc-1');
+        $tokenSetter = new TokenSetter($crypt);
 
-        $this->assertEquals('AT3', $tokens->getAccessToken());
-        $this->assertEquals('RT2', $tokens->getRefreshToken(), 'Existing RT2 must be preserved when IdP omits refresh_token.');
-        $this->assertEquals('enc:RT2', $lockedAccount->getRefreshToken());
+        $provider = new TokensProvider($em, $genericProviderFactory, $tokenSetter, $crypt);
+        $tokens = $provider->get('oa-2');
+
+        $this->assertSame('plain-rotated-access', $tokens->getAccessToken());
+        $this->assertSame('plain-rotated-refresh', $tokens->getRefreshToken());
     }
 
-    public function testRefreshAbortsWhenAccountDisconnectedDeletedOrProviderDeactivatedUnderLock(): void
+    public function testOAuthTokensProviderPreservesExistingRefreshTokenWhenProviderOmitsItOnRefresh(): void
     {
+        $expiredAt = DateTime::createNow()->modify('-5 minutes');
+        $newTimestamp = time() + 3600;
+
+        $providerEntity = $this->createMock(OAuthProvider::class);
+        $providerEntity->method('isActive')->willReturn(true);
+
+        $staleAccount = $this->createStatefulAccountMock('oa-nonrot', $providerEntity, 'enc-old-access', 'enc-existing-refresh', $expiredAt);
+        $freshAccount = $this->createStatefulAccountMock('oa-nonrot', $providerEntity, 'enc-old-access', 'enc-existing-refresh', $expiredAt);
+
+        $shareSelect = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect->method('where')->willReturnSelf();
+        $shareSelect->method('findOne')->willReturn($staleAccount);
+
+        $forUpdateSelect = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateSelect->method('where')->with(['id' => 'oa-nonrot'])->willReturnSelf();
+        $forUpdateSelect->expects($this->once())->method('findOne')->willReturn($freshAccount);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('forShare')->willReturn($shareSelect);
+        $repo->expects($this->once())->method('forUpdate')->willReturn($forUpdateSelect);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(fn (callable $fn) => $fn());
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($txManager);
+        $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
+        $em->expects($this->once())->method('saveEntity')->with($freshAccount);
+
+        // Non-rotating IdP (e.g. Google/Salesforce per RFC 6749 §6) omits refresh_token in response.
+        $oauthToken = new AccessToken([
+            'access_token' => 'new-access',
+            'expires' => $newTimestamp,
+        ]);
+
+        $genericProvider = $this->createMock(GenericProvider::class);
+        $genericProvider->expects($this->once())
+            ->method('getAccessToken')
+            ->with('refresh_token', ['refresh_token' => 'plain-existing-refresh'])
+            ->willReturn($oauthToken);
+
+        $genericProviderFactory = $this->createMock(GenericProviderFactory::class);
+        $genericProviderFactory->expects($this->once())->method('create')->willReturn($genericProvider);
+
+        $crypt = $this->createMock(Crypt::class);
+        $crypt->method('decrypt')->willReturnCallback(fn (string $v): string => str_replace('enc-', 'plain-', $v));
+        $crypt->method('encrypt')->willReturnCallback(fn (string $v): string => 'enc-' . $v);
+
+        $tokenSetter = new TokenSetter($crypt);
+        $provider = new TokensProvider($em, $genericProviderFactory, $tokenSetter, $crypt);
+
+        $tokens = $provider->get('oa-nonrot');
+
+        $this->assertSame('enc-existing-refresh', $freshAccount->getRefreshToken(), 'Existing refresh token must not be overwritten with null on refresh.');
+        $this->assertSame('plain-new-access', $tokens->getAccessToken());
+        $this->assertSame('plain-existing-refresh', $tokens->getRefreshToken());
+
+        // Fresh authorization_code connect (default keepExistingRefreshToken=false) must still clear refreshToken when omitted.
+        $connectAccount = $this->createStatefulAccountMock('oa-connect', $providerEntity, 'enc-old', 'enc-old-refresh', $expiredAt);
+        $tokenSetter->set($connectAccount, $oauthToken);
+        $this->assertNull($connectAccount->getRefreshToken());
+    }
+
+    public function testOAuthTokensProviderRejectsDeactivatedProviderUnderForUpdateLock(): void
+    {
+        $expiredAt = DateTime::createNow()->modify('-5 minutes');
+
+        $activeProvider = $this->createMock(OAuthProvider::class);
+        $activeProvider->method('isActive')->willReturn(true);
+
+        $deactivatedProvider = $this->createMock(OAuthProvider::class);
+        $deactivatedProvider->method('isActive')->willReturn(false);
+
+        $staleAccount = $this->createStatefulAccountMock('oa-deact', $activeProvider, 'enc-old-access', 'enc-refresh', $expiredAt);
+        $freshAccount = $this->createStatefulAccountMock('oa-deact', $deactivatedProvider, 'enc-old-access', 'enc-refresh', $expiredAt);
+
+        $shareSelect = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect->method('where')->willReturnSelf();
+        $shareSelect->method('findOne')->willReturn($staleAccount);
+
+        $forUpdateSelect = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateSelect->method('where')->with(['id' => 'oa-deact'])->willReturnSelf();
+        $forUpdateSelect->expects($this->once())->method('findOne')->willReturn($freshAccount);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('forShare')->willReturn($shareSelect);
+        $repo->expects($this->once())->method('forUpdate')->willReturn($forUpdateSelect);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(fn (callable $fn) => $fn());
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($txManager);
+        $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
+        $em->expects($this->never())->method('saveEntity');
+
+        $genericProviderFactory = $this->createMock(GenericProviderFactory::class);
+        $genericProviderFactory->expects($this->never())->method('create');
+
+        $provider = new TokensProvider(
+            $em,
+            $genericProviderFactory,
+            $this->createMock(TokenSetter::class),
+            $this->createMock(Crypt::class),
+        );
+
+        $this->expectException(ProviderNotAvailable::class);
+
+        $provider->get('oa-deact');
+    }
+
+    public function testOAuthTokensProviderDeadlockRetryReusesObtainedTokensWithoutReplayingIdpCall(): void
+    {
+        $expiredAt = DateTime::createNow()->modify('-5 minutes');
+        $newTimestamp = time() + 3600;
+
+        $providerEntity = $this->createMock(OAuthProvider::class);
+        $providerEntity->method('isActive')->willReturn(true);
+
+        $staleAccount = $this->createStatefulAccountMock('oa-deadlock', $providerEntity, 'enc-A1', 'enc-R1', $expiredAt);
+        $freshAttempt1 = $this->createStatefulAccountMock('oa-deadlock', $providerEntity, 'enc-A1', 'enc-R1', $expiredAt);
+        $freshAttempt2 = $this->createStatefulAccountMock('oa-deadlock', $providerEntity, 'enc-A1', 'enc-R1', $expiredAt);
+
+        $shareSelect = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect->method('where')->willReturnSelf();
+        $shareSelect->method('findOne')->willReturn($staleAccount);
+
+        $forUpdateSelect = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateSelect->method('where')->with(['id' => 'oa-deadlock'])->willReturnSelf();
+        $forUpdateSelect->expects($this->exactly(2))
+            ->method('findOne')
+            ->willReturnOnConsecutiveCalls($freshAttempt1, $freshAttempt2);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('forShare')->willReturn($shareSelect);
+        $repo->expects($this->exactly(2))->method('forUpdate')->willReturn($forUpdateSelect);
+
+        $txAttempt = 0;
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(function (callable $fn) use (&$txAttempt) {
+            while (true) {
+                $txAttempt++;
+
+                try {
+                    return $fn();
+                } catch (DeadlockException) {
+                    if ($txAttempt >= 3) {
+                        throw new RuntimeException('Too many retries');
+                    }
+                }
+            }
+        });
+
+        $saveAttempt = 0;
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($txManager);
+        $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
+        $em->expects($this->exactly(2))
+            ->method('saveEntity')
+            ->willReturnCallback(function (OAuthAccount $saved) use (&$saveAttempt, $staleAccount): void {
+                $saveAttempt++;
+
+                if ($saveAttempt === 1) {
+                    // Caller account must remain untouched until commit succeeds.
+                    $this->assertSame('enc-A1', $staleAccount->getAccessToken());
+                    throw new DeadlockException('Deadlock on save');
+                }
+
+                $this->assertSame('enc-A2', $saved->getAccessToken());
+                $this->assertSame('enc-R2', $saved->getRefreshToken());
+            });
+
+        $rotatedToken = new AccessToken([
+            'access_token' => 'A2',
+            'refresh_token' => 'R2',
+            'expires' => $newTimestamp,
+        ]);
+
+        // Rotating IdP MUST ONLY be called ONCE even when DB save deadlocks and retries!
+        $genericProvider = $this->createMock(GenericProvider::class);
+        $genericProvider->expects($this->once())
+            ->method('getAccessToken')
+            ->with('refresh_token', ['refresh_token' => 'plain-R1'])
+            ->willReturn($rotatedToken);
+
+        $genericProviderFactory = $this->createMock(GenericProviderFactory::class);
+        $genericProviderFactory->expects($this->once())->method('create')->willReturn($genericProvider);
+
+        $crypt = $this->createMock(Crypt::class);
+        $crypt->method('decrypt')->willReturnCallback(fn (string $v): string => str_replace('enc-', 'plain-', $v));
+        $crypt->method('encrypt')->willReturnCallback(fn (string $v): string => 'enc-' . $v);
+
+        $tokenSetter = new TokenSetter($crypt);
+        $provider = new TokensProvider($em, $genericProviderFactory, $tokenSetter, $crypt);
+
+        $tokens = $provider->get('oa-deadlock');
+
+        $this->assertSame(2, $saveAttempt);
+        $this->assertSame('plain-A2', $tokens->getAccessToken());
+        $this->assertSame('plain-R2', $tokens->getRefreshToken());
+    }
+
+    private function createStatefulAccountMock(
+        string $id,
+        OAuthProvider $provider,
+        ?string $accessToken,
+        ?string $refreshToken,
+        ?DateTime $expiresAt,
+    ): OAuthAccount {
+        $account = $this->createMock(OAuthAccount::class);
+        $account->method('getId')->willReturn($id);
+        $account->method('getProvider')->willReturn($provider);
+
+        $account->method('getAccessToken')->willReturnCallback(function () use (&$accessToken): ?string {
+            return $accessToken;
+        });
+        $account->method('getRefreshToken')->willReturnCallback(function () use (&$refreshToken): ?string {
+            return $refreshToken;
+        });
+        $account->method('getExpiresAt')->willReturnCallback(function () use (&$expiresAt): ?DateTime {
+            return $expiresAt;
+        });
+        $account->method('setAccessToken')->willReturnCallback(function (?string $v) use (&$accessToken, $account): OAuthAccount {
+            $accessToken = $v;
+
+            return $account;
+        });
+        $account->method('setRefreshToken')->willReturnCallback(function (?string $v) use (&$refreshToken, $account): OAuthAccount {
+            $refreshToken = $v;
+
+            return $account;
+        });
+        $account->method('setExpiresAt')->willReturnCallback(function (?DateTime $v) use (&$expiresAt, $account): OAuthAccount {
+            $expiresAt = $v;
+
+            return $account;
+        });
+
+        return $account;
+    }
+
+    public function testEmailNoteRemoveUsesOrderedBatchedLimitWithoutSthBeforeRemovingNotes(): void
+    {
+        $note = new Note(Note::ENTITY_TYPE, [
+            'attributes' => ['id' => ['type' => Entity::ID]],
+        ], $this->createMock(EntityManager::class));
+        $note->set('id', 'note-1');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->expects($this->once())
+            ->method('order')
+            ->willReturnSelf();
+        $selectBuilder->expects($this->once())
+            ->method('limit')
+            ->with(0, 100)
+            ->willReturnSelf();
+        $selectBuilder->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection([$note], Note::ENTITY_TYPE));
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->expects($this->never())->method('sth');
+        $noteRepo->expects($this->once())->method('where')->willReturn($selectBuilder);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $em->expects($this->once())->method('removeEntity')->with($note);
+
+        $email = new Email(Email::ENTITY_TYPE, [
+            'attributes' => ['id' => ['type' => Entity::ID]],
+        ], $em);
+        $email->set('id', 'email-1');
+
+        $hook = new NoteRemove($em);
+        $hook->afterRemove($email, RemoveOptions::fromAssoc([]));
+    }
+
+    public function testRefreshAbortsWhenAccountDisconnectedDeletedOrProviderMissingUnderLock(): void
+    {
+        $activeProvider = $this->createMock(OAuthProvider::class);
+        $activeProvider->method('isActive')->willReturn(true);
+
         $inactiveProvider = $this->createMock(OAuthProvider::class);
         $inactiveProvider->method('isActive')->willReturn(false);
 
+        $missingProviderAccount = $this->createMock(OAuthAccount::class);
+        $missingProviderAccount->method('getId')->willReturn('acc-1');
+        $missingProviderAccount->method('getAccessToken')->willReturn('enc:AT1');
+        $missingProviderAccount->method('getRefreshToken')->willReturn('enc:RT1');
+        $missingProviderAccount->method('getExpiresAt')->willReturn(DateTime::createNow()->addSeconds(5));
+        $missingProviderAccount->method('getProvider')->willThrowException(new UnexpectedValueException('No provider.'));
+
         $cases = [
             'deleted' => [null, TokenObtainingFailure::class],
-            'disconnected' => [$this->createAccountMock('acc-1', null, null, null), NoToken::class],
+            'disconnected' => [$this->createStatefulAccountMock('acc-1', $activeProvider, null, null, null), NoToken::class],
             'providerInactive' => [
-                $this->createAccountMock('acc-1', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5), $inactiveProvider),
+                $this->createStatefulAccountMock('acc-1', $inactiveProvider, 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5)),
                 ProviderNotAvailable::class,
             ],
             'providerMissing' => [
-                $this->createAccountMock('acc-1', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5), null, true),
+                $missingProviderAccount,
                 ProviderNotAvailable::class,
             ],
         ];
 
+        $crypt = $this->createMock(Crypt::class);
+        $crypt->method('encrypt')->willReturnCallback(fn (string $v): string => 'enc:' . $v);
+        $crypt->method('decrypt')->willReturnCallback(fn (string $v): string => str_starts_with($v, 'enc:') ? substr($v, 4) : $v);
+
         foreach ($cases as $label => [$lockedResult, $expectedException]) {
-            $staleAccount = $this->createAccountMock(
+            $staleAccount = $this->createStatefulAccountMock(
                 'acc-1',
+                $activeProvider,
                 'enc:AT1',
                 'enc:RT1',
                 DateTime::createNow()->addSeconds(10),
@@ -313,7 +677,6 @@ class TokensProviderTest extends TestCase
             $genericProviderFactory = $this->createMock(GenericProviderFactory::class);
             $genericProviderFactory->expects($this->never())->method('create');
 
-            $crypt = $this->createCryptMock();
             $provider = new TokensProvider($em, $genericProviderFactory, new TokenSetter($crypt), $crypt);
 
             $caught = false;
@@ -331,15 +694,18 @@ class TokensProviderTest extends TestCase
 
     public function testRefreshWrapsMalformedIdpExceptionsAndMissingProviderOnFetch(): void
     {
+        $activeProvider = $this->createMock(OAuthProvider::class);
+        $activeProvider->method('isActive')->willReturn(true);
+
+        $crypt = $this->createMock(Crypt::class);
+        $crypt->method('encrypt')->willReturnCallback(fn (string $v): string => 'enc:' . $v);
+        $crypt->method('decrypt')->willReturnCallback(fn (string $v): string => str_starts_with($v, 'enc:') ? substr($v, 4) : $v);
+
         // 1. Fetch with missing provider throws ProviderNotAvailable (not raw UnexpectedValueException)
-        $missingProviderAccount = $this->createAccountMock(
-            'acc-missing',
-            'enc:AT1',
-            null,
-            null,
-            null,
-            true,
-        );
+        $missingProviderAccount = $this->createMock(OAuthAccount::class);
+        $missingProviderAccount->method('getId')->willReturn('acc-missing');
+        $missingProviderAccount->method('getAccessToken')->willReturn('enc:AT1');
+        $missingProviderAccount->method('getProvider')->willThrowException(new UnexpectedValueException('No provider.'));
 
         $txFetch = $this->createMock(TransactionManager::class);
         $txFetch->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
@@ -355,7 +721,6 @@ class TokensProviderTest extends TestCase
         $emFetch->method('getTransactionManager')->willReturn($txFetch);
         $emFetch->method('getRDBRepositoryByClass')->willReturn($repoFetch);
 
-        $crypt = $this->createCryptMock();
         $providerFetch = new TokensProvider(
             $emFetch,
             $this->createMock(GenericProviderFactory::class),
@@ -375,7 +740,7 @@ class TokensProviderTest extends TestCase
         $this->assertTrue($caughtProvider, 'Missing provider on fetch must throw ProviderNotAvailable.');
 
         // 2. GenericProviderFactory::create() throwing UnexpectedValueException -> ProviderNotAvailable
-        $expiringBadProv = $this->createAccountMock('acc-badprov', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5));
+        $expiringBadProv = $this->createStatefulAccountMock('acc-badprov', $activeProvider, 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5));
         $txBadProv = $this->createMock(TransactionManager::class);
         $txBadProv->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
         $sbBad1 = $this->createMock(RDBSelectBuilder::class);
@@ -406,36 +771,28 @@ class TokensProviderTest extends TestCase
 
         $this->assertTrue($caughtBadProv, 'GenericProviderFactory UnexpectedValueException must be wrapped as ProviderNotAvailable.');
 
-        // 3. UnexpectedValueException, InvalidArgumentException, and malformed token payload wrapped as TokenObtainingFailure
+        // 3. UnexpectedValueException and InvalidArgumentException wrapped as TokenObtainingFailure
         foreach ([new UnexpectedValueException('Invalid JSON', 400), new InvalidArgumentException('Missing access_token')] as $idpException) {
-            $expiring = $this->createAccountMock('acc-2', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5));
-
+            $expiring = $this->createStatefulAccountMock('acc-2', $activeProvider, 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5));
             $tx = $this->createMock(TransactionManager::class);
             $tx->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
-
             $sb1 = $this->createMock(RDBSelectBuilder::class);
             $sb1->method('where')->willReturnSelf();
             $sb1->method('findOne')->willReturn($expiring);
-
             $sb2 = $this->createMock(RDBSelectBuilder::class);
             $sb2->method('where')->willReturnSelf();
             $sb2->method('findOne')->willReturn($expiring);
-
             $repo = $this->createMock(RDBRepository::class);
             $repo->method('forShare')->willReturn($sb1);
             $repo->method('forUpdate')->willReturn($sb2);
-
             $em = $this->createMock(EntityManager::class);
             $em->method('getTransactionManager')->willReturn($tx);
             $em->method('getRDBRepositoryByClass')->willReturn($repo);
             $em->expects($this->never())->method('saveEntity');
-
             $gp = $this->createMock(GenericProvider::class);
             $gp->method('getAccessToken')->willThrowException($idpException);
-
             $gpf = $this->createMock(GenericProviderFactory::class);
             $gpf->method('create')->willReturn($gp);
-
             $tp = new TokensProvider($em, $gpf, new TokenSetter($crypt), $crypt);
 
             $caughtFailure = false;
@@ -450,8 +807,8 @@ class TokensProviderTest extends TestCase
             $this->assertTrue($caughtFailure, get_class($idpException) . ' must be wrapped as TokenObtainingFailure.');
         }
 
-        // 4. Malformed non-string refresh_token from IdP wrapped as TokenObtainingFailure (not corrupting RT or TypeError)
-        $expiringMal = $this->createAccountMock('acc-mal', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5));
+        // 4. Malformed non-string refresh_token from IdP wrapped as TokenObtainingFailure
+        $expiringMal = $this->createStatefulAccountMock('acc-mal', $activeProvider, 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(5));
         $txMal = $this->createMock(TransactionManager::class);
         $txMal->method('run')->willReturnCallback(fn (Closure $fn): mixed => $fn());
         $sbMal1 = $this->createMock(RDBSelectBuilder::class);
@@ -482,80 +839,5 @@ class TokensProviderTest extends TestCase
 
         $this->assertTrue($caughtMal, 'Non-string refresh_token from IdP must throw TokenObtainingFailure.');
         $this->assertEquals('enc:RT1', $expiringMal->getRefreshToken(), 'Existing RT1 must remain untouched on malformed IdP token.');
-    }
-
-    public function testRefreshDeadlockRetryOnSaveDoesNotReplayConsumedRefreshToken(): void
-    {
-        $staleAccount = $this->createAccountMock('acc-dl', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(10));
-        $lockedAttempt1 = $this->createAccountMock('acc-dl', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(10));
-        $lockedAttempt2 = $this->createAccountMock('acc-dl', 'enc:AT1', 'enc:RT1', DateTime::createNow()->addSeconds(10));
-
-        $txCall = 0;
-        $tx = $this->createMock(TransactionManager::class);
-        $tx->method('run')->willReturnCallback(function (Closure $fn) use (&$txCall): mixed {
-            $txCall++;
-
-            if ($txCall === 1) {
-                return $fn();
-            }
-
-            // Simulate TransactionManager retrying closure once after a deadlock on saveEntity()
-            try {
-                return $fn();
-            } catch (RuntimeException) {
-                return $fn();
-            }
-        });
-
-        $shareBuilder = $this->createMock(RDBSelectBuilder::class);
-        $shareBuilder->method('where')->with([Attribute::ID => 'acc-dl'])->willReturnSelf();
-        $shareBuilder->method('findOne')->willReturn($staleAccount);
-
-        $updateBuilder = $this->createMock(RDBSelectBuilder::class);
-        $updateBuilder->method('where')->with([Attribute::ID => 'acc-dl'])->willReturnSelf();
-        $updateBuilder->expects($this->exactly(2))
-            ->method('findOne')
-            ->willReturnOnConsecutiveCalls($lockedAttempt1, $lockedAttempt2);
-
-        $repo = $this->createMock(RDBRepository::class);
-        $repo->method('forShare')->willReturn($shareBuilder);
-        $repo->method('forUpdate')->willReturn($updateBuilder);
-
-        $saveCalls = 0;
-        $em = $this->createMock(EntityManager::class);
-        $em->method('getTransactionManager')->willReturn($tx);
-        $em->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo);
-        $em->expects($this->exactly(2))
-            ->method('saveEntity')
-            ->willReturnCallback(function () use (&$saveCalls): void {
-                $saveCalls++;
-
-                if ($saveCalls === 1) {
-                    throw new RuntimeException('Deadlock found when trying to get lock');
-                }
-            });
-
-        $genericProvider = $this->createMock(GenericProvider::class);
-        $genericProvider->expects($this->once())
-            ->method('getAccessToken')
-            ->with('refresh_token', ['refresh_token' => 'RT1'])
-            ->willReturn(new AccessToken([
-                'access_token' => 'AT2',
-                'refresh_token' => 'RT2',
-                'expires_in' => 3600,
-            ]));
-
-        $gpf = $this->createMock(GenericProviderFactory::class);
-        $gpf->expects($this->once())->method('create')->willReturn($genericProvider);
-
-        $crypt = $this->createCryptMock();
-        $provider = new TokensProvider($em, $gpf, new TokenSetter($crypt), $crypt);
-
-        $tokens = $provider->get('acc-dl');
-
-        $this->assertEquals('AT2', $tokens->getAccessToken());
-        $this->assertEquals('RT2', $tokens->getRefreshToken());
-        $this->assertEquals('enc:AT2', $lockedAttempt2->getAccessToken());
-        $this->assertEquals('enc:RT2', $lockedAttempt2->getRefreshToken());
     }
 }

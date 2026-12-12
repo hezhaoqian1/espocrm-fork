@@ -437,6 +437,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             $aclManager,
             $entityManager,
         );
+        $checker->setMetadata($this->createMock(\Espo\Core\Utils\Metadata::class));
 
         $this->assertTrue($checker->checkEntityRead($portalUser, $leadNote, ScopeData::fromRaw(true)));
         // Email-backed notes always require a live readable Email entity.
@@ -924,6 +925,7 @@ class NoteAclAndStreamApiSecurityTest extends TestCase
             $aclAllow,
             $entityManager,
         );
+        $checkerAllow->setMetadata($this->createMock(\Espo\Core\Utils\Metadata::class));
         $this->assertTrue($checkerAllow->checkEntityRead($user, $note, ScopeData::fromRaw(true)));
 
         // tryCheck on relatedType returns false (e.g. NotImplemented) -> fail closed.

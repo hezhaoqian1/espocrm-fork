@@ -92,35 +92,29 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                 $data->attributes->became = (object) [];
                 unset($data->value);
                 $note->setData($data);
+            } else {
+                $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
+                $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
 
-                return;
+                $data->fields = array_values(array_diff($fields, $forbiddenFieldList));
+
+                foreach ($forbiddenAttributeList as $attribute) {
+                    unset($data->attributes->was->$attribute);
+                    unset($data->attributes->became->$attribute);
+                }
+
+                $statusField = $this->metadata->get("scopes.{$parentType}.statusField");
+
+                if (
+                    $statusField &&
+                    !$aclManager->checkField($user, $parentType, $statusField)
+                ) {
+                    unset($data->value);
+                }
+
+                $note->setData($data);
             }
-
-            $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
-            $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
-
-            $data->fields = array_values(array_diff($fields, $forbiddenFieldList));
-
-            foreach ($forbiddenAttributeList as $attribute) {
-                unset($data->attributes->was->$attribute);
-                unset($data->attributes->became->$attribute);
-            }
-
-            $statusField = $this->metadata->get("scopes.{$parentType}.statusField");
-
-            if (
-                $statusField &&
-                !$aclManager->checkField($user, $parentType, $statusField)
-            ) {
-                unset($data->value);
-            }
-
-            $note->setData($data);
-
-            return;
-        }
-
-        if ($type === Note::TYPE_CREATE && $parentType) {
+        } elseif ($type === Note::TYPE_CREATE && $parentType) {
             $data = $note->getData();
             $aclManager = $this->tryGetAclManager($user);
 
@@ -135,39 +129,33 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                     $data->{Note::DATA_ATTR_REMOVED_ASSIGNED_USERS}
                 );
                 $note->setData($data);
+            } else {
+                $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
+                $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
+                $forbiddenLinkList = $aclManager->getScopeForbiddenLinkList($user, $parentType);
 
-                return;
+                $rawStatusField = $data->statusField ?? null;
+                $field = (is_string($rawStatusField) && $rawStatusField !== '')
+                    ? $rawStatusField
+                    : $this->metadata->get("scopes.{$parentType}.statusField");
+
+                if (
+                    is_string($field) &&
+                    $field !== '' &&
+                    (
+                        in_array($field, $forbiddenFieldList, true) ||
+                        !$aclManager->checkField($user, $parentType, $field, Table::ACTION_READ)
+                    )
+                ) {
+                    $data->statusValue = null;
+                    $data->statusStyle = null; // Legacy.
+                }
+
+                $this->scrubAssignmentFields($aclManager, $user, $parentType, $forbiddenFieldList, $forbiddenAttributeList, $forbiddenLinkList, $data);
+
+                $note->setData($data);
             }
-
-            $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
-            $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
-            $forbiddenLinkList = $aclManager->getScopeForbiddenLinkList($user, $parentType);
-
-            $rawStatusField = $data->statusField ?? null;
-            $field = (is_string($rawStatusField) && $rawStatusField !== '')
-                ? $rawStatusField
-                : $this->metadata->get("scopes.{$parentType}.statusField");
-
-            if (
-                is_string($field) &&
-                $field !== '' &&
-                (
-                    in_array($field, $forbiddenFieldList, true) ||
-                    !$aclManager->checkField($user, $parentType, $field, Table::ACTION_READ)
-                )
-            ) {
-                $data->statusValue = null;
-                $data->statusStyle = null; // Legacy.
-            }
-
-            $this->scrubAssignmentFields($aclManager, $user, $parentType, $forbiddenFieldList, $forbiddenAttributeList, $forbiddenLinkList, $data);
-
-            $note->setData($data);
-
-            return;
-        }
-
-        if ($type === Note::TYPE_ASSIGN && $parentType) {
+        } elseif ($type === Note::TYPE_ASSIGN && $parentType) {
             $data = $note->getData();
             $aclManager = $this->tryGetAclManager($user);
 
@@ -180,53 +168,43 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
                     $data->{Note::DATA_ATTR_REMOVED_ASSIGNED_USERS}
                 );
                 $note->setData($data);
+            } else {
+                $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
+                $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
+                $forbiddenLinkList = $aclManager->getScopeForbiddenLinkList($user, $parentType);
 
-                return;
+                $this->scrubAssignmentFields($aclManager, $user, $parentType, $forbiddenFieldList, $forbiddenAttributeList, $forbiddenLinkList, $data);
+
+                $note->setData($data);
             }
-
-            $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
-            $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
-            $forbiddenLinkList = $aclManager->getScopeForbiddenLinkList($user, $parentType);
-
-            $this->scrubAssignmentFields($aclManager, $user, $parentType, $forbiddenFieldList, $forbiddenAttributeList, $forbiddenLinkList, $data);
-
-            $note->setData($data);
-
-            return;
-        }
-
-        if ($type === Note::TYPE_STATUS && $parentType) {
+        } elseif ($type === Note::TYPE_STATUS && $parentType) {
             $data = $note->getData();
             $aclManager = $this->tryGetAclManager($user);
 
             if (!$aclManager) {
                 unset($data->value, $data->style);
                 $note->setData($data);
+            } else {
+                $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
 
-                return;
+                $rawField = $data->field ?? null;
+                $statusField = (is_string($rawField) && $rawField !== '')
+                    ? $rawField
+                    : $this->metadata->get("scopes.{$parentType}.statusField");
+
+                if (
+                    is_string($statusField) &&
+                    $statusField !== '' &&
+                    (
+                        in_array($statusField, $forbiddenFieldList, true) ||
+                        !$aclManager->checkField($user, $parentType, $statusField, Table::ACTION_READ)
+                    )
+                ) {
+                    unset($data->value, $data->style);
+                }
+
+                $note->setData($data);
             }
-
-            $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
-
-            $rawField = $data->field ?? null;
-            $statusField = (is_string($rawField) && $rawField !== '')
-                ? $rawField
-                : $this->metadata->get("scopes.{$parentType}.statusField");
-
-            if (
-                is_string($statusField) &&
-                $statusField !== '' &&
-                (
-                    in_array($statusField, $forbiddenFieldList, true) ||
-                    !$aclManager->checkField($user, $parentType, $statusField, Table::ACTION_READ)
-                )
-            ) {
-                unset($data->value, $data->style);
-            }
-
-            $note->setData($data);
-
-            return;
         }
 
         $dataEmailId = $note->getData()->emailId ?? null;
@@ -374,7 +352,9 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             $aclManager->checkField($user, Email::ENTITY_TYPE, 'attachments', Table::ACTION_READ) &&
             !in_array('attachments', $emailForbiddenFields, true) &&
             !in_array('attachments', $emailForbiddenLinks, true) &&
-            !in_array('attachmentsIds', $emailForbiddenAttrs, true);
+            !in_array('attachmentsIds', $emailForbiddenAttrs, true) &&
+            !in_array('attachmentsNames', $emailForbiddenAttrs, true) &&
+            !in_array('attachmentsTypes', $emailForbiddenAttrs, true);
 
         if (!$canReadAttachments) {
             if (property_exists($data, 'attachmentsIds')) {
@@ -400,7 +380,9 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             $emailForbiddenLinks
         );
 
-        if (!$canReadFrom && property_exists($data, Note::DATA_ATTR_FROM_STRING)) {
+        $hadFromString = property_exists($data, Note::DATA_ATTR_FROM_STRING);
+
+        if (!$canReadFrom && $hadFromString) {
             unset($data->{Note::DATA_ATTR_FROM_STRING});
             $dataModified = true;
         }
@@ -457,7 +439,8 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
 
             if (
                 $noteType === Note::TYPE_EMAIL_SENT ||
-                ($noteType === Note::TYPE_EMAIL_RECEIVED && !$this->isSystemUserActor($createdById))
+                ($noteType === Note::TYPE_EMAIL_RECEIVED && !$this->isSystemUserActor($createdById)) ||
+                (($hadFromString || $hasPersonAttrs) && !$this->isSystemUserActor($createdById))
             ) {
                 $note->clear('createdById');
                 $note->clear('createdByName');
@@ -516,7 +499,7 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             $email = $em->getEntityById(Email::ENTITY_TYPE, $emailId);
 
             if ($email === null) {
-                if (!$hasAllEmailRead) {
+                if (!$user->isEffectiveAdmin() || $user->isPortal()) {
                     return false;
                 }
 

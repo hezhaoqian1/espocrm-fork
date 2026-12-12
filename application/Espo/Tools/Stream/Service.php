@@ -29,14 +29,12 @@
 
 namespace Espo\Tools\Stream;
 
-use Closure;
 use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentHelper;
 use Espo\Core\ApplicationState;
 use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Entities\Portal;
-use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Field\LinkMultiple;
 use Espo\Core\Field\LinkParent;
@@ -86,7 +84,6 @@ use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Tools\Object\MetadataProvider as ObjectMetadataProvider;
 use PDO;
 use stdClass;
-use Throwable;
 
 class Service implements InjectableFactoryAware
 {
@@ -188,18 +185,14 @@ class Service implements InjectableFactoryAware
 
     /**
      * @param string[] $sourceUserIdList
-     * @param ?list<string> $addedUserIdList
-     * @param-out ?list<string> $addedUserIdList
      *
      * @internal Must be left for bc.
      */
-    public function followEntityMass(
-        Entity $entity,
-        array $sourceUserIdList,
-        bool $skipAclCheck = false,
-        ?array &$addedUserIdList = null,
-    ): void {
-        $addedUserIdList = [];
+    public function followEntityMass(Entity $entity, array $sourceUserIdList, bool $skipAclCheck = false): void
+    {
+        if (!$entity->hasId()) {
+            return;
+        }
 
         if (!$this->checkIsEnabled($entity->getEntityType())) {
             return;
@@ -217,16 +210,47 @@ class Service implements InjectableFactoryAware
 
         $userIdList = array_values(array_unique($userIdList));
 
-        if ($userIdList === []) {
-            return;
-        }
+        if (!$skipAclCheck && $userIdList !== []) {
+            $users = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->where([
+                    Attribute::ID => $userIdList,
+                    User::ATTR_IS_ACTIVE => true,
+                ])
+                ->find();
 
-        if (!$skipAclCheck) {
-            $usersById = $this->loadActiveUsersById($userIdList);
-            $accessMap = $this->evaluateUsersCanFollowEntity($entity, array_values($usersById));
+            /** @var array<string, User> $userMap */
+            $userMap = [];
+
+            foreach ($users as $user) {
+                $userMap[$user->getId()] = $user;
+            }
 
             foreach ($userIdList as $i => $userId) {
-                if (!($accessMap[$userId] ?? false)) {
+                $user = $userMap[$userId] ?? null;
+
+                if (!$user) {
+                    unset($userIdList[$i]);
+
+                    continue;
+                }
+
+                $aclManager = $this->getUserAclManager($user);
+
+                if (!$aclManager) {
+                    unset($userIdList[$i]);
+
+                    continue;
+                }
+
+                try {
+                    $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                        $aclManager->checkEntityRead($user, $entity);
+                } catch (AclNotImplemented) {
+                    $hasAccess = false;
+                }
+
+                if (!$hasAccess) {
                     unset($userIdList[$i]);
                 }
             }
@@ -238,115 +262,41 @@ class Service implements InjectableFactoryAware
             return;
         }
 
-        foreach (array_chunk($userIdList, self::CHUNK_SIZE) as $chunk) {
-            /** @var list<string> $chunkAdded */
-            $chunkAdded = [];
+        $collection = new EntityCollection();
 
-            $this->runInChunkTransaction(function () use ($entity, $chunk, &$chunkAdded): void {
-                $chunkAdded = [];
+        foreach ($userIdList as $userId) {
+            $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
 
-                $existingQuery = $this->entityManager->getQueryBuilder()
-                    ->select()
-                    ->from(StreamSubscription::ENTITY_TYPE)
-                    ->select('userId')
-                    ->where([
-                        'entityType' => $entity->getEntityType(),
-                        'entityId' => $entity->getId(),
-                        'userId' => $chunk,
-                    ])
-                    ->forUpdate()
-                    ->build();
+            $subscription->set([
+                'userId' => $userId,
+                'entityId' => $entity->getId(),
+                'entityType' => $entity->getEntityType(),
+            ]);
 
-                $sth = $this->entityManager->getQueryExecutor()->execute($existingQuery);
+            $collection[] = $subscription;
+        }
 
-                /** @var array<int, array<string, mixed>> $rows */
-                $rows = $sth->fetchAll(PDO::FETCH_ASSOC);
-                $sth->closeCursor();
-
-                /** @var string[] $existingUserIdList */
-                $existingUserIdList = [];
-
-                foreach ($rows as $row) {
-                    $existingUserId = $row['userId'] ?? null;
-
-                    if (is_string($existingUserId) && $existingUserId !== '') {
-                        $existingUserIdList[] = $existingUserId;
-                    }
-                }
-
-                $missingUserIdList = array_values(array_diff($chunk, $existingUserIdList));
-
-                if ($missingUserIdList === []) {
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($entity, $userIdList, $collection): void {
+                if (!$this->lockEntityForSubscription($entity)) {
                     return;
                 }
 
-                $collection = new EntityCollection();
-
-                foreach ($missingUserIdList as $userId) {
-                    $subscription = $this->entityManager->getNewEntity(StreamSubscription::ENTITY_TYPE);
-
-                    $subscription->set([
-                        'userId' => $userId,
+                $delete = $this->entityManager->getQueryBuilder()
+                    ->delete()
+                    ->from(StreamSubscription::ENTITY_TYPE)
+                    ->where([
+                        'userId' => $userIdList,
                         'entityId' => $entity->getId(),
                         'entityType' => $entity->getEntityType(),
-                    ]);
+                    ])
+                    ->build();
 
-                    $collection[] = $subscription;
-                }
+                $this->entityManager->getQueryExecutor()->execute($delete);
 
                 $this->entityManager->getMapper()->massInsert($collection);
-
-                $chunkAdded = $missingUserIdList;
-            });
-
-            foreach ($chunkAdded as $addedUserId) {
-                $addedUserIdList[] = $addedUserId;
             }
-        }
-    }
-
-    private function runInChunkTransaction(Closure $function): void
-    {
-        $txManager = $this->entityManager->getTransactionManager();
-
-        if ($txManager->isStarted()) {
-            $function();
-
-            return;
-        }
-
-        $attempts = 4;
-
-        while (true) {
-            $txManager->start();
-
-            try {
-                $function();
-                $txManager->commit();
-
-                return;
-            } catch (DeadlockException $e) {
-                try {
-                    $txManager->rollback();
-                } catch (Throwable) {
-                }
-
-                $attempts--;
-
-                if ($attempts <= 0) {
-                    throw $e;
-                }
-            } catch (Throwable $e) {
-                if ($txManager->isStarted()) {
-                    try {
-                        $txManager->rollback();
-                    } catch (Throwable) {
-                    }
-                }
-
-                throw $e;
-            }
-        }
+        );
     }
 
     public function followEntity(Entity $entity, string $userId, bool $skipAclCheck = false): bool
@@ -355,26 +305,45 @@ class Service implements InjectableFactoryAware
             return false;
         }
 
+        if (!$entity->hasId()) {
+            return false;
+        }
+
         if (!$this->checkIsEnabled($entity->getEntityType())) {
             return false;
         }
 
         if (!$skipAclCheck) {
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE => true,
-                ])
-                ->findOne();
+            if ($userId === $this->user->getId()) {
+                $user = $this->user->isActive() ? $this->user : null;
+            } else {
+                $user = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where([
+                        Attribute::ID => $userId,
+                        User::ATTR_IS_ACTIVE => true,
+                    ])
+                    ->findOne();
+            }
 
             if (!$user) {
                 return false;
             }
 
-            $accessMap = $this->evaluateUsersCanFollowEntity($entity, [$user]);
+            $aclManager = $this->getUserAclManager($user);
 
-            if (!($accessMap[$userId] ?? false)) {
+            if (!$aclManager) {
+                return false;
+            }
+
+            try {
+                $hasAccess = $aclManager->check($user, $entity, Table::ACTION_STREAM) &&
+                    $aclManager->check($user, $entity, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
                 return false;
             }
         }
@@ -383,13 +352,35 @@ class Service implements InjectableFactoryAware
             return true;
         }
 
-        $this->entityManager->createEntity(StreamSubscription::ENTITY_TYPE, [
-            'entityId' => $entity->getId(),
-            'entityType' => $entity->getEntityType(),
-            'userId' => $userId,
-        ]);
+        return (bool) $this->entityManager->getTransactionManager()->run(
+            function () use ($entity, $userId): bool {
+                if (!$this->lockEntityForSubscription($entity)) {
+                    return false;
+                }
 
-        return true;
+                if ($this->checkIsFollowed($entity, $userId)) {
+                    return true;
+                }
+
+                $this->entityManager->createEntity(StreamSubscription::ENTITY_TYPE, [
+                    'entityId' => $entity->getId(),
+                    'entityType' => $entity->getEntityType(),
+                    'userId' => $userId,
+                ]);
+
+                return true;
+            }
+        );
+    }
+
+    private function lockEntityForSubscription(Entity $entity): bool
+    {
+        return $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $entity->getId()])
+            ->forUpdate()
+            ->findOne() !== null;
     }
 
     /**
@@ -1474,31 +1465,6 @@ class Service implements InjectableFactoryAware
         }
 
         return $activePortalsByUserId;
-    }
-
-    /**
-     * @param string[] $userIdList
-     * @return array<string, User>
-     */
-    private function loadActiveUsersById(array $userIdList): array
-    {
-        $usersById = [];
-
-        foreach (array_chunk($userIdList, self::CHUNK_SIZE) as $chunk) {
-            $userList = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    Attribute::ID => $chunk,
-                    User::ATTR_IS_ACTIVE => true,
-                ])
-                ->find();
-
-            foreach ($userList as $user) {
-                $usersById[$user->getId()] = $user;
-            }
-        }
-
-        return $usersById;
     }
 
     private function getUserAclManager(User $user): ?AclManager

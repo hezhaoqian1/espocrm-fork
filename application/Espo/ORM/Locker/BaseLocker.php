@@ -29,16 +29,21 @@
 
 namespace Espo\ORM\Locker;
 
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\Query\LockTableBuilder;
 use Espo\ORM\QueryComposer\QueryComposer;
 use Espo\ORM\TransactionManager;
 
 use PDO;
+use PDOException;
 use RuntimeException;
+use Throwable;
 
 class BaseLocker implements Locker
 {
     private bool $isLocked = false;
+    private int $lockDepth = 0;
+    private int $baseTransactionLevel = 0;
 
     public function __construct(
         private PDO $pdo,
@@ -59,18 +64,7 @@ class BaseLocker implements Locker
      */
     public function lockExclusive(string $entityType): void
     {
-        $this->isLocked = true;
-
-        $this->transactionManager->start();
-
-        $query = (new LockTableBuilder())
-            ->table($entityType)
-            ->inExclusiveMode()
-            ->build();
-
-        $sql = $this->queryComposer->composeLockTable($query);
-
-        $this->pdo->exec($sql);
+        $this->lock($entityType, true);
     }
 
     /**
@@ -78,18 +72,67 @@ class BaseLocker implements Locker
      */
     public function lockShare(string $entityType): void
     {
-        $this->isLocked = true;
+        $this->lock($entityType, false);
+    }
 
-        $this->transactionManager->start();
+    private function lock(string $entityType, bool $exclusive): void
+    {
+        $builder = (new LockTableBuilder())->table($entityType);
 
-        $query = (new LockTableBuilder())
-            ->table($entityType)
-            ->inShareMode()
-            ->build();
+        $query = $exclusive
+            ? $builder->inExclusiveMode()->build()
+            : $builder->inShareMode()->build();
 
         $sql = $this->queryComposer->composeLockTable($query);
 
-        $this->pdo->exec($sql);
+        if ($this->lockDepth === 0) {
+            $this->baseTransactionLevel = $this->transactionManager->getLevel();
+        }
+
+        $this->transactionManager->start();
+
+        try {
+            if ($this->pdo->exec($sql) === false) {
+                throw new RuntimeException("Failed to lock table '$entityType'.");
+            }
+        } catch (Throwable $e) {
+            try {
+                $this->transactionManager->rollback();
+            } catch (Throwable) {
+            }
+
+            if ($this->lockDepth === 0) {
+                $this->baseTransactionLevel = 0;
+            }
+
+            if ($this->isDeadlockException($e)) {
+                throw new DeadlockException($e->getMessage(), previous: $e);
+            }
+
+            throw $e;
+        }
+
+        $this->lockDepth++;
+        $this->isLocked = true;
+    }
+
+    private function isDeadlockException(Throwable $e): bool
+    {
+        if (!$e instanceof PDOException || !$e->errorInfo) {
+            return false;
+        }
+
+        $state = $e->errorInfo[0] ?? null;
+
+        if ($state === '40P01') {
+            return true;
+        }
+
+        if ($state === 'HY000' && (int) ($e->errorInfo[1] ?? 0) === 1020) {
+            return true;
+        }
+
+        return $state === '40001' && (int) ($e->errorInfo[1] ?? 0) === 1213;
     }
 
     /**
@@ -101,9 +144,26 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't commit, it was not locked.");
         }
 
-        $this->transactionManager->commit();
+        $targetLevel = $this->baseTransactionLevel;
 
-        $this->isLocked = false;
+        try {
+            while ($this->lockDepth > 0) {
+                $this->transactionManager->commit();
+                $this->lockDepth--;
+            }
+        } catch (Throwable $e) {
+            $this->cleanupAfterFailedCommit($targetLevel);
+
+            if ($this->isDeadlockException($e)) {
+                throw new DeadlockException($e->getMessage(), previous: $e);
+            }
+
+            throw $e;
+        } finally {
+            $this->lockDepth = 0;
+            $this->baseTransactionLevel = 0;
+            $this->isLocked = false;
+        }
     }
 
     /**
@@ -115,8 +175,62 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't rollback, it was not locked.");
         }
 
-        $this->transactionManager->rollback();
+        $targetLevel = $this->baseTransactionLevel;
+        $firstException = null;
 
-        $this->isLocked = false;
+        try {
+            while ($this->lockDepth > 0) {
+                $this->lockDepth--;
+
+                try {
+                    $this->transactionManager->rollback();
+                } catch (Throwable $e) {
+                    $firstException ??= $e;
+                }
+            }
+
+            if ($firstException !== null && $targetLevel === 0 && !$this->transactionManager->isStarted()) {
+                try {
+                    if ($this->pdo->inTransaction()) {
+                        $this->pdo->rollBack();
+                    }
+                } catch (PDOException) {
+                }
+            }
+
+            if ($firstException !== null) {
+                throw $firstException;
+            }
+        } finally {
+            $this->lockDepth = 0;
+            $this->baseTransactionLevel = 0;
+            $this->isLocked = false;
+        }
+    }
+
+    private function cleanupAfterFailedCommit(int $targetLevel): void
+    {
+        $remaining = max(
+            $this->lockDepth,
+            max(0, $this->transactionManager->getLevel() - $targetLevel)
+        );
+
+        while ($remaining > 0 && $this->transactionManager->getLevel() > $targetLevel) {
+            $remaining--;
+
+            try {
+                $this->transactionManager->rollback();
+            } catch (Throwable) {
+            }
+        }
+
+        if ($targetLevel === 0 && !$this->transactionManager->isStarted()) {
+            try {
+                if ($this->pdo->inTransaction()) {
+                    $this->pdo->rollBack();
+                }
+            } catch (PDOException) {
+            }
+        }
     }
 }

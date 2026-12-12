@@ -60,10 +60,17 @@ class PostInboxRead implements Action
             $ids = [$id];
         }
 
-        if (!is_array($ids)) {
-            throw new BadRequest("No `ids`.");
+        if (!is_array($ids) || !array_is_list($ids)) {
+            throw new BadRequest("No or bad `ids`.");
         }
 
+        foreach ($ids as $item) {
+            if (!is_string($item) || $item === '') {
+                throw new BadRequest("Bad `ids`.");
+            }
+        }
+
+        /** @var string[] $ids */
         $this->inboxService->markAsReadIdList($ids);
 
         return ResponseComposer::json(true);
