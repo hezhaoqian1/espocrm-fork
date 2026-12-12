@@ -31,6 +31,7 @@ namespace Espo\Tools\OAuthServer\Record;
 
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\OAuthServer\Entities\AccessToken;
 use Espo\Tools\OAuthServer\Entities\RefreshToken;
 use Espo\Tools\OAuthServer\Record\RevokeService\Params;
@@ -41,6 +42,8 @@ use RuntimeException;
  */
 class RevokeService
 {
+    private const int BATCH_SIZE = 200;
+
     public function __construct(
         private EntityManager $entityManager,
     ) {}
@@ -62,23 +65,42 @@ class RevokeService
     private function revokeRefreshTokens(array $where, bool $adminOnly): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(RefreshToken::class);
+        $lastId = null;
 
-        if ($adminOnly) {
-            $repository->join(RefreshToken::FIELD_USER);
-        }
+        while (true) {
+            $builder = $repository
+                ->where([
+                    RefreshToken::FIELD_STATUS => RefreshToken::STATUS_ACTIVE,
+                ])
+                ->where($where);
 
-        $tokens = $repository
-            ->where([
-                RefreshToken::FIELD_STATUS => RefreshToken::STATUS_ACTIVE,
-            ])
-            ->where($where)
-            ->sth()
-            ->find();
+            if ($adminOnly) {
+                $builder = $builder->join(RefreshToken::FIELD_USER);
+            }
 
-        foreach ($tokens as $token) {
-            $token->setRevoked();
+            if ($lastId !== null) {
+                $builder = $builder->where([Attribute::ID . '>' => $lastId]);
+            }
 
-            $this->entityManager->saveEntity($token);
+            $tokens = $builder
+                ->order(Attribute::ID)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $count = 0;
+
+            foreach ($tokens as $token) {
+                $count++;
+                $lastId = $token->getId();
+
+                $token->setRevoked();
+
+                $this->entityManager->saveEntity($token);
+            }
+
+            if ($count < self::BATCH_SIZE) {
+                break;
+            }
         }
     }
 
@@ -88,23 +110,42 @@ class RevokeService
     private function revokeAccessTokens(array $where, bool $adminOnly): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(AccessToken::class);
+        $lastId = null;
 
-        if ($adminOnly) {
-            $repository->join(AccessToken::FIELD_USER);
-        }
+        while (true) {
+            $builder = $repository
+                ->where([
+                    AccessToken::FIELD_STATUS => AccessToken::STATUS_ACTIVE,
+                ])
+                ->where($where);
 
-        $tokens = $repository
-            ->where([
-                AccessToken::FIELD_STATUS => AccessToken::STATUS_ACTIVE,
-            ])
-            ->where($where)
-            ->sth()
-            ->find();
+            if ($adminOnly) {
+                $builder = $builder->join(AccessToken::FIELD_USER);
+            }
 
-        foreach ($tokens as $token) {
-            $token->setRevoked();
+            if ($lastId !== null) {
+                $builder = $builder->where([Attribute::ID . '>' => $lastId]);
+            }
 
-            $this->entityManager->saveEntity($token);
+            $tokens = $builder
+                ->order(Attribute::ID)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $count = 0;
+
+            foreach ($tokens as $token) {
+                $count++;
+                $lastId = $token->getId();
+
+                $token->setRevoked();
+
+                $this->entityManager->saveEntity($token);
+            }
+
+            if ($count < self::BATCH_SIZE) {
+                break;
+            }
         }
     }
 

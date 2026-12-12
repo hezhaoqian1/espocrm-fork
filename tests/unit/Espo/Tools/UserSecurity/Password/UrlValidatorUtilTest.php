@@ -55,5 +55,63 @@ class UrlValidatorUtilTest extends TestCase
         $this->assertFalse(
             UrlValidatorUtil::validate('https://test.com.test<test', 'https://test.com')
         );
+
+        // Existing RecoveryTest invariants must keep passing:
+        $this->assertTrue(
+            UrlValidatorUtil::validate('https://my-site.com/', 'https://my-site.com')
+        );
+        $this->assertTrue(
+            UrlValidatorUtil::validate('https://my-site.com#Test', 'https://my-site.com')
+        );
+        $this->assertTrue(
+            UrlValidatorUtil::validate('https://my-site.com/portal', 'https://my-site.com')
+        );
+        $this->assertTrue(
+            UrlValidatorUtil::validate('https://my-site.com/portal/abc123', 'https://my-site.com')
+        );
+        $this->assertTrue(
+            UrlValidatorUtil::validate('https://my-portal.com/#Test', 'https://my-portal.com')
+        );
+        $this->assertTrue(
+            UrlValidatorUtil::validate('https://test.com/test/sub', 'https://test.com/test')
+        );
+
+        // Security hardening: block javascript:/non-HTTP(S) schemes, empty siteUrl, port, path-prefix, userinfo, traversal, backslash.
+        $this->assertFalse(
+            UrlValidatorUtil::validate('javascript:alert(1)', ''),
+            'Empty siteUrl must never allow javascript: XSS URLs.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('javascript:alert(1)', 'javascript:alert(1)'),
+            'Non-HTTP(S) schemes must always be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('data:text/html,<script>alert(1)</script>', ''),
+            'data: URLs must always be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('https://test.com:8443/phish', 'https://test.com'),
+            'Different port must be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('https://test.com/crm-evil', 'https://test.com/crm'),
+            'Path prefix boundary bypass (/crm-evil vs /crm) must be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('https://test.com/crm/../admin', 'https://test.com/crm'),
+            'Dot-segment path traversal must be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('https://user@test.com/', 'https://test.com'),
+            'Userinfo in URL must be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('https://test.com\\@evil.com', 'https://test.com'),
+            'Backslash in URL must be rejected.'
+        );
+        $this->assertFalse(
+            UrlValidatorUtil::validate('http://test.com', 'https://test.com'),
+            'Scheme downgrade (http vs https) must be rejected.'
+        );
     }
 }
