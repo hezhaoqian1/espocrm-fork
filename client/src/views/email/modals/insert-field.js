@@ -148,7 +148,7 @@ export default class extends ModalView {
         fm.getEntityTypeFieldList(scope).forEach(field => {
             const type = this.getMetadata().get(['entityDefs', scope, 'fields', field, 'type']);
 
-            if (['link', 'linkOne', 'image', 'filed', 'linkParent'].includes(type)) {
+            if (['link', 'linkOne', 'image', 'file', 'linkParent'].includes(type)) {
                 ignoreAttributeList.push(field + 'Id');
             }
 
@@ -173,22 +173,26 @@ export default class extends ModalView {
             }
 
             if (Array.isArray(value)) {
-                for (const v in value) {
-                    if (typeof v  !== 'string') {
+                for (const v of value) {
+                    if (typeof v !== 'string') {
                         return;
                     }
                 }
 
-                value = value.split(', ');
+                value = value.join(', ');
+
+                if (value === '') {
+                    return;
+                }
             }
 
-            value = this.getHelper().sanitizeHtml(value);
+            if (typeof value !== 'string') {
+                return;
+            }
 
-            const valuePreview = value.replace(/<br( \/)?>/gm, ' ');
+            value = value.replace(/<br\s*\/?>(?:\r\n|\r|\n)?/gi, '\n');
 
-            // noinspection RegExpUnnecessaryNonCapturingGroup
-            value = value.replace(/(?:\r\n|\r|\n)/g, '');
-            value = value.replace(/<br( \/)?>/gm, '\n');
+            const valuePreview = value.replace(/\r\n|\r|\n/g, ' ');
 
             list.push({
                 name: item,

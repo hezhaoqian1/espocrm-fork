@@ -560,7 +560,9 @@ class EmailAddressVarcharFieldView extends BaseFieldView {
     }
 
     deleteAddressHtml(address) {
-        this.$el.find('.list-group-item[data-address="' + address + '"]').remove();
+        this.$el.find('.list-group-item')
+            .filter((_, el) => el.getAttribute('data-address') === address)
+            .remove();
     }
 
     fetch() {

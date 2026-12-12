@@ -231,7 +231,7 @@ class TextFieldView<
 
     protected setupSearch() {
         this.addHandler('change', 'select.search-type', (_, target) => {
-            this.handleSearchType((target as HTMLSelectElement).type);
+            this.handleSearchType((target as HTMLSelectElement).value);
         });
     }
 

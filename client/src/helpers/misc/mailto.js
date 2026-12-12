@@ -71,7 +71,13 @@ class MailtoHelper {
     composeLink(attributes) {
         let link = 'mailto:';
 
-        link += (attributes.to || '').split(';').join(',');
+        const toList = (attributes.to || '')
+            .split(';')
+            .map(item => item.trim())
+            .filter(item => item !== '')
+            .map(item => encodeURIComponent(item).replace(/%40/g, '@'));
+
+        link += toList.join(',');
 
         const params = {};
 
@@ -141,16 +147,19 @@ class MailtoHelper {
     htmlToPlain(text) {
         text = text || '';
 
-        let value = text.replace(/<br\s*\/?>/mg, '\n');
+        let value = text.replace(/<br\s*\/?>/gi, '\n');
 
-        value = value.replace(/<\/p\s*\/?>/mg, '\n\n');
+        value = value.replace(/<\/p\s*\/?>/gi, '\n\n');
 
-        const $div = $('<div>').html(value);
+        const inertDoc = document.implementation.createHTMLDocument('');
+        const div = inertDoc.createElement('div');
+        div.innerHTML = value;
 
-        $div.find('style').remove();
-        $div.find('link[ref="stylesheet"]').remove();
+        div.querySelectorAll('script, style, link[rel~="stylesheet" i]').forEach(element => {
+            element.remove();
+        });
 
-        value =  $div.text();
+        value = div.textContent || '';
 
         return value;
     }
