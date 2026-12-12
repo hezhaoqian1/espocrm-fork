@@ -47,6 +47,7 @@ use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\Entities\User;
 use Espo\Tools\Pipeline\MetadataProvider as PipelineMetadataProvider;
+use Throwable;
 
 class KanbanService
 {
@@ -111,7 +112,22 @@ class KanbanService
 
 
         if ($isPipeline) {
-            $this->entityProvider->getByClass(PipelineStage::class, $group);
+            $stage = $this->entityProvider->getByClass(PipelineStage::class, $group);
+            $stageEntityType = $stage->get(Pipeline::FIELD_ENTITY_TYPE);
+
+            if (!is_string($stageEntityType) || $stageEntityType === '') {
+                try {
+                    $stageEntityType = $stage->getPipeline()->get(Pipeline::FIELD_ENTITY_TYPE);
+                } catch (Throwable) {
+                    $stageEntityType = null;
+                }
+            }
+
+            if ($stageEntityType !== $entityType) {
+                throw new ForbiddenSilent(
+                    "Pipeline stage '$group' does not belong to entity type '$entityType'."
+                );
+            }
         }
 
         $maxOrderNumber = $this->config->get('kanbanMaxOrderNumber');
@@ -145,6 +161,47 @@ class KanbanService
 
         if (!$this->aclManager->check($this->user, $entityType, Table::ACTION_READ)) {
             throw new ForbiddenSilent();
+        }
+
+        if ($this->pipelineMetadata->isEnabled($entityType)) {
+            $forbiddenFieldList = $this->aclManager->getScopeForbiddenFieldList($this->user, $entityType, Table::ACTION_READ);
+            $forbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList($this->user, $entityType, Table::ACTION_READ);
+            $forbiddenLinkList = $this->aclManager->getScopeForbiddenLinkList($this->user, $entityType, Table::ACTION_READ);
+
+            foreach ([Field::PIPELINE_STAGE, Field::PIPELINE] as $groupingField) {
+                $groupingAttribute = $groupingField . 'Id';
+
+                if (
+                    !$this->aclManager->checkField($this->user, $entityType, $groupingField, Table::ACTION_READ) ||
+                    in_array($groupingField, $forbiddenFieldList, true) ||
+                    in_array($groupingAttribute, $forbiddenAttributeList, true) ||
+                    in_array($groupingField, $forbiddenLinkList, true)
+                ) {
+                    throw new ForbiddenSilent("No read access to Kanban grouping field '$groupingField'.");
+                }
+            }
+
+            return;
+        }
+
+        $statusField = $this->metadata->get(['scopes', $entityType, 'statusField']);
+
+        if (is_string($statusField) && $statusField !== '') {
+            if (
+                !$this->aclManager->checkField($this->user, $entityType, $statusField, Table::ACTION_READ) ||
+                in_array(
+                    $statusField,
+                    $this->aclManager->getScopeForbiddenFieldList($this->user, $entityType, Table::ACTION_READ),
+                    true
+                ) ||
+                in_array(
+                    $statusField,
+                    $this->aclManager->getScopeForbiddenAttributeList($this->user, $entityType, Table::ACTION_READ),
+                    true
+                )
+            ) {
+                throw new ForbiddenSilent("No read access to Kanban grouping field '$statusField'.");
+            }
         }
     }
 
@@ -188,6 +245,12 @@ class KanbanService
 
         if ($pipelineId) {
             $pipeline = $this->entityProvider->getByClass(Pipeline::class, $pipelineId);
+
+            if ($pipeline->get(Pipeline::FIELD_ENTITY_TYPE) !== $entityType) {
+                throw new ForbiddenSilent(
+                    "Pipeline '$pipelineId' does not belong to entity type '$entityType'."
+                );
+            }
         }
 
         return $pipeline;
