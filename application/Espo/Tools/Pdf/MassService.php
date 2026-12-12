@@ -41,6 +41,7 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Job\QueueName;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Config;
@@ -55,6 +56,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
 use Espo\Tools\Pdf\Jobs\RemoveMassFile;
+use ReflectionMethod;
 use Throwable;
 
 class MassService
@@ -62,6 +64,7 @@ class MassService
     private const DEFAULT_ENGINE = 'Dompdf';
     private const ATTACHMENT_MASS_PDF_ROLE = 'Mass Pdf';
     private const REMOVE_MASS_PDF_PERIOD = '1 hour';
+    private const int ADDITIONAL_FIELDS_BATCH_SIZE = 200;
 
     public function __construct(
         private ServiceContainer $serviceContainer,
@@ -184,8 +187,19 @@ class MassService
 
         $params = $params->withPdfA($pdfA);
 
-        foreach ($collection as $entity) {
-            $service->loadAdditionalFields($entity);
+        $canBatchLoad = $this->canBatchLoadAdditionalFields($service);
+        $entityList = [...$collection];
+
+        if ($canBatchLoad) {
+            foreach (array_chunk($entityList, self::ADDITIONAL_FIELDS_BATCH_SIZE) as $chunk) {
+                $service->loadAdditionalFieldsForCollection($chunk);
+            }
+        }
+
+        foreach ($entityList as $entity) {
+            if (!$canBatchLoad) {
+                $service->loadAdditionalFields($entity);
+            }
 
             $idDataMap->set(
                 $entity->getId(),
@@ -260,5 +274,15 @@ class MassService
             ->schedule();
 
         return $attachment->getId();
+    }
+
+    /**
+     * @param RecordService<Entity> $service
+     */
+    private function canBatchLoadAdditionalFields(RecordService $service): bool
+    {
+        return (new ReflectionMethod($service, 'loadAdditionalFields'))
+            ->getDeclaringClass()
+            ->getName() === RecordService::class;
     }
 }

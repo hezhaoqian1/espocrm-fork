@@ -34,9 +34,12 @@ use Espo\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\Entities\Team;
+use PDO;
 
 class LeastBusy
 {
+    private const int BATCH_SIZE = 500;
+
     public function __construct(
         private EntityManager $entityManager,
         private Metadata $metadata
@@ -59,45 +62,152 @@ class LeastBusy
             ->order('id')
             ->find();
 
-        if (count($userList) === 0) {
+        /** @var array<string, User> $usersByKey */
+        $usersByKey = [];
+        /** @var list<string> $userIdList */
+        $userIdList = [];
+        /** @var array<string, int> $countByKey */
+        $countByKey = [];
+
+        foreach ($userList as $user) {
+            if (!$user instanceof User) {
+                continue;
+            }
+
+            $userId = $user->getId();
+            $key = "\0" . $userId;
+
+            if (array_key_exists($key, $usersByKey)) {
+                continue;
+            }
+
+            $usersByKey[$key] = $user;
+            $userIdList[] = $userId;
+            $countByKey[$key] = 0;
+        }
+
+        if ($usersByKey === []) {
             return null;
         }
 
-        $countHash = [];
+        if (count($usersByKey) === 1) {
+            return $usersByKey[array_key_first($usersByKey)];
+        }
 
         $notActualStatusList =
             $this->metadata->get(['entityDefs', 'Case', 'fields', 'status', 'notActualOptions']) ?? [];
 
-        foreach ($userList as $user) {
-            $count = $this->entityManager
-                ->getRDBRepository(CaseObj::ENTITY_TYPE)
+        $queryBuilder = $this->entityManager->getQueryBuilder();
+        $queryExecutor = $this->entityManager->getQueryExecutor();
+
+        foreach (array_chunk($userIdList, self::BATCH_SIZE) as $chunk) {
+            /** @var array<string, true> $chunkKeySet */
+            $chunkKeySet = [];
+            /** @var array<string, list<string>> $chunkFoldedToKeys */
+            $chunkFoldedToKeys = [];
+
+            foreach ($chunk as $uid) {
+                $uidKey = "\0" . $uid;
+                $chunkKeySet[$uidKey] = true;
+                $chunkFoldedToKeys["\0" . mb_strtolower(rtrim($uid, ' '), 'UTF-8')][] = $uidKey;
+            }
+
+            $query = $queryBuilder
+                ->select()
+                ->from(CaseObj::ENTITY_TYPE)
+                ->select(['assignedUserId', ['COUNT:(id)', 'count']])
                 ->where([
-                    'assignedUserId' => $user->getId(),
+                    'assignedUserId' => $chunk,
                     'status!=' => $notActualStatusList,
                 ])
-                ->count();
+                ->group('assignedUserId')
+                ->build();
 
-            $countHash[$user->getId()] = $count;
-        }
+            $sth = $queryExecutor->execute($query);
 
-        $foundUserId = false;
-        $min = false;
+            /** @var array<string, int> $chunkCounts */
+            $chunkCounts = [];
+            $needsChunkFallback = false;
 
-        foreach ($countHash as $userId => $count) {
-            if ($min === false) {
-                $min = $count;
-                $foundUserId = $userId;
-            } else if ($count < $min) {
-                $min = $count;
-                $foundUserId = $userId;
+            while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
+                if (!is_array($row)) {
+                    continue;
+                }
+
+                $assignedUserId = $row['assignedUserId'] ?? null;
+
+                if (!is_string($assignedUserId) && !is_int($assignedUserId)) {
+                    continue;
+                }
+
+                $assignedUserIdStr = (string) $assignedUserId;
+
+                if ($assignedUserIdStr === '') {
+                    continue;
+                }
+
+                $rowCount = (int) ($row['count'] ?? 0);
+                $exactKey = "\0" . $assignedUserIdStr;
+
+                if (isset($chunkKeySet[$exactKey])) {
+                    $chunkCounts[$exactKey] = ($chunkCounts[$exactKey] ?? 0) + $rowCount;
+
+                    continue;
+                }
+
+                $candidates = $chunkFoldedToKeys["\0" . mb_strtolower(rtrim($assignedUserIdStr, ' '), 'UTF-8')] ?? [];
+
+                if (count($candidates) === 1) {
+                    $chunkCounts[$candidates[0]] = ($chunkCounts[$candidates[0]] ?? 0) + $rowCount;
+
+                    continue;
+                }
+
+                $needsChunkFallback = true;
+                $sth->closeCursor();
+
+                break;
+            }
+
+            if (!$needsChunkFallback) {
+                foreach ($chunkCounts as $k => $cnt) {
+                    $countByKey[$k] += $cnt;
+                }
+
+                continue;
+            }
+
+            // Conservative DB-native per-user fallback for unmatched AI/UCA/control-byte
+            // or ambiguous non-exact folded GROUP BY keys.
+            foreach ($chunk as $uid) {
+                $countQuery = $queryBuilder
+                    ->select()
+                    ->from(CaseObj::ENTITY_TYPE)
+                    ->select([['COUNT:(id)', 'count']])
+                    ->where([
+                        'assignedUserId' => $uid,
+                        'status!=' => $notActualStatusList,
+                    ])
+                    ->build();
+
+                $countSth = $queryExecutor->execute($countQuery);
+                $countRow = $countSth->fetch(PDO::FETCH_ASSOC);
+                $countSth->closeCursor();
+
+                $countByKey["\0" . $uid] = is_array($countRow) ? (int) ($countRow['count'] ?? 0) : 0;
             }
         }
 
-        if ($foundUserId !== false) {
-            /** @var ?User */
-            return $this->entityManager->getEntityById(User::ENTITY_TYPE, $foundUserId);
+        $foundKey = null;
+        $min = null;
+
+        foreach ($countByKey as $key => $count) {
+            if ($min === null || $count < $min) {
+                $min = $count;
+                $foundKey = $key;
+            }
         }
 
-        return null;
+        return $foundKey !== null ? $usersByKey[$foundKey] : null;
     }
 }

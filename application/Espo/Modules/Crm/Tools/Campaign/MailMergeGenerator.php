@@ -32,6 +32,7 @@ namespace Espo\Modules\Crm\Tools\Campaign;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Util;
@@ -47,12 +48,14 @@ use Espo\Tools\Pdf\IdDataMap;
 use Espo\Tools\Pdf\Params;
 use Espo\Tools\Pdf\TemplateWrapper;
 use Espo\Tools\Pdf\ZipContents;
+use ReflectionMethod;
 use Throwable;
 
 class MailMergeGenerator
 {
     private const DEFAULT_ENGINE = 'Dompdf';
     private const ATTACHMENT_MAIL_MERGE_ROLE = 'Mail Merge';
+    private const int ADDITIONAL_FIELDS_BATCH_SIZE = 200;
 
     private EntityManager $entityManager;
     private DataLoaderManager $dataLoaderManager;
@@ -104,9 +107,19 @@ class MailMergeGenerator
         $idDataMap = IdDataMap::create();
 
         $service = $this->serviceContainer->get($entityType);
+        $canBatchLoad = $this->canBatchLoadAdditionalFields($service);
+        $entityList = [...$collection];
 
-        foreach ($collection as $entity) {
-            $service->loadAdditionalFields($entity);
+        if ($canBatchLoad) {
+            foreach (array_chunk($entityList, self::ADDITIONAL_FIELDS_BATCH_SIZE) as $chunk) {
+                $service->loadAdditionalFieldsForCollection($chunk);
+            }
+        }
+
+        foreach ($entityList as $entity) {
+            if (!$canBatchLoad) {
+                $service->loadAdditionalFields($entity);
+            }
 
             $idDataMap->set(
                 $entity->getId(),
@@ -168,5 +181,15 @@ class MailMergeGenerator
         }
 
         return $attachment->getId();
+    }
+
+    /**
+     * @param RecordService<Entity> $service
+     */
+    private function canBatchLoadAdditionalFields(RecordService $service): bool
+    {
+        return (new ReflectionMethod($service, 'loadAdditionalFields'))
+            ->getDeclaringClass()
+            ->getName() === RecordService::class;
     }
 }
