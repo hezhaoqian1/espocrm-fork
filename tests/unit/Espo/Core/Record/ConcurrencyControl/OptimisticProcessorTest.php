@@ -264,7 +264,8 @@ class OptimisticProcessorTest extends TestCase
             ->with('Account', AclTable::ACTION_READ)
             ->willReturn(['sicCode']);
 
-        // Wrong guess must NOT trigger 409 or reveal sicCode.
+        // Wrong guess must trigger a redacted 409 conflict (no silent OCC bypass),
+        // never leak sicCode, and match the exact-guess response (no boolean oracle).
         $wrongGuess = $this->createFetchedEntity('Account', [
             'id' => 'acc-1',
             'sicCode' => 'SECRET-SIC-998877',
@@ -272,12 +273,17 @@ class OptimisticProcessorTest extends TestCase
         ]);
         $wrongGuess->setMultiple(['sicCode' => 'WRONG-GUESS']);
 
-        $this->assertNull(
-            $this->createProcessor()->process($wrongGuess, 1),
-            'Wrong guess on read-forbidden field must return null (no leak and no 409-vs-200 oracle).'
-        );
+        $wrongResult = $this->createProcessor()->process($wrongGuess, 1);
 
-        // Exact guess must behave identically (return null).
+        $this->assertNotNull(
+            $wrongResult,
+            'Stale update to read-forbidden field must return a redacted conflict (preventing silent lost update).'
+        );
+        $this->assertSame([], $wrongResult->fieldList);
+        $this->assertSame([], get_object_vars($wrongResult->values));
+        $this->assertSame(5, $wrongResult->versionNumber);
+
+        // Exact guess must produce an identical redacted conflict (zero 409-vs-200 boolean oracle).
         $exactGuess = $this->createFetchedEntity('Account', [
             'id' => 'acc-1',
             'sicCode' => 'SECRET-SIC-998877',
@@ -285,7 +291,26 @@ class OptimisticProcessorTest extends TestCase
         ]);
         $exactGuess->setMultiple(['sicCode' => 'SECRET-SIC-998877']);
 
-        $this->assertNull($this->createProcessor()->process($exactGuess, 1));
+        $exactResult = $this->createProcessor()->process($exactGuess, 1);
+
+        $this->assertNotNull($exactResult);
+        $this->assertSame($wrongResult->fieldList, $exactResult->fieldList);
+        $this->assertSame(get_object_vars($wrongResult->values), get_object_vars($exactResult->values));
+        $this->assertSame($wrongResult->versionNumber, $exactResult->versionNumber);
+
+        // Submitting only an untouched/unchanged readable field (not sicCode) still auto-merges cleanly.
+        $untouchedForbidden = $this->createFetchedEntity('Account', [
+            'id' => 'acc-1',
+            'name' => 'Acme',
+            'sicCode' => 'SECRET-SIC-998877',
+            'versionNumber' => 5,
+        ]);
+        $untouchedForbidden->setMultiple(['name' => 'Acme']);
+
+        $this->assertNull(
+            $this->createProcessor()->process($untouchedForbidden, 1, ['name']),
+            'Unmodified readable update that did not submit read-forbidden sicCode must still return null.'
+        );
     }
 
     public function testInternalFieldLikePasswordNeverLeaksOrActsAsBooleanOracle(): void
@@ -296,15 +321,35 @@ class OptimisticProcessorTest extends TestCase
             ->with('User', AclTable::ACTION_READ)
             ->willReturn(['password']);
 
-        $user = $this->createFetchedEntity('User', [
+        $userWrong = $this->createFetchedEntity('User', [
             'id' => 'user-1',
             'userName' => 'admin',
             'password' => '$2y$10$secretHashValue',
             'versionNumber' => 2,
         ]);
-        $user->setMultiple(['password' => 'new-plaintext-guess']);
+        $userWrong->setMultiple(['password' => 'new-plaintext-guess']);
 
-        $this->assertNull($this->createProcessor()->process($user, 1));
+        $wrongResult = $this->createProcessor()->process($userWrong, 1);
+
+        $this->assertNotNull($wrongResult);
+        $this->assertSame([], $wrongResult->fieldList);
+        $this->assertSame([], get_object_vars($wrongResult->values));
+        $this->assertSame(2, $wrongResult->versionNumber);
+
+        $userExact = $this->createFetchedEntity('User', [
+            'id' => 'user-1',
+            'userName' => 'admin',
+            'password' => '$2y$10$secretHashValue',
+            'versionNumber' => 2,
+        ]);
+        $userExact->setMultiple(['password' => '$2y$10$secretHashValue']);
+
+        $exactResult = $this->createProcessor()->process($userExact, 1);
+
+        $this->assertNotNull($exactResult);
+        $this->assertSame($wrongResult->fieldList, $exactResult->fieldList);
+        $this->assertSame(get_object_vars($wrongResult->values), get_object_vars($exactResult->values));
+        $this->assertSame($wrongResult->versionNumber, $exactResult->versionNumber);
     }
 
     public function testMixedReadableAndForbiddenFieldsOnlyReturnReadableValues(): void
@@ -375,10 +420,16 @@ class OptimisticProcessorTest extends TestCase
             $checkedAssignedUserId,
             'Record-level read ACL must be checked against fetched DB snapshot, not caller-mutated entity.'
         );
-        $this->assertNull($result, 'User without record-level read access must not receive 409 conflict values.');
+        $this->assertNotNull(
+            $result,
+            'User without record-level read access must still hit redacted 409 on stale update (no silent lost update).'
+        );
+        $this->assertSame([], $result->fieldList);
+        $this->assertSame([], get_object_vars($result->values));
+        $this->assertSame(3, $result->versionNumber);
     }
 
-    public function testScopeLevelReadDeniedReturnsNullImmediately(): void
+    public function testScopeLevelReadDeniedReturnsRedactedConflictWithoutLeakingValues(): void
     {
         $this->acl->expects($this->once())
             ->method('tryCheck')
@@ -392,10 +443,34 @@ class OptimisticProcessorTest extends TestCase
         ]);
         $account->setMultiple(['name' => 'Probe']);
 
-        $this->assertNull($this->createProcessor()->process($account, 1));
+        $result = $this->createProcessor()->process($account, 1);
+
+        $this->assertNotNull(
+            $result,
+            'Scope-level read-denied entity with stale submitted write must return redacted 409, not silently overwrite.'
+        );
+        $this->assertSame([], $result->fieldList);
+        $this->assertSame([], get_object_vars($result->values));
+        $this->assertSame(5, $result->versionNumber);
     }
 
-    public function testOutputFilterClearedAttributeIsExcludedFromDetectionAndValues(): void
+    public function testScopeLevelReadDeniedWithNoSubmittedWritableAttributesReturnsNull(): void
+    {
+        $this->acl->expects($this->once())
+            ->method('tryCheck')
+            ->with('Account', AclTable::ACTION_READ)
+            ->willReturn(false);
+
+        $account = $this->createFetchedEntity('Account', [
+            'id' => 'acc-1',
+            'name' => 'Secret Account',
+            'versionNumber' => 5,
+        ]);
+
+        $this->assertNull($this->createProcessor()->process($account, 1, []));
+    }
+
+    public function testOutputFilterClearedAttributeReturnsRedactedConflictWithoutLeakOrOracle(): void
     {
         $this->acl->method('tryCheck')->willReturn(true);
         $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
@@ -411,14 +486,14 @@ class OptimisticProcessorTest extends TestCase
         $filterProvider = $this->createMock(OutputFilterProvider::class);
         $filterProvider->method('get')->with('User')->willReturn([$apiKeyClearingFilter]);
 
-        $user = $this->createFetchedEntity('User', [
+        $userWrong = $this->createFetchedEntity('User', [
             'id' => 'api-user-1',
             'userName' => 'bot',
             'apiKey' => 'REAL-API-KEY-123',
             'secretKey' => 'REAL-SECRET-KEY-456',
             'versionNumber' => 4,
         ]);
-        $user->setMultiple(['apiKey' => 'WRONG-KEY']);
+        $userWrong->setMultiple(['apiKey' => 'WRONG-KEY']);
 
         $processor = new OptimisticProcessor(
             $this->entityManager,
@@ -427,10 +502,31 @@ class OptimisticProcessorTest extends TestCase
             $filterProvider,
         );
 
-        $this->assertNull(
-            $processor->process($user, 1),
-            'Attributes cleared by Output\\Filter must neither leak nor act as a boolean oracle.'
+        $wrongResult = $processor->process($userWrong, 1);
+
+        $this->assertNotNull(
+            $wrongResult,
+            'Stale update to Output\\Filter-cleared attribute must return redacted 409 instead of silently overwriting.'
         );
+        $this->assertSame([], $wrongResult->fieldList);
+        $this->assertSame([], get_object_vars($wrongResult->values));
+        $this->assertSame(4, $wrongResult->versionNumber);
+
+        $userExact = $this->createFetchedEntity('User', [
+            'id' => 'api-user-1',
+            'userName' => 'bot',
+            'apiKey' => 'REAL-API-KEY-123',
+            'secretKey' => 'REAL-SECRET-KEY-456',
+            'versionNumber' => 4,
+        ]);
+        $userExact->setMultiple(['apiKey' => 'REAL-API-KEY-123']);
+
+        $exactResult = $processor->process($userExact, 1);
+
+        $this->assertNotNull($exactResult);
+        $this->assertSame($wrongResult->fieldList, $exactResult->fieldList);
+        $this->assertSame(get_object_vars($wrongResult->values), get_object_vars($exactResult->values));
+        $this->assertSame($wrongResult->versionNumber, $exactResult->versionNumber);
     }
 
     public function testOutputFilterRedactedAttributeReturnsRedactedValueWithoutOracle(): void

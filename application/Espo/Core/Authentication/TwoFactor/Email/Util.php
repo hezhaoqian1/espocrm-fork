@@ -39,7 +39,9 @@ use Espo\Core\Utils\TemplateFileManager;
 use Espo\Core\Htmlizer\HtmlizerFactory;
 use Espo\Core\Field\DateTime;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Order;
 use Espo\Entities\User;
 use Espo\Entities\Email;
 use Espo\Entities\TwoFactorCode;
@@ -47,6 +49,7 @@ use Espo\Entities\UserData;
 use Espo\Repositories\UserData as UserDataRepository;
 
 use RuntimeException;
+use Throwable;
 
 use const STR_PAD_LEFT;
 
@@ -106,34 +109,40 @@ class Util
 
     public function verifyCode(User $user, string $code): bool
     {
-        $codeEntity = $this->findCodeEntity($user);
+        /** @var bool $verified */
+        $verified = $this->entityManager->getTransactionManager()->run(
+            function () use ($user, $code): bool {
+                $this->lockUser($user);
 
-        if (!$codeEntity) {
-            return false;
-        }
+                $codeEntity = $this->findCodeEntityForUpdate($user);
 
-        if ($codeEntity->getAttemptsLeft() <= 1) {
-            $this->decrementAttemptsLeft($codeEntity);
-            $this->inactivateExistingCodeRecords($user);
+                if (!$codeEntity) {
+                    return false;
+                }
 
-            return false;
-        }
+                if ($codeEntity->getAttemptsLeft() <= 0 || !$this->isCodeValidByLifetime($codeEntity)) {
+                    $this->inactivateExistingCodeRecords($user);
 
-        if ($codeEntity->getCode() !== $code) {
-            $this->decrementAttemptsLeft($codeEntity);
+                    return false;
+                }
 
-            return false;
-        }
+                if (!hash_equals($codeEntity->getCode(), $code)) {
+                    $this->decrementAttemptsLeft($codeEntity);
 
-        if (!$this->isCodeValidByLifetime($codeEntity)) {
-            $this->inactivateExistingCodeRecords($user);
+                    return false;
+                }
 
-            return false;
-        }
+                if (!$this->consumeCodeRecord($codeEntity)) {
+                    return false;
+                }
 
-        $this->inactivateExistingCodeRecords($user);
+                $this->inactivateExistingCodeRecords($user);
 
-        return true;
+                return true;
+            }
+        );
+
+        return $verified;
     }
 
     /**
@@ -147,16 +156,33 @@ class Util
         }
 
         $this->checkEmailAddressIsUsers($user, $emailAddress);
-        $this->checkCodeLimit($user);
 
         $code = $this->generateCode();
 
-        $this->inactivateExistingCodeRecords($user);
-        $this->createCodeRecord($user, $code);
+        /** @var TwoFactorCode $codeEntity */
+        $codeEntity = $this->entityManager->getTransactionManager()->run(
+            function () use ($user, $code): TwoFactorCode {
+                $this->lockUser($user);
+                $this->checkCodeLimit($user);
+                $this->inactivateExistingCodeRecords($user);
 
-        $email = $this->createEmail($user, $code, $emailAddress);
+                return $this->createCodeRecord($user, $code);
+            }
+        );
 
-        $this->emailSender->send($email);
+        try {
+            $email = $this->createEmail($user, $code, $emailAddress);
+
+            $this->emailSender->send($email);
+        } catch (Throwable $e) {
+            try {
+                $this->consumeCodeRecord($codeEntity);
+            } catch (Throwable) {
+                // Best-effort inactivation on send failure; keep row for rate-limit accounting.
+            }
+
+            throw $e;
+        }
     }
 
     private function isCodeValidByLifetime(TwoFactorCode $codeEntity): bool
@@ -172,16 +198,30 @@ class Util
         return true;
     }
 
-    private function findCodeEntity(User $user): ?TwoFactorCode
+    private function lockUser(User $user): void
     {
-        /** @var ?TwoFactorCode */
+        $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $user->getId()])
+            ->forUpdate()
+            ->findOne();
+    }
+
+    private function findCodeEntityForUpdate(User $user): ?TwoFactorCode
+    {
         return $this->entityManager
-            ->getRDBRepository(TwoFactorCode::ENTITY_TYPE)
+            ->getRDBRepositoryByClass(TwoFactorCode::class)
             ->where([
                 'method' => EmailLogin::NAME,
                 'userId' => $user->getId(),
                 'isActive' => true,
             ])
+            ->order([
+                [Field::CREATED_AT, Order::DESC],
+                [Attribute::ID, Order::DESC],
+            ])
+            ->forUpdate()
             ->findOne();
     }
 
@@ -240,13 +280,12 @@ class Util
             ->toString();
 
         $count = $this->entityManager
-            ->getRDBRepository(TwoFactorCode::ENTITY_TYPE)
+            ->getRDBRepositoryByClass(TwoFactorCode::class)
             ->where(
                 Cond::and(
-                    Cond::equal(Cond::column('method'), 'Email'),
+                    Cond::equal(Cond::column('method'), EmailLogin::NAME),
                     Cond::equal(Cond::column('userId'), $user->getId()),
                     Cond::greaterOrEqual(Cond::column(Field::CREATED_AT), $from),
-                    Cond::lessOrEqual(Cond::column('attemptsLeft'), 0),
                 )
             )
             ->count();
@@ -295,6 +334,28 @@ class Util
         return $email;
     }
 
+    private function consumeCodeRecord(TwoFactorCode $codeEntity): bool
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(TwoFactorCode::ENTITY_TYPE)
+            ->where([
+                Attribute::ID => $codeEntity->getId(),
+                'isActive' => true,
+            ])
+            ->set([
+                'isActive' => false,
+            ])
+            ->build();
+
+        $sth = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query);
+
+        return $sth->rowCount() === 1;
+    }
+
     private function inactivateExistingCodeRecords(User $user): void
     {
         $query = $this->entityManager
@@ -304,6 +365,7 @@ class Util
             ->where([
                 'userId' => $user->getId(),
                 'method' => EmailLogin::NAME,
+                'isActive' => true,
             ])
             ->set([
                 'isActive' => false,
@@ -315,13 +377,15 @@ class Util
             ->execute($query);
     }
 
-    private function createCodeRecord(User $user, string $code): void
+    private function createCodeRecord(User $user, string $code): TwoFactorCode
     {
-        $this->entityManager->createEntity(TwoFactorCode::ENTITY_TYPE, [
+        /** @var TwoFactorCode */
+        return $this->entityManager->createEntity(TwoFactorCode::ENTITY_TYPE, [
             'code' => $code,
             'userId' => $user->getId(),
             'method' => EmailLogin::NAME,
             'attemptsLeft' => $this->getCodeAttemptsCount(),
+            'isActive' => true,
         ]);
     }
 
@@ -333,7 +397,13 @@ class Util
 
     private function decrementAttemptsLeft(TwoFactorCode $codeEntity): void
     {
-        $codeEntity->decrementAttemptsLeft();
+        $attemptsLeft = max(0, $codeEntity->getAttemptsLeft() - 1);
+
+        $codeEntity->set('attemptsLeft', $attemptsLeft);
+
+        if ($attemptsLeft === 0) {
+            $codeEntity->setInactive();
+        }
 
         $this->entityManager->saveEntity($codeEntity);
     }

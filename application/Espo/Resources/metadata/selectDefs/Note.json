@@ -7,6 +7,16 @@
         "skipOwn": "Espo\\Classes\\Select\\Note\\BoolFilters\\SkipOwn"
     },
     "selectAttributesDependencyMap": {
-        "data": ["type", "parentType", "modifiedById", "relatedType", "relatedId"]
+        "data": [
+            "type",
+            "parentType",
+            "relatedType",
+            "relatedId",
+            "createdById",
+            "createdByName",
+            "createdByGender",
+            "modifiedById",
+            "modifiedByName"
+        ]
     }
 }

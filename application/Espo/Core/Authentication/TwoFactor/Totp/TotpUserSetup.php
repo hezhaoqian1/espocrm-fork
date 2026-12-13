@@ -34,6 +34,7 @@ use Espo\Entities\UserData;
 use Espo\Entities\User;
 use Espo\Repositories\UserData as UserDataRepository;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Core\Authentication\TwoFactor\UserSetup;
 use Espo\Core\Utils\Config;
 
@@ -82,19 +83,43 @@ class TotpUserSetup implements UserSetup
             return false;
         }
 
-        $userData = $this->getUserDataRepository()->getByUserId($user->getId());
+        /** @var bool $verified */
+        $verified = $this->entityManager->getTransactionManager()->run(
+            function () use ($user, $codeModified): bool {
+                $lockedUser = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $user->getId()])
+                    ->forUpdate()
+                    ->findOne();
 
-        if (!$userData) {
-            throw new RuntimeException("User not found.");
-        }
+                if (!$lockedUser) {
+                    throw new RuntimeException("User not found.");
+                }
 
-        $secret = $userData->get('auth2FATotpSecret');
+                $userData = $this->getUserDataRepository()->getByUserId($user->getId());
 
-        if (!is_string($secret) || $secret === '') {
-            return false;
-        }
+                if (!$userData) {
+                    throw new RuntimeException("User not found.");
+                }
 
-        return $this->totp->verifyCode($secret, $codeModified);
+                $secret = $userData->get('auth2FATotpSecret');
+
+                if (!is_string($secret) || $secret === '') {
+                    return false;
+                }
+
+                $timeSlice = $this->totp->verifyCodeWithTimeSlice($secret, $codeModified);
+
+                if ($timeSlice === null) {
+                    return false;
+                }
+
+                return $this->totp->consumeTimeSlice($this->entityManager, $user->getId(), $secret, $timeSlice);
+            }
+        );
+
+        return $verified;
     }
 
     private function storeSecret(User $user, #[SensitiveParameter] string $secret): void

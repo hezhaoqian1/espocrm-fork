@@ -274,6 +274,12 @@ class Params
      */
     public function withUpdateBy(array $updateBy): self
     {
+        foreach ($updateBy as $i) {
+            if (!is_int($i)) {
+                throw new TypeError("Parameter `updateBy` must contain integers.");
+            }
+        }
+
         $obj = clone $this;
         $obj->updateBy = $updateBy;
 
@@ -373,7 +379,7 @@ class Params
             ->withSkipDuplicateChecking($raw->skipDuplicateChecking ?? false)
             ->withStartFromLastIndex($raw->startFromLastIndex ?? false)
             ->withTextQualifier($raw->textQualifier ?? null)
-            ->withTimeFormat($raw->timeFormat ?? false)
+            ->withTimeFormat($raw->timeFormat ?? null)
             ->withTimezone($raw->timezone ?? null)
             ->withUpdateBy($raw->updateBy ?? []);
     }

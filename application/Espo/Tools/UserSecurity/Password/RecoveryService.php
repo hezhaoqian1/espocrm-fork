@@ -58,8 +58,10 @@ use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\TemplateFileManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\UserSecurity\Password\Jobs\RemoveRecoveryRequest;
 use Espo\Tools\UserSecurity\Password\Recovery\UrlValidator;
+use Throwable;
 
 class RecoveryService
 {
@@ -69,6 +71,7 @@ class RecoveryService
     private const string NEW_USER_REQUEST_LIFETIME = '2 days';
     private const string EXISTING_USER_REQUEST_LIFETIME = '2 days';
     private const string INTERNAL_SMTP_INTERVAL_PERIOD = '1 hour';
+    private const int BATCH_SIZE = 200;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -119,6 +122,39 @@ class RecoveryService
         }
     }
 
+    public function removeRequestsForUser(string $userId): void
+    {
+        $repository = $this->entityManager->getRDBRepositoryByClass(PasswordChangeRequest::class);
+        $lastId = null;
+
+        while (true) {
+            $where = [PasswordChangeRequest::ATTR_USER_ID => $userId];
+
+            if ($lastId !== null) {
+                $where[Attribute::ID . '>'] = $lastId;
+            }
+
+            $requests = $repository
+                ->where($where)
+                ->order(Attribute::ID)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $count = 0;
+
+            foreach ($requests as $request) {
+                $count++;
+                $lastId = $request->getId();
+
+                $this->entityManager->removeEntity($request);
+            }
+
+            if ($count < self::BATCH_SIZE) {
+                break;
+            }
+        }
+    }
+
     /**
      * @throws Forbidden
      * @throws NotFound
@@ -132,9 +168,11 @@ class RecoveryService
 
         $this->assertNotDisabled();
 
-        if ($url) {
+        if ($url !== null && $url !== '') {
             $this->urlValidator->validate($url);
         }
+
+        $microtime = microtime(true);
 
         $user = $this->entityManager
             ->getRDBRepositoryByClass(User::class)
@@ -206,12 +244,47 @@ class RecoveryService
             }
         }
 
-        $existingRequest = $this->entityManager
-            ->getRDBRepositoryByClass(PasswordChangeRequest::class)
-            ->where([PasswordChangeRequest::ATTR_USER_ID=> $user->getId()])
-            ->findOne();
+        /** @var array{status: 'ok', request: PasswordChangeRequest}|array{status: 'not_found'|'already_sent'} $reservation */
+        $reservation = $this->entityManager->getTransactionManager()->run(
+            function () use ($user, $url): array {
+                $lockedUser = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $user->getId()])
+                    ->forUpdate()
+                    ->findOne();
 
-        if ($existingRequest) {
+                if (!$lockedUser) {
+                    return ['status' => 'not_found'];
+                }
+
+                $existingRequest = $this->entityManager
+                    ->getRDBRepositoryByClass(PasswordChangeRequest::class)
+                    ->where([PasswordChangeRequest::ATTR_USER_ID => $user->getId()])
+                    ->findOne();
+
+                if ($existingRequest) {
+                    return ['status' => 'already_sent'];
+                }
+
+                $request = $this->createRequestNoSave($user, $url);
+
+                $this->entityManager->saveEntity($request);
+
+                return [
+                    'status' => 'ok',
+                    'request' => $request,
+                ];
+            }
+        );
+
+        if ($reservation['status'] === 'not_found') {
+            $this->fail("User $emailAddress not found.", 404);
+
+            return false;
+        }
+
+        if ($reservation['status'] === 'already_sent') {
             if (!$noExposure) {
                 throw new ForbiddenSilent('Already-Sent');
             }
@@ -221,30 +294,36 @@ class RecoveryService
             return false;
         }
 
-        $request = $this->createRequestNoSave($user, $url);
-
-        $microtime = microtime(true);
+        $request = $reservation['request'];
 
         try {
             $this->send($request->getRequestId(), $emailAddress, $user);
-        } catch (SendingError $e) {
-            $message = "Email sending error. " . $e->getMessage();
+        } catch (Throwable $e) {
+            try {
+                $this->entityManager->removeEntity($request);
+            } catch (Throwable) {
+                // Best-effort cleanup of reserved request on send failure.
+            }
 
-            $this->log->error($message);
+            if ($e instanceof SendingError) {
+                $message = "Email sending error. " . $e->getMessage();
 
-            throw new Error("Email sending error.");
+                $this->log->error($message);
+
+                throw new Error("Email sending error.");
+            }
+
+            throw $e;
         }
-
-        $this->entityManager->saveEntity($request);
 
         $lifetime = $config->get('passwordRecoveryRequestLifetime') ?? self::REQUEST_LIFETIME;
 
         $this->createCleanupRequestJob($request->getId(), $lifetime);
 
-        $timeDiff = $this->getDelay() - floor((microtime(true) - $microtime) / 1000);
+        $timeDiff = $this->calculateRemainingDelayMs($this->getDelay(), $microtime, microtime(true));
 
         if ($noExposure && $timeDiff > 0) {
-            $this->delay((int) $timeDiff);
+            $this->delay($timeDiff);
         }
 
         return true;
@@ -299,18 +378,28 @@ class RecoveryService
 
         $this->entityManager->saveEntity($entity);
 
+        try {
+            $this->send($entity->getRequestId(), $emailAddress, $user);
+        } catch (Throwable $e) {
+            try {
+                $this->entityManager->removeEntity($entity);
+            } catch (Throwable) {
+                // Best-effort cleanup of persisted request on send failure.
+            }
+
+            if ($e instanceof SendingError) {
+                $this->log->error("Email sending error. " . $e->getMessage());
+
+                throw new Error("Email sending error.");
+            }
+
+            throw $e;
+        }
+
         $lifetime = $this->config->get('passwordChangeRequestExistingUserLifetime') ??
             self::EXISTING_USER_REQUEST_LIFETIME;
 
         $this->createCleanupRequestJob($entity->getId(), $lifetime);
-
-        try {
-            $this->send($entity->getRequestId(), $emailAddress, $user);
-        } catch (SendingError $e) {
-            $this->log->error("Email sending error. " . $e->getMessage());
-
-            throw new Error("Email sending error.");
-        }
 
         return $entity;
     }
@@ -354,6 +443,13 @@ class RecoveryService
         return $this->config->get('passwordRecoveryRequestDelay') ?? self::REQUEST_DELAY;
     }
 
+    private function calculateRemainingDelayMs(int $delayMs, float $startMicrotime, float $endMicrotime): int
+    {
+        $elapsedMs = (int) round(max(0.0, $endMicrotime - $startMicrotime) * 1000);
+
+        return max(0, $delayMs - $elapsedMs);
+    }
+
     private function delay(?int $delay = null): void
     {
         if ($delay === null) {
@@ -380,84 +476,103 @@ class RecoveryService
             throw new Error("Password recovery: SMTP credentials are not defined.");
         }
 
-        if (!$this->emailSender->hasSystemSmtp()) {
-            $this->checkIntervalForInternalSmtp();
-        }
-
-        $sender = $this->emailSender->create()->withoutInlineAttachments();
-
-        $subjectTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'subject', 'User');
-        $bodyTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'body', 'User');
-
-        $siteUrl = $this->applicationConfig->getSiteUrl();
-
-        if ($user->isPortal()) {
-            $portal = $this->entityManager
-                ->getRDBRepositoryByClass(Portal::class)
-                ->distinct()
-                ->join('users')
-                ->where([
-                    'isActive' => true,
-                    'users.id' => $user->getId(),
-                ])
-                ->findOne();
-
-            if (!$portal) {
-                throw new Error("Portal user does not belong to any portal.");
-            }
-
-            $this->getPortalRepository()->loadUrlField($portal);
-
-            $siteUrl = $portal->getUrl();
-
-            if (!$siteUrl) {
-                throw new Error("Portal does not have URL.");
-            }
-        }
-
-        $data = [];
-
-        $link = $siteUrl . '?entryPoint=changePassword&id=' . $requestId;
-
-        $data['link'] = $link;
-
-        $htmlizer = $this->htmlizerFactory->create(true);
-
-        $subject = $htmlizer->render($user, $subjectTpl, $data, true, true);
-        $body = $htmlizer->render($user, $bodyTpl, $data, true, true);
-
-        $email
-            ->setSubject($subject)
-            ->setBody($body)
-            ->addToAddress($emailAddress);
-
-        $email->set([
-            'isSystem' => true,
-        ]);
+        $internalSmtpReservation = null;
 
         if (!$this->emailSender->hasSystemSmtp()) {
-            $server = $this->config->get('internalSmtpServer');
-            $port = $this->config->get('internalSmtpPort');
-
-            if (!$server || $port === null) {
-                throw new NoSmtp("No internal SMTP");
-            }
-
-            $smtpParams = SmtpParams::create($server, $port)
-                ->withAuth($this->config->get('internalSmtpAuth'))
-                ->withUsername($this->config->get('internalSmtpUsername'))
-                ->withPassword($this->config->get('internalSmtpPassword'))
-                ->withSecurity($this->config->get('internalSmtpSecurity'))
-                ->withFromName(
-                    $this->config->get('outboundEmailFromName')
-                );
-
-            $sender->withSmtpParams($smtpParams);
+            $internalSmtpReservation = $this->reserveInternalSmtpInterval();
         }
 
-        $sender->send($email);
+        try {
+            $sender = $this->emailSender->create()->withoutInlineAttachments();
 
-        $this->lastPasswordRecoveryDate();
+            $subjectTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'subject', 'User');
+            $bodyTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'body', 'User');
+
+            $siteUrl = $this->applicationConfig->getSiteUrl();
+
+            if ($user->isPortal()) {
+                $portal = $this->entityManager
+                    ->getRDBRepositoryByClass(Portal::class)
+                    ->distinct()
+                    ->join('users')
+                    ->where([
+                        'isActive' => true,
+                        'users.id' => $user->getId(),
+                    ])
+                    ->findOne();
+
+                if (!$portal) {
+                    throw new Error("Portal user does not belong to any portal.");
+                }
+
+                $this->getPortalRepository()->loadUrlField($portal);
+
+                $siteUrl = $portal->getUrl();
+
+                if (!$siteUrl) {
+                    throw new Error("Portal does not have URL.");
+                }
+            }
+
+            $data = [];
+
+            $link = $siteUrl . '?entryPoint=changePassword&id=' . $requestId;
+
+            $data['link'] = $link;
+
+            $htmlizer = $this->htmlizerFactory->create(true);
+
+            $subject = $htmlizer->render($user, $subjectTpl, $data, true, true);
+            $body = $htmlizer->render($user, $bodyTpl, $data, true, true);
+
+            $email
+                ->setSubject($subject)
+                ->setBody($body)
+                ->addToAddress($emailAddress);
+
+            $email->set([
+                'isSystem' => true,
+            ]);
+
+            if (!$this->emailSender->hasSystemSmtp()) {
+                $server = $this->config->get('internalSmtpServer');
+                $port = $this->config->get('internalSmtpPort');
+
+                if (!$server || $port === null) {
+                    throw new NoSmtp("No internal SMTP");
+                }
+
+                $smtpParams = SmtpParams::create($server, $port)
+                    ->withAuth($this->config->get('internalSmtpAuth'))
+                    ->withUsername($this->config->get('internalSmtpUsername'))
+                    ->withPassword($this->config->get('internalSmtpPassword'))
+                    ->withSecurity($this->config->get('internalSmtpSecurity'))
+                    ->withFromName(
+                        $this->config->get('outboundEmailFromName')
+                    );
+
+                $sender->withSmtpParams($smtpParams);
+            }
+
+            $sender->send($email);
+        } catch (Throwable $e) {
+            if ($internalSmtpReservation !== null) {
+                try {
+                    $this->restoreInternalSmtpInterval(
+                        $internalSmtpReservation['previous'],
+                        $internalSmtpReservation['reserved']
+                    );
+                } catch (Throwable) {
+                    // Best-effort restore of internal SMTP timestamp on send failure.
+                }
+            }
+
+            throw $e;
+        }
+
+        if ($internalSmtpReservation === null) {
+            $this->lastPasswordRecoveryDate();
+        }
     }
 
     /**
@@ -497,40 +612,82 @@ class RecoveryService
     }
 
     /**
+     * @return ?array{previous: ?string, reserved: string}
      * @throws Forbidden
      */
-    private function checkIntervalForInternalSmtp(): void
+    private function reserveInternalSmtpInterval(): ?array
     {
         /** @var string $period */
         $period = $this->config->get('passwordRecoveryInternalIntervalPeriod') ??
             self::INTERNAL_SMTP_INTERVAL_PERIOD;
 
-        $data = $this->entityManager->getEntityById(SystemData::ENTITY_TYPE, SystemData::ONLY_ID);
+        /** @var ?array{previous: ?string, reserved: string} */
+        return $this->entityManager->getTransactionManager()->run(
+            function () use ($period): ?array {
+                $data = $this->entityManager
+                    ->getRDBRepositoryByClass(SystemData::class)
+                    ->where([Attribute::ID => SystemData::ONLY_ID])
+                    ->forUpdate()
+                    ->findOne();
 
-        if (!$data) {
-            return;
-        }
+                if (!$data) {
+                    return null;
+                }
 
-        /** @var ?string $lastPasswordRecoveryDate */
-        $lastPasswordRecoveryDate = $data->get('lastPasswordRecoveryDate');
+                /** @var ?string $lastPasswordRecoveryDate */
+                $lastPasswordRecoveryDate = $data->get('lastPasswordRecoveryDate');
 
-        if (!$lastPasswordRecoveryDate) {
-            return;
-        }
+                if ($lastPasswordRecoveryDate) {
+                    $notPassed = DateTime::fromString($lastPasswordRecoveryDate)
+                        ->modify('+' . $period)
+                        ->isGreaterThan(DateTime::createNow());
 
-        $notPassed = DateTime::fromString($lastPasswordRecoveryDate)
-            ->modify('+' . $period)
-            ->isGreaterThan(DateTime::createNow());
+                    if ($notPassed) {
+                        throw Forbidden::createWithBody(
+                            'Internal password recovery attempt interval failure.',
+                            Error\Body::create()
+                                ->withMessageTranslation('attemptIntervalFailure')
+                                ->encode()
+                        );
+                    }
+                }
 
-        if (!$notPassed) {
-            return;
-        }
+                $reservedAt = DateTime::createNow()->toString();
 
-        throw Forbidden::createWithBody(
-            'Internal password recovery attempt interval failure.',
-            Error\Body::create()
-                ->withMessageTranslation('attemptIntervalFailure')
-                ->encode()
+                $data->set('lastPasswordRecoveryDate', $reservedAt);
+
+                $this->entityManager->saveEntity($data);
+
+                return [
+                    'previous' => $lastPasswordRecoveryDate,
+                    'reserved' => $reservedAt,
+                ];
+            }
+        );
+    }
+
+    private function restoreInternalSmtpInterval(?string $previousDate, string $reservedDate): void
+    {
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($previousDate, $reservedDate): void {
+                $data = $this->entityManager
+                    ->getRDBRepositoryByClass(SystemData::class)
+                    ->where([Attribute::ID => SystemData::ONLY_ID])
+                    ->forUpdate()
+                    ->findOne();
+
+                if (!$data) {
+                    return;
+                }
+
+                if ($data->get('lastPasswordRecoveryDate') !== $reservedDate) {
+                    return;
+                }
+
+                $data->set('lastPasswordRecoveryDate', $previousDate);
+
+                $this->entityManager->saveEntity($data);
+            }
         );
     }
 

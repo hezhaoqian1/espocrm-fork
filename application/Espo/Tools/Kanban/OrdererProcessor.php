@@ -34,6 +34,7 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Utils\Id\RecordIdGenerator;
 use Espo\Entities\KanbanOrder;
+use Espo\Entities\User;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Name\Attribute;
@@ -43,6 +44,7 @@ class OrdererProcessor
 {
     private const MAX_GROUP_LENGTH = 100;
     private const DEFAULT_MAX_NUMBER = 50;
+    private const MAX_ALLOWED_NUMBER = 10000;
 
     private ?string $entityType = null;
     private ?string $group = null;
@@ -113,6 +115,29 @@ class OrdererProcessor
     {
         $this->validate();
 
+        if (!array_is_list($ids)) {
+            throw new BadRequest("Ids must be a list of non-empty strings.");
+        }
+
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '') {
+                throw new BadRequest("Each ID must be a non-empty string.");
+            }
+        }
+
+        $ids = array_values(array_unique($ids, SORT_STRING));
+
+        if ($this->maxNumber < 0) {
+            return;
+        }
+
+        $effectiveMaxNumber = min($this->maxNumber, self::MAX_ALLOWED_NUMBER);
+        $maxCount = min($effectiveMaxNumber + 1, self::MAX_ALLOWED_NUMBER);
+
+        if (count($ids) > $maxCount) {
+            $ids = array_slice($ids, 0, $maxCount);
+        }
+
         $count = count($ids);
 
         if (!$count) {
@@ -121,96 +146,142 @@ class OrdererProcessor
 
         $this->entityManager
             ->getTransactionManager()
-            ->start();
+            ->run(function () use ($ids, $count, $effectiveMaxNumber): void {
+                // Lock the owning User row first to serialize concurrent order() calls for this user
+                // even when 0 KanbanOrder rows currently exist (empty-group / first-insert race on PG & MySQL).
+                $this->entityManager
+                    ->getRDBRepository(User::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $this->userId])
+                    ->forUpdate()
+                    ->findOne();
 
-        $deleteQuery1 = $this->entityManager
-            ->getQueryBuilder()
-            ->delete()
-            ->from(KanbanOrder::ENTITY_TYPE)
-            ->where([
-                'entityType' => $this->entityType,
-                'userId' => $this->userId,
-                'entityId' => $ids,
-            ])
-            ->build();
+                // Serialize concurrent order() calls for the same (entityType, userId, group)
+                // and overlapping entityIds in deterministic ID order before delete/update/insert.
+                $lockedCollection = $this->entityManager
+                    ->getRDBRepository(KanbanOrder::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where([
+                        'entityType' => $this->entityType,
+                        'userId' => $this->userId,
+                        'OR' => [
+                            'group' => $this->group,
+                            'entityId' => $ids,
+                        ],
+                    ])
+                    ->order(Attribute::ID)
+                    ->forUpdate()
+                    ->find();
 
-        $this->entityManager->getQueryExecutor()->execute($deleteQuery1);
+                foreach ($lockedCollection as $ignored) {
+                    // Drain SthCollection so all matched rows are locked before mutating.
+                }
 
-        $minOrder = null;
+                $deleteQuery1 = $this->entityManager
+                    ->getQueryBuilder()
+                    ->delete()
+                    ->from(KanbanOrder::ENTITY_TYPE)
+                    ->where([
+                        'entityType' => $this->entityType,
+                        'userId' => $this->userId,
+                        'entityId' => $ids,
+                    ])
+                    ->build();
 
-        $first = $this->entityManager
-            ->getRDBRepository(KanbanOrder::ENTITY_TYPE)
-            ->select([Attribute::ID, 'order'])
-            ->where([
-                'entityType' => $this->entityType,
-                'userId' => $this->userId,
-                'group' => $this->group,
-            ])
-            ->order('order')
-            ->findOne();
+                $this->entityManager->getQueryExecutor()->execute($deleteQuery1);
 
-        if ($first) {
-            $minOrder = $first->get('order');
-        }
+                $minOrder = null;
 
-        if ($minOrder !== null) {
-            $offset = $count - $minOrder;
+                $first = $this->entityManager
+                    ->getRDBRepository(KanbanOrder::ENTITY_TYPE)
+                    ->select([Attribute::ID, 'order'])
+                    ->where([
+                        'entityType' => $this->entityType,
+                        'userId' => $this->userId,
+                        'group' => $this->group,
+                    ])
+                    ->order('order')
+                    ->forUpdate()
+                    ->findOne();
 
-            $updateQuery = $this->entityManager
-                ->getQueryBuilder()
-                ->update()
-                ->in(KanbanOrder::ENTITY_TYPE)
-                ->where([
-                    'entityType' => $this->entityType,
-                    'group' => $this->group,
-                    'userId' => $this->userId,
-                ])
-                ->set([
-                    'order:' => 'ADD:(order, ' . strval($offset) . ')'
-                ])
-                ->build();
+                if ($first) {
+                    $minOrder = $first->get('order');
+                }
 
-            $this->entityManager->getQueryExecutor()->execute($updateQuery);
-        }
+                if ($minOrder !== null) {
+                    $offset = $count - $minOrder;
 
-        $collection = $this->entityManager
-            ->getCollectionFactory()
-            ->create(KanbanOrder::ENTITY_TYPE);
+                    if ($offset > 0) {
+                        // Trim rows that would exceed effectiveMaxNumber after shifting, preventing SMALLINT overflow.
+                        $preTrimQuery = $this->entityManager
+                            ->getQueryBuilder()
+                            ->delete()
+                            ->from(KanbanOrder::ENTITY_TYPE)
+                            ->where([
+                                'entityType' => $this->entityType,
+                                'group' => $this->group,
+                                'userId' => $this->userId,
+                                'order>' => $effectiveMaxNumber - $offset,
+                            ])
+                            ->build();
 
-        foreach ($ids as $i => $id) {
-            $item = $this->entityManager->getNewEntity(KanbanOrder::ENTITY_TYPE);
+                        $this->entityManager->getQueryExecutor()->execute($preTrimQuery);
+                    }
 
-            $item->set([
-                'id' => $this->idGenerator->generate(),
-                'entityId' => $id,
-                'entityType' => $this->entityType,
-                'group' => $this->group,
-                'userId' => $this->userId,
-                'order' => $i,
-            ]);
+                    if ($offset !== 0) {
+                        $updateQuery = $this->entityManager
+                            ->getQueryBuilder()
+                            ->update()
+                            ->in(KanbanOrder::ENTITY_TYPE)
+                            ->where([
+                                'entityType' => $this->entityType,
+                                'group' => $this->group,
+                                'userId' => $this->userId,
+                            ])
+                            ->set([
+                                'order:' => 'ADD:(order, ' . strval($offset) . ')'
+                            ])
+                            ->build();
 
-            $collection[] = $item;
-        }
+                        $this->entityManager->getQueryExecutor()->execute($updateQuery);
+                    }
+                }
 
-        $this->entityManager->getMapper()->massInsert($collection);
+                $collection = $this->entityManager
+                    ->getCollectionFactory()
+                    ->create(KanbanOrder::ENTITY_TYPE);
 
-        $deleteQuery2 = $this->entityManager
-            ->getQueryBuilder()
-            ->delete()
-            ->from(KanbanOrder::ENTITY_TYPE)
-            ->where([
-                'entityType' => $this->entityType,
-                'group' => $this->group,
-                'userId' => $this->userId,
-                'order>' => $this->maxNumber,
-            ])
-            ->build();
+                foreach ($ids as $i => $id) {
+                    $item = $this->entityManager->getNewEntity(KanbanOrder::ENTITY_TYPE);
 
-        $this->entityManager->getQueryExecutor()->execute($deleteQuery2);
+                    $item->set([
+                        'id' => $this->idGenerator->generate(),
+                        'entityId' => $id,
+                        'entityType' => $this->entityType,
+                        'group' => $this->group,
+                        'userId' => $this->userId,
+                        'order' => $i,
+                    ]);
 
-        $this->entityManager
-            ->getTransactionManager()
-            ->commit();
+                    $collection[] = $item;
+                }
+
+                $this->entityManager->getMapper()->massInsert($collection);
+
+                $deleteQuery2 = $this->entityManager
+                    ->getQueryBuilder()
+                    ->delete()
+                    ->from(KanbanOrder::ENTITY_TYPE)
+                    ->where([
+                        'entityType' => $this->entityType,
+                        'group' => $this->group,
+                        'userId' => $this->userId,
+                        'order>' => $effectiveMaxNumber,
+                    ])
+                    ->build();
+
+                $this->entityManager->getQueryExecutor()->execute($deleteQuery2);
+            });
     }
 
     /**
@@ -254,7 +325,7 @@ class OrdererProcessor
 
         $statusList = $this->metadataProvider->getStatusList($this->entityType);
 
-        if (!in_array($this->group, $statusList)) {
+        if (!in_array($this->group, $statusList, true)) {
             throw new ForbiddenSilent("Group is not available in status list.");
         }
     }

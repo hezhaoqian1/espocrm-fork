@@ -34,6 +34,7 @@ use Espo\Hooks\Pipeline\Order as PipelineOrderHook;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
@@ -78,12 +79,27 @@ class OrderTest extends TestCase
         $newOpp = $this->makePipeline(['name' => 'New Opp', 'entityType' => 'Opportunity'], $em);
         $hook->beforeSave($newOpp, SaveOptions::fromAssoc([]));
         $this->assertSame(3, $newOpp->getOrder());
+        $this->assertSame(Pipeline::ENTITY_TYPE, $executedQueries[0]->getFrom());
         $this->assertSame([], $executedQueries[0]->getGroup());
         $this->assertSame([], $executedQueries[0]->getOrder());
+        $this->assertCount(1, $executedQueries[0]->getSelect());
+        $this->assertSame('max', $executedQueries[0]->getSelect()[0]->getAlias());
+        $this->assertSame(
+            Expr::max(Expr::column(Pipeline::FIELD_ORDER))->getValue(),
+            $executedQueries[0]->getSelect()[0]->getExpression()->getValue()
+        );
+        $this->assertSame(
+            [Pipeline::FIELD_ENTITY_TYPE => 'Opportunity'],
+            $executedQueries[0]->getWhere()?->getRawValue()
+        );
 
         $newLead = $this->makePipeline(['name' => 'First Lead', 'entityType' => 'Lead'], $em);
         $hook->beforeSave($newLead, SaveOptions::fromAssoc([]));
         $this->assertSame(1, $newLead->getOrder());
+        $this->assertSame(
+            [Pipeline::FIELD_ENTITY_TYPE => 'Lead'],
+            $executedQueries[1]->getWhere()?->getRawValue()
+        );
 
         // Null entityType returns cleanly without TypeError or DB query.
         $orphan = $this->makePipeline(['name' => 'Orphan', 'entityType' => null], $em);
@@ -101,12 +117,15 @@ class OrderTest extends TestCase
         $sthCompacted->expects($this->once())->method('fetch')->with(PDO::FETCH_ASSOC)->willReturn(['max' => '2']);
         $sthCompacted->expects($this->once())->method('closeCursor')->willReturn(true);
 
+        $events = [];
         $call = 0;
         $queryExecutor = $this->createMock(QueryExecutor::class);
         $queryExecutor->expects($this->exactly(2))
             ->method('execute')
-            ->willReturnCallback(function () use (&$call, $sthMax, $sthCompacted): PDOStatement {
+            ->willReturnCallback(function (Select $query) use (&$call, &$events, $sthMax, $sthCompacted): PDOStatement {
                 $call++;
+                $events[] = 'execute#' . $call;
+                $this->assertSame([Pipeline::FIELD_ENTITY_TYPE => 'Opportunity'], $query->getWhere()?->getRawValue());
 
                 return $call === 1 ? $sthMax : $sthCompacted;
             });
@@ -117,7 +136,10 @@ class OrderTest extends TestCase
         $moveService = $this->createMock(MoveService::class);
         $moveService->expects($this->exactly(2))
             ->method('reOrder')
-            ->with(Pipeline::class);
+            ->with(Pipeline::class)
+            ->willReturnCallback(function () use (&$events): void {
+                $events[] = 'reOrder';
+            });
 
         $hook = new PipelineOrderHook($em, $moveService);
 
@@ -125,10 +147,12 @@ class OrderTest extends TestCase
         $hook->beforeSave($newPipeline, SaveOptions::fromAssoc([]));
 
         $this->assertSame(3, $newPipeline->getOrder());
+        $this->assertSame(['execute#1', 'reOrder', 'execute#2'], $events);
 
         $existing = $this->makePipeline(['id' => 'p-1', 'entityType' => 'Opportunity'], $em);
         $existing->setAsFetched();
         $hook->afterRemove($existing, RemoveOptions::fromAssoc([]));
+        $this->assertSame(['execute#1', 'reOrder', 'execute#2', 'reOrder'], $events);
     }
 
     /**

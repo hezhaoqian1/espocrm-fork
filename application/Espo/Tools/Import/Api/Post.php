@@ -39,6 +39,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Entities\Import;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Service;
+use TypeError;
 
 /**
  * Creates imports.
@@ -63,15 +64,19 @@ class Post implements Action
             throw new BadRequest("No `attributeList`.");
         }
 
-        if (!$attachmentId) {
+        if (!is_string($attachmentId) || $attachmentId === '') {
             throw new BadRequest("No `attachmentId`.");
         }
 
-        if (!$entityType) {
+        if (!is_string($entityType) || $entityType === '') {
             throw new BadRequest("No `entityType`.");
         }
 
-        $params = ImportParams::fromRaw($data);
+        try {
+            $params = ImportParams::fromRaw($data);
+        } catch (TypeError) {
+            throw new BadRequest("Bad import parameters.");
+        }
 
         $result = $this->service->import($entityType, $attributeList, $attachmentId, $params);
 

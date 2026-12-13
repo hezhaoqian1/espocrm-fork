@@ -43,9 +43,11 @@ use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\PasswordHash;
+use Espo\Entities\PasswordChangeRequest;
 use Espo\Entities\User;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
 use Espo\Core\Acl;
 use SensitiveParameter;
@@ -122,14 +124,44 @@ class Service
      */
     public function changePasswordByRecovery(string $requestId, #[SensitiveParameter] string $password): ?string
     {
-        $request = $this->recovery->getRequest($requestId);
+        $initialRequest = $this->recovery->getRequest($requestId);
+        $initialUserId = $initialRequest->getUserId();
 
-        $this->changePassword($request->getUserId(), $password);
-        $this->recovery->removeRequest($requestId);
+        /** @var ?string $url */
+        $url = $this->entityManager->getTransactionManager()->run(
+            function () use ($requestId, $initialUserId, $password): ?string {
+                $lockedUser = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $initialUserId])
+                    ->forUpdate()
+                    ->findOne();
 
-        $this->revokeAuthenticationTokensService->revokeAll($request->getUserId());
+                if (!$lockedUser) {
+                    throw new NotFound("Password recovery: User not found.");
+                }
 
-        return $request->getUrl();
+                $request = $this->entityManager
+                    ->getRDBRepositoryByClass(PasswordChangeRequest::class)
+                    ->where([PasswordChangeRequest::FIELD_REQUEST_ID => $requestId])
+                    ->forUpdate()
+                    ->findOne();
+
+                if (!$request || $request->getUserId() !== $initialUserId) {
+                    throw new NotFound("Password recovery: Request not found by ID.");
+                }
+
+                $this->changePassword($initialUserId, $password);
+
+                $this->recovery->removeRequestsForUser($initialUserId);
+
+                return $request->getUrl();
+            }
+        );
+
+        $this->revokeAuthenticationTokensService->revokeAll($initialUserId);
+
+        return $url;
     }
 
     /**
@@ -146,6 +178,8 @@ class Service
     ): void {
 
         $this->changePasswordInternal($userId, $password, true, $currentPassword);
+
+        $this->recovery->removeRequestsForUser($userId);
     }
 
     /**
@@ -176,6 +210,14 @@ class Service
 
         if (!$user) {
             throw new NotFound();
+        }
+
+        if (
+            !$user->isActive() ||
+            $user->isApi() ||
+            $user->isSystem()
+        ) {
+            throw new Forbidden();
         }
 
         if (
@@ -304,6 +346,10 @@ class Service
             throw new NotFound();
         }
 
+        if (!$user->isActive()) {
+            throw new Forbidden("User is not active.");
+        }
+
         if ($user->isApi()) {
             throw new Forbidden();
         }
@@ -333,6 +379,10 @@ class Service
         }
 
         $this->savePassword($user, $password);
+
+        $this->recovery->removeRequestsForUser($user->getId());
+
+        $this->revokeAuthenticationTokensService->revokeAll($user->getId());
     }
 
     private function savePassword(User $user, #[SensitiveParameter] string $password): void

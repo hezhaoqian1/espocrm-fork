@@ -40,6 +40,8 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Tools\Activities\Upcoming\Params;
 use Espo\Modules\Crm\Tools\Activities\UpcomingService;
 
+use const FILTER_VALIDATE_INT;
+
 /**
  * Upcoming activities.
  *
@@ -55,7 +57,15 @@ class GetUpcoming implements Action
 
     public function process(Request $request): Response
     {
-        $userId = $request->getQueryParam('userId') ?? $this->user->getId();
+        if ($request->hasQueryParam('userId')) {
+            $userId = $request->getQueryParam('userId');
+
+            if ($userId === null || $userId === '') {
+                throw new BadRequest("Bad userId.");
+            }
+        } else {
+            $userId = $this->user->getId();
+        }
 
         $params = $this->fetchParams($request);
 
@@ -71,16 +81,50 @@ class GetUpcoming implements Action
     private function fetchParams(Request $request): Params
     {
         $entityTypeList = $this->fetchEntityTypeList($request);
-        $futureDays = $request->hasQueryParam('futureDays') ? intval($request->getQueryParam('futureDays')) : null;
+        $futureDays = $this->fetchFutureDays($request);
         $searchParams = $this->searchParamsFetcher->fetch($request);
+        $offset = $searchParams->getOffset();
+        $maxSize = $searchParams->getMaxSize();
+
+        if (($offset !== null && $offset < 0) || ($maxSize !== null && $maxSize < 0)) {
+            throw new BadRequest("Bad offset or maxSize.");
+        }
 
         return new Params(
-            offset: $searchParams->getOffset(),
-            maxSize: $searchParams->getMaxSize(),
+            offset: $offset,
+            maxSize: $maxSize,
             futureDays: $futureDays,
             entityTypeList: $entityTypeList,
             includeShared: $request->getQueryParam('includeShared') === 'true',
         );
+    }
+
+    /**
+     * @throws BadRequest
+     */
+    private function fetchFutureDays(Request $request): ?int
+    {
+        if (!$request->hasQueryParam('futureDays')) {
+            return null;
+        }
+
+        $raw = $request->getQueryParam('futureDays');
+
+        if ($raw === '') {
+            return null;
+        }
+
+        if ($raw === null || preg_match('/\A\d+\z/', $raw) !== 1) {
+            throw new BadRequest("Bad futureDays.");
+        }
+
+        $value = filter_var($raw, FILTER_VALIDATE_INT);
+
+        if ($value === false || $value < 0 || $value > UpcomingService::MAX_FUTURE_DAYS) {
+            throw new BadRequest("Bad futureDays.");
+        }
+
+        return $value;
     }
 
     /**

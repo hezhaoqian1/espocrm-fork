@@ -53,6 +53,7 @@ class EspoManager implements Manager
     private RDBRepository $repository;
 
     private const int TOKEN_RANDOM_LENGTH = 16;
+    private const int BATCH_SIZE = 200;
 
     public function __construct(EntityManager $entityManager)
     {
@@ -136,17 +137,37 @@ class EspoManager implements Manager
 
     public function inactivateAllForUser(string $userId): void
     {
-        $tokens = $this->repository
-            ->select([Attribute::ID])
-            ->where([
+        $lastId = null;
+
+        while (true) {
+            $where = [
                 AuthTokenEntity::ATTR_USER_ID => $userId,
                 AuthTokenEntity::FIELD_IS_ACTIVE => true,
-            ])
-            ->sth()
-            ->find();
+            ];
 
-        foreach ($tokens as $token) {
-            $this->inactivate($token);
+            if ($lastId !== null) {
+                $where[Attribute::ID . '>'] = $lastId;
+            }
+
+            $tokens = $this->repository
+                ->select([Attribute::ID])
+                ->where($where)
+                ->order(Attribute::ID)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $count = 0;
+
+            foreach ($tokens as $token) {
+                $count++;
+                $lastId = $token->getId();
+
+                $this->inactivate($token);
+            }
+
+            if ($count < self::BATCH_SIZE) {
+                break;
+            }
         }
     }
 

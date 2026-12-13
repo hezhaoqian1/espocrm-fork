@@ -365,4 +365,18 @@ class PickerTest extends TestCase
 
         $this->assertPick([], $picker->pick($params));
     }
+
+    public function testPickPreservesWeightedDistributionWhenHighestWeightQueueIsEmpty(): void
+    {
+        $this->prepareAndTest(
+            limit: 5,
+            weights: [100.0, 9.0, 1.0],
+            idsGroups: [
+                [],
+                ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9'],
+                ['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9'],
+            ],
+            idsExpected: ['b0', 'b1', 'b2', 'b3', 'b4'],
+        );
+    }
 }

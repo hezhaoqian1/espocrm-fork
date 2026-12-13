@@ -63,7 +63,12 @@ class PostUnmarkDuplicates implements Action
         $entityType = $data->entityType ?? null;
         $entityId = $data->entityId ?? null;
 
-        if (!$entityType || !$entityId) {
+        if (
+            !is_string($entityType) ||
+            $entityType === '' ||
+            !is_string($entityId) ||
+            $entityId === ''
+        ) {
             throw new BadRequest("No `entityType` or `entityId`.");
         }
 

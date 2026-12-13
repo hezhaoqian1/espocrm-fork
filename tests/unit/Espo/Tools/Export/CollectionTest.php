@@ -262,17 +262,36 @@ class CollectionTest extends TestCase
         $mandatoryAttrs = $recordDefs['mandatoryAttributeList'] ?? [];
         $dataDeps = $selectDefs['selectAttributesDependencyMap']['data'] ?? [];
 
-        $this->assertTrue(
+        $expectedMandatory = [
+            'type',
+            'parentType',
+            'relatedType',
+            'relatedId',
+            'createdById',
+            'createdByName',
+            'createdByGender',
+            'modifiedById',
+            'modifiedByName',
+            'data',
+        ];
+
+        $this->assertFalse(
             $forceSelectAll,
-            'recordDefs/Note.json must enable forceSelectAllAttributes so NoteOutputFilter/NoteAccessControl never N+1 reloads partial Note rows.'
+            'recordDefs/Note.json must use mandatoryAttributeList instead of forceSelectAllAttributes so post MEDIUMTEXT blobs are not eagerly fetched on narrow queries.'
         );
-        foreach (['type', 'parentType', 'modifiedById', 'relatedType', 'relatedId'] as $dep) {
-            $this->assertContains($dep, $dataDeps);
+        $this->assertIsArray($mandatoryAttrs);
+        $this->assertNotContains('post', $mandatoryAttrs, 'post MEDIUMTEXT blob must NOT be forced into mandatoryAttributeList.');
+
+        foreach ($expectedMandatory as $attr) {
+            $this->assertContains($attr, $mandatoryAttrs, "recordDefs/Note.json mandatoryAttributeList must include '$attr'.");
         }
 
-        // Simulate a Note selected with ['id', 'data'] + recordDefs/selectDefs rules:
-        // when forceSelectAllAttributes is false, entity is partially loaded and NoteAccessControl
-        // triggers EntityDataLoader::load() on modifiedById / createdByName / relatedType!
+        foreach (array_values(array_diff($expectedMandatory, ['data'])) as $dep) {
+            $this->assertContains($dep, $dataDeps, "selectDefs/Note.json data dependencies must include '$dep'.");
+        }
+
+        // Simulate a partially-loaded Note selected with ['id', 'data'] + mandatoryAttributeList (WITHOUT `post`):
+        // NoteOutputFilter / NoteAccessControl must trigger ZERO EntityDataLoader::load() calls across all note types!
         $em = $this->createMock(EntityManager::class);
         $spyLoader = $this->createMock(EntityDataLoader::class);
         $spyLoader->expects($this->never())->method('load');
@@ -299,7 +318,9 @@ class CollectionTest extends TestCase
         $aclManager->method('checkScope')->willReturn(true);
         $aclManager->method('getScopeForbiddenFieldList')->willReturn([]);
         $aclManager->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclManager->method('getScopeForbiddenLinkList')->willReturn([]);
         $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('getLevel')->willReturn(\Espo\Core\Acl\Table::LEVEL_ALL);
 
         $aclProvider = $this->createMock(UserAclManagerProvider::class);
         $aclProvider->method('get')->willReturn($aclManager);
@@ -312,42 +333,42 @@ class CollectionTest extends TestCase
         $noteAccessControl = new NoteAccessControl($aclProvider, $this->createMock(Metadata::class));
         $filter = new NoteOutputFilter($noteAccessControl, $user);
 
-        foreach ([Note::TYPE_UPDATE, Note::TYPE_POST] as $noteType) {
+        $selectedKeys = array_flip(array_merge(['id'], $mandatoryAttrs));
+
+        foreach ([
+            Note::TYPE_UPDATE,
+            Note::TYPE_POST,
+            Note::TYPE_CREATE,
+            Note::TYPE_ASSIGN,
+            Note::TYPE_STATUS,
+            Note::TYPE_EMAIL_RECEIVED,
+            Note::TYPE_EMAIL_SENT,
+        ] as $noteType) {
             $note = new Note(Note::ENTITY_TYPE, $noteDefs, $em, loader: $spyLoader);
 
-            if ($forceSelectAll) {
-                $note->setMultiple([
-                    'id' => 'n-' . $noteType,
-                    'type' => $noteType,
-                    'parentType' => 'Account',
-                    'parentId' => 'acc-1',
-                    'relatedType' => null,
-                    'relatedId' => null,
-                    'createdById' => null,
-                    'createdByName' => null,
-                    'createdByGender' => null,
-                    'modifiedById' => null,
-                    'modifiedByName' => null,
-                    'post' => 'Hello',
-                    'data' => (object) ['fields' => ['name']],
-                ]);
-                $note->setAsFetched();
-            } else {
-                $hydrated = array_intersect_key(
-                    [
-                        'id' => 'n-' . $noteType,
-                        'type' => $noteType,
-                        'parentType' => 'Account',
-                        'data' => (object) ['fields' => ['name']],
-                    ],
-                    array_flip(array_merge(['id', 'data'], $dataDeps, is_array($mandatoryAttrs) ? $mandatoryAttrs : []))
-                );
-                $note->setMultiple($hydrated);
-                $note->setAsFetched();
-                $note->setAsPartiallyLoaded();
-            }
+            $fullRowWithoutPost = [
+                'id' => 'n-' . $noteType,
+                'type' => $noteType,
+                'parentType' => 'Account',
+                'parentId' => 'acc-1',
+                'relatedType' => $noteType === Note::TYPE_EMAIL_RECEIVED ? 'Email' : null,
+                'relatedId' => null,
+                'createdById' => null,
+                'createdByName' => null,
+                'createdByGender' => null,
+                'modifiedById' => null,
+                'modifiedByName' => null,
+                'data' => (object) ['fields' => ['name']],
+            ];
+
+            $hydrated = array_intersect_key($fullRowWithoutPost, $selectedKeys);
+            $this->assertArrayNotHasKey('post', $hydrated, 'post MEDIUMTEXT column must not be selected by mandatoryAttributeList.');
+            $note->setMultiple($hydrated);
+            $note->setAsFetched();
+            $note->setAsPartiallyLoaded();
 
             $filter->filter($note);
+            $this->assertTrue($note->isPartiallyLoaded(), 'Note must remain partially loaded without full reload.');
         }
     }
 }

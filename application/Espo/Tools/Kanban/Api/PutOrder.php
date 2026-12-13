@@ -57,8 +57,14 @@ class PutOrder implements Action
             throw new BadRequest();
         }
 
-        if (!is_array($ids)) {
+        if (!is_array($ids) || !array_is_list($ids)) {
             throw new BadRequest();
+        }
+
+        foreach ($ids as $id) {
+            if (!is_string($id) || $id === '') {
+                throw new BadRequest();
+            }
         }
 
         $this->service->order($entityType, $group, $ids);

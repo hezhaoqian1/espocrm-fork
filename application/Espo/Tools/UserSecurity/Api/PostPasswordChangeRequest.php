@@ -59,6 +59,10 @@ class PostPasswordChangeRequest implements Action
             throw new BadRequest();
         }
 
+        if ($url !== null && !is_string($url)) {
+            throw new BadRequest();
+        }
+
         $this->service->request($emailAddress, $userName, $url);
 
         return ResponseComposer::json(true);
