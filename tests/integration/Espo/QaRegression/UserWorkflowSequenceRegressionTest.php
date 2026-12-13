@@ -1300,6 +1300,22 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             [0, 1],
             'Mid-conversion failure must not duplicate Account rows (0 if transactional, 1 on current non-atomic HEAD).'
         );
+        $midAccountTotalRows = $this->queryCount(
+            "SELECT COUNT(*) FROM account WHERE name = 'Mid Convert Allowed Corp'"
+        );
+        $this->assertSame(
+            $midAccountRows,
+            $midAccountTotalRows,
+            'Mid-conversion failure must not leave extra soft-deleted Account rows.'
+        );
+        $midAccountLinkRows = $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact ac INNER JOIN account a ON a.id = ac.account_id WHERE a.name = 'Mid Convert Allowed Corp'"
+        );
+        $this->assertSame(
+            0,
+            $midAccountLinkRows,
+            'Mid-conversion Contact ACL failure must persist 0 account_contact rows linked to the Account.'
+        );
 
         // (f) Scope-level unauthorized link() and unlink() by a read-only user (Account/Contact edit=no) -> Forbidden (403).
         $this->authenticate('wf-neg-readonly-linker');
@@ -1548,6 +1564,165 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $this->queryCount("SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId'"),
             'Failed link to a non-existent Contact must persist 0 rows in account_contact.'
         );
+
+        // (i) Double-converting an already-converted Lead (skipDuplicateCheck=false) throws Conflict (409)
+        //     without creating duplicate Account/Contact rows, and converting a soft-deleted Lead throws NotFound (404).
+        $adminLeadSvc = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Lead::class);
+        $adminConvertSvc = $this->getInjectableFactory()->create(ConvertService::class);
+        $adminContactSvc = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class);
+
+        $convLead = $adminLeadSvc->create((object) [
+            'firstName' => 'DoubleConv',
+            'lastName' => 'LeadTarget',
+            'status' => Lead::STATUS_NEW,
+            'accountName' => 'Double Convert Corp',
+            Field::EMAIL_ADDRESS => 'double.conv@negative.test',
+        ], CreateParams::create())->getEntity();
+        $convLeadId = $convLead->getId();
+        $convValues = ConvertValues::create()
+            ->with(Account::ENTITY_TYPE, (object) [Field::NAME => 'Double Convert Corp'])
+            ->with(Contact::ENTITY_TYPE, (object) [
+                'firstName' => 'DoubleConv',
+                'lastName' => 'LeadTarget',
+                Field::EMAIL_ADDRESS => 'double.conv@negative.test',
+            ]);
+        $convertedOnce = $adminConvertSvc->convert($convLeadId, $convValues, new ConvertParams(skipDuplicateCheck: false));
+        $this->assertSame(Lead::STATUS_CONVERTED, $convertedOnce->getStatus());
+        $origConvAcctId = $convertedOnce->get('createdAccountId');
+        $origConvContactId = $convertedOnce->get('createdContactId');
+        $this->assertNotEmpty($origConvAcctId);
+        $this->assertNotEmpty($origConvContactId);
+
+        $doubleConvertException = null;
+        try {
+            $adminConvertSvc->convert($convLeadId, $convValues, new ConvertParams(skipDuplicateCheck: false));
+        } catch (Conflict $e) {
+            $doubleConvertException = $e;
+        }
+        $this->assertInstanceOf(
+            Conflict::class,
+            $doubleConvertException,
+            'Re-converting an already-converted Lead with duplicate Account/Contact must throw Conflict (409).'
+        );
+        $this->assertSame(409, $doubleConvertException->getCode());
+        $this->assertSame(1, $this->queryCount("SELECT COUNT(*) FROM account WHERE name = 'Double Convert Corp' AND deleted = 0"));
+        $this->assertSame(1, $this->queryCount("SELECT COUNT(*) FROM contact WHERE first_name = 'DoubleConv' AND last_name = 'LeadTarget' AND deleted = 0"));
+
+        $softDelLead = $adminLeadSvc->create((object) [
+            'firstName' => 'DeletedConv',
+            'lastName' => 'LeadTarget',
+            'status' => Lead::STATUS_NEW,
+        ], CreateParams::create())->getEntity();
+        $softDelLeadId = $softDelLead->getId();
+        $adminLeadSvc->delete($softDelLeadId, DeleteParams::create());
+
+        // Non-admin with Lead edit=all & Account create=yes attempting to convert a soft-deleted Lead -> NotFound (404).
+        // (Note: Admin Record\Service::getEntity() falls back to getEntityEvenDeleted(); non-admin tests active-only lookup.)
+        $this->authenticate('wf-neg-mid-convert');
+        $nonAdminConvertSvc = $this->getInjectableFactory()->create(ConvertService::class);
+        $deletedLeadConvertException = null;
+        try {
+            $nonAdminConvertSvc->convert(
+                $softDelLeadId,
+                ConvertValues::create()->with(Account::ENTITY_TYPE, (object) [Field::NAME => 'Deleted Lead Ghost Corp']),
+                new ConvertParams(skipDuplicateCheck: true)
+            );
+        } catch (NotFound $e) {
+            $deletedLeadConvertException = $e;
+        }
+        $this->assertInstanceOf(
+            NotFound::class,
+            $deletedLeadConvertException,
+            'Converting a soft-deleted Lead as non-admin must throw NotFound (404).'
+        );
+        $this->assertSame(404, $deletedLeadConvertException->getCode());
+        $this->assertSame(0, $this->queryCount("SELECT COUNT(*) FROM account WHERE name = 'Deleted Lead Ghost Corp'"));
+
+        // Admin converting a non-existent Lead ID -> NotFound (404) with 0 ghost Account rows.
+        $this->authenticate('wf-neg-admin');
+        $missingLeadConvertEx = null;
+        try {
+            $this->getInjectableFactory()->create(ConvertService::class)->convert(
+                'nonexistent-lead-id',
+                ConvertValues::create()->with(Account::ENTITY_TYPE, (object) [Field::NAME => 'Missing Lead Ghost Corp']),
+                new ConvertParams(skipDuplicateCheck: true)
+            );
+        } catch (NotFound $e) {
+            $missingLeadConvertEx = $e;
+        }
+        $this->assertInstanceOf(
+            NotFound::class,
+            $missingLeadConvertEx,
+            'Converting a non-existent Lead ID must throw NotFound (404).'
+        );
+        $this->assertSame(404, $missingLeadConvertEx->getCode());
+        $this->assertSame(0, $this->queryCount("SELECT COUNT(*) FROM account WHERE name = 'Missing Lead Ghost Corp'"));
+
+        // (j) delete=own denial on foreign Account & Contact (403 + deleted=0 intact) + own positive control.
+        $this->authenticate(null);
+        $deleteOwnUser = $this->createUser([
+            User::FIELD_USER_NAME => 'wf-neg-delete-own',
+            'lastName' => 'NegDeleteOwn',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+        $delOwnUserId = $deleteOwnUser->getId();
+        $ownDeletableAcct = $this->getEntityManager()->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Own Deletable Corp',
+            'assignedUserId' => $delOwnUserId,
+        ]);
+        $freshSvcContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+        $foreignProtectedAcct = $freshSvcContainer->getByClass(Account::class)->create((object) [
+            Field::NAME => 'Foreign Protected Corp',
+        ], CreateParams::create())->getEntity();
+        $foreignProtectedContact = $freshSvcContainer->getByClass(Contact::class)->create((object) [
+            'firstName' => 'ForeignProtected',
+            'lastName' => 'ContactTarget',
+        ], CreateParams::create())->getEntity();
+
+        try {
+            $this->authenticate('wf-neg-delete-own');
+            $delOwnSvcContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+
+            $foreignDeleteOwnAccountEx = null;
+            try {
+                $delOwnSvcContainer->getByClass(Account::class)->delete($foreignProtectedAcct->getId(), DeleteParams::create());
+            } catch (Forbidden $e) {
+                $foreignDeleteOwnAccountEx = $e;
+            }
+            $this->assertInstanceOf(Forbidden::class, $foreignDeleteOwnAccountEx, 'delete=own on foreign Account must throw Forbidden (403).');
+            $this->assertSame(403, $foreignDeleteOwnAccountEx->getCode());
+            $this->assertSame(0, $this->fetchDeletedFlag('account', $foreignProtectedAcct->getId()));
+
+            $foreignDeleteOwnContactEx = null;
+            try {
+                $delOwnSvcContainer->getByClass(Contact::class)->delete($foreignProtectedContact->getId(), DeleteParams::create());
+            } catch (Forbidden $e) {
+                $foreignDeleteOwnContactEx = $e;
+            }
+            $this->assertInstanceOf(Forbidden::class, $foreignDeleteOwnContactEx, 'delete=own on foreign Contact must throw Forbidden (403).');
+            $this->assertSame(403, $foreignDeleteOwnContactEx->getCode());
+            $this->assertSame(0, $this->fetchDeletedFlag('contact', $foreignProtectedContact->getId()));
+
+            // Positive control: deleting own Account succeeds.
+            $delOwnSvcContainer->getByClass(Account::class)->delete($ownDeletableAcct->getId(), DeleteParams::create());
+            $this->assertSame(1, $this->fetchDeletedFlag('account', $ownDeletableAcct->getId()));
+        } finally {
+            $this->authenticate(null);
+        }
     }
 
     /**

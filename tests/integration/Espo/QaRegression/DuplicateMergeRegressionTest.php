@@ -42,6 +42,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Entities\EmailAddress;
@@ -191,6 +192,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             ['+15559999999', '+15550000001', '+15557777777'],
             $mergedPhones
         );
+        $this->assertSingleActivePrimaryAddressRows(Contact::ENTITY_TYPE, $target->getId(), true, true);
     }
 
     /**
@@ -695,6 +697,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             ['+15559999911', '+15550000011'],
             $promotedPhones
         );
+        $this->assertSingleActivePrimaryAddressRows(Contact::ENTITY_TYPE, $emptyTarget->getId(), true, true);
     }
 
     /**
@@ -783,6 +786,55 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             )->getEntity();
 
             $this->assertNotSame($created->getId(), $distinct->getId());
+
+            // Soft-deleting the distinct record must allow recreating the same name without 409 Conflict.
+            $service->delete($distinct->getId(), DeleteParams::create());
+            $recreatedAfterDelete = $service->create(
+                (object) [Field::NAME => $name . ' Distinct'],
+                CreateParams::create()
+            )->getEntity();
+            $this->assertNotSame($distinct->getId(), $recreatedAfterDelete->getId());
+            $this->assertSame(
+                1,
+                $this->queryCount("SELECT COUNT(*) FROM `$tableName` WHERE name = '{$name} Distinct' AND deleted = 0"),
+                "Recreating soft-deleted $entityType name must yield exactly 1 active row."
+            );
+        }
+
+        // Negative ACL: non-admin creating a duplicate Role / PortalRole / Team must receive 403 Forbidden
+        // BEFORE duplicate check (never leaking existence via 409 ConflictSilent).
+        $this->createUser([
+            User::FIELD_USER_NAME => 'dup-role-nonadmin',
+            'lastName' => 'DupRoleNonAdmin',
+        ], [
+            'data' => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+        try {
+            $this->authenticate('dup-role-nonadmin');
+            $nonAdminSvcContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+            foreach ($entitySpecs as [$entityClass, $entityType, $tableName, $name]) {
+                $nonAdminEx = null;
+                try {
+                    $nonAdminSvcContainer->getByClass($entityClass)->create(
+                        (object) [Field::NAME => $name],
+                        CreateParams::create()
+                    );
+                } catch (Forbidden $e) {
+                    $nonAdminEx = $e;
+                }
+                $this->assertInstanceOf(
+                    Forbidden::class,
+                    $nonAdminEx,
+                    "Non-admin creating duplicate $entityType '$name' must receive 403 Forbidden before 409 duplicate check."
+                );
+                $this->assertSame(403, $nonAdminEx->getCode());
+            }
+        } finally {
+            $this->authenticate(null);
         }
     }
 
@@ -1443,6 +1495,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $allMultiEmails,
             'Multi-source merge must preserve all 3 emails across target and both sources.'
         );
+        $this->assertSingleActivePrimaryAddressRows(Contact::ENTITY_TYPE, $multiTargetId, true, false);
     }
 
     /**
@@ -1756,6 +1809,36 @@ class DuplicateMergeRegressionTest extends BaseTestCase
     private function assertSafeTable(string $table): void
     {
         $this->assertMatchesRegularExpression('/^[a-z_]+$/', $table);
+    }
+
+    private function assertSingleActivePrimaryAddressRows(
+        string $entityType,
+        string $entityId,
+        bool $checkEmail,
+        bool $checkPhone,
+    ): void {
+        $this->assertMatchesRegularExpression('/^[A-Za-z0-9_]+$/', $entityType);
+        $this->assertSafeId($entityId);
+
+        if ($checkEmail) {
+            $this->assertSame(
+                1,
+                $this->queryCount(
+                    "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = '$entityType' AND entity_id = '$entityId' AND `primary` = 1 AND deleted = 0"
+                ),
+                "Expected exactly 1 active primary row in entity_email_address for $entityType:$entityId after merge."
+            );
+        }
+
+        if ($checkPhone) {
+            $this->assertSame(
+                1,
+                $this->queryCount(
+                    "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = '$entityType' AND entity_id = '$entityId' AND `primary` = 1 AND deleted = 0"
+                ),
+                "Expected exactly 1 active primary row in entity_phone_number for $entityType:$entityId after merge."
+            );
+        }
     }
 
     private function assertSafeId(string $id): void

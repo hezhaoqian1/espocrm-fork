@@ -5352,7 +5352,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -25008,6 +25008,194 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T101-AUDIT-6101' -Name 'AUDIT-6101 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T102-AUDIT-6201:
+#   Q62-01: BUG-60 V2 strips case-insensitive TEMP/TMP/TMPDIR keys (e.g., Windows Temp/Tmp) from $loopChildEnv before setting $loopTmpDir.
+#   Q62-02: BUG-61 V2 mutates readable lastName alongside password and requires $optResult !== null && ($optResult->values->lastName ?? null) === $origLastName in $v2PosOk.
+#   Q62-03: BUG-61 V3 filters ImportError by TYPE_VALIDATION, verifies rowIndex covers [2,3,4] & getCountCreated()===1 when !v3Repro; BUG-61 V4 adds owned-Account ACTION_UPDATE positive control and uniform rejection outcomes; BUG-20 grants Account read=all for Template Mandatory ACL alignment.
+#   Q62-04: TimezoneDateFilterRegressionTest removes brittle <4s sleep() and unverified 3rd fallback in runWithoutMidnightRollover/Multiple, adds NY DST spring-forward/fall-back all-day checks + Meeting read=own negative ACL date-filter check.
+#   Q62-05: DuplicateMergeRegressionTest adds raw SQL COUNT(*)=1 for primary=1 AND deleted=0 on entity_email_address & entity_phone_number after merges + soft-deleted recreate and non-admin 403-before-409 negative checks in testDuplicateCheckForRolePortalRoleAndTeam.
+#   Q62-06: UserWorkflowSequenceRegressionTest tightens mid-conversion orphan Account check (0 linked account_contact rows) + adds double-convert Lead, soft-deleted Lead convert (404), and delete=own foreign denial (403 + deleted=0); docs/QA.md updated to 102 checks.
+try {
+    $t102Dir = Join-Path $tmpRoot ("qa-harness-t102-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t102Dir -Force | Out-Null
+    try {
+        $vlbPath102 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $vlbSrc102 = Get-Content -LiteralPath $vlbPath102 -Raw -Encoding UTF8
+
+        # Q62-01: BUG-60 V2 case-insensitive TEMP/TMP/TMPDIR stripping in $loopChildEnv
+        $q6201Fail = [System.Collections.Generic.List[string]]::new()
+        $b60M102 = [regex]::Match($vlbSrc102, '(?s)function\s+runBug60PipelineOAuthForUpdateDrainAndEmailBodyPlainResurrection\b.*?(?=\r?\nfunction\s+runBug61)')
+        if (-not $b60M102.Success) {
+            $q6201Fail.Add('bug60-fn-not-found')
+        }
+        else {
+            $b60Body = $b60M102.Value
+            if ($b60Body -notmatch 'reproStripCaseInsensitiveTempEnvKeys|strtoupper\(\s*\(string\)\s*\$[A-Za-z_][A-Za-z0-9_]*\s*\)') {
+                $q6201Fail.Add('bug60-missing-case-insensitive-temp-strip')
+            }
+            if ($vlbSrc102 -match 'function\s+reproStripCaseInsensitiveTempEnvKeys\b') {
+                $probe6201 = Join-Path $t102Dir 'probe6201.php'
+                $probeCode6201 = @'
+<?php
+declare(strict_types=1);
+$src = file_get_contents($argv[1]);
+if (!is_string($src)) { fwrite(STDERR, "read-fail\n"); exit(2); }
+if (!preg_match('/function\s+reproStripCaseInsensitiveTempEnvKeys\b.*?^\}/ms', $src, $m)) {
+    fwrite(STDERR, "fn-not-found\n"); exit(3);
+}
+eval($m[0]);
+$in = ['Temp' => 'C:\\old-temp', 'Tmp' => 'C:\\old-tmp', 'tmpdir' => 'C:\\old-tmpdir', 'TEMP' => 'C:\\OLD', 'PATH' => 'C:\\bin'];
+$out = reproStripCaseInsensitiveTempEnvKeys($in);
+$out['TEMP'] = 'D:\\qa-tmp';
+$out['TMP'] = 'D:\\qa-tmp';
+$out['TMPDIR'] = 'D:\\qa-tmp';
+$tempKeys = [];
+foreach ($out as $k => $v) {
+    if (in_array(strtoupper((string) $k), ['TEMP', 'TMP', 'TMPDIR'], true)) {
+        $tempKeys[(string) $k] = (string) $v;
+    }
+}
+echo json_encode(['tempKeys' => $tempKeys, 'pathPreserved' => ($out['PATH'] ?? '') === 'C:\\bin']);
+'@
+                [System.IO.File]::WriteAllText($probe6201, $probeCode6201, [System.Text.UTF8Encoding]::new($false))
+                $prevN102 = $PSNativeCommandUseErrorActionPreference
+                try {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    $pOut102 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe6201 $vlbPath102 2>&1) -join "`n").Trim()
+                    $pEc102 = $LASTEXITCODE
+                }
+                finally { $PSNativeCommandUseErrorActionPreference = $prevN102 }
+                if ($pEc102 -ne 0 -or $pOut102.IndexOf('{') -lt 0) {
+                    $q6201Fail.Add("probe6201-failed(ec=$pEc102,out=$pOut102)")
+                }
+                else {
+                    $pObj = $pOut102.Substring($pOut102.IndexOf('{')) | ConvertFrom-Json
+                    $kNames = @($pObj.tempKeys.PSObject.Properties.Name)
+                    if ($kNames.Count -ne 3 -or ($kNames -ccontains 'Temp') -or ($kNames -ccontains 'Tmp') -or ($kNames -ccontains 'tmpdir')) {
+                        $q6201Fail.Add("stale-mixed-case-temp-keys-remained([$($kNames -join ',')])")
+                    }
+                    if (-not $pObj.pathPreserved) { $q6201Fail.Add('path-env-clobbered') }
+                }
+            }
+            else {
+                $q6201Fail.Add('missing-reproStripCaseInsensitiveTempEnvKeys-helper')
+            }
+        }
+        $q6201Ok = ($q6201Fail.Count -eq 0)
+
+        # Q62-02: BUG-61 V2 readable lastName positive control on OptimisticProcessor
+        $q6202Fail = [System.Collections.Generic.List[string]]::new()
+        $b61M102 = [regex]::Match($vlbSrc102, '(?s)function\s+runBug61OptimisticConflictAndImportFloatLikeAclBypass\b.*?(?=\r?\n/\*\*|\r?\nfunction\s+runBug62|\z)')
+        if (-not $b61M102.Success) {
+            $q6202Fail.Add('bug61-fn-not-found')
+        }
+        else {
+            $b61Body = $b61M102.Value
+            if ($b61Body -notmatch "set\(\s*'lastName'") { $q6202Fail.Add('bug61-v2-missing-lastName-mutation') }
+            if ($b61Body -notmatch '\$optResult\s*!==\s*null' -or $b61Body -notmatch '\$optResult->values->lastName') {
+                $q6202Fail.Add('bug61-v2-posOk-missing-optResult-lastName-assertion')
+            }
+        }
+        $q6202Ok = ($q6202Fail.Count -eq 0)
+
+        # Q62-03: BUG-61 V3 TYPE_VALIDATION + rowIndex [2,3,4] + countCreated===1, V4 owned-Account ACTION_UPDATE positive control + uniform rejection, BUG-20 Account read=all
+        $q6203Fail = [System.Collections.Generic.List[string]]::new()
+        if (-not $b61M102.Success) {
+            $q6203Fail.Add('bug61-fn-not-found')
+        }
+        else {
+            $b61Body = $b61M102.Value
+            if ($b61Body -notmatch 'ImportError::TYPE_VALIDATION') { $q6203Fail.Add('bug61-v3-missing-TYPE_VALIDATION-filter') }
+            if ($b61Body -notmatch 'v3ValidationRowIndexes' -or $b61Body -notmatch 'getCountCreated\(\)' -or $b61Body -notmatch '\$v3CreatedCount\s*===\s*1') {
+                $q6203Fail.Add('bug61-v3-missing-rowIndex-234-or-countCreated-check')
+            }
+            if ($b61Body -notmatch 'v4OwnUpdatePosOk' -or $b61Body -notmatch 'v4AllowedUniformTypes') {
+                $q6203Fail.Add('bug61-v4-missing-own-update-positive-control-or-uniform-outcomes')
+            }
+        }
+        $b20M102 = [regex]::Match($vlbSrc102, '(?s)function\s+runBug20ImportRunIdleCreatedBySystem\b.*?(?=\r?\nfunction\s+runBug21)')
+        if (-not $b20M102.Success -or $b20M102.Value -notmatch 'Account::ENTITY_TYPE\s*=>\s*\[[^\]]*Table::ACTION_READ\s*=>\s*Table::LEVEL_ALL') {
+            $q6203Fail.Add('bug20-missing-Account-read-all-for-Template-Mandatory-filter')
+        }
+        $q6203Ok = ($q6203Fail.Count -eq 0)
+
+        # Q62-04: TimezoneDateFilterRegressionTest remove <4s sleep & unverified 3rd fallback, add NY DST spring/fall all-day + Meeting read=own negative ACL
+        $q6204Fail = [System.Collections.Generic.List[string]]::new()
+        $tzPath102 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\TimezoneDateFilterRegressionTest.php'
+        $tzSrc102 = Get-Content -LiteralPath $tzPath102 -Raw -Encoding UTF8
+        if ($tzSrc102 -match '\bsleep\s*\(\s*\$secUntilMidnight') { $q6204Fail.Add('tz-still-uses-brittle-midnight-sleep') }
+        $rnmM102 = [regex]::Match($tzSrc102, '(?s)private\s+function\s+runWithoutMidnightRollover\b.*?(?=\r?\n\s*private\s+function\s+runWithoutMidnightRolloverMultiple)')
+        if (-not $rnmM102.Success -or $rnmM102.Value -notmatch 'throw\s+new\s+RuntimeException' -or $rnmM102.Value -match 'return\s+\$callback\(new\s+DateTimeImmutable') {
+            $q6204Fail.Add('tz-runWithoutMidnightRollover-still-has-unverified-fallback')
+        }
+        $rnmMultM102 = [regex]::Match($tzSrc102, '(?s)private\s+function\s+runWithoutMidnightRolloverMultiple\b.*?(?=\r?\n\s*/\*\*|\r?\n\s*private\s+function\s+findMeetingIdsUsingAuthenticatedTodaysFilter)')
+        if (-not $rnmMultM102.Success -or $rnmMultM102.Value -notmatch 'throw\s+new\s+RuntimeException' -or $rnmMultM102.Value -match 'return\s+\$callback\(\)') {
+            $q6204Fail.Add('tz-runWithoutMidnightRolloverMultiple-still-has-unverified-fallback')
+        }
+        if ($tzSrc102 -notmatch '2026-03-08' -or $tzSrc102 -notmatch '2026-11-01') {
+            $q6204Fail.Add('tz-missing-ny-dst-spring-forward-or-fall-back-allday')
+        }
+        if ($tzSrc102 -notmatch 'testDateFilterEnforcesRecordLevelReadOwnAcl') {
+            $q6204Fail.Add('tz-missing-meeting-read-own-negative-acl-date-filter-test')
+        }
+        $q6204Ok = ($q6204Fail.Count -eq 0)
+
+        # Q62-05: DuplicateMergeRegressionTest raw SQL primary=1 COUNT(*)=1 + soft-deleted recreate & non-admin 403-before-409
+        $q6205Fail = [System.Collections.Generic.List[string]]::new()
+        $dmPath102 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\DuplicateMergeRegressionTest.php'
+        $dmSrc102 = Get-Content -LiteralPath $dmPath102 -Raw -Encoding UTF8
+        if ($dmSrc102 -notmatch 'assertSingleActivePrimaryAddressRows') {
+            $q6205Fail.Add('dm-missing-assertSingleActivePrimaryAddressRows-helper')
+        }
+        else {
+            $helperCalls102 = ([regex]::Matches($dmSrc102, '\$this->assertSingleActivePrimaryAddressRows\(')).Count
+            if ($helperCalls102 -lt 3) { $q6205Fail.Add("dm-primary-sql-helper-called-lt-3(count=$helperCalls102)") }
+        }
+        $dupRoleM102 = [regex]::Match($dmSrc102, '(?s)public\s+function\s+testDuplicateCheckForRolePortalRoleAndTeam\b.*?(?=\r?\n\s*/\*\*|\r?\n\s*public\s+function\s+)')
+        if (-not $dupRoleM102.Success) {
+            $q6205Fail.Add('dm-testDuplicateCheckForRolePortalRoleAndTeam-not-found')
+        }
+        else {
+            if ($dupRoleM102.Value -notmatch 'delete\(' -or $dupRoleM102.Value -notmatch 'recreatedAfterDelete') {
+                $q6205Fail.Add('dm-role-dup-missing-soft-deleted-recreate-check')
+            }
+            if ($dupRoleM102.Value -notmatch 'Forbidden::class' -or $dupRoleM102.Value -notmatch '403') {
+                $q6205Fail.Add('dm-role-dup-missing-nonadmin-403-before-409-check')
+            }
+        }
+        $q6205Ok = ($q6205Fail.Count -eq 0)
+
+        # Q62-06: UserWorkflowSequenceRegressionTest orphan account_contact=0 + double-convert Lead + deleted Lead 404 + delete=own foreign 403 + docs102
+        $q6206Fail = [System.Collections.Generic.List[string]]::new()
+        $uwPath102 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\UserWorkflowSequenceRegressionTest.php'
+        $uwSrc102 = Get-Content -LiteralPath $uwPath102 -Raw -Encoding UTF8
+        if ($uwSrc102 -notmatch 'midAccountLinkRows' -or $uwSrc102 -notmatch 'account_contact') {
+            $q6206Fail.Add('uw-missing-mid-conversion-zero-account_contact-check')
+        }
+        if ($uwSrc102 -notmatch 'doubleConvertException' -or $uwSrc102 -notmatch 'deletedLeadConvertException' -or $uwSrc102 -notmatch 'foreignDeleteOwnAccountEx') {
+            $q6206Fail.Add('uw-missing-lead-double-convert-or-deleted-lead-or-delete-own-negative-checks')
+        }
+        $qaDoc102 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        if ($qaDoc102 -notmatch '(?:10[2-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[2-9]|1[1-9][0-9])`?') {
+            $q6206Fail.Add('qa-doc-missing-102-count')
+        }
+        $q6206Ok = ($q6206Fail.Count -eq 0)
+
+        $ok102 = $q6201Ok -and $q6202Ok -and $q6203Ok -and $q6204Ok -and $q6205Ok -and $q6206Ok
+        Add-HarnessTestResult `
+            -Id 'T102-AUDIT-6201' `
+            -Name 'AUDIT-6201 Q62-01..Q62-06 (BUG-60 Windows case-insensitive TEMP strip; BUG-61 V2 lastName pos-ctrl, V3 TYPE_VALIDATION/rowIndex/countCreated, V4 owned-Account update pos-ctrl + BUG-20 Account read=all; TimezoneDateFilter DST/ACL/midnight; DuplicateMerge primary=1 SQL & Role/PortalRole/Team soft-delete+403; UserWorkflow orphan/double-convert/deleted-Lead/delete=own & docs102)' `
+            -Passed $ok102 `
+            -Detail "q6201=$q6201Ok([$($q6201Fail -join ';')]), q6202=$q6202Ok([$($q6202Fail -join ';')]), q6203=$q6203Ok([$($q6203Fail -join ';')]), q6204=$q6204Ok([$($q6204Fail -join ';')]), q6205=$q6205Ok([$($q6205Fail -join ';')]), q6206=$q6206Ok([$($q6206Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t102Dir) { Remove-Item -LiteralPath $t102Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T102-AUDIT-6201' -Name 'AUDIT-6201 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

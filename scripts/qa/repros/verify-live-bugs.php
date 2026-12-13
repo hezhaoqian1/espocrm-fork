@@ -8037,6 +8037,11 @@ function runBug20ImportRunIdleCreatedBySystem(
                 Table::ACTION_READ => Table::LEVEL_OWN,
                 Table::ACTION_EDIT => Table::LEVEL_OWN,
             ],
+            // Template\AccessControlFilters\Mandatory filters by target entityType ('Account' in CSV rows),
+            // so grant Account read=all so ACTION_UPDATE with SelectBuilder::withAccessControlFilter() stays authorized.
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
             ImportEntity::ENTITY_TYPE => true,
         ],
     );
@@ -26185,6 +26190,30 @@ function runBug59NotificationNonNoteStreamOraclesAndPrepareNoteRelatedLeak(
 }
 
 /**
+ * Strip all case-insensitive TEMP/TMP/TMPDIR keys (e.g., Windows 'Temp'/'Tmp') from an
+ * environment array before setting canonical uppercase keys for proc_open().
+ *
+ * @param array<int|string, mixed> $env
+ * @return array<string, string>
+ */
+function reproStripCaseInsensitiveTempEnvKeys(array $env): array
+{
+    $clean = [];
+    foreach ($env as $key => $val) {
+        $keyStr = (string) $key;
+        $upper = strtoupper($keyStr);
+        if ($upper === 'TEMP' || $upper === 'TMP' || $upper === 'TMPDIR') {
+            continue;
+        }
+        if (is_scalar($val)) {
+            $clean[$keyStr] = (string) $val;
+        }
+    }
+
+    return $clean;
+}
+
+/**
  * BUG-60: Pipeline\MoveService::reOrder() lazy undrained FOR UPDATE (V1),
  * OAuth\TokensProvider::get() RFC 6749 §6 omitted refresh_token wipe (V2), and
  * Entities\Email computed-attribute clear() ignore & partial-load bodyPlain resurrection (V3).
@@ -26404,10 +26433,8 @@ PHP;
             '-d', 'session.save_path=' . $loopTmpDir,
             $serverScript,
         ];
-        $loopChildEnv = getenv();
-        if (!is_array($loopChildEnv)) {
-            $loopChildEnv = [];
-        }
+        $rawChildEnv = getenv();
+        $loopChildEnv = reproStripCaseInsensitiveTempEnvKeys(is_array($rawChildEnv) ? $rawChildEnv : []);
         $loopChildEnv['TEMP'] = $loopTmpDir;
         $loopChildEnv['TMP'] = $loopTmpDir;
         $loopChildEnv['TMPDIR'] = $loopTmpDir;
@@ -26751,15 +26778,22 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     $loadedUser = $em->getRDBRepositoryByClass(User::class)->getById($v1User->getId());
     $origHashRaw = $loadedUser instanceof User ? $loadedUser->get('password') : null;
     $origHash = is_string($origHashRaw) ? $origHashRaw : '';
-    $v2PosOk = $loadedUser instanceof User && str_starts_with($origHash, '$');
-
+    $origLastNameRaw = $loadedUser instanceof User ? $loadedUser->get('lastName') : null;
+    $origLastName = is_string($origLastNameRaw) ? $origLastNameRaw : '';
+    $v2PosOk = false;
     $v2LeakedHash = false;
-    if ($loadedUser instanceof User) {
+    if ($loadedUser instanceof User && str_starts_with($origHash, '$') && $origLastName !== '') {
         $loadedUser->setFetched('versionNumber', 2);
+        // Mutate readable lastName alongside password so OptimisticProcessor MUST emit a non-null conflict
+        // carrying lastName === $origLastName (preventing a vacuous null return from faking FIXED).
+        $loadedUser->set('lastName', 'BUG61_V2_CONFLICT_LASTNAME');
         $loadedUser->set('password', 'bug61-new-password-attempt');
         /** @var OptimisticProcessor $optProcessor */
         $optProcessor = $setupApp->getInjectableFactory()->create(OptimisticProcessor::class);
         $optResult = $optProcessor->process($loadedUser, 1);
+        $v2PosOk = $optResult !== null
+            && property_exists($optResult->values, 'lastName')
+            && $optResult->values->lastName === $origLastName;
         if (
             $optResult !== null
             && property_exists($optResult->values, 'password')
@@ -26837,12 +26871,27 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         );
     $v3Result = $v3Import->run();
     $v3ImportId = $v3Result->getId();
-    $v3ErrorCount = 0;
+    $v3CreatedCount = $v3Result->getCountCreated();
+    $v3ValidationRowIndexes = [];
     if (is_string($v3ImportId) && $v3ImportId !== '') {
-        $v3ErrorCount = $em->getRDBRepositoryByClass(ImportError::class)
-            ->where(['importId' => $v3ImportId])
-            ->count();
+        $v3ErrRows = $em->getRDBRepositoryByClass(ImportError::class)
+            ->where([
+                'importId' => $v3ImportId,
+                'type' => ImportError::TYPE_VALIDATION,
+            ])
+            ->order('rowIndex')
+            ->find();
+        foreach ($v3ErrRows as $v3ErrRow) {
+            $v3RowIdx = $v3ErrRow->get('rowIndex');
+            if (is_int($v3RowIdx)) {
+                $v3ValidationRowIndexes[] = $v3RowIdx;
+            }
+        }
     }
+    $v3ErrorCount = count($v3ValidationRowIndexes);
+    $v3CoversAllBadRows = in_array(2, $v3ValidationRowIndexes, true)
+        && in_array(3, $v3ValidationRowIndexes, true)
+        && in_array(4, $v3ValidationRowIndexes, true);
 
     /** @return array{exists: bool, amount: ?float} */
     $inspectOpp = static function (string $oppName) use ($em): array {
@@ -26875,9 +26924,37 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
 
     $v3PosOk = $v3ValidRow['exists'] && $v3ValidAmt !== null && abs($v3ValidAmt - 1234.56) < 0.001;
     $v3Repro = $v3MultiExists || $v3AlphaExists || $v3SpaceExists;
-    $v3OutcomeOk = $v3Repro || ($v3ErrorCount >= 3);
+    $v3OutcomeOk = $v3Repro || ($v3CoversAllBadRows && $v3CreatedCount === 1);
 
     // V4: updateBy description* blind SQL LIKE exfil oracle bypassing Account read=own & description read=no
+    // Positive control: owned Account ACTION_UPDATE by valid 'name' MUST succeed for $impLoggedUser
+    // (proving ACTION_UPDATE itself works and uniform rejection of 'description*' is not a broken no-op).
+    $ownAcctV4 = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG61 Own Account Control',
+        'website' => 'https://old-v4.example.test',
+        'assignedUserId' => $impUser->getId(),
+    ]);
+    $v4OwnCsv = "name,website\nBUG61 Own Account Control,https://updated-v4.example.test\n";
+    $v4OwnAtt = reproCreateCsvAttachment($impEm, 'bug61-own-update-ctrl.csv', $v4OwnCsv);
+    /** @var ImportTool $v4OwnImport */
+    $v4OwnImport = $impApp->getInjectableFactory()->create(ImportTool::class);
+    $v4OwnResult = $v4OwnImport
+        ->setUser($impLoggedUser)
+        ->setEntityType(Account::ENTITY_TYPE)
+        ->setAttributeList(['name', 'website'])
+        ->setAttachmentId($v4OwnAtt->getId())
+        ->setParams(
+            ImportParams::create()
+                ->withAction(ImportParams::ACTION_UPDATE)
+                ->withHeaderRow(true)
+                ->withUpdateBy([0])
+        )
+        ->run();
+    $reloadedOwnAcctV4 = $em->getRDBRepositoryByClass(Account::class)->getById($ownAcctV4->getId());
+    $v4OwnUpdatePosOk = $v4OwnResult->getCountUpdated() === 1
+        && $reloadedOwnAcctV4 instanceof Account
+        && $reloadedOwnAcctV4->get('website') === 'https://updated-v4.example.test';
+
     $victimAcct = $em->createEntity(Account::ENTITY_TYPE, [
         'name' => 'BUG61 Victim Account',
         'description' => 'BUG61_SECRET_ORACLE_TOKEN_XYZ',
@@ -26890,12 +26967,13 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     if ($victimAcctId === '') {
         throw new RuntimeException('BUG-61 setup failed: victim Account has empty ID.');
     }
-    $v4PosOk = false;
+    $v4VictimReadBlocked = false;
     try {
         $impAcctSvc->read($victimAcctId, ReadParams::create());
     } catch (Forbidden) {
-        $v4PosOk = true;
+        $v4VictimReadBlocked = true;
     }
+    $v4PosOk = $v4VictimReadBlocked && $v4OwnUpdatePosOk;
 
     $v4Csv = "description\n"
         . "%BUG61_SECRET_ORACLE_TOKEN%\n"
@@ -26951,8 +27029,14 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
         $v4Row0Type = $v4ErrorTypes[1] ?? 'NONE';
         $v4Row1Type = $v4ErrorTypes[2] ?? 'NONE';
         $v4Repro = ($v4Row0Type !== $v4Row1Type) || ($v4UpdatedCount > 0) || !$v4VictimUntouched;
+        $v4AllowedUniformTypes = [
+            ImportError::TYPE_NOT_FOUND,
+            ImportError::TYPE_NO_ACCESS,
+            ImportError::TYPE_VALIDATION,
+            'NONE',
+        ];
         $v4OutcomeOk = $v4Repro
-            || ($v4Row0Type === ImportError::TYPE_NOT_FOUND && $v4Row1Type === ImportError::TYPE_NOT_FOUND);
+            || ($v4Row0Type === $v4Row1Type && in_array($v4Row0Type, $v4AllowedUniformTypes, true));
     }
 
     $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk && $v3OutcomeOk && $v4OutcomeOk;

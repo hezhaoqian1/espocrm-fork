@@ -173,13 +173,6 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
         foreach (self::TARGET_TIMEZONES as $tzName) {
             $tz = new DateTimeZone($tzName);
 
-            // Avoid running inside the final 3 seconds before local midnight where today 23:59:59 could elapse.
-            $nowProbe = new DateTimeImmutable('now', $tz);
-            $secUntilMidnight = $nowProbe->setTime(23, 59, 59)->getTimestamp() - $nowProbe->getTimestamp();
-            if ($secUntilMidnight >= 0 && $secUntilMidnight < 4) {
-                sleep($secUntilMidnight + 2);
-            }
-
             [$matchedZero, $matchedTwo, $pastIds, $todayEndId, $tomorrowIds] = $this->runWithoutMidnightRollover(
                 $tz,
                 function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
@@ -1042,6 +1035,64 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $this->assertSame('2026-01-15 05:00:00', $reloadedNy->get(Meeting::FIELD_DATE_START));
             $this->assertSame('2026-01-16 05:00:00', $reloadedNy->get(Meeting::FIELD_DATE_END));
 
+            // 1b. America/New_York DST spring-forward day (2026-03-08, EST UTC-5 -> EDT UTC-4) + next EDT day (2026-03-09):
+            //     dateStart is strictly 05:00:00Z (EST); dateEnd is 04:00:00Z on DST-aware hardening (23h) or
+            //     05:00:00Z on unpatched 10.1.4 (UTC +1 day), while post-transition 2026-03-09 is strictly 04:00:00Z..04:00:00Z.
+            $nySpringMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA All-Day Spring DST NY',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-03-08',
+                Meeting::FIELD_DATE_END_DATE => '2026-03-08',
+            ]);
+            $reloadedNySpring = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nySpringMeeting->getId());
+            $this->assertNotNull($reloadedNySpring);
+            $this->assertSame('2026-03-08 05:00:00', $reloadedNySpring->get(Meeting::FIELD_DATE_START));
+            $this->assertContains(
+                $reloadedNySpring->get(Meeting::FIELD_DATE_END),
+                ['2026-03-09 04:00:00', '2026-03-09 05:00:00'],
+                'Spring-forward NY all-day end must be 04:00:00Z (DST-aware hardening) or 05:00:00Z (10.1.4 UTC +1d).'
+            );
+
+            $nyEdtMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA All-Day Post-Spring EDT NY',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-03-09',
+                Meeting::FIELD_DATE_END_DATE => '2026-03-09',
+            ]);
+            $reloadedNyEdt = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nyEdtMeeting->getId());
+            $this->assertNotNull($reloadedNyEdt);
+            $this->assertSame('2026-03-09 04:00:00', $reloadedNyEdt->get(Meeting::FIELD_DATE_START));
+            $this->assertSame('2026-03-10 04:00:00', $reloadedNyEdt->get(Meeting::FIELD_DATE_END));
+
+            // 1c. America/New_York DST fall-back day (2026-11-01, EDT UTC-4 -> EST UTC-5) + next EST day (2026-11-02):
+            //     dateStart is strictly 04:00:00Z (EDT); dateEnd is 05:00:00Z on DST-aware hardening (25h) or
+            //     04:00:00Z on unpatched 10.1.4 (UTC +1 day), while post-transition 2026-11-02 is strictly 05:00:00Z..05:00:00Z.
+            $nyFallMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA All-Day Fall DST NY',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-11-01',
+                Meeting::FIELD_DATE_END_DATE => '2026-11-01',
+            ]);
+            $reloadedNyFall = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nyFallMeeting->getId());
+            $this->assertNotNull($reloadedNyFall);
+            $this->assertSame('2026-11-01 04:00:00', $reloadedNyFall->get(Meeting::FIELD_DATE_START));
+            $this->assertContains(
+                $reloadedNyFall->get(Meeting::FIELD_DATE_END),
+                ['2026-11-02 05:00:00', '2026-11-02 04:00:00'],
+                'Fall-back NY all-day end must be 05:00:00Z (DST-aware hardening) or 04:00:00Z (10.1.4 UTC +1d).'
+            );
+
+            $nyEstMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA All-Day Post-Fall EST NY',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-11-02',
+                Meeting::FIELD_DATE_END_DATE => '2026-11-02',
+            ]);
+            $reloadedNyEst = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nyEstMeeting->getId());
+            $this->assertNotNull($reloadedNyEst);
+            $this->assertSame('2026-11-02 05:00:00', $reloadedNyEst->get(Meeting::FIELD_DATE_START));
+            $this->assertSame('2026-11-03 05:00:00', $reloadedNyEst->get(Meeting::FIELD_DATE_END));
+
             // 2. All-day Meeting under Asia/Tokyo (UTC+9): 2026-01-15 -> 2026-01-14 15:00:00Z..2026-01-15 15:00:00Z
             $this->setConfigParams(['timeZone' => 'Asia/Tokyo']);
             $this->getConfig()->update();
@@ -1220,6 +1271,95 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     }
 
     /**
+     * Negative ACL check: Meeting date filter (`between`) executed through Record\Service::find()
+     * as a `Meeting read=own` user must return ONLY the caller's own matching Meetings and exclude foreign
+     * Meetings inside the exact same date window.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testDateFilterEnforcesRecordLevelReadOwnAcl(): void
+    {
+        $owner = $this->createUser([
+            User::FIELD_USER_NAME => 'tz-acl-owner',
+            'lastName' => 'TzAclOwner',
+        ], [
+            'data' => [
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+        $other = $this->createUser([
+            User::FIELD_USER_NAME => 'tz-acl-other',
+            'lastName' => 'TzAclOther',
+        ], [
+            'data' => [
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+        $ownMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'QA TZ ACL Own Meeting',
+            Meeting::FIELD_DATE_START => '2026-06-15 10:00:00',
+            Meeting::FIELD_DATE_END => '2026-06-15 11:00:00',
+            'assignedUserId' => $owner->getId(),
+            'usersIds' => [$owner->getId()],
+        ]);
+        $foreignMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'QA TZ ACL Foreign Meeting',
+            Meeting::FIELD_DATE_START => '2026-06-15 10:30:00',
+            Meeting::FIELD_DATE_END => '2026-06-15 11:30:00',
+            'assignedUserId' => $other->getId(),
+            'usersIds' => [$other->getId()],
+        ]);
+
+        try {
+            $this->authenticate('tz-acl-owner');
+            $service = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Meeting::class);
+
+            $result = $service->find(
+                SearchParams::create()->withWhere(
+                    WhereItem::fromRaw([
+                        'type' => WhereType::AND,
+                        'value' => [
+                            [
+                                'type' => WhereType::IN,
+                                'attribute' => 'id',
+                                'value' => [$ownMeeting->getId(), $foreignMeeting->getId()],
+                            ],
+                            [
+                                'type' => WhereType::BETWEEN,
+                                'attribute' => 'dateStart',
+                                'value' => ['2026-06-15 00:00:00', '2026-06-15 23:59:59'],
+                                'dateTime' => true,
+                                'timeZone' => 'UTC',
+                            ],
+                        ],
+                    ])
+                )
+            );
+
+            $ids = [];
+            foreach ($result->getCollection() as $m) {
+                $ids[] = $m->getId();
+            }
+
+            $this->assertSame(
+                [$ownMeeting->getId()],
+                $ids,
+                'Meeting read=own date filter must return only caller own Meeting and exclude foreign Meeting.'
+            );
+        } finally {
+            $this->authenticate(null);
+        }
+    }
+
+    /**
      * Guards against a midnight calendar-day rollover between test record creation and query build.
      *
      * @template T
@@ -1228,7 +1368,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
      */
     private function runWithoutMidnightRollover(DateTimeZone $tz, callable $callback): mixed
     {
-        for ($attempt = 0; $attempt < 2; $attempt++) {
+        for ($attempt = 0; $attempt < 5; $attempt++) {
             $nowBefore = new DateTimeImmutable('now', $tz);
             $result = $callback($nowBefore);
             $nowAfter = new DateTimeImmutable('now', $tz);
@@ -1238,7 +1378,9 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             }
         }
 
-        return $callback(new DateTimeImmutable('now', $tz));
+        throw new RuntimeException(
+            "Unable to complete callback without midnight rollover in timezone {$tz->getName()} after 5 attempts."
+        );
     }
 
     /**
@@ -1251,7 +1393,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
      */
     private function runWithoutMidnightRolloverMultiple(array $timeZones, callable $callback): mixed
     {
-        for ($attempt = 0; $attempt < 2; $attempt++) {
+        for ($attempt = 0; $attempt < 5; $attempt++) {
             $datesBefore = array_map(
                 static fn (DateTimeZone $tz): string => (new DateTimeImmutable('now', $tz))->format('Y-m-d'),
                 $timeZones
@@ -1269,7 +1411,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             }
         }
 
-        return $callback();
+        throw new RuntimeException('Unable to complete callback without multi-timezone midnight rollover after 5 attempts.');
     }
 
     /**
