@@ -29,30 +29,50 @@
 
 namespace Espo\Core\Duplicate;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Select\SelectBuilderFactory;
-
+use Espo\Entities\User;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\WhereItem;
 use RuntimeException;
 
-class Finder
+class Finder implements Di\UserAware, Di\AclAware
 {
     private const LIMIT = 5;
 
     /** @var array<string, ?WhereBuilder<Entity>> */
     private array $whereBuilderMap = [];
 
+    private ?User $user = null;
+    private ?Acl $acl = null;
+
     public function __construct(
         private EntityManager $entityManager,
         private SelectBuilderFactory $selectBuilderFactory,
         private WhereBuilderFactory $whereBuilderFactory
     ) {}
+
+    public function setUser(User $user): void
+    {
+        $this->user = $user;
+        $this->whereBuilderMap = [];
+    }
+
+    public function setAcl(Acl $acl): void
+    {
+        $this->acl = $acl;
+        $this->whereBuilderMap = [];
+    }
 
     /**
      * Check whether an entity has a duplicate.
@@ -101,13 +121,62 @@ class Finder
             );
         }
 
-        $duplicate = $this->entityManager
-            ->getRDBRepository($entityType)
-            ->where($where)
-            ->select(Attribute::ID)
-            ->findOne();
+        try {
+            $selectBuilder = $this->selectBuilderFactory
+                ->create()
+                ->from($entityType);
 
-        return (bool) $duplicate;
+            if ($this->user !== null) {
+                $selectBuilder->forUser($this->user);
+            }
+
+            $baseQueryBuilder = $selectBuilder
+                ->withStrictAccessControl()
+                ->buildQueryBuilder()
+                ->select([Attribute::ID])
+                ->limit(0, self::LIMIT);
+        } catch (Forbidden) {
+            return false;
+        } catch (BadRequest $e) {
+            throw new RuntimeException($e->getMessage(), 0, $e);
+        }
+
+        $repository = $this->entityManager->getRDBRepository($entityType);
+
+        $query = (clone $baseQueryBuilder)
+            ->where($where)
+            ->build();
+
+        $candidateList = $repository->clone($query)->find();
+
+        /** @var list<string> $ids */
+        $ids = [];
+
+        foreach ($candidateList as $candidate) {
+            $ids[] = $candidate->getId();
+        }
+
+        if ($ids === []) {
+            return false;
+        }
+
+        if ($this->acl === null) {
+            return true;
+        }
+
+        $hydrated = $repository
+            ->clone($baseQueryBuilder->build())
+            ->select(['*'])
+            ->where([Attribute::ID => $ids])
+            ->find();
+
+        foreach ($hydrated as $candidate) {
+            if ($this->acl->tryCheck($candidate, Table::ACTION_READ)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -130,20 +199,28 @@ class Finder
         }
 
         try {
-            $baseQueryBuilder = $this->selectBuilderFactory
+            $selectBuilder = $this->selectBuilderFactory
                 ->create()
-                ->from($entityType)
+                ->from($entityType);
+
+            if ($this->user !== null) {
+                $selectBuilder->forUser($this->user);
+            }
+
+            $baseQueryBuilder = $selectBuilder
                 ->withStrictAccessControl()
                 ->buildQueryBuilder()
                 ->select([Attribute::ID])
                 ->limit(0, self::LIMIT);
-        } catch (Forbidden|BadRequest $e) {
+        } catch (Forbidden) {
+            return null;
+        } catch (BadRequest $e) {
             throw new RuntimeException($e->getMessage(), 0, $e);
         }
 
         $repository = $this->entityManager->getRDBRepository($entityType);
 
-        $query = $baseQueryBuilder
+        $query = (clone $baseQueryBuilder)
             ->where($where)
             ->build();
 
@@ -158,11 +235,30 @@ class Finder
             iterator_to_array($rdbBuilder->find())
         );
 
-        return $repository
+        $collection = $repository
             ->clone($baseQueryBuilder->build())
             ->select(['*'])
             ->where([Attribute::ID => $ids])
             ->find();
+
+        if ($this->acl === null) {
+            return $collection;
+        }
+
+        /** @var list<Entity> $readable */
+        $readable = [];
+
+        foreach ($collection as $item) {
+            if ($this->acl->tryCheck($item, Table::ACTION_READ)) {
+                $readable[] = $item;
+            }
+        }
+
+        if ($readable === []) {
+            return null;
+        }
+
+        return new EntityCollection($readable, $entityType);
     }
 
     private function getWhere(Entity $entity): ?WhereItem
@@ -185,6 +281,20 @@ class Finder
     {
         if (!$this->whereBuilderFactory->has($entityType)) {
             return null;
+        }
+
+        if ($this->user !== null || $this->acl !== null) {
+            $bindingBuilder = BindingContainerBuilder::create();
+
+            if ($this->user !== null) {
+                $bindingBuilder->bindInstance(User::class, $this->user);
+            }
+
+            if ($this->acl !== null) {
+                $bindingBuilder->bindInstance(Acl::class, $this->acl);
+            }
+
+            return $this->whereBuilderFactory->createWithBinding($entityType, $bindingBuilder->build());
         }
 
         return $this->whereBuilderFactory->create($entityType);

@@ -29,11 +29,16 @@
 
 namespace Espo\Tools\Stream\Api;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
+use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\EntityProvider;
 use Espo\Entities\Note;
 use Espo\Tools\Stream\MyReactionsService;
@@ -41,12 +46,19 @@ use Espo\Tools\Stream\MyReactionsService;
 /**
  * @noinspection PhpUnused
  */
-class PostMyReactions implements Action
+class PostMyReactions implements Action, Di\AclAware
 {
+    private ?Acl $acl = null;
+
     public function __construct(
         private EntityProvider $entityProvider,
         private MyReactionsService $myReactionsService,
     ) {}
+
+    public function setAcl(Acl $acl): void
+    {
+        $this->acl = $acl;
+    }
 
     public function process(Request $request): Response
     {
@@ -57,9 +69,21 @@ class PostMyReactions implements Action
             throw new BadRequest();
         }
 
-        $note = $this->entityProvider->getByClass(Note::class, $id);
+        if ($this->acl !== null && !$this->acl->checkScope(Note::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No access to note reactions.");
+        }
 
-        $this->myReactionsService->react($note, $type);
+        try {
+            $note = $this->entityProvider->getByClass(Note::class, $id);
+
+            $this->myReactionsService->react($note, $type);
+        } catch (NotFound|Forbidden $e) {
+            if ($this->acl !== null && !$this->acl->checkAdmin()) {
+                throw new Forbidden("No access to note reactions.");
+            }
+
+            throw $e;
+        }
 
         return ResponseComposer::json(true);
     }

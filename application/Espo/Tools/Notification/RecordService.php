@@ -2999,7 +2999,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             if (
                 !$acl->checkAdmin() &&
-                !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']))
+                (
+                    $entityType === User::ENTITY_TYPE ||
+                    !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+                    !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) ||
+                    !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']))
+                )
             ) {
                 return false;
             }

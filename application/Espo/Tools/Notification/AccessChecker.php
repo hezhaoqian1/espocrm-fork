@@ -1138,6 +1138,12 @@ class AccessChecker
             return false;
         }
 
+        $checkerKey = $user->isPortal() ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+
+        if (!empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]))) {
+            return false;
+        }
+
         return $aclManager->checkReadAll($user, $entityType);
     }
 

@@ -29,6 +29,9 @@
 
 namespace Espo\Classes\DuplicateWhereBuilders;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Di;
 use Espo\Core\Duplicate\WhereBuilder;
 
 use Espo\Core\Name\Field;
@@ -39,10 +42,32 @@ use Espo\ORM\Query\Part\WhereItem;
 /**
  * @implements WhereBuilder<Entity>
  */
-class Name implements WhereBuilder
+class Name implements WhereBuilder, Di\AclAware
 {
+    private ?Acl $acl = null;
+
+    public function setAcl(Acl $acl): void
+    {
+        $this->acl = $acl;
+    }
+
     public function build(Entity $entity): ?WhereItem
     {
+        if ($this->acl !== null) {
+            $entityType = $entity->getEntityType();
+            $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+            $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+            if (
+                !$this->acl->tryCheck($entityType, Table::ACTION_READ) ||
+                !$this->acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+                in_array(Field::NAME, $forbiddenFields, true) ||
+                in_array(Field::NAME, $forbiddenAttrs, true)
+            ) {
+                return null;
+            }
+        }
+
         if ($entity->get(Field::NAME)) {
             return Cond::equal(
                 Cond::column(Field::NAME),

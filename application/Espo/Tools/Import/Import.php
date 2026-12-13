@@ -39,6 +39,7 @@ use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
+use Espo\Core\Duplicate\Finder as DuplicateFinder;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
@@ -56,6 +57,7 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\ORM\Type\AttributeType;
@@ -119,6 +121,7 @@ class Import
     private ?string $entityType = null;
     private ?LinkCheck $linkCheck = null;
     private ?FieldValidationManager $userFieldValidationManager = null;
+    private ?DuplicateFinder $userDuplicateFinder = null;
     /** @var array<string, AssignmentChecker<Entity>> */
     private array $customAssignmentCheckerCache = [];
     /**
@@ -169,6 +172,7 @@ class Import
         $this->user = $user;
         $this->linkCheck = null;
         $this->userFieldValidationManager = null;
+        $this->userDuplicateFinder = null;
         $this->customAssignmentCheckerCache = [];
         $this->resetRunCaches();
 
@@ -745,7 +749,7 @@ class Import
 
             if ($isNew) {
                 if (!$params->skipDuplicateChecking()) {
-                    $isDuplicate = $recordService->checkIsDuplicate($entity);
+                    $isDuplicate = $this->checkIsDuplicateForUser($entity, $recordService);
                 }
             }
 
@@ -1339,32 +1343,91 @@ class Import
         return $this->phoneNumberSanitizer->sanitize($value, $params->getPhoneNumberCountry());
     }
 
+    private function checkIsDuplicateForUser(CoreEntity $entity, object $recordService): bool
+    {
+        if ($this->userDuplicateFinder === null) {
+            $userAcl = $this->aclManager->createUserAcl($this->user);
+
+            $binding = BindingContainerBuilder::create()
+                ->bindInstance(User::class, $this->user)
+                ->bindInstance(Acl::class, $userAcl)
+                ->build();
+
+            $this->userDuplicateFinder = $this->injectableFactory->createWithBinding(
+                DuplicateFinder::class,
+                $binding
+            );
+        }
+
+        if (method_exists($recordService, 'getDuplicateWhereClause')) {
+            /** @var ?array<mixed> $whereClause */
+            $whereClause = $recordService->getDuplicateWhereClause($entity, (object) []);
+
+            if (!$whereClause) {
+                return false;
+            }
+
+            return $this->userDuplicateFinder->checkByWhere($entity, WhereClause::fromRaw($whereClause));
+        }
+
+        return $this->userDuplicateFinder->check($entity);
+    }
+
     /**
      * @param non-empty-string $decimalMark
      */
     private function transformFloatString(string $decimalMark, string $value): ?string
     {
-        $a = explode($decimalMark, $value);
+        $trimmed = trim($value);
 
-        $left = $a[0];
-        $right = $a[1] ?? null;
-
-        $replaceList = [
-            ' ',
-            $decimalMark === '.' ? ',' : '.',
-        ];
-
-        $left = str_replace($replaceList, '', $left);
-
-        if (!is_numeric($left)) {
+        if ($trimmed === '') {
             return null;
         }
 
-        if ($right !== null) {
-            return $left . '.' . $right;
+        $parts = explode($decimalMark, $trimmed);
+
+        if (count($parts) > 2) {
+            return null;
         }
 
-        return $left;
+        $left = $parts[0];
+        $right = $parts[1] ?? null;
+
+        if ($right !== null && preg_match('/^\d+$/', $right) !== 1) {
+            return null;
+        }
+
+        $sign = '';
+
+        if ($left !== '' && ($left[0] === '-' || $left[0] === '+')) {
+            $sign = $left[0] === '-' ? '-' : '';
+            $left = substr($left, 1);
+        }
+
+        if ($left === '') {
+            if ($right === null) {
+                return null;
+            }
+
+            $leftDigits = '0';
+        } elseif (preg_match('/^\d+$/', $left) === 1) {
+            $leftDigits = $left;
+        } else {
+            $thousandSep = $decimalMark === '.' ? ',' : '.';
+            $groupPattern = '/^\d{1,3}(' . preg_quote($thousandSep, '/') . '| |\x{00A0})\d{3}(?:\1\d{3})*$/u';
+
+            if (preg_match($groupPattern, $left) !== 1) {
+                return null;
+            }
+
+            $leftDigits = str_replace([$thousandSep, ' ', "\u{00A0}"], '', $left);
+        }
+
+        if ($right !== null) {
+            return $sign . $leftDigits . '.' . $right;
+        }
+
+        return $sign . $leftDigits;
     }
 
     private function getFieldType(string $entityType, string $field): ?string

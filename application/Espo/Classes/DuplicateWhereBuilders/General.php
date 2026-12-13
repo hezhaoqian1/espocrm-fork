@@ -29,6 +29,9 @@
 
 namespace Espo\Classes\DuplicateWhereBuilders;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Di;
 use Espo\Core\Duplicate\WhereBuilder;
 use Espo\Core\Field\EmailAddressGroup;
 use Espo\Core\Field\PhoneNumberGroup;
@@ -47,21 +50,34 @@ use Espo\ORM\Type\AttributeType;
 /**
  * @implements WhereBuilder<CoreEntity>
  */
-class General implements WhereBuilder
+class General implements WhereBuilder, Di\AclAware
 {
+    private ?Acl $acl = null;
+
     public function __construct(
         private Metadata $metadata,
         private Defs $ormDefs,
         private Config $config
     ) {}
 
+    public function setAcl(Acl $acl): void
+    {
+        $this->acl = $acl;
+    }
+
     /**
      * @param CoreEntity $entity
      */
     public function build(Entity $entity): ?WhereItem
     {
+        $entityType = $entity->getEntityType();
+
+        if ($this->acl !== null && !$this->acl->tryCheck($entityType, Table::ACTION_READ)) {
+            return null;
+        }
+
         /** @var string[] $fieldList */
-        $fieldList = $this->metadata->get(['scopes', $entity->getEntityType(), 'duplicateCheckFieldList']) ?? [];
+        $fieldList = $this->metadata->get(['scopes', $entityType, 'duplicateCheckFieldList']) ?? [];
 
         $orBuilder = OrGroup::createBuilder();
 
@@ -87,11 +103,16 @@ class General implements WhereBuilder
         CoreEntity $entity,
         OrGroupBuilder $orBuilder
     ): bool {
+        $entityType = $entity->getEntityType();
 
         $type = $this->ormDefs
-            ->getEntity($entity->getEntityType())
+            ->getEntity($entityType)
             ->tryGetField($field)
             ?->getType();
+
+        if ($this->acl !== null && !$this->canReadDuplicateField($entityType, $field, $type)) {
+            return false;
+        }
 
         if ($type === FieldType::PERSON_NAME) {
             return $this->applyFieldPersonName($field, $entity, $orBuilder);
@@ -110,6 +131,60 @@ class General implements WhereBuilder
         }
 
         return false;
+    }
+
+    private function canReadDuplicateField(string $entityType, string $field, ?string $type): bool
+    {
+        if ($this->acl === null) {
+            return true;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        if (
+            !$this->acl->checkField($entityType, $field, Table::ACTION_READ) ||
+            in_array($field, $forbiddenFields, true) ||
+            in_array($field, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if ($type === FieldType::PERSON_NAME) {
+            $first = 'first' . ucfirst($field);
+            $last = 'last' . ucfirst($field);
+
+            foreach ([$first, $last] as $part) {
+                if (
+                    !$this->acl->checkField($entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if ($type === FieldType::EMAIL) {
+            if (
+                in_array($field . 'Data', $forbiddenAttrs, true) ||
+                in_array('emailAddresses', $forbiddenFields, true)
+            ) {
+                return false;
+            }
+        }
+
+        if ($type === FieldType::PHONE) {
+            if (
+                in_array($field . 'Numeric', $forbiddenAttrs, true) ||
+                in_array($field . 'Data', $forbiddenAttrs, true) ||
+                in_array('phoneNumbers', $forbiddenFields, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function applyFieldPersonName(

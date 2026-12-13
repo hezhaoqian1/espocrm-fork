@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Duplicate;
 
+use Espo\Core\Binding\BindingContainer;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\Metadata;
 
@@ -57,6 +58,21 @@ class WhereBuilderFactory
         }
 
         return $this->injectableFactory->create($className);
+    }
+
+    /**
+     * @return WhereBuilder<\Espo\ORM\Entity>
+     * @throws RuntimeException
+     */
+    public function createWithBinding(string $entityType, BindingContainer $bindingContainer): WhereBuilder
+    {
+        $className = $this->getClassName($entityType);
+
+        if (!$className) {
+            throw new RuntimeException("No duplicate-where-builder for '{$entityType}'.");
+        }
+
+        return $this->injectableFactory->createWithBinding($className, $bindingContainer);
     }
 
     /**

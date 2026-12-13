@@ -3844,10 +3844,11 @@ class ImportTest extends BaseTestCase
             'type' => User::TYPE_ADMIN,
         ]);
 
-        // Seed an existing Contact so a duplicate import flags a duplicate record.
+        // Seed an existing Contact owned/readable by noDeleteUser (Contact read=own) so duplicate detection flags a duplicate record.
         $seedContact = $em->createEntity(Contact::ENTITY_TYPE, [
             'firstName' => 'DupFirst',
             'lastName' => 'DupLast',
+            'assignedUserId' => $noDeleteUser->getId(),
         ]);
 
         // 1. User with Contact delete=no imports a duplicate Contact, then attempts revert() & removeDuplicates().
