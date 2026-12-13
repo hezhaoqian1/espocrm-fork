@@ -82,7 +82,7 @@ class EntityLookup
     public function findOne(string $address, ?array $order = null): ?Entity
     {
         if ($order) {
-            $this->internalRepository->getEntityByAddress($address, null, $order);
+            return $this->internalRepository->getEntityByAddress($address, null, $order);
         }
 
         return $this->internalRepository->getEntityByAddress($address);

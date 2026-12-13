@@ -30,6 +30,7 @@
 namespace Espo\Tools\EmailAddress\Api;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
@@ -61,6 +62,11 @@ class GetSearch implements Action
         }
 
         $entityType = $request->getQueryParam('entityType');
+
+        if (is_string($entityType)) {
+            $entityType = trim($entityType);
+        }
+
         $q = $request->getQueryParam('q');
         $onlyActual = $request->getQueryParam('onlyActual') === 'true';
         $maxSize = intval($request->getQueryParam('maxSize'));
@@ -69,8 +75,16 @@ class GetSearch implements Action
             throw new Forbidden("No 'create' access for Email.");
         }
 
-        if ($entityType && !$this->acl->checkScope($entityType, Acl\Table::ACTION_READ)) {
-            throw new Forbidden("No 'read' access for entity type.");
+        if ($entityType) {
+            try {
+                $hasEntityRead = $this->acl->checkScope($entityType, Acl\Table::ACTION_READ);
+            } catch (NotImplemented) {
+                $hasEntityRead = false;
+            }
+
+            if (!$hasEntityRead) {
+                throw new Forbidden("No 'read' access for entity type.");
+            }
         }
 
         if (is_string($q)) {
@@ -81,8 +95,11 @@ class GetSearch implements Action
             throw new BadRequest("No `q` parameter.");
         }
 
-        if (!$maxSize || $maxSize > self::ADDRESS_MAX_SIZE) {
-            $maxSize = $this->applicationConfig->getRecordsPerPage();
+        if ($maxSize <= 0 || $maxSize > self::ADDRESS_MAX_SIZE) {
+            $maxSize = min(
+                max(1, $this->applicationConfig->getRecordsPerPage()),
+                self::ADDRESS_MAX_SIZE
+            );
         }
 
         if ($entityType) {
