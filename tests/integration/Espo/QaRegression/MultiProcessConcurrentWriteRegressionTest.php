@@ -1006,9 +1006,10 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
                 'goFile' => $goFileB,
                 'resultFile' => $resultFileB,
                 // In sequentialRelease mode Process B stays paused at the barrier while Process A
-                // runs to completion; grant Process B a double barrier budget so Process A cannot starve it.
+                // runs to completion (up to BARRIER_TIMEOUT + PROCESS_TIMEOUT); provision Process B's
+                // barrier budget above A's full runtime so A cannot starve B under slow CI load.
                 'barrierTimeoutSeconds' => $sequentialRelease
-                    ? self::BARRIER_TIMEOUT_SECONDS * 2
+                    ? (int) ceil(self::BARRIER_TIMEOUT_SECONDS + self::PROCESS_TIMEOUT_SECONDS + 5)
                     : self::BARRIER_TIMEOUT_SECONDS,
             ]);
 
@@ -1028,8 +1029,12 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
                 $installDir
             );
 
-            $procA->setTimeout(self::PROCESS_TIMEOUT_SECONDS);
-            $procB->setTimeout($sequentialRelease ? self::PROCESS_TIMEOUT_SECONDS * 2 : self::PROCESS_TIMEOUT_SECONDS);
+            $procA->setTimeout(self::BARRIER_TIMEOUT_SECONDS + self::PROCESS_TIMEOUT_SECONDS);
+            $procB->setTimeout(
+                $sequentialRelease
+                    ? (self::BARRIER_TIMEOUT_SECONDS + (self::PROCESS_TIMEOUT_SECONDS * 2.0) + 10.0)
+                    : (self::BARRIER_TIMEOUT_SECONDS + self::PROCESS_TIMEOUT_SECONDS)
+            );
 
             $procA->start();
             $procB->start();
@@ -1102,10 +1107,22 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
                     ));
                 }
             } else {
-                // Release both child processes simultaneously.
+                // Release both child processes simultaneously and monitor both timeouts jointly.
                 $this->assertNotFalse(file_put_contents($goFileA, '1'));
 
                 try {
+                    while ($procA->isRunning() || $procB->isRunning()) {
+                        if ($procA->isRunning()) {
+                            $procA->checkTimeout();
+                        }
+
+                        if ($procB->isRunning()) {
+                            $procB->checkTimeout();
+                        }
+
+                        usleep(self::BARRIER_POLL_INTERVAL_US);
+                    }
+
                     $exitCodeA = $procA->wait();
                     $exitCodeB = $procB->wait();
                 } catch (ProcessTimedOutException $e) {

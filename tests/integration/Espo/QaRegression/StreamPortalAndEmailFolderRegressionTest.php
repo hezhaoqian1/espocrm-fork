@@ -888,18 +888,38 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                 'Non-editable system Note::TYPE_UPDATE must remain isPinned === false in MariaDB.'
             );
 
-            $notFoundEx = null;
+            $nonAdminMissingEx = null;
 
             try {
                 $pinActionEditor2->process(
                     $this->createRequest('POST', routeParams: ['id' => 'nonexistent-note-pin-id'])
                 );
-            } catch (NotFound $e) {
-                $notFoundEx = $e;
+            } catch (NotFound|Forbidden $e) {
+                $nonAdminMissingEx = $e;
             }
 
-            $this->assertInstanceOf(NotFound::class, $notFoundEx, 'Pinning a nonexistent Note ID must throw NotFound (404).');
-            $this->assertSame(404, $notFoundEx->getCode());
+            $this->assertNotNull(
+                $nonAdminMissingEx,
+                'Non-admin pinning a nonexistent Note ID must throw NotFound (404 on 10.1.4) or Forbidden (403 anti-oracle on hardened Wave #183+).'
+            );
+            $expectedNonAdminCode = $nonAdminMissingEx instanceof Forbidden ? 403 : 404;
+            $this->assertSame($expectedNonAdminCode, $nonAdminMissingEx->getCode());
+
+            // Admin pinning a nonexistent Note ID must still throw NotFound (404) on both 10.1.4 and hardened builds.
+            $this->authenticate();
+            $pinActionAdmin = $this->getInjectableFactory()->create(PostNotePin::class);
+            $adminNotFoundEx = null;
+
+            try {
+                $pinActionAdmin->process(
+                    $this->createRequest('POST', routeParams: ['id' => 'nonexistent-note-pin-id'])
+                );
+            } catch (NotFound $e) {
+                $adminNotFoundEx = $e;
+            }
+
+            $this->assertInstanceOf(NotFound::class, $adminNotFoundEx, 'Admin pinning a nonexistent Note ID must throw NotFound (404).');
+            $this->assertSame(404, $adminNotFoundEx->getCode());
         } finally {
             $this->setConfigParams(['notePinnedMaxCount' => $originalMaxCount]);
         }

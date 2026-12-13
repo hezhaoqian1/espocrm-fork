@@ -1133,7 +1133,7 @@ try {
                     $workerDbName = "${TestDbName}_w${wIdx}"
                     $workerInstallRel = "build/test-$DbPort-p$PID-w${wIdx}"
                     $workerInstallAbs = Join-Path $repoRoot "build\test-$DbPort-p$PID-w${wIdx}"
-                    $workerConfigPath = Join-Path $runDir "integration-config-${workerLabel}.php"
+                    $workerConfigPath = Join-Path $repoRoot 'tests\integration\config-env.php'
                     $workerXmlPath = Join-Path $runDir "phpunit-${runLabel}-shard-${wIdx}.xml"
                     $workerJunitPath = Join-Path $runDir "junit-${workerLabel}.xml"
                     $workerStdoutLog = Join-Path $runDir "worker-${workerLabel}-stdout.log"
@@ -1149,9 +1149,6 @@ try {
                     $null = $snapshottedLogSources.Remove((Join-Path $workerInstallAbs 'data\logs'))
                     if (Test-Path -LiteralPath $workerInstallAbs) {
                         Remove-QaDirectorySafe -Path $workerInstallAbs
-                    }
-                    if (Test-Path -LiteralPath $workerConfigPath -PathType Leaf) {
-                        Remove-Item -LiteralPath $workerConfigPath -Force
                     }
                     New-QaPhpUnitShardConfig -OutputPath $workerXmlPath -RepoRoot $repoRoot -SuiteName $workerLabel -TestFiles $shard.Files | Out-Null
 
@@ -1441,12 +1438,9 @@ try {
                     Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
                     $singleInstallRel = "build/test-$DbPort-p$PID"
                     $singleInstallAbs = Join-Path $repoRoot "build\test-$DbPort-p$PID"
-                    $singleConfigPath = Join-Path $runDir "integration-config-$runLabel.php"
+                    $singleConfigPath = Join-Path $repoRoot 'tests\integration\config-env.php'
                     $null = $usedWorkerInstallDirs.Add($singleInstallAbs)
                     $null = $snapshottedLogSources.Remove((Join-Path $singleInstallAbs 'data\logs'))
-                    if (Test-Path -LiteralPath $singleConfigPath -PathType Leaf) {
-                        Remove-Item -LiteralPath $singleConfigPath -Force
-                    }
                     if (Test-Path -LiteralPath $singleInstallAbs) {
                         Remove-QaDirectorySafe -Path $singleInstallAbs
                     }

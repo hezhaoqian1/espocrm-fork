@@ -51,6 +51,7 @@ use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Date;
 use Espo\Core\Field\DateTime;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
@@ -4182,6 +4183,203 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 ->getById($templateId)
         );
         $this->assertSame(1, $this->fetchRawDeletedFlag(DashboardTemplate::ENTITY_TYPE, $templateId));
+    }
+
+    /**
+     * Dedicated real-MariaDB & real-filesystem `#[NoTransaction]` regression test proving that
+     * `DataPrivacy\Erasor` physically unlinks underlying `EspoUploadDir` files on commit for BOTH
+     * `FieldType::FILE` (`Document.file`) and `FieldType::IMAGE` (`User.avatar`), rather than only
+     * soft-deleting DB rows inside a rolled-back outer transaction.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
+    public function testDataPrivacyEraserPhysicallyUnlinksFileAndImageAttachmentsOnCommit(): void
+    {
+        $this->authenticate();
+
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+
+        $createdDocumentId = null;
+        $createdUserId = null;
+        /** @var list<string> $createdAttachmentIds */
+        $createdAttachmentIds = [];
+        /** @var list<string> $createdUploadPaths */
+        $createdUploadPaths = [];
+
+        try {
+            $filePayload = "QA DataPrivacy physical disk unlink FILE payload 2026\n";
+            $pngBytes = base64_decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=',
+                true
+            );
+            $this->assertIsString($pngBytes);
+
+            /** @var Attachment $fileAttachment */
+            $fileAttachment = $em->createEntity(Attachment::ENTITY_TYPE, [
+                Field::NAME => 'qa-dp-disk-file.txt',
+                'type' => 'text/plain',
+                Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+                Attachment::FIELD_CONTENTS => $filePayload,
+                'relatedType' => Document::ENTITY_TYPE,
+                'field' => 'file',
+                'isBeingUploaded' => false,
+            ]);
+            $fileAttachmentId = $fileAttachment->getId();
+            $createdAttachmentIds[] = $fileAttachmentId;
+
+            $fileDiskPath = $fileStorageManager->getLocalFilePath($fileAttachment);
+            $createdUploadPaths[] = $fileDiskPath;
+
+            $document = $em->createEntity(Document::ENTITY_TYPE, [
+                Field::NAME => 'QA DP Physical Unlink Document',
+                'fileId' => $fileAttachmentId,
+                'publishDate' => '2026-01-01',
+            ]);
+            $createdDocumentId = $document->getId();
+
+            /** @var Attachment $avatarAttachment */
+            $avatarAttachment = $em->createEntity(Attachment::ENTITY_TYPE, [
+                Field::NAME => 'qa-dp-disk-avatar.png',
+                'type' => 'image/png',
+                Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+                Attachment::FIELD_CONTENTS => $pngBytes,
+                'relatedType' => User::ENTITY_TYPE,
+                'field' => 'avatar',
+                'isBeingUploaded' => false,
+            ]);
+            $avatarAttachmentId = $avatarAttachment->getId();
+            $createdAttachmentIds[] = $avatarAttachmentId;
+
+            $avatarDiskPath = $fileStorageManager->getLocalFilePath($avatarAttachment);
+            $createdUploadPaths[] = $avatarDiskPath;
+
+            $avatarUser = $em->createEntity(User::ENTITY_TYPE, [
+                User::FIELD_USER_NAME => 'qa-dp-disk-avatar-' . substr(bin2hex(random_bytes(4)), 0, 8),
+                'lastName' => 'DpDiskAvatar',
+                User::FIELD_TYPE => User::TYPE_REGULAR,
+                'avatarId' => $avatarAttachmentId,
+            ]);
+            $createdUserId = $avatarUser->getId();
+
+            // Pre-condition: BOTH files genuinely exist on disk and via FileStorageManager BEFORE erasure.
+            $this->assertTrue(
+                $fileStorageManager->exists($fileAttachment),
+                'Pre-condition: Document.file attachment must exist in FileStorageManager before erasure.'
+            );
+            clearstatcache(true, $fileDiskPath);
+            $this->assertTrue(
+                is_file($fileDiskPath),
+                'Pre-condition: Document.file physical file must exist on disk before erasure.'
+            );
+
+            $this->assertTrue(
+                $fileStorageManager->exists($avatarAttachment),
+                'Pre-condition: User.avatar attachment must exist in FileStorageManager before erasure.'
+            );
+            clearstatcache(true, $avatarDiskPath);
+            $this->assertTrue(
+                is_file($avatarDiskPath),
+                'Pre-condition: User.avatar physical file must exist on disk before erasure.'
+            );
+
+            // Erase Document.file (FieldType::FILE) and User.avatar (FieldType::IMAGE) via real DataPrivacy endpoint.
+            $docEraseResp = $this->invokeControllerJson(
+                controller: 'DataPrivacy',
+                action: 'erase',
+                method: Method::POST,
+                payload: [
+                    'entityType' => Document::ENTITY_TYPE,
+                    'id' => $createdDocumentId,
+                    'fieldList' => ['file'],
+                ],
+                resourcePath: '/DataPrivacy/action/erase',
+            );
+            $this->assertSame(200, $docEraseResp->getStatusCode());
+            $this->assertSame('true', (string) $docEraseResp->getBody());
+
+            $avatarEraseResp = $this->invokeControllerJson(
+                controller: 'DataPrivacy',
+                action: 'erase',
+                method: Method::POST,
+                payload: [
+                    'entityType' => User::ENTITY_TYPE,
+                    'id' => $createdUserId,
+                    'fieldList' => ['avatar'],
+                ],
+                resourcePath: '/DataPrivacy/action/erase',
+            );
+            $this->assertSame(200, $avatarEraseResp->getStatusCode());
+            $this->assertSame('true', (string) $avatarEraseResp->getBody());
+
+            // Post-condition: DB pointers cleared, Attachment rows soft-deleted, AND physical files unlinked from disk.
+            $reloadedDoc = $em->getRDBRepositoryByClass(Document::class)->getById($createdDocumentId);
+            $this->assertNotNull($reloadedDoc);
+            $this->assertNull($reloadedDoc->get('fileId'));
+            $this->assertSame(1, $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $fileAttachmentId));
+
+            clearstatcache(true, $fileDiskPath);
+            $this->assertFalse(
+                is_file($fileDiskPath),
+                'DataPrivacy erasure of FieldType::FILE must physically unlink the file from disk on commit.'
+            );
+            $this->assertFalse(
+                $fileStorageManager->exists($fileAttachment),
+                'FileStorageManager::exists() must return false after DataPrivacy FILE erasure commits.'
+            );
+
+            $reloadedUser = $em->getRDBRepositoryByClass(User::class)->getById($createdUserId);
+            $this->assertNotNull($reloadedUser);
+            $this->assertNull($reloadedUser->get('avatarId'));
+            $this->assertSame(1, $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $avatarAttachmentId));
+
+            clearstatcache(true, $avatarDiskPath);
+            $this->assertFalse(
+                is_file($avatarDiskPath),
+                'DataPrivacy erasure of FieldType::IMAGE must physically unlink the avatar file from disk on commit.'
+            );
+            $this->assertFalse(
+                $fileStorageManager->exists($avatarAttachment),
+                'FileStorageManager::exists() must return false after DataPrivacy IMAGE erasure commits.'
+            );
+        } finally {
+            foreach ($createdUploadPaths as $path) {
+                if ($path !== '' && is_file($path)) {
+                    @unlink($path);
+                }
+            }
+
+            $cleanupEm = $this->getEntityManager();
+            $qb = $cleanupEm->getQueryBuilder();
+            $exec = $cleanupEm->getQueryExecutor();
+
+            if ($createdDocumentId !== null) {
+                $exec->execute(
+                    $qb->delete()->from('Note')->where(['parentType' => Document::ENTITY_TYPE, 'parentId' => $createdDocumentId])->build()
+                );
+                $exec->execute(
+                    $qb->delete()->from(Document::ENTITY_TYPE)->where([Attribute::ID => $createdDocumentId])->build()
+                );
+            }
+
+            if ($createdUserId !== null) {
+                $exec->execute(
+                    $qb->delete()->from(Preferences::ENTITY_TYPE)->where([Attribute::ID => $createdUserId])->build()
+                );
+                $exec->execute(
+                    $qb->delete()->from(User::ENTITY_TYPE)->where([Attribute::ID => $createdUserId])->build()
+                );
+            }
+
+            foreach ($createdAttachmentIds as $attId) {
+                $exec->execute(
+                    $qb->delete()->from(Attachment::ENTITY_TYPE)->where([Attribute::ID => $attId])->build()
+                );
+            }
+        }
     }
 
     private function createChunkRequest(string $attachmentId, string $body): RequestWrapper

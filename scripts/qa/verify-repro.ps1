@@ -990,10 +990,7 @@ function Invoke-ReproPhpUnit {
 
     Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
     $safeLabel = $Label -replace '[^A-Za-z0-9._-]', '_'
-    $runConfigPath = Join-Path $runDir "integration-config-$safeLabel.php"
-    if (Test-Path -LiteralPath $runConfigPath -PathType Leaf) {
-        Remove-Item -LiteralPath $runConfigPath -Force
-    }
+    $runConfigPath = Join-Path $repoRoot 'tests\integration\config-env.php'
     if (Test-Path -LiteralPath $buildTestDir) {
         Remove-QaDirectorySafe -Path $buildTestDir
     }

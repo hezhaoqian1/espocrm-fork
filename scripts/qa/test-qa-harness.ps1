@@ -3945,6 +3945,9 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $tmpPkg31 'application\marker.txt'), "t31-app\n", [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $tmpPkg31 '.qa-build-meta.json'), '{"headSha":"t31-sha-1","version":"10.1.4"}', [System.Text.UTF8Encoding]::new($false))
 
+        # Seed read-only env-loader copy at $tmpConfigEnv31 (matching QA runners using tests/integration/config-env.php)
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'tests\integration\config-env.php') -Destination $tmpConfigEnv31 -Force
+
         # Stale install-b already has bootstrap.php + application/ (no fresh .qa-install-state.json)
         New-Item -ItemType Directory -Path (Join-Path $tmpInstallB31 'application') -Force | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $tmpInstallB31 'bootstrap.php'), "<?php\n// stale b\n", [System.Text.UTF8Encoding]::new($false))
@@ -3980,7 +3983,8 @@ $invokeSkip = static function (Tester $t, array $cfg, int $mtime, string $token)
     return (bool) $mSkip->invoke($t, $mtime, $token);
 };
 
-// Part 1: Env-var mode with nonexistent TEST_CONFIG_PATH -> reset() MUST NOT create config.php or leak credentials!
+// Part 1: Env-var mode via explicit env-loader TEST_CONFIG_PATH -> reset() MUST NOT mutate config file or leak credentials!
+$origEnvCfgContent = (string) file_get_contents($envCfgPath);
 putenv('TEST_DATABASE_NAME=espocrm_qa_t31');
 putenv('TEST_DATABASE_PASSWORD=super-secret-qa-pass');
 putenv('TEST_DATABASE_HOST=127.0.0.1');
@@ -4002,22 +4006,23 @@ $buildToken = (string) $mToken->invoke($testerA, $pkgDir);
 
 $mReset->invoke($testerA, new FileManager(), $pkgDir);
 
-$configNotCreated = !file_exists($envCfgPath);
-$noSecretLeaked = $configNotCreated || !str_contains((string) @file_get_contents($envCfgPath), 'super-secret-qa-pass');
+$afterResetEnvCfg = (string) @file_get_contents($envCfgPath);
+$configNotCreated = ($afterResetEnvCfg === $origEnvCfgContent);
+$noSecretLeaked = !str_contains($afterResetEnvCfg, 'super-secret-qa-pass');
 
 $statePathA = rtrim($installA, "/\\") . '/.qa-install-state.json';
 $stateFileCreated = is_file($statePathA);
 $stateNoSecret = !$stateFileCreated || !str_contains((string) @file_get_contents($statePathA), 'super-secret-qa-pass');
 
-$cfgForSkip = file_exists($envCfgPath) ? (array) include($envCfgPath) : $loadedCfg;
+$cfgForSkip = $loadedCfg;
 $skipAAfterReset = $invokeSkip($testerA, $cfgForSkip, $rawMtime, $buildToken);
 $sigZeroConfigDep = ($mSkip->getNumberOfRequiredParameters() === 2);
 
-// Part 4 (inline with env-mode): terminate() with fullReset=true clears install state without creating config.php
+// Part 4 (inline with env-mode): terminate() with fullReset=true clears install state without mutating config-env.php
 $testerA->setParam('fullReset', true);
 $testerA->terminate();
 $testerA->setParam('fullReset', false);
-$terminateNoConfigLeak = !file_exists($envCfgPath);
+$terminateNoConfigLeak = ((string) @file_get_contents($envCfgPath) === $origEnvCfgContent);
 $terminateClearedState = !file_exists($statePathA);
 $skipAAfterTerminate = $invokeSkip($testerA, $cfgForSkip, $rawMtime, $buildToken);
 
@@ -5340,7 +5345,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -24258,6 +24263,214 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T98-AUDIT-5801' -Name 'AUDIT-5801 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T99: AUDIT-5901 Q59-01..Q59-05 (Tester.php TEST_DISABLE_CLEAN_SNAPSHOT '1'/'true'/'yes'/'on' & DB drop rebuild + explicit TEST_CONFIG_PATH fail-closed vs ambient TEST_DATABASE_NAME; BackgroundJobsAndRestoreRegressionTest strict deleted=1 duplicate pruning & dynamic dead PID + Windows POSIX contract; AuthUploadAndDataPrivacyRegressionTest #[NoTransaction] real physical disk unlink on DataPrivacy\Erasor FILE/IMAGE; MultiProcessConcurrentWriteRegressionTest barrier/timeout budget & joint checkTimeout polling + StreamPortalAndEmailFolderRegressionTest PostNotePin Wave #183 alignment + docs99)
+try {
+    $t99Dir = Join-Path $tmpRoot ("qa-harness-t99-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t99Dir -Force | Out-Null
+    try {
+        $testerPath99 = Join-Path $repoRoot 'tests\integration\Core\Tester.php'
+        $testerSrc99 = Get-Content -LiteralPath $testerPath99 -Raw -Encoding UTF8
+        $bgPath99 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\BackgroundJobsAndRestoreRegressionTest.php'
+        $bgSrc99 = Get-Content -LiteralPath $bgPath99 -Raw -Encoding UTF8
+        $authPath99 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AuthUploadAndDataPrivacyRegressionTest.php'
+        $authSrc99 = Get-Content -LiteralPath $authPath99 -Raw -Encoding UTF8
+        $mpPath99 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\MultiProcessConcurrentWriteRegressionTest.php'
+        $mpSrc99 = Get-Content -LiteralPath $mpPath99 -Raw -Encoding UTF8
+        $spPath99 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\StreamPortalAndEmailFolderRegressionTest.php'
+        $spSrc99 = Get-Content -LiteralPath $spPath99 -Raw -Encoding UTF8
+        $qaDoc99 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+
+        # Q59-01 & Q59-02: Real PHP behavioral probe of Tester::isCleanSnapshotDisabled() and explicit TEST_CONFIG_PATH fail-closed
+        $q5901Fail = [System.Collections.Generic.List[string]]::new()
+        $q5902Fail = [System.Collections.Generic.List[string]]::new()
+        $probe99Php = Join-Path $t99Dir 'probe-tester99.php'
+        $repoFwd99 = $repoRoot.Replace('\', '/')
+        $probeCode99 = @'
+<?php
+declare(strict_types=1);
+$repoRoot = '__REPO_ROOT__';
+chdir($repoRoot);
+require $repoRoot . '/vendor/autoload.php';
+require_once $repoRoot . '/tests/integration/Core/Registry.php';
+require_once $repoRoot . '/tests/integration/Core/Tester.php';
+
+use tests\integration\Core\Tester;
+
+$out = ['q5901' => [], 'q5902' => []];
+
+// Q59-01: isCleanSnapshotDisabled() truth table
+$refCls = new ReflectionClass(Tester::class);
+if (!$refCls->hasMethod('isCleanSnapshotDisabled')) {
+    $out['q5901'][] = 'missing-isCleanSnapshotDisabled-method';
+} else {
+    $mDis = $refCls->getMethod('isCleanSnapshotDisabled');
+    $tInst = $refCls->newInstanceWithoutConstructor();
+    $truth = [
+        '1' => true,
+        'true' => true,
+        ' TRUE ' => true,
+        'yes' => true,
+        'on' => true,
+        '0' => false,
+        'false' => false,
+        '' => false,
+    ];
+    foreach ($truth as $rawVal => $expected) {
+        putenv('TEST_DISABLE_CLEAN_SNAPSHOT=' . $rawVal);
+        $actual = $mDis->invoke($tInst);
+        if ($actual !== $expected) {
+            $out['q5901'][] = "val[$rawVal]=got:" . var_export($actual, true);
+        }
+    }
+    putenv('TEST_DISABLE_CLEAN_SNAPSHOT');
+    if ($mDis->invoke($tInst) !== false) {
+        $out['q5901'][] = 'unset-not-false';
+    }
+}
+
+// Q59-02: Explicit missing TEST_CONFIG_PATH MUST throw RuntimeException even when ambient TEST_DATABASE_NAME is set
+putenv('TEST_CONFIG_PATH=build/nonexistent-qa-t99-config.php');
+putenv('TEST_DATABASE_NAME=ambient_wrong_db_t99');
+try {
+    $tExp = new Tester(['className' => 'tests\\integration\\Espo\\QaRegression\\DummyTest']);
+    $mCfg = $refCls->getMethod('getTestConfigData');
+    $threwExplicit = false;
+    try {
+        $mCfg->invoke($tExp);
+    } catch (RuntimeException $re) {
+        $threwExplicit = str_contains($re->getMessage(), 'TEST_CONFIG_PATH') || str_contains($re->getMessage(), 'nonexistent-qa-t99-config.php');
+        if (!$threwExplicit) {
+            $out['q5902'][] = 'wrong-exception-msg:' . $re->getMessage();
+        }
+    }
+    if (!$threwExplicit) {
+        $out['q5902'][] = 'missing-explicit-config-fell-back-to-ambient-db';
+    }
+} finally {
+    putenv('TEST_CONFIG_PATH');
+    putenv('TEST_DATABASE_NAME');
+}
+
+// Positive control: without TEST_CONFIG_PATH, missing default configPath with TEST_DATABASE_NAME still loads config-env.php
+putenv('TEST_CONFIG_PATH');
+putenv('TEST_DATABASE_NAME=ambient_allowed_db_t99');
+try {
+    $tAmb = new Tester(['className' => 'tests\\integration\\Espo\\QaRegression\\DummyTest']);
+    $pCfg = $refCls->getProperty('configPath');
+    $pCfg->setValue($tAmb, 'build/nonexistent-default-cfg-t99.php');
+    $mCfg = $refCls->getMethod('getTestConfigData');
+    $ambData = $mCfg->invoke($tAmb);
+    if (!is_array($ambData) || (($ambData['database']['dbname'] ?? null) !== 'ambient_allowed_db_t99')) {
+        $out['q5902'][] = 'ambient-fallback-broken-when-no-explicit-path';
+    }
+} catch (Throwable $e) {
+    $out['q5902'][] = 'ambient-fallback-threw:' . $e->getMessage();
+} finally {
+    putenv('TEST_DATABASE_NAME');
+}
+
+echo json_encode($out);
+'@
+        [System.IO.File]::WriteAllText($probe99Php, $probeCode99.Replace('__REPO_ROOT__', $repoFwd99), [System.Text.UTF8Encoding]::new($false))
+        $prevNative99 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $probeRaw99 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe99Php 2>&1) -join "`n").Trim()
+            $probeEc99 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative99 }
+        if ($probeEc99 -ne 0 -or $probeRaw99.IndexOf('{') -lt 0) {
+            $q5901Fail.Add("php-probe-failed(ec=$probeEc99,out=$probeRaw99)")
+            $q5902Fail.Add("php-probe-failed(ec=$probeEc99)")
+        }
+        else {
+            $pObj99 = $probeRaw99.Substring($probeRaw99.IndexOf('{')) | ConvertFrom-Json
+            foreach ($f1 in @($pObj99.q5901)) { $q5901Fail.Add([string]$f1) }
+            foreach ($f2 in @($pObj99.q5902)) { $q5902Fail.Add([string]$f2) }
+        }
+        # Also verify Tester::prepareDatabase() bypasses Registry::$isCleanAndReady when snapshot disabled, and install() resets Registry when disabled
+        if ($testerSrc99 -notmatch 'Registry::\$isCleanAndReady\s*&&\s*!\$this->isCleanSnapshotDisabled\(\)') {
+            $q5901Fail.Add('prepareDatabase-missing-isCleanSnapshotDisabled-bypass')
+        }
+        if ($testerSrc99 -notmatch '(?s)if\s*\(\$cleanSnapshotDisabled\)\s*\{[^}]*Registry::\$isCleanAndReady\s*=\s*false[^}]*Registry::\$cleanSnapshot\s*=\s*null') {
+            $q5901Fail.Add('install-missing-registry-reset-when-disabled')
+        }
+        foreach ($runnerName99 in @('run-regression.ps1', 'verify-change.ps1', 'verify-repro.ps1')) {
+            $runnerSrc99 = Get-Content -LiteralPath (Join-Path $PSScriptRoot $runnerName99) -Raw -Encoding UTF8
+            if ($runnerSrc99 -match 'integration-config-') {
+                $q5902Fail.Add("$runnerName99-still-uses-nonexistent-integration-config-path")
+            }
+            if ($runnerSrc99 -notmatch 'tests\\integration\\config-env\.php') {
+                $q5902Fail.Add("$runnerName99-missing-config-env-php")
+            }
+        }
+        $q5901Ok = ($q5901Fail.Count -eq 0)
+        $q5902Ok = ($q5902Fail.Count -eq 0)
+
+        # Q59-03: BackgroundJobsAndRestoreRegressionTest strict physical-delete duplicate pruning & dynamic dead PID + Windows POSIX contract assertion
+        $q5903Fail = [System.Collections.Generic.List[string]]::new()
+        if ($bgSrc99 -notmatch '\$dupTotalRows' -or $bgSrc99 -notmatch '\$dupRemovedRows' -or $bgSrc99 -notmatch '\$dupActivePendingRows') {
+            $q5903Fail.Add('bg-missing-strict-physical-delete-dup-pruning-assertions')
+        }
+        if ($bgSrc99 -match 'QA Dead PID Running Job.*?99999999') {
+            $q5903Fail.Add('bg-still-hardcodes-99999999-dead-pid')
+        }
+        if ($bgSrc99 -notmatch 'allocateDeadPid' -or $bgSrc99 -notmatch 'assertFalse\(\s*System::isProcessActive\(\$deadPid\)') {
+            $q5903Fail.Add('bg-missing-verified-dead-pid-helper')
+        }
+        if ($bgSrc99 -notmatch 'assertFalse\(System::isPosixSupported\(\)') {
+            $q5903Fail.Add('bg-missing-explicit-windows-posix-contract-assertion')
+        }
+        $q5903Ok = ($q5903Fail.Count -eq 0)
+
+        # Q59-04: AuthUploadAndDataPrivacyRegressionTest dedicated #[NoTransaction] real physical disk unlink test for FILE & IMAGE DataPrivacy erasure
+        $q5904Fail = [System.Collections.Generic.List[string]]::new()
+        $dpDiskM99 = [regex]::Match($authSrc99, '(?s)#\[NoTransaction\]\s*public\s+function\s+testDataPrivacyEraserPhysicallyUnlinksFileAndImageAttachmentsOnCommit\s*\(\s*\)\s*:\s*void\s*\{.*?(?=\r?\n    /\*\*|\r?\n    #\[|\r?\n\}\s*\z)')
+        if (-not $dpDiskM99.Success) {
+            $q5904Fail.Add('auth-missing-NoTransaction-physical-unlink-test')
+        }
+        else {
+            $dpBody99 = $dpDiskM99.Value
+            if ($dpBody99 -notmatch 'FileStorageManager' -or $dpBody99 -notmatch 'is_file\(' -or $dpBody99 -notmatch 'clearstatcache\(true') {
+                $q5904Fail.Add('auth-disk-test-missing-is_file-or-clearstatcache')
+            }
+            if ($dpBody99 -notmatch 'finally\s*\{') {
+                $q5904Fail.Add('auth-disk-test-missing-finally-cleanup')
+            }
+        }
+        $q5904Ok = ($q5904Fail.Count -eq 0)
+
+        # Q59-05: MultiProcessConcurrentWriteRegressionTest barrier/timeout budget & joint checkTimeout polling + PostNotePin Wave #183 alignment + docs99
+        $q5905Fail = [System.Collections.Generic.List[string]]::new()
+        if ($mpSrc99 -notmatch 'BARRIER_TIMEOUT_SECONDS\s*\+\s*self::PROCESS_TIMEOUT_SECONDS') {
+            $q5905Fail.Add('mp-sequential-barrier-budget-still-underprovisioned')
+        }
+        if ($mpSrc99 -notmatch '\$procA->checkTimeout\(\)' -or $mpSrc99 -notmatch '\$procB->checkTimeout\(\)') {
+            $q5905Fail.Add('mp-simultaneous-missing-joint-checkTimeout-loop')
+        }
+        if ($spSrc99 -notmatch 'nonexistent-note-pin-id' -or $spSrc99 -notmatch 'catch\s*\(NotFound\|Forbidden') {
+            $q5905Fail.Add('sp-missing-PostNotePin-wave183-nonadmin-404-or-403-alignment')
+        }
+        if ($qaDoc99 -notmatch '(?:99|1[0-9]{2})\s*项\s*`?T1\.\.T(?:99|1[0-9]{2})`?') {
+            $q5905Fail.Add('qa-doc-missing-99-count')
+        }
+        $q5905Ok = ($q5905Fail.Count -eq 0)
+
+        $ok99 = $q5901Ok -and $q5902Ok -and $q5903Ok -and $q5904Ok -and $q5905Ok
+        Add-HarnessTestResult `
+            -Id 'T99-AUDIT-5901' `
+            -Name 'AUDIT-5901 Q59-01..Q59-05 (Tester.php TEST_DISABLE_CLEAN_SNAPSHOT truthiness/DB drop + explicit TEST_CONFIG_PATH fail-closed & config-env.php across runners; BackgroundJobs strict physical-delete & dead PID/Windows POSIX contract; AuthUpload #[NoTransaction] DataPrivacy FILE/IMAGE real disk unlink; MultiProcess barrier budget & joint checkTimeout + PostNotePin Wave #183 alignment + docs99)' `
+            -Passed $ok99 `
+            -Detail "q5901=$q5901Ok([$($q5901Fail -join ';')]), q5902=$q5902Ok([$($q5902Fail -join ';')]), q5903=$q5903Ok([$($q5903Fail -join ';')]), q5904=$q5904Ok([$($q5904Fail -join ';')]), q5905=$q5905Ok([$($q5905Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t99Dir) { Remove-Item -LiteralPath $t99Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T99-AUDIT-5901' -Name 'AUDIT-5901 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

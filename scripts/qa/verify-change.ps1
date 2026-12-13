@@ -2886,7 +2886,7 @@ function Invoke-VcIntegrationParallel {
         $shardCfg = Join-Path $WorkRunDir "phpunit-$Label-w1.xml"
         $null = New-QaPhpUnitShardConfig -OutputPath $shardCfg -RepoRoot $repoRoot -SuiteName $Label -TestFiles $TestFiles
         $null = Reset-QaDatabase -Toolchain $ToolchainObj -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-        $singleCfg = Join-Path $WorkRunDir "integration-config-$Label.php"
+        $singleCfg = Join-Path $repoRoot 'tests\integration\config-env.php'
         $junit = Join-Path $WorkRunDir "junit-$Label.xml"
         $res = Invoke-VcPhpUnitSingle `
             -Label $Label `
@@ -2964,7 +2964,7 @@ function Invoke-VcIntegrationParallel {
             $wDb = "${TestDbName}_w${wIdx}"
             $wInstallRel = "build/test-$DbPort-p$PID-w${wIdx}"
             $wInstallAbs = Join-Path $repoRoot "build\test-$DbPort-p$PID-w${wIdx}"
-            $wConfigAbs = Join-Path $WorkRunDir "integration-config-${Label}-w${wIdx}.php"
+            $wConfigAbs = Join-Path $repoRoot 'tests\integration\config-env.php'
             $wShardCfg = Join-Path $WorkRunDir "phpunit-${Label}-w${wIdx}.xml"
             $wJunit = Join-Path $WorkRunDir "junit-${Label}-w${wIdx}.xml"
             $wStdout = Join-Path $WorkRunDir "worker-${Label}-w${wIdx}-stdout.log"
@@ -4015,7 +4015,7 @@ try {
         $iRel = $changedIntegrationTests[$iIdx]
         $label = "i$($iIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($iFile))"
         $jPath = Join-Path $runDir "junit-new-integ-$label.xml"
-        $cfgPath = Join-Path $runDir "integration-config-new-$label.php"
+        $cfgPath = Join-Path $repoRoot 'tests\integration\config-env.php'
         $newIntegPhpUnitCfg = Join-Path $runDir "phpunit-new-integ-$label.xml"
         $null = New-QaPhpUnitShardConfig -OutputPath $newIntegPhpUnitCfg -RepoRoot $repoRoot -SuiteName "new-integ-$label" -TestFiles @($iFile)
         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
@@ -4166,7 +4166,7 @@ try {
                 -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
                 -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
                 -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
-                -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-target.php' }) `
+                -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $repoRoot 'tests\integration\config-env.php' }) `
                 -ExtraPhpArgs $extraPhpArgs
             if (-not $isUnitRepro) {
                 $reproTargetOk = ($explicitReproTargetRun.ExitCode -eq 0) -and (-not $explicitReproTargetRun.Parsed.ParseError) -and ($explicitReproTargetRun.Parsed.Failed -eq 0) -and ($explicitReproTargetRun.Parsed.Errors -eq 0) -and ($explicitReproTargetRun.Parsed.Skipped -eq 0) -and ($explicitReproTargetRun.Parsed.Passed -gt 0)
@@ -4402,7 +4402,7 @@ try {
                             -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
                             -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
                             -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
-                            -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-base.php' }) `
+                            -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $repoRoot 'tests\integration\config-env.php' }) `
                             -ExtraPhpArgs $extraPhpArgs
                     }
 
@@ -4508,7 +4508,7 @@ try {
                         $baseIntegPhpUnitCfg = Join-Path $runDir "phpunit-base-integ-$lbl.xml"
                         $null = New-QaPhpUnitShardConfig -OutputPath $baseIntegPhpUnitCfg -RepoRoot $repoRoot -SuiteName "base-integ-$lbl" -TestFiles @($iFile)
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @('-c', $baseIntegPhpUnitCfg) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
+                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @('-c', $baseIntegPhpUnitCfg) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $repoRoot 'tests\integration\config-env.php') -ExtraPhpArgs $extraPhpArgs
                         $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
                         $iTargetTotal = if ($targetTotalByFile.ContainsKey("integration:$iRel")) { [int]$targetTotalByFile["integration:$iRel"] } else { 0 }
                         $iCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $iTargetTotal)

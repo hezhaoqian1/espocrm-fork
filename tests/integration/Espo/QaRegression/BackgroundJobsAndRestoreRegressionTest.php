@@ -2129,21 +2129,30 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $this->assertSame(JobStatus::PENDING, $reloaded->getStatus());
         }
 
-        // Verify removePendingJobDuplicates() actually removed duplicate(s) (not a no-op),
-        // staying compatible with both 10.1.4 (BUG-11 deletes 2) and hardened builds (keeps 1, deletes 1).
-        $dupRemainingCount = $this->queryScalarInt(
+        // Verify removePendingJobDuplicates() actually DELETEd duplicate row(s) from `job` (not a no-op
+        // or accidental status transition), staying compatible with both 10.1.4 (BUG-11 deletes 2)
+        // and hardened builds (deletes 1, keeps 1 active Pending row).
+        $dupTotalRows = $this->queryScalarInt(
+            "SELECT COUNT(*) FROM job WHERE id IN ('{$dupJobId1}', '{$dupJobId2}')"
+        );
+        $dupActivePendingRows = $this->queryScalarInt(
             "SELECT COUNT(*) FROM job WHERE id IN ('{$dupJobId1}', '{$dupJobId2}') AND deleted = 0 AND status = 'Pending'"
         );
-        $dupDeletedCount = 2 - $dupRemainingCount;
-        $this->assertLessThanOrEqual(
-            1,
-            $dupRemainingCount,
-            'removePendingJobDuplicates() must remove duplicate overdue Pending jobs (fails if no-op).'
-        );
+        $dupRemovedRows = 2 - $dupTotalRows;
         $this->assertGreaterThanOrEqual(
             1,
-            $dupDeletedCount,
-            'removePendingJobDuplicates() must delete at least 1 genuine duplicate overdue Pending job.'
+            $dupRemovedRows,
+            'removePendingJobDuplicates() must physically delete at least 1 genuine duplicate overdue Pending job row.'
+        );
+        $this->assertSame(
+            $dupTotalRows,
+            $dupActivePendingRows,
+            'Every surviving duplicate job row must remain active (deleted = 0) and Pending.'
+        );
+        $this->assertLessThanOrEqual(
+            1,
+            $dupActivePendingRows,
+            'removePendingJobDuplicates() must leave at most 1 active Pending duplicate job.'
         );
 
         // 2. QueueUtil::markJobsFailed() ALL 4 recovery routines + exact ScheduledJobLogRecord persistence:
@@ -2209,14 +2218,29 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
 
         $staleReadyId = $createTrackedJob('QA Stale Ready Job', JobStatus::READY, null, $staleReadyTs, $staleReadyTs);
         $freshReadyId = $createTrackedJob('QA Fresh Ready Job', JobStatus::READY, null, $freshTs, $freshTs);
-        $deadPidRunningId = $createTrackedJob('QA Dead PID Running Job', JobStatus::RUNNING, 99999999, $staleNotExistTs, $freshTs);
+        $deadPid = $this->allocateDeadPid();
+        $this->assertFalse(
+            System::isProcessActive($deadPid),
+            "Allocated dead PID {$deadPid} must not be reported active before markJobsFailed()."
+        );
+        $deadPidRunningId = $createTrackedJob('QA Dead PID Running Job', JobStatus::RUNNING, $deadPid, $staleNotExistTs, $freshTs);
         $nullPidRecentExecId = $createTrackedJob('QA Null PID Recent Exec Running Job', JobStatus::RUNNING, null, $staleNotExistTs, $freshTs);
         $nullPidJobPeriodId = $createTrackedJob('QA Null PID JobPeriod Running Job', JobStatus::RUNNING, null, $freshTs, $staleJobPeriodTs);
         $currentPid = System::getPid() ?? 1;
         $activePeriodRunningId = $createTrackedJob('QA Active Period Exceeded Running Job', JobStatus::RUNNING, $currentPid, $freshTs, $staleActivePeriodTs);
         $livePosixRunningId = null;
         if (System::isPosixSupported()) {
+            $this->assertTrue(
+                System::isProcessActive($currentPid),
+                "Current POSIX process PID {$currentPid} must be reported active."
+            );
             $livePosixRunningId = $createTrackedJob('QA Live POSIX PID Running Job', JobStatus::RUNNING, $currentPid, $staleNotExistTs, $freshTs);
+        } else {
+            $this->assertFalse(System::isPosixSupported());
+            $this->assertFalse(
+                System::isProcessActive($currentPid),
+                'On non-POSIX platforms (e.g., Windows without ext-posix), System::isProcessActive() must return false so dead-PID detection remains deterministic.'
+            );
         }
 
         $queueUtil->markJobsFailed();
@@ -2259,6 +2283,7 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 $reloadedLivePosix->getStatus(),
                 'Running job with active POSIX PID and fresh executeTime must stay Running.'
             );
+            $this->assertSame(3, $reloadedLivePosix->getAttempts());
         }
 
         $logCount = $em->getRDBRepositoryByClass(ScheduledJobLogRecord::class)
@@ -2593,5 +2618,47 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertIsArray($row, "Expected row for query: {$sql}");
 
         return $row;
+    }
+
+    private function allocateDeadPid(): int
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $pipes = [];
+        $proc = proc_open([PHP_BINARY, '-r', 'exit(0);'], $descriptors, $pipes);
+
+        if (is_resource($proc)) {
+            $status = proc_get_status($proc);
+            $childPid = $status['pid'];
+
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+
+            proc_close($proc);
+
+            if ($childPid > 0) {
+                for ($attempt = 0; $attempt < 20 && System::isProcessActive($childPid); $attempt++) {
+                    usleep(10_000);
+                }
+
+                if (!System::isProcessActive($childPid)) {
+                    return $childPid;
+                }
+            }
+        }
+
+        for ($candidate = 2_147_483_000; $candidate >= 2_147_482_900; $candidate--) {
+            if (!System::isProcessActive($candidate)) {
+                return $candidate;
+            }
+        }
+
+        throw new RuntimeException('Unable to allocate a verified inactive PID for markJobsFailed() test.');
     }
 }

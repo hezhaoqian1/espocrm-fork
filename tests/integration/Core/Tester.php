@@ -71,6 +71,7 @@ class Tester
     private const INSTALL_STATE_FILE = '.qa-install-state.json';
 
     private string $configPath = 'tests/integration/config.php';
+    private bool $hasExplicitConfigPath = false;
     private string $envConfigPath = 'tests/integration/config-env.php';
 
     private string $buildPath = 'build';
@@ -146,6 +147,8 @@ class Tester
         $envPath = getenv('TEST_CONFIG_PATH');
 
         if ($envPath === false || $envPath === '') {
+            $this->hasExplicitConfigPath = false;
+
             return $this->configPath;
         }
 
@@ -189,7 +192,20 @@ class Tester
             throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': must be a file path.");
         }
 
+        $this->hasExplicitConfigPath = true;
+
         return $normalized;
+    }
+
+    private function isCleanSnapshotDisabled(): bool
+    {
+        $raw = getenv('TEST_DISABLE_CLEAN_SNAPSHOT');
+
+        if ($raw === false) {
+            return false;
+        }
+
+        return in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true);
     }
 
     private function normalizeParams(array $params): array
@@ -251,7 +267,9 @@ class Tester
 
         if (file_exists($this->configPath)) {
             $data = include($this->configPath);
-        } else if (getenv('TEST_DATABASE_NAME')) {
+        } elseif ($this->hasExplicitConfigPath) {
+            throw new RuntimeException("Explicit TEST_CONFIG_PATH `{$this->configPath}` not found.");
+        } elseif (getenv('TEST_DATABASE_NAME')) {
             $data = include($this->envConfigPath);
         } else {
             throw new RuntimeException("Config `$this->configPath` not found. Create the config file.");
@@ -578,9 +596,10 @@ class Tester
         }
 
         $snapshotKey = $this->buildCleanSnapshotKey($latestEspoDir, $configData);
+        $cleanSnapshotDisabled = $this->isCleanSnapshotDisabled();
 
         if (
-            getenv('TEST_DISABLE_CLEAN_SNAPSHOT') !== '1' &&
+            !$cleanSnapshotDisabled &&
             Registry::$isCleanAndReady &&
             !$this->getParam('fullReset') &&
             Registry::$cleanSnapshot !== null &&
@@ -649,14 +668,19 @@ class Tester
         $installer->rebuild();
         $installer->setSuccess();
 
-        Registry::$isCleanAndReady = true;
-        $capturedFiles = $this->captureCleanSnapshotFiles();
-        Registry::$cleanSnapshot = $capturedFiles !== null
-            ? [
-                'key' => $snapshotKey,
-                'files' => $capturedFiles,
-            ]
-            : null;
+        if ($cleanSnapshotDisabled) {
+            Registry::$isCleanAndReady = false;
+            Registry::$cleanSnapshot = null;
+        } else {
+            Registry::$isCleanAndReady = true;
+            $capturedFiles = $this->captureCleanSnapshotFiles();
+            Registry::$cleanSnapshot = $capturedFiles !== null
+                ? [
+                    'key' => $snapshotKey,
+                    'files' => $capturedFiles,
+                ]
+                : null;
+        }
 
         if (!Registry::$isNamespaceConfigured) {
             $this->configureNamespace();
@@ -909,7 +933,7 @@ class Tester
      */
     private function prepareDatabase(Application $app): void
     {
-        if (Registry::$isCleanAndReady) {
+        if (Registry::$isCleanAndReady && !$this->isCleanSnapshotDisabled()) {
             return;
         }
 
