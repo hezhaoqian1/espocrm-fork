@@ -1217,7 +1217,19 @@ class Import
             $this->entityManager
         );
 
-        return $this->parseValue($lookupEntity, $attribute, $rawValue);
+        $parsed = $this->parseValue($lookupEntity, $attribute, $rawValue);
+
+        if ($attrType === Entity::JSON_OBJECT || $attrType === Entity::JSON_ARRAY) {
+            try {
+                return json_encode($parsed, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                throw ValidationError::create(
+                    new Failure($this->entityType, $attribute, 'valid')
+                );
+            }
+        }
+
+        return $parsed;
     }
 
     /**
