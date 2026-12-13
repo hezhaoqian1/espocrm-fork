@@ -554,16 +554,43 @@ class Import
                     return ['isError' => true];
                 }
 
-                $whereClause[$attr] = $row[$i];
+                try {
+                    $whereClause[$attr] = $this->parseUpdateByLookupValue($attr, $row[$i]);
+                } catch (ValidationError $e) {
+                    $this->createError(
+                        type: ImportError::TYPE_VALIDATION,
+                        index: $index,
+                        row: $row,
+                        import: $import,
+                        errorIndex: $errorIndex,
+                        failureList: [$e->getFailure()],
+                    );
+
+                    return ['isError' => true];
+                }
             }
 
             $compiledBaseQuery = $plan['baseQuery'];
 
-            $entity = $this->entityManager
-                ->getRDBRepository($this->entityType)
-                ->clone($compiledBaseQuery)
-                ->where($whereClause)
-                ->findOne();
+            try {
+                $entity = $this->entityManager
+                    ->getRDBRepository($this->entityType)
+                    ->clone($compiledBaseQuery)
+                    ->where($whereClause)
+                    ->findOne();
+            } catch (Exception $e) {
+                $this->log->warning('Import updateBy lookup error: ' . $e->getMessage());
+
+                $this->createError(
+                    type: ImportError::TYPE_VALIDATION,
+                    index: $index,
+                    row: $row,
+                    import: $import,
+                    errorIndex: $errorIndex,
+                );
+
+                return ['isError' => true];
+            }
 
             if ($entity && $compiledBaseQuery->getSelect() !== []) {
                 $entity = $this->entityManager->getEntityById($this->entityType, $entity->getId());
@@ -1017,6 +1044,57 @@ class Import
         }
 
         $this->processFieldEmailMulti($entity, $attribute, $value, $valueMap);
+    }
+
+    /**
+     * Normalize typed updateBy lookup values (date, datetime+timezone, float, decimal/currency,
+     * int, bool) so locale-formatted CSV cells match persisted DB values and never trigger
+     * uncaught dialect type errors on strict databases (e.g., PostgreSQL).
+     *
+     * @throws ValidationError
+     */
+    private function parseUpdateByLookupValue(string $attribute, mixed $rawValue): mixed
+    {
+        if (!is_string($rawValue) || $this->entityType === null) {
+            return $rawValue;
+        }
+
+        $entityDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity($this->entityType);
+
+        $attrDefs = $entityDefs->tryGetAttribute($attribute);
+        $attrType = $attrDefs?->getType();
+
+        $fieldDefs = $entityDefs->tryGetField($attribute);
+        $fieldType = $fieldDefs?->getType();
+
+        $isTypedDecimal = (
+            $fieldType === FieldType::CURRENCY &&
+            $fieldDefs?->getParam(FieldParam::DECIMAL)
+        ) || $fieldType === FieldType::DECIMAL;
+
+        $isTypedScalar = in_array(
+            $attrType,
+            [Entity::DATE, Entity::DATETIME, Entity::FLOAT, Entity::INT, Entity::BOOL],
+            true
+        );
+
+        if (!$isTypedDecimal && !$isTypedScalar) {
+            return $rawValue;
+        }
+
+        $lookupEntity = new CoreEntity(
+            $this->entityType,
+            [
+                'attributes' => [
+                    $attribute => ['type' => $attrType ?? Entity::VARCHAR],
+                ],
+            ],
+            $this->entityManager
+        );
+
+        return $this->parseValue($lookupEntity, $attribute, $rawValue);
     }
 
     /**

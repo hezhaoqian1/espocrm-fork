@@ -151,7 +151,14 @@ class DefaultRestorer implements Restorer
             ])
             ->find();
 
+        /** @var list<Entity> $relatedList */
+        $relatedList = [];
+
         foreach ($collection as $relatedEntity) {
+            $relatedList[] = $relatedEntity;
+        }
+
+        foreach ($relatedList as $relatedEntity) {
             $this->restoreRelated($relatedEntity);
         }
     }

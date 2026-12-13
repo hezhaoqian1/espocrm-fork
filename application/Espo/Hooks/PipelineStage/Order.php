@@ -39,6 +39,7 @@ use Espo\ORM\Collection;
 use Espo\ORM\Defs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
 use Espo\Tools\OpenApi\Util\EnumOptionsProvider;
@@ -96,7 +97,22 @@ class Order implements BeforeSave, AfterRemove
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void
     {
-        $this->moveService->reOrder($entity::class, $entity->get(PipelineStage::ATTR_PIPELINE_ID));
+        $pipelineId = $entity->get(PipelineStage::ATTR_PIPELINE_ID);
+
+        if (is_string($pipelineId) && $pipelineId !== '') {
+            $activePipeline = $this->entityManager
+                ->getRDBRepositoryByClass(Pipeline::class)
+                ->where([Attribute::ID => $pipelineId])
+                ->findOne();
+
+            if ($activePipeline === null) {
+                // Skip re-ordering during parent Pipeline cascade-deletion so soft-deleted
+                // stages retain their exact original order upon Pipeline restoration.
+                return;
+            }
+        }
+
+        $this->moveService->reOrder($entity::class, $pipelineId);
     }
 
     /**

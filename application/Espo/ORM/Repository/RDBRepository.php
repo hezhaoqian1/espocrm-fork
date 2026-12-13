@@ -2291,9 +2291,16 @@ class RDBRepository implements Repository
             ->sth()
             ->find();
 
-        unset($options[SaveContext::NAME]);
+        /** @var list<Entity> $relatedList */
+        $relatedList = [];
 
         foreach ($collection as $relatedEntity) {
+            $relatedList[] = $relatedEntity;
+        }
+
+        unset($options[SaveContext::NAME]);
+
+        foreach ($relatedList as $relatedEntity) {
             $this->entityManager->removeEntity($relatedEntity, $options);
         }
     }

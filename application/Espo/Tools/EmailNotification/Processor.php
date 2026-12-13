@@ -338,6 +338,9 @@ class Processor
         $parentId = $note->getParentId();
         $parentType = $note->getParentType();
 
+        $noteForUser = clone $note;
+        $this->noteAccessControl->apply($noteForUser, $user);
+
         $data = [];
 
         if ($parentId && $parentType) {
@@ -352,7 +355,7 @@ class Processor
             }
 
             $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-            $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+            $data['parentName'] = $this->canReadEntityName($aclManager, $user, $parentType) ?
                 $parent->get(Field::NAME) :
                 '';
             $data['parentType'] = $parentType;
@@ -367,9 +370,10 @@ class Processor
             $data['url'] = $this->getSiteUrl($user, $matchedPortal) . '/#Notification';
         }
 
-        $data['userName'] = $note->get('createdByName');
+        $createdByName = $noteForUser->get('createdByName');
+        $data['userName'] = is_string($createdByName) ? $createdByName : '';
 
-        $post = $note->getPost() ?? '';
+        $post = $noteForUser->getPost() ?? '';
 
 
         $data['post'] = Markdown::transform($post);
@@ -381,8 +385,8 @@ class Processor
 
         $htmlizer = $this->getHtmlizer($user);
 
-        $subject = $htmlizer->render($note, $subjectTpl, $data, true, true);
-        $body = $htmlizer->render($note, $bodyTpl, $data, true, true);
+        $subject = $htmlizer->render($noteForUser, $subjectTpl, $data, true, true);
+        $body = $htmlizer->render($noteForUser, $bodyTpl, $data, true, true);
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getNew();
 
@@ -553,11 +557,15 @@ class Processor
             return;
         }
 
+        $noteForUser = clone $note;
+        $this->noteAccessControl->apply($noteForUser, $user);
+
         $data = [];
 
-        $data['userName'] = $note->get('createdByName');
+        $createdByName = $noteForUser->get('createdByName');
+        $data['userName'] = is_string($createdByName) ? $createdByName : '';
 
-        $data['post'] = Markdown::transform($note->getPost() ?? '');
+        $data['post'] = Markdown::transform($noteForUser->getPost() ?? '');
 
         $parent = null;
         $userLanguage = $this->getUserLanguage($user);
@@ -575,7 +583,7 @@ class Processor
             }
 
             $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-            $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+            $data['parentName'] = $this->canReadEntityName($aclManager, $user, $parentType) ?
                 $parent->get(Field::NAME) :
                 '';
             $data['parentType'] = $parentType;
@@ -592,7 +600,7 @@ class Processor
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
             $subject = $htmlizer->render(
-                $note,
+                $noteForUser,
                 $subjectTpl,
                 $data,
                 true,
@@ -600,7 +608,7 @@ class Processor
             );
 
             $body = $htmlizer->render(
-                $note,
+                $noteForUser,
                 $bodyTpl,
                 $data,
                 true,
@@ -620,8 +628,8 @@ class Processor
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-            $subject = $htmlizer->render($note, $subjectTpl, $data, true, true);
-            $body = $htmlizer->render($note, $bodyTpl, $data, true, true);
+            $subject = $htmlizer->render($noteForUser, $subjectTpl, $data, true, true);
+            $body = $htmlizer->render($noteForUser, $bodyTpl, $data, true, true);
         }
 
         /** @var Email $email */
@@ -956,7 +964,7 @@ class Processor
                     if (
                         $personEntity &&
                         $aclManager->tryCheck($user, $personEntity, Table::ACTION_READ) &&
-                        $aclManager->checkField($user, $personType, Field::NAME)
+                        $this->canReadEntityName($aclManager, $user, $personType)
                     ) {
                         $data['fromName'] = $noteData->personEntityName;
                     } elseif (isset($noteData->fromString)) {
@@ -1002,7 +1010,7 @@ class Processor
         $htmlizer = $this->getHtmlizer($user);
 
         $data['url'] = "{$this->getSiteUrl($user)}/#$parentType/view/$parentId";
-        $data['parentName'] = $aclManager->checkField($user, $parentType, Field::NAME) ?
+        $data['parentName'] = $this->canReadEntityName($aclManager, $user, $parentType) ?
             $parent->get(Field::NAME) :
             '';
         $data['parentType'] = $parentType;

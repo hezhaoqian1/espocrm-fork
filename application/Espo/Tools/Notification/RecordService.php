@@ -1591,8 +1591,14 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             return [];
         }
 
-        $isAdmin = $acl->checkAdmin();
+        $isPortalAcl = $acl instanceof PortalAcl;
+        $isAdmin = $user !== null
+            ? ($user->isEffectiveAdmin() && !$user->isPortal() && $acl->checkAdmin())
+            : (!$isPortalAcl && $acl->checkAdmin());
         $isSuperAdmin = $user !== null && $user->isSuperAdmin() && $isAdmin;
+        $resolverKey = $isPortalAcl
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
 
         foreach ($scopes as $scope => $item) {
             if (
@@ -1624,7 +1630,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
             $hasSelectFilterMap = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']));
             $hasSelectMandatory = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap', 'mandatory']));
-            $hasSelectResolver = !empty($this->metadata->get(['selectDefs', $scope, 'accessControlFilterResolverClassName']));
+            $hasSelectResolver = !empty($this->metadata->get(['selectDefs', $scope, $resolverKey]));
 
             if ($level === Table::LEVEL_ALL) {
                 if (

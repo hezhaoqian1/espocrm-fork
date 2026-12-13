@@ -11,6 +11,7 @@
     "afterDeleteHookClassNameList": [
         "Espo\\Classes\\Record\\Hooks\\PipelineStage\\AfterDelete"
     ],
+    "deletedRestorerClassName": "Espo\\Classes\\Record\\PipelineStage\\DeletedRestorer",
     "massActions": {
         "delete": {
             "disabled": true
