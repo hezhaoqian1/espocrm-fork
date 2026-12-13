@@ -5345,7 +5345,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -11272,7 +11272,7 @@ echo json_encode([
         $winDoc55Raw = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winDoc55Sec54Match = [regex]::Match($winDoc55Raw, '(?s)### 5\.4\b.*$')
         $winDoc55SummaryTail = if ($winDoc55Sec54Match.Success) { $winDoc55Sec54Match.Value } else { '' }
-        $docs55Ok = ($qaDoc55 -match '(?:5[5-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[5-9]|[6-9][0-9])`?') -and ($qaDoc55 -match 'putenv') `
+        $docs55Ok = ($qaDoc55 -match '(?:5[5-9]|[6-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:5[5-9]|[6-9][0-9]|1[0-9]{2})`?') -and ($qaDoc55 -match 'putenv') `
             -and ($winDoc55SummaryTail -match 'putenv') -and ($winDoc55SummaryTail -match 'stream_socket_server') -and ($winDoc55SummaryTail -match 'fsockopen')
 
         $phpOk55 = ($exit55 -eq 0) -and ($null -ne $obj55) -and [bool]$obj55.toctou -and [bool]$obj55.q1001 -and [bool]$obj55.q1002Struct `
@@ -11523,7 +11523,7 @@ echo json_encode([
         $winDoc56 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54Match = [regex]::Match($winDoc56, '(?s)### 5\.4\b.*$')
         $winSec54Text = if ($winSec54Match.Success) { $winSec54Match.Value } else { '' }
-        $docs56Ok = ($qaDoc56 -match '(?:5[6-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[6-9]|[6-9][0-9])`?') `
+        $docs56Ok = ($qaDoc56 -match '(?:5[6-9]|[6-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:5[6-9]|[6-9][0-9]|1[0-9]{2})`?') `
             -and ($qaDoc56 -match 'stream_set_timeout') -and ($qaDoc56 -match 'stream_get_contents') `
             -and ($winSec54Text -match 'stream_set_timeout') -and ($winSec54Text -match 'stream_get_contents')
 
@@ -11780,7 +11780,7 @@ echo json_encode([
         $winDoc57 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54m57 = [regex]::Match($winDoc57, '(?s)### 5\.4\b.*$')
         $winSec54t57 = if ($winSec54m57.Success) { $winSec54m57.Value } else { '' }
-        $docs57Ok = ($qaDoc57 -match '(?:5[7-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[7-9]|[6-9][0-9])`?') `
+        $docs57Ok = ($qaDoc57 -match '(?:5[7-9]|[6-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:5[7-9]|[6-9][0-9]|1[0-9]{2})`?') `
             -and ($qaDoc57 -match 'curl_setopt') -and ($qaDoc57 -match 'curl_getinfo') `
             -and ($winSec54t57 -match 'curl_setopt') -and ($winSec54t57 -match 'curl_getinfo')
 
@@ -12167,7 +12167,7 @@ echo json_encode([
         $winDoc58 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54m58 = [regex]::Match($winDoc58, '(?s)### 5\.4\b.*$')
         $winSec54t58 = if ($winSec54m58.Success) { $winSec54m58.Value } else { '' }
-        $docs58Ok = ($qaDoc58 -match '(?:5[8-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[8-9]|[6-9][0-9])`?') `
+        $docs58Ok = ($qaDoc58 -match '(?:5[8-9]|[6-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:5[8-9]|[6-9][0-9]|1[0-9]{2})`?') `
             -and ($qaDoc58 -match 'ZipArchive') -and ($qaDoc58 -match 'imagecreatetruecolor') `
             -and ($qaDoc58 -match 'FULLTEXT') -and ($qaDoc58 -match 'NoTransaction') `
             -and ($winSec54t58 -match 'ZipArchive') -and ($winSec54t58 -match 'imagecreatetruecolor') `
@@ -12378,7 +12378,7 @@ echo json_encode([
             -and (& $hasMapped59 $mEmailTf59 'GlobalSearch/GlobalSearchTest.php')
 
         $qaDoc59 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs59Ok = ($qaDoc59 -match '(?:59|[6-9][0-9])\s*项\s*`?T1\.\.T(?:59|[6-9][0-9])`?')
+        $docs59Ok = ($qaDoc59 -match '(?:59|[6-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:59|[6-9][0-9]|1[0-9]{2})`?')
 
         $phpOk59 = ($exit59p -eq 0) -and ($null -ne $obj59) -and [bool]$obj59.q2101 -and [bool]$obj59.q2102 -and [bool]$obj59.q2104 -and [bool]$obj59.q2105
         $ok59 = $q2103Ok -and $phpOk59 -and $vcMapOk59 -and $docs59Ok
@@ -12613,7 +12613,7 @@ echo json_encode([
 
         $qaDoc60 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc60 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs60Ok = ($qaDoc60 -match '(?:60|6[1-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:60|6[1-9]|[7-9][0-9])`?') `
+        $docs60Ok = ($qaDoc60 -match '(?:60|6[1-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:60|6[1-9]|[7-9][0-9]|1[0-9]{2})`?') `
             -and ($qaDoc60 -match '941b1c58a5') -and ($qaDoc60 -match 'GlobalRestriction') `
             -and ($winDoc60 -match '941b1c58a5') -and ($winDoc60 -match 'setPsr4') -and ($winDoc60 -match 'ConfigSetter') -and ($winDoc60 -match 'GlobalRestriction')
 
@@ -12906,7 +12906,7 @@ echo json_encode([
         $obj61 = if ($exit61p -eq 0 -and $raw61p.Contains('{')) { $raw61p.Substring($raw61p.IndexOf('{')) | ConvertFrom-Json } else { $null }
 
         $qaDoc61 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs61Ok = ($qaDoc61 -match '(?:61|6[2-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:61|6[2-9]|[7-9][0-9])`?')
+        $docs61Ok = ($qaDoc61 -match '(?:61|6[2-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:61|6[2-9]|[7-9][0-9]|1[0-9]{2})`?')
 
         $q2301Ok = ($exit61p -eq 0) -and ($null -ne $obj61) -and [bool]$obj61.q2301Php -and $q2301T59Dyn
         $q2303Ok = ($exit61p -eq 0) -and ($null -ne $obj61) -and [bool]$obj61.q2303
@@ -13038,7 +13038,7 @@ echo json_encode(['dom' => $domOk, 'phys' => $physOk]);
             -and ($qaCheckEnvLine62 -match 'ZipArchive') -and ($qaCheckEnvLine62 -match 'finfo') -and ($qaCheckEnvLine62 -match 'HTMLDocument')
         $q2404Win = ($winDoc62 -match 'disable_classes') -and ($winDoc62 -match 'disable_classes[^\r\n]*ZipArchive') `
             -and ($winDoc62 -match 'disable_classes[^\r\n]*finfo') -and ($winDoc62 -match 'disable_classes[^\r\n]*HTMLDocument')
-        $docs62CountOk = ($qaDoc62 -match '(?:62|6[3-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:62|6[3-9]|[7-9][0-9])`?')
+        $docs62CountOk = ($qaDoc62 -match '(?:62|6[3-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:62|6[3-9]|[7-9][0-9]|1[0-9]{2})`?')
         $q2404Ok = $q2404Qa -and $q2404Win -and $docs62CountOk
 
         $ok62 = $q2401Ok -and $q2402Ok -and $q2403Ok -and $q2404Ok
@@ -13293,7 +13293,7 @@ echo json_encode([
         $q2504Ok = $q2504InstRt -and $q2504SrvSess -and $q2504Hs -and $q2504Rr
 
         $qaDoc63 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs63Ok = ($qaDoc63 -match '(?:63|6[4-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:63|6[4-9]|[7-9][0-9])`?')
+        $docs63Ok = ($qaDoc63 -match '(?:63|6[4-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:63|6[4-9]|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok63 = $q2501Ok -and $q2502Ok -and $q2503Ok -and $q2504Ok -and $q2505Ok -and $docs63Ok
         $fbList63 = ($autoBugFbFiles63 -join ';')
@@ -13561,7 +13561,7 @@ echo json_encode([
         $winDoc64 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $docs64Ok = ($qaDoc64 -match 'session\.auto_start=0') -and ($qaDoc64 -match 'session\.save_handler=files') `
             -and ($winDoc64 -match 'session\.auto_start') -and ($winDoc64 -match 'session\.save_handler=files') `
-            -and ($qaDoc64 -match '(?:64|6[5-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:64|6[5-9]|[7-9][0-9])`?')
+            -and ($qaDoc64 -match '(?:64|6[5-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:64|6[5-9]|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok64 = $q2601Ok -and $q2602Ok -and $q2603Ok -and $q2604Ok -and $q2605Ok -and $docs64Ok
         Add-HarnessTestResult `
@@ -13903,7 +13903,7 @@ echo json_encode([
             -and ($qaDoc65 -match 'dns_get_record') -and ($qaDoc65 -match 'openssl_encrypt') `
             -and ($qaDoc65 -match 'DOMDocument') -and ($qaDoc65 -match 'SimpleXMLElement') `
             -and ($winDoc65 -match 'open_basedir') -and ($winDoc65 -match 'auto_prepend_file') `
-            -and ($qaDoc65 -match '(?:65|6[6-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:65|6[6-9]|[7-9][0-9])`?')
+            -and ($qaDoc65 -match '(?:65|6[6-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:65|6[6-9]|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok65 = $q2701Ok -and $q2702Ok -and $q2703Ok -and $q2704Ok -and $q2705Ok -and $docs65Ok
         Add-HarnessTestResult `
@@ -14160,7 +14160,7 @@ echo json_encode([
             -and ($winDoc66 -match 'AccountContact') `
             -and ($winDoc66 -match 'assertArrayHasKey') `
             -and ($qaDoc66 -match 'DateTimeZone') -and ($qaDoc66 -match 'password_hash') -and ($qaDoc66 -match 'inet_pton') `
-            -and ($qaDoc66 -match '(?:66|6[7-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:66|6[7-9]|[7-9][0-9])`?')
+            -and ($qaDoc66 -match '(?:66|6[7-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:66|6[7-9]|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok66 = $q2801Ok -and $q2802Ok -and $q2803Ok -and $q2804Ok -and $q2805Ok -and $docs66Ok
         Add-HarnessTestResult `
@@ -14373,7 +14373,7 @@ echo json_encode([
             -and ($winDoc67 -match 'variables_order') -and ($winDoc67 -match 'register_argc_argv') `
             -and ($winDoc67 -match 'default_charset') -and ($winDoc67 -match 'arg_separator\.output') `
             -and ($winDoc67 -match 'serialize_precision') `
-            -and ($qaDoc67 -match '(?:67|6[8-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:67|6[8-9]|[7-9][0-9])`?')
+            -and ($qaDoc67 -match '(?:67|6[8-9]|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:67|6[8-9]|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok67 = $q2901Ok -and $q2902Ok -and $q2903Ok -and $q2904Ok -and $q2905Ok -and $docs67Ok
         Add-HarnessTestResult `
@@ -14722,7 +14722,7 @@ echo json_encode([
             -and ($winDoc68 -match 'ac3ee9612f') -and ($winDoc68 -match 'RELEASE SAVEPOINT') `
             -and ($winDoc68 -match 'hasFetched') -and ($winDoc68 -match 'collectWrittenStagedBelongsToFkAttributes') `
             -and ($winDoc68 -match 'ReadResult') -and ($winDoc68 -match 'closeCursor') `
-            -and ($qaDoc68 -match '(?:68|69|[7-9][0-9])\s*项\s*`?T1\.\.T(?:68|69|[7-9][0-9])`?')
+            -and ($qaDoc68 -match '(?:68|69|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:68|69|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok68 = $q3001Ok -and $q3002Ok -and $q3003Ok -and $q3004Ok -and $q3005Ok -and $docs68Ok
         Add-HarnessTestResult `
@@ -15276,7 +15276,7 @@ echo json_encode([
             -and ($winDoc69 -match 'enable_post_data_reading') `
             -and ($qaDoc69 -match 'ReflectionMethod') -and ($qaDoc69 -match 'openssl_x509_read') `
             -and ($qaDoc69 -match 'enable_post_data_reading') `
-            -and ($qaDoc69 -match '(?:69|[7-9][0-9])\s*项\s*`?T1\.\.T(?:69|[7-9][0-9])`?')
+            -and ($qaDoc69 -match '(?:69|[7-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:69|[7-9][0-9]|1[0-9]{2})`?')
 
         $ok69 = $q3101Ok -and $q3102Ok -and $q3103Ok -and $q3104Ok -and $q3105Ok -and $docs69Ok
         Add-HarnessTestResult `
@@ -16199,7 +16199,7 @@ echo json_encode([
             -and ($winDoc70 -match 'de8b3ff620') -and ($winDoc70 -match '806b5b7551') `
             -and ($winDoc70 -match 'REPEATABLE READ') -and ($winDoc70 -match 'loadNoteFields') -and ($winDoc70 -match '-DbPort') `
             -and ($qaDoc70 -match '\bClosure\b') -and ($qaDoc70 -match 'filter\.default') `
-            -and ($qaDoc70 -match '(?:7[0-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[0-9]|[8-9][0-9])`?')
+            -and ($qaDoc70 -match '(?:7[0-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[0-9]|[8-9][0-9]|1[0-9]{2})`?')
 
         $ok70 = $q3201Ok -and $q3202Ok -and $q3203Ok -and $q3204Ok -and $q3205Ok -and $docs70Ok
         Add-HarnessTestResult `
@@ -16616,7 +16616,7 @@ echo json_encode([
             -and ($winDoc71 -match 'pcre\.recursion_limit') -and ($winDoc71 -match 'version_compare') `
             -and ($qaDoc71 -match 'zlib\.output_compression') -and ($qaDoc71 -match 'short_open_tag') `
             -and ($qaDoc71 -match 'version_compare') `
-            -and ($qaDoc71 -match '(?:7[1-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[1-9]|[8-9][0-9])`?')
+            -and ($qaDoc71 -match '(?:7[1-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[1-9]|[8-9][0-9]|1[0-9]{2})`?')
 
         $ok71 = $q3301Ok -and $q3302Ok -and $q3303Ok -and $q3304Ok -and $q3305Ok -and $q3306Ok -and $docs71Ok
         Add-HarnessTestResult `
@@ -17041,7 +17041,7 @@ echo json_encode([
         # Docs parity: 33 core classes, pcre.backtrack_limit, 72 项 T1..T72
         $qaDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs72Ok = ($qaDoc72 -match '(?:7[2-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[2-9]|[8-9][0-9])`?') -and ($qaDoc72 -notmatch '71\s*项\s*`?T1\.\.T71`?') `
+        $docs72Ok = ($qaDoc72 -match '(?:7[2-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[2-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc72 -notmatch '71\s*项\s*`?T1\.\.T71`?') `
             -and ($qaDoc72 -match '(?:3[3-9]|[4-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc72 -notmatch '24\s*项') `
             -and ($qaDoc72 -match 'OpenSSLCertificate') -and ($qaDoc72 -match 'GdImage') -and ($qaDoc72 -match 'CurlHandle') `
             -and ($qaDoc72 -match 'PDOException') -and ($qaDoc72 -match 'pcre\.backtrack_limit') `
@@ -17138,19 +17138,19 @@ try {
         if ($rInstDupTz.ExitCode -eq 0 -or -not $rInstDupTz.JsonClean -or ([string]$rInstDupTz.Obj.exception) -ne 'InvalidArgumentException' -or ([string]$rInstDupTz.Obj.error) -notmatch 'Duplicate --timezone') {
             $q3501Fail.Add("inst:dup-tz(ec=$($rInstDupTz.ExitCode),ex=$(if($null -ne $rInstDupTz.Obj){$rInstDupTz.Obj.exception}else{'nojson'}))")
         }
-        $rVlbValLooksOpt = & $runPhp73 @() $vlbPath73 @('--db-password', '--only=', '--target-dir=nonexistent_dir_t73')
+        $rVlbValLooksOpt = & $runPhp73 @() $vlbPath73 @('--db-password=--only=', '--target-dir=nonexistent_dir_t73')
         if ($rVlbValLooksOpt.ExitCode -eq 0 -or -not $rVlbValLooksOpt.JsonClean -or ([string]$rVlbValLooksOpt.Obj.error) -match 'Empty --only filter' -or ([string]$rVlbValLooksOpt.Obj.error) -notmatch 'Target directory does not exist') {
             $q3501Fail.Add("vlb:val-looks-opt(ec=$($rVlbValLooksOpt.ExitCode),err=$(if($null -ne $rVlbValLooksOpt.Obj){$rVlbValLooksOpt.Obj.error}else{'nojson'}))")
         }
-        $rVlbValDashDash = & $runPhp73 @() $vlbPath73 @('--db-password', '--', '--only=', '--target-dir=nonexistent_dir_t73')
+        $rVlbValDashDash = & $runPhp73 @() $vlbPath73 @('--db-password=--', '--only=', '--target-dir=nonexistent_dir_t73')
         if ($rVlbValDashDash.ExitCode -eq 0 -or -not $rVlbValDashDash.JsonClean -or ([string]$rVlbValDashDash.Obj.error) -notmatch 'Empty --only filter') {
             $q3501Fail.Add("vlb:val-dashdash(ec=$($rVlbValDashDash.ExitCode),err=$(if($null -ne $rVlbValDashDash.Obj){$rVlbValDashDash.Obj.error}else{'nojson'}))")
         }
-        $rInstValLooksOpt = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent_dir_t73', '--admin-password', '--db-port=')
+        $rInstValLooksOpt = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent_dir_t73', '--admin-password=--db-port=')
         if ($rInstValLooksOpt.ExitCode -eq 0 -or -not $rInstValLooksOpt.JsonClean -or ([string]$rInstValLooksOpt.Obj.error) -match 'Invalid --db-port' -or ([string]$rInstValLooksOpt.Obj.error) -notmatch 'Target directory does not exist') {
             $q3501Fail.Add("inst:val-looks-opt(ec=$($rInstValLooksOpt.ExitCode),err=$(if($null -ne $rInstValLooksOpt.Obj){$rInstValLooksOpt.Obj.error}else{'nojson'}))")
         }
-        $rInstValDashDash = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent_dir_t73', '--db-password', '--', '--db-port=')
+        $rInstValDashDash = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent_dir_t73', '--db-password=--', '--db-port=')
         if ($rInstValDashDash.ExitCode -eq 0 -or -not $rInstValDashDash.JsonClean -or ([string]$rInstValDashDash.Obj.exception) -ne 'InvalidArgumentException' -or ([string]$rInstValDashDash.Obj.error) -notmatch 'Invalid --db-port') {
             $q3501Fail.Add("inst:val-dashdash(ec=$($rInstValDashDash.ExitCode),ex=$(if($null -ne $rInstValDashDash.Obj){$rInstValDashDash.Obj.exception}else{'nojson'}),err=$(if($null -ne $rInstValDashDash.Obj){$rInstValDashDash.Obj.error}else{''}))")
         }
@@ -17347,7 +17347,7 @@ echo json_encode([
         # Docs parity: >=45 core classes, >=42 runtime funcs, >=73 harness checks (T1..T73+)
         $qaDoc73 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc73 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs73Ok = ($qaDoc73 -match '(?:7[3-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[3-9]|[8-9][0-9])`?') -and ($qaDoc73 -notmatch '72\s*项\s*`?T1\.\.T72`?') `
+        $docs73Ok = ($qaDoc73 -match '(?:7[3-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[3-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc73 -notmatch '72\s*项\s*`?T1\.\.T72`?') `
             -and ($qaDoc73 -match '(?:4[5-9]|[5-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc73 -notmatch '33\s*项') `
             -and ($qaDoc73 -match '(?:4[2-9]|[5-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc73 -notmatch '37\s*项') `
             -and ($qaDoc73 -match '\bValueError\b') -and ($qaDoc73 -match '\bDivisionByZeroError\b') `
@@ -17607,7 +17607,7 @@ echo json_encode(['r1' => $r1, 'r2' => $r2, 'r3' => $r3]);
         # Docs parity: 65 core classes, 56 runtime funcs, 17 GD funcs, 74 harness checks, 9228e62cf2 DEV_ENV sync
         $qaDoc74 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc74 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs74Ok = ($qaDoc74 -match '(?:7[4-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[4-9]|[8-9][0-9])`?') -and ($qaDoc74 -notmatch '73\s*项\s*`?T1\.\.T73`?') `
+        $docs74Ok = ($qaDoc74 -match '(?:7[4-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[4-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc74 -notmatch '73\s*项\s*`?T1\.\.T73`?') `
             -and ($qaDoc74 -match '(?:6[5-9]|[7-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc74 -notmatch '45\s*项') `
             -and ($qaDoc74 -match '(?:5[6-9]|[6-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc74 -notmatch '42\s*项') `
             -and ($qaDoc74 -match '\bDOMElement\b') -and ($qaDoc74 -match '\bReflectionParameter\b') `
@@ -17853,7 +17853,7 @@ try {
         # Docs parity: 70 core classes, 71 runtime funcs, 75 harness checks (T1..T75)
         $qaDoc75 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc75 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs75Ok = ($qaDoc75 -match '(?:7[5-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[5-9]|[8-9][0-9])`?') -and ($qaDoc75 -notmatch '74\s*项\s*`?T1\.\.T74`?') `
+        $docs75Ok = ($qaDoc75 -match '(?:7[5-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[5-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc75 -notmatch '74\s*项\s*`?T1\.\.T74`?') `
             -and ($qaDoc75 -match '(?:7[0-9]|[8-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc75 -notmatch '65\s*项') `
             -and ($qaDoc75 -match '(?:7[1-9]|[8-9][0-9]|1[0-9]{2})\s*项') -and ($qaDoc75 -notmatch '56\s*项') `
             -and ($qaDoc75 -match '\bDOMAttr\b') -and ($qaDoc75 -match '\bXMLReader\b') -and ($qaDoc75 -match '\bintdiv\b') -and ($qaDoc75 -match '\bhrtime\b') `
@@ -18187,7 +18187,7 @@ try {
         # Docs parity: 88 core classes, 87 runtime funcs, 76 harness checks (T1..T76), openssl.capath & max_input_nesting_level
         $qaDoc76 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc76 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs76Ok = ($qaDoc76 -match '(?:7[6-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[6-9]|[8-9][0-9])`?') -and ($qaDoc76 -notmatch '75\s*项\s*`?T1\.\.T75`?') `
+        $docs76Ok = ($qaDoc76 -match '(?:7[6-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[6-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc76 -notmatch '75\s*项\s*`?T1\.\.T75`?') `
             -and ($qaDoc76 -match '(?:8[8-9]|9[0-9]|1[0-9]{2})\s*项') -and ($qaDoc76 -notmatch '70\s*项') `
             -and ($qaDoc76 -match '(?:8[7-9]|9[0-9]|1[0-9]{2})\s*项') -and ($qaDoc76 -notmatch '71\s*项') `
             -and ($qaDoc76 -match '\bFilterIterator\b') -and ($qaDoc76 -match '\bGenerator\b') -and ($qaDoc76 -match 'Dom\\HTMLElement') `
@@ -18475,7 +18475,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         # Docs parity: 89 core classes (incl. RecursiveRegexIterator), 96 runtime funcs (incl. var_export/gmdate/strtr/set_exception_handler), 77 harness checks (T1..T77)
         $qaDoc77 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc77 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs77Ok = ($qaDoc77 -match '(?:7[7-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[7-9]|[8-9][0-9])`?') -and ($qaDoc77 -notmatch '76\s*项\s*`?T1\.\.T76`?') `
+        $docs77Ok = ($qaDoc77 -match '(?:7[7-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[7-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc77 -notmatch '76\s*项\s*`?T1\.\.T76`?') `
             -and ($qaDoc77 -match '(?:89|9[0-9]|1[0-9]{2})\s*项') -and ($qaDoc77 -notmatch '88\s*项核心类') `
             -and ($qaDoc77 -match '(?:9[6-9]|1[0-9]{2})\s*项') -and ($qaDoc77 -notmatch '87\s*项核心运行期') `
             -and ($qaDoc77 -match '\bRecursiveRegexIterator\b') -and ($qaDoc77 -match '\bvar_export\b') -and ($qaDoc77 -match '\bgmdate\b') `
@@ -18744,7 +18744,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         # Docs parity: 92 core classes, 104 runtime funcs, stream_socket_accept, 78 harness checks (T1..T78)
         $qaDoc78 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc78 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs78Ok = ($qaDoc78 -match '(?:7[8-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[8-9]|[8-9][0-9])`?') -and ($qaDoc78 -notmatch '77\s*项\s*`?T1\.\.T77`?') `
+        $docs78Ok = ($qaDoc78 -match '(?:7[8-9]|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:7[8-9]|[8-9][0-9]|1[0-9]{2})`?') -and ($qaDoc78 -notmatch '77\s*项\s*`?T1\.\.T77`?') `
             -and ($qaDoc78 -match '(?:9[2-9]|1[0-9]{2})\s*项') -and ($qaDoc78 -notmatch '89\s*项核心类') `
             -and ($qaDoc78 -match '(?:10[4-9]|1[1-9][0-9])\s*项') -and ($qaDoc78 -notmatch '96\s*项核心运行期') `
             -and ($qaDoc78 -match 'Random\\RandomException') -and ($qaDoc78 -match '\brawurldecode\b') -and ($qaDoc78 -match '\bstream_socket_accept\b') `
@@ -19027,7 +19027,7 @@ echo json_encode([
         if ($qaDoc79 -match '104\s*项' -or $winDoc79 -match '104\s*项') { $q4105Fail.Add('stale-104-in-docs') }
         if ($qaDoc79 -notmatch ("$actualClsCount79\s*项") -or $qaDoc79 -match '(?:全部\s*)?92\s*项(?:均不可|核心类)') { $q4105Fail.Add("qa-cls-mismatch-$actualClsCount79") }
         if ($winDoc79 -notmatch ("$actualClsCount79\s*项核心类") -or $winDoc79 -match '92\s*项核心类') { $q4105Fail.Add("win-cls-mismatch-$actualClsCount79") }
-        if ($qaDoc79 -notmatch '(?:79|[8-9][0-9])\s*项\s*`?T1\.\.T(?:79|[8-9][0-9])`?' -or $qaDoc79 -match '78\s*项\s*`?T1\.\.T78`?') { $q4105Fail.Add('qa-harness-cnt-mismatch') }
+        if ($qaDoc79 -notmatch '(?:79|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:79|[8-9][0-9]|1[0-9]{2})`?' -or $qaDoc79 -match '78\s*项\s*`?T1\.\.T78`?') { $q4105Fail.Add('qa-harness-cnt-mismatch') }
         if ($qaDoc79 -notmatch '\bRecursiveFilterIterator\b' -or $winDoc79 -notmatch '\bRecursiveFilterIterator\b') { $q4105Fail.Add('missing-RecursiveFilterIterator-doc') }
         if ($qaDoc79 -notmatch '\bstream_select\b' -or $winDoc79 -notmatch '\bstream_select\b') { $q4105Fail.Add('missing-stream_select-doc') }
         $q4105Ok = ($q4105Fail.Count -eq 0)
@@ -19321,7 +19321,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'script' =
         # Docs80 parity: 100 core classes, 136 runtime funcs, 80 harness checks (T1..T80)
         $qaDoc80 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc80 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs80Ok = ($qaDoc80 -match '(?:8[0-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[0-9]|9[0-9])`?') -and ($qaDoc80 -notmatch '79\s*项\s*`?T1\.\.T79`?') `
+        $docs80Ok = ($qaDoc80 -match '(?:8[0-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[0-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc80 -notmatch '79\s*项\s*`?T1\.\.T79`?') `
             -and ($qaDoc80 -match '100\s*项') -and ($qaDoc80 -notmatch '93\s*项核心类') `
             -and ($qaDoc80 -match '(?:13[6-9]|1[4-9][0-9])\s*项') -and ($qaDoc80 -notmatch '132\s*项核心运行期') `
             -and ($qaDoc80 -match '\bReflectionClassConstant\b') -and ($qaDoc80 -match '\biterator_to_array\b') `
@@ -19724,7 +19724,7 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
         # Docs82 parity: 100 core classes, 139 runtime funcs (dir/usort/ksort), 82 harness checks (T1..T82)
         $qaDoc82 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc82 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs82Ok = ($qaDoc82 -match '(?:8[2-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[2-9]|9[0-9])`?') -and ($qaDoc82 -notmatch '81\s*项\s*`?T1\.\.T81`?') `
+        $docs82Ok = ($qaDoc82 -match '(?:8[2-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[2-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc82 -notmatch '81\s*项\s*`?T1\.\.T81`?') `
             -and ($qaDoc82 -match '(?:139|1[4-9][0-9])\s*项') -and ($qaDoc82 -notmatch '136\s*项') `
             -and ($qaDoc82 -match '\bdir\b') -and ($qaDoc82 -match '\busort\b') -and ($qaDoc82 -match '\bksort\b') `
             -and ($winDoc82 -match '(?:139|1[4-9][0-9])\s*项') -and ($winDoc82 -notmatch '136\s*项') `
@@ -19785,7 +19785,8 @@ try {
             @{ Tag = 'vlb-host-skip'; Args = @('--db-host', '--skip-install', '--target-dir', $nonExist83); Match = 'Missing value for --db-host' },
             @{ Tag = 'vlb-only-skip'; Args = @('--only', '--skip-install', '--target-dir', $nonExist83); Match = 'Missing value for --only' },
             @{ Tag = 'vlb-host-unk'; Args = @('--db-host', '--unknown-flag', '--target-dir', $nonExist83); Match = 'Missing value for --db-host' },
-            @{ Tag = 'vlb-pwd-pos'; Args = @('--db-password', '--skip-install', '--target-dir', $nonExist83); Match = 'Target directory does not exist' }
+            @{ Tag = 'vlb-pwd-pos'; Args = @('--db-password', '--MySecretPass!', '--target-dir', $nonExist83); Match = 'Target directory does not exist' },
+            @{ Tag = 'vlb-pwd-eq-flag'; Args = @('--db-password=--skip-install', '--target-dir', $nonExist83); Match = 'Target directory does not exist' }
         )) {
             $rVlb83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $vlbPath83 $vc83.Args
             $vErr83 = if ($null -ne $rVlb83.StdoutObj -and $null -ne $rVlb83.StdoutObj.PSObject.Properties['error']) { [string]$rVlb83.StdoutObj.error } else { 'NONE' }
@@ -20002,7 +20003,7 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
 
         # Docs83 parity: 83 harness checks (T1..T83)
         $qaDoc83 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs83Ok = ($qaDoc83 -match '(?:8[3-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[3-9]|9[0-9])`?') -and ($qaDoc83 -notmatch '82\s*项\s*`?T1\.\.T82`?')
+        $docs83Ok = ($qaDoc83 -match '(?:8[3-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[3-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc83 -notmatch '82\s*项\s*`?T1\.\.T82`?')
 
         $ok83 = $q4401Ok -and $q4402Ok -and $q4403Ok -and $q4404Ok -and $q4405Ok -and $docs83Ok
         Add-HarnessTestResult `
@@ -20241,7 +20242,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         # Docs84 parity: 141 runtime funcs (str_ends_with, filter_has_var) & 84 harness checks (T1..T84)
         $qaDoc84 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc84 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs84Ok = ($qaDoc84 -match '(?:8[4-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[4-9]|9[0-9])`?') -and ($qaDoc84 -notmatch '83\s*项\s*`?T1\.\.T83`?') `
+        $docs84Ok = ($qaDoc84 -match '(?:8[4-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[4-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc84 -notmatch '83\s*项\s*`?T1\.\.T83`?') `
             -and ($qaDoc84 -match '(?:14[1-9]|1[5-9][0-9])\s*项') -and ($qaDoc84 -notmatch '139\s*项') `
             -and ($qaDoc84 -match '\bstr_ends_with\b') -and ($qaDoc84 -match '\bfilter_has_var\b') `
             -and ($winDoc84 -match '(?:14[1-9]|1[5-9][0-9])\s*项') -and ($winDoc84 -notmatch '139\s*项') `
@@ -20510,7 +20511,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         # Docs85 parity: 147 runtime funcs (str_starts_with, str_contains, interface_exists, trait_exists, enum_exists, define) & 85 harness checks (T1..T85)
         $qaDoc85 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc85 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs85Ok = ($qaDoc85 -match '(?:8[5-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[5-9]|9[0-9])`?') -and ($qaDoc85 -notmatch '84\s*项\s*`?T1\.\.T84`?') `
+        $docs85Ok = ($qaDoc85 -match '(?:8[5-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[5-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc85 -notmatch '84\s*项\s*`?T1\.\.T84`?') `
             -and ($qaDoc85 -match '(?:14[7-9]|1[5-9][0-9])\s*项') -and ($qaDoc85 -notmatch '141\s*项') `
             -and ($qaDoc85 -match '\bstr_starts_with\b') -and ($qaDoc85 -match '\bstr_contains\b') -and ($qaDoc85 -match '\binterface_exists\b') -and ($qaDoc85 -match '\btrait_exists\b') -and ($qaDoc85 -match '\benum_exists\b') -and ($qaDoc85 -match '\bdefine\b') `
             -and ($winDoc85 -match '(?:14[7-9]|1[5-9][0-9])\s*项') -and ($winDoc85 -notmatch '141\s*项') `
@@ -20754,7 +20755,7 @@ echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => 
         # Docs86 parity: 154 runtime funcs (strpos, strrpos, stripos, strcasecmp, get_class, is_scalar, substr_count) & 86 harness checks (T1..T86)
         $qaDoc86 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc86 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs86Ok = ($qaDoc86 -match '(?:8[6-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[6-9]|9[0-9])`?') -and ($qaDoc86 -notmatch '85\s*项\s*`?T1\.\.T85`?') `
+        $docs86Ok = ($qaDoc86 -match '(?:8[6-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[6-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc86 -notmatch '85\s*项\s*`?T1\.\.T85`?') `
             -and ($qaDoc86 -match '(?:15[4-9]|1[6-9][0-9])\s*项') -and ($qaDoc86 -notmatch '147\s*项') `
             -and ($winDoc86 -match '(?:15[4-9]|1[6-9][0-9])\s*项') -and ($winDoc86 -notmatch '147\s*项')
         foreach ($df86 in $newFuncs86) {
@@ -21081,7 +21082,7 @@ echo json_encode([
         # Docs87 parity: 87 harness checks (T1..T87) & verify-live-bugs docblock updated beyond stale 53
         $qaDoc87  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $vlbSrc87 = Get-Content -LiteralPath $vlbPhp87 -Raw -Encoding UTF8
-        $docs87Ok = ($qaDoc87 -match '(?:8[7-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[7-9]|9[0-9])`?') -and ($qaDoc87 -notmatch '86\s*项\s*`?T1\.\.T86`?') `
+        $docs87Ok = ($qaDoc87 -match '(?:8[7-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[7-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc87 -notmatch '86\s*项\s*`?T1\.\.T86`?') `
             -and ($vlbSrc87 -notmatch 'for the 53 confirmed live HEAD bugs') `
             -and ($vlbSrc87 -match 'for the (?:5[89]|6[0-9]) confirmed live HEAD bugs')
 
@@ -21379,7 +21380,7 @@ echo json_encode(['fails' => $fails]);
 
         # Docs88 parity: 88 harness checks (T1..T88)
         $qaDoc88 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs88Ok = ($qaDoc88 -match '(?:8[8-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[8-9]|9[0-9])`?') -and ($qaDoc88 -notmatch '87\s*项\s*`?T1\.\.T87`?')
+        $docs88Ok = ($qaDoc88 -match '(?:8[8-9]|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:8[8-9]|9[0-9]|1[0-9]{2})`?') -and ($qaDoc88 -notmatch '87\s*项\s*`?T1\.\.T87`?')
 
         $ok88 = $q4901Ok -and $q4902Ok -and $q4903Ok -and $q4904Ok -and $q4905Ok -and $docs88Ok
         Add-HarnessTestResult `
@@ -21919,7 +21920,7 @@ echo json_encode(['fails' => $fails]);
         if ($qaDoc89 -notmatch 'TEST_DATABASE_') { $q5006Fail.Add('doc:missing-test-db-env') }
         if ($qaDoc89 -notmatch 'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR') { $q5006Fail.Add('doc:missing-override-integ') }
         if ($qaDoc89 -notmatch 'RFC 1123' -or $qaDoc89 -notmatch 'RFC 4291') { $q5006Fail.Add('doc:missing-host-guard') }
-        if ($qaDoc89 -notmatch '(?:89|9[0-9])\s*项\s*`?T1\.\.T(?:89|9[0-9])`?' -or $qaDoc89 -match '88\s*项\s*`?T1\.\.T88`?') { $q5006Fail.Add('doc:t89-count') }
+        if ($qaDoc89 -notmatch '(?:89|9[0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:89|9[0-9]|1[0-9]{2})`?' -or $qaDoc89 -match '88\s*项\s*`?T1\.\.T88`?') { $q5006Fail.Add('doc:t89-count') }
         $q5006Ok = ($q5006Fail.Count -eq 0)
 
         $ok89 = $q5001Ok -and $q5002Ok -and $q5003Ok -and $q5004Ok -and $q5005Ok -and $q5006Ok
@@ -24265,7 +24266,7 @@ catch {
     Add-HarnessTestResult -Id 'T98-AUDIT-5801' -Name 'AUDIT-5801 regression' -Passed $false -Detail $_.Exception.Message
 }
 
-# T99: AUDIT-5901 Q59-01..Q59-05 (Tester.php TEST_DISABLE_CLEAN_SNAPSHOT '1'/'true'/'yes'/'on' & DB drop rebuild + explicit TEST_CONFIG_PATH fail-closed vs ambient TEST_DATABASE_NAME; BackgroundJobsAndRestoreRegressionTest strict deleted=1 duplicate pruning & dynamic dead PID + Windows POSIX contract; AuthUploadAndDataPrivacyRegressionTest #[NoTransaction] real physical disk unlink on DataPrivacy\Erasor FILE/IMAGE; MultiProcessConcurrentWriteRegressionTest barrier/timeout budget & joint checkTimeout polling + StreamPortalAndEmailFolderRegressionTest PostNotePin Wave #183 alignment + docs99)
+# T99: AUDIT-5901 Q59-01..Q59-05 (Tester.php TEST_DISABLE_CLEAN_SNAPSHOT '1'/'true'/'yes'/'on' & DB drop rebuild + explicit TEST_CONFIG_PATH fail-closed vs ambient TEST_DATABASE_NAME & config-env.php across runners; BackgroundJobsAndRestoreRegressionTest strict physical-delete duplicate pruning & dynamic dead PID + Windows POSIX contract; AuthUploadAndDataPrivacyRegressionTest #[NoTransaction] real physical disk unlink on DataPrivacy\Erasor FILE/IMAGE; MultiProcessConcurrentWriteRegressionTest barrier/timeout budget & joint checkTimeout polling + StreamPortalAndEmailFolderRegressionTest PostNotePin Wave #183 alignment + docs99)
 try {
     $t99Dir = Join-Path $tmpRoot ("qa-harness-t99-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $t99Dir -Force | Out-Null
@@ -24427,7 +24428,7 @@ echo json_encode($out);
 
         # Q59-04: AuthUploadAndDataPrivacyRegressionTest dedicated #[NoTransaction] real physical disk unlink test for FILE & IMAGE DataPrivacy erasure
         $q5904Fail = [System.Collections.Generic.List[string]]::new()
-        $dpDiskM99 = [regex]::Match($authSrc99, '(?s)#\[NoTransaction\]\s*public\s+function\s+testDataPrivacyEraserPhysicallyUnlinksFileAndImageAttachmentsOnCommit\s*\(\s*\)\s*:\s*void\s*\{.*?(?=\r?\n    /\*\*|\r?\n    #\[|\r?\n\}\s*\z)')
+        $dpDiskM99 = [regex]::Match($authSrc99, '(?s)#\[NoTransaction\]\s*public\s+function\s+testDataPrivacyEraserPhysicallyUnlinksFileAndImageAttachmentsOnCommit\s*\(\s*\)\s*:\s*void\s*\{.*?(?=\r?\n    /\*\*|\r?\n    #\[|\r?\n    (?:public|protected|private)\s+function\b|\r?\n\}\s*\z)')
         if (-not $dpDiskM99.Success) {
             $q5904Fail.Add('auth-missing-NoTransaction-physical-unlink-test')
         }
@@ -24471,6 +24472,235 @@ echo json_encode($out);
 }
 catch {
     Add-HarnessTestResult -Id 'T99-AUDIT-5901' -Name 'AUDIT-5901 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T100: AUDIT-6001 Q60-01..Q60-05 (BUG-46 narrow catch(Forbidden), post-commit messageId DB leak check & V3 readable Case->unreadable Account fillAccount; BUG-45 strict blocked/validOutcome gates on A1/A2/B0/B2/B3; install-app.php & verify-live-bugs.php known-flag guard on password options; install-app.php pre-Installer isInstalled() non-mutation of data/config.php; router.php unconditional HTTP_ESPO_CGI_AUTH sync/unset, BUG-49 clearChanges() & docs100)
+try {
+    $t100Dir = Join-Path $tmpRoot ("qa-harness-t100-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t100Dir -Force | Out-Null
+    try {
+        $vlbPath100 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $vlbSrc100 = Get-Content -LiteralPath $vlbPath100 -Raw -Encoding UTF8
+        $installPhp100 = Join-Path $PSScriptRoot 'install-app.php'
+        $routerPhp100 = Join-Path $PSScriptRoot 'router.php'
+        $qaDoc100 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+
+        # Q60-01: BUG-46 narrow catch (Forbidden), unconditional messageId DB check (even if blocked), and V3 readable Case -> unreadable Account
+        $q6001Fail = [System.Collections.Generic.List[string]]::new()
+        $b46M = [regex]::Match($vlbSrc100, '(?s)function\s+runBug46ImportEmlSecretParentAndAclBypass\b.*?(?=\r?\nfunction\s+runBug47|\z)')
+        if (-not $b46M.Success) {
+            $q6001Fail.Add('missing-runBug46ImportEmlAclBypass')
+        }
+        else {
+            $b46Body = $b46M.Value
+            if ($b46Body -match 'catch\s*\(\s*Forbidden\s*\|\s*BadRequest\s*\)') {
+                $q6001Fail.Add('bug46-still-catches-BadRequest-as-blocked')
+            }
+            if ($b46Body -notmatch "'messageId'\s*=>") {
+                $q6001Fail.Add('bug46-missing-unconditional-messageId-db-check')
+            }
+            if ($b46Body -notmatch '\$v3Leaked' -or $b46Body -notmatch '\$ownCaseWithSecretAcct') {
+                $q6001Fail.Add('bug46-missing-v3-readable-case-unreadable-account')
+            }
+        }
+        $q6001Ok = ($q6001Fail.Count -eq 0)
+
+        # Q60-02: BUG-45 strict blocked / validOutcome gates on A1a/A1b/A2/B2/B3 & B0a/B0b
+        $q6002Fail = [System.Collections.Generic.List[string]]::new()
+        $b45M = [regex]::Match($vlbSrc100, '(?s)function\s+runBug45WhereDottedRelationAclAndFieldBypass\b.*?(?=\r?\nfunction\s+runBug46|\z)')
+        if (-not $b45M.Success) {
+            $q6002Fail.Add('missing-runBug45WhereDottedAndLinkPermissionBypass')
+        }
+        else {
+            $b45Body = $b45M.Value
+            if ($b45Body -notmatch '\$outcomesValid' -or $b45Body -notmatch '\$b0bValidOutcome' -or $b45Body -notmatch '\$b0aValidOutcome') {
+                $q6002Fail.Add('bug45-missing-strict-outcomesValid-and-b0-gates')
+            }
+            if ($b45Body -notmatch '\$a1aBlockedOk' -or $b45Body -notmatch '\$vecA2\[.blocked.\]' -or $b45Body -notmatch '\$vecB2\[.blocked.\]' -or $b45Body -notmatch '\$vecB3\[.blocked.\]') {
+                $q6002Fail.Add('bug45-missing-required-blocked-gates-A1-A2-B2-B3')
+            }
+            if ($b45Body -notmatch '!\$outcomesValid') {
+                $q6002Fail.Add('bug45-status-not-gated-by-outcomesValid')
+            }
+        }
+        $q6002Ok = ($q6002Fail.Count -eq 0)
+
+        # Q60-03: Real CLI probes of install-app.php and verify-live-bugs.php password-option known-flag collision guard
+        $q6003Fail = [System.Collections.Generic.List[string]]::new()
+        $fakeDir100 = Join-Path $t100Dir 'fake-cli-dir'
+        New-Item -ItemType Directory -Path $fakeDir100 -Force | Out-Null
+        $prevNative100 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            foreach ($ic in @(
+                @{ Tag = 'install-dbpass-swallows-dbport'; Args = @('--target-dir', $fakeDir100, '--db-password', '--db-port=3308'); Match = 'Missing value for --db-password' },
+                @{ Tag = 'install-admpass-swallows-tz'; Args = @('--target-dir', $fakeDir100, '--admin-password', '--timezone=UTC'); Match = 'Missing value for --admin-password' },
+                @{ Tag = 'install-dbpass-swallows-dashdash'; Args = @('--target-dir', $fakeDir100, '--db-password', '--'); Match = 'Missing value for --db-password' }
+            )) {
+                $outI = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $installPhp100 @($ic.Args) 2>&1) -join "`n").Trim()
+                $ecI = $LASTEXITCODE
+                if ($ecI -eq 0 -or $outI -notmatch $ic.Match) {
+                    $q6003Fail.Add("$($ic.Tag)(ec=$ecI,out=$outI)")
+                }
+            }
+            # Positive control: non-flag password starting with '--' must still be accepted as password (and fail later on --db-port)
+            $outIPos = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $installPhp100 --target-dir $fakeDir100 --db-password '--MySecretPass!' --db-port badport 2>&1) -join "`n").Trim()
+            if ($LASTEXITCODE -eq 0 -or $outIPos -match 'Missing value for --db-password' -or $outIPos -notmatch 'db-port') {
+                $q6003Fail.Add("install-literal-dashdash-password-broken(out=$outIPos)")
+            }
+
+            foreach ($vc in @(
+                @{ Tag = 'vlb-dbpass-swallows-skip-install'; Args = @('--target-dir', $fakeDir100, '--db-password', '--skip-install'); Match = 'Missing value for --db-password' },
+                @{ Tag = 'vlb-dbpass-swallows-dbport'; Args = @('--target-dir', $fakeDir100, '--db-password', '--db-port=3308'); Match = 'Missing value for --db-password' },
+                @{ Tag = 'vlb-admpass-swallows-only'; Args = @('--target-dir', $fakeDir100, '--admin-password', '--only=BUG-01'); Match = 'Missing value for --admin-password' }
+            )) {
+                $outV = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $vlbPath100 @($vc.Args) 2>&1) -join "`n").Trim()
+                $ecV = $LASTEXITCODE
+                if ($ecV -eq 0 -or $outV -notmatch $vc.Match) {
+                    $q6003Fail.Add("$($vc.Tag)(ec=$ecV,out=$outV)")
+                }
+            }
+            $outVPos = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $vlbPath100 --target-dir $fakeDir100 --db-password '--MySecretPass!' --db-port badport 2>&1) -join "`n").Trim()
+            if ($LASTEXITCODE -eq 0 -or $outVPos -match 'Missing value for --db-password' -or $outVPos -notmatch 'db-port') {
+                $q6003Fail.Add("vlb-literal-dashdash-password-broken(out=$outVPos)")
+            }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative100 }
+        $q6003Ok = ($q6003Fail.Count -eq 0)
+
+        # Q60-04: Real PHP probe proving install-app.php checks already-installed BEFORE instantiating Installer (zero data/config.php mutation)
+        $q6004Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($instCase in @(
+            @{ Name = 'via-install-config'; WriteInstallCfg = $true; AppIsInstalled = 'false' },
+            @{ Name = 'via-app-isInstalled'; WriteInstallCfg = $false; AppIsInstalled = 'true' }
+        )) {
+            $fakeInstDir = Join-Path $t100Dir ("inst-" + $instCase.Name)
+            New-Item -ItemType Directory -Path (Join-Path $fakeInstDir 'install\core'), (Join-Path $fakeInstDir 'data') -Force | Out-Null
+            $origCfgText = "<?php`nreturn ['isInstalled' => true, 'qaSentinel' => 'UNTOUCHED'];`n"
+            $cfgFile = Join-Path $fakeInstDir 'data\config.php'
+            [System.IO.File]::WriteAllText($cfgFile, $origCfgText, [System.Text.UTF8Encoding]::new($false))
+            if ($instCase.WriteInstallCfg) {
+                [System.IO.File]::WriteAllText((Join-Path $fakeInstDir 'install\config.php'), "<?php`nreturn ['isInstalled' => true];`n", [System.Text.UTF8Encoding]::new($false))
+            }
+            $bootStub = @"
+<?php
+namespace Espo\Core\Application {
+    class ApplicationParams {
+        public function __construct(public bool `$noErrorHandler = false) {}
+    }
+}
+namespace Espo\Core {
+    class Application {
+        public function __construct(public \Espo\Core\Application\ApplicationParams `$params) {}
+        public function isInstalled(): bool { return $($instCase.AppIsInstalled); }
+    }
+}
+"@
+            $instStub = @'
+<?php
+class Installer {
+    public function __construct($params) {
+        file_put_contents(getcwd() . '/data/config.php', "<?php\nreturn ['mutated' => true];\n");
+    }
+    public function isInstalled(): bool { return true; }
+}
+'@
+            [System.IO.File]::WriteAllText((Join-Path $fakeInstDir 'bootstrap.php'), $bootStub, [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeInstDir 'install\core\Installer.php'), $instStub, [System.Text.UTF8Encoding]::new($false))
+            $prevNative100b = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $outInst = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $installPhp100 --target-dir $fakeInstDir --db-name=qa_test --db-user=root --admin-password=secret 2>&1) -join "`n").Trim()
+                $ecInst = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevNative100b }
+            $afterCfgText = [System.IO.File]::ReadAllText($cfgFile)
+            if ($ecInst -eq 0 -or $outInst -notmatch 'already installed') {
+                $q6004Fail.Add("$($instCase.Name)-did-not-abort(ec=$ecInst,out=$outInst)")
+            }
+            if ($afterCfgText -cne $origCfgText) {
+                $q6004Fail.Add("$($instCase.Name)-mutated-data-config-php")
+            }
+        }
+        $q6004Ok = ($q6004Fail.Count -eq 0)
+
+        # Q60-05: router.php unconditional HTTP_ESPO_CGI_AUTH sync/unset, BUG-49 clearChanges() before init(), docs/QA.md 100-count & config-env.php doc sync
+        $q6005Fail = [System.Collections.Generic.List[string]]::new()
+        $rtrProbePhp = Join-Path $t100Dir 'probe-router100.php'
+        $rtrDocRoot = Join-Path $t100Dir 'rtr-app\public'
+        New-Item -ItemType Directory -Path (Join-Path $rtrDocRoot 'api\v1') -Force | Out-Null
+        $rtrIndexCode = @'
+<?php
+$GLOBALS['captured_cgi_auth'] = $_SERVER['HTTP_ESPO_CGI_AUTH'] ?? '__UNSET__';
+'@
+        [System.IO.File]::WriteAllText((Join-Path $rtrDocRoot 'api\v1\index.php'), $rtrIndexCode, [System.Text.UTF8Encoding]::new($false))
+        $rtrProbeCode = @'
+<?php
+declare(strict_types=1);
+$routerFile = $argv[1];
+$docRoot = $argv[2];
+chdir($docRoot);
+$_SERVER['DOCUMENT_ROOT'] = $docRoot;
+$_SERVER['REQUEST_URI'] = '/api/v1/App/user';
+
+// Case A: HTTP_AUTHORIZATION present with stale HTTP_ESPO_CGI_AUTH -> MUST overwrite
+$_SERVER['HTTP_AUTHORIZATION'] = 'Basic ZnJlc2g6cGFzcw==';
+$_SERVER['HTTP_ESPO_CGI_AUTH'] = 'Basic c3RhbGU6cGFzcw==';
+$GLOBALS['captured_cgi_auth'] = null;
+require $routerFile;
+$caseA = $GLOBALS['captured_cgi_auth'];
+
+// Case B: HTTP_AUTHORIZATION absent with stale HTTP_ESPO_CGI_AUTH -> MUST unset
+unset($_SERVER['HTTP_AUTHORIZATION']);
+$_SERVER['HTTP_ESPO_CGI_AUTH'] = 'Basic c3RhbGU6cGFzcw==';
+$GLOBALS['captured_cgi_auth'] = null;
+require $routerFile;
+$caseB = $GLOBALS['captured_cgi_auth'];
+
+echo json_encode(['caseA' => $caseA, 'caseB' => $caseB]);
+'@
+        [System.IO.File]::WriteAllText($rtrProbePhp, $rtrProbeCode, [System.Text.UTF8Encoding]::new($false))
+        $prevNative100c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rtrOut = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $rtrProbePhp $routerPhp100 $rtrDocRoot 2>&1) -join "`n").Trim()
+            $rtrEc = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative100c }
+        if ($rtrEc -ne 0 -or $rtrOut.IndexOf('{') -lt 0) {
+            $q6005Fail.Add("router-probe-failed(ec=$rtrEc,out=$rtrOut)")
+        }
+        else {
+            $rtrObj = $rtrOut.Substring($rtrOut.IndexOf('{')) | ConvertFrom-Json
+            if ($rtrObj.caseA -cne 'Basic ZnJlc2g6cGFzcw==') { $q6005Fail.Add("router-did-not-overwrite-stale-cgi-auth(got=$($rtrObj.caseA))") }
+            if ($rtrObj.caseB -cne '__UNSET__') { $q6005Fail.Add("router-did-not-unset-stale-cgi-auth(got=$($rtrObj.caseB))") }
+        }
+
+        $b49M = [regex]::Match($vlbSrc100, '(?s)function\s+runBug49ExternalAccountIntegrationAclAndTokenTheft\b.*?(?=\r?\nfunction\s+runBug50|\z)')
+        if (-not $b49M.Success -or $b49M.Value -notmatch '(?s)\$rootMetadata->clearChanges\(\)\s*;\s*\$rootMetadata->init\(\)\s*;') {
+            $q6005Fail.Add('bug49-missing-clearChanges-before-init')
+        }
+        if ($qaDoc100 -notmatch '(?:10[0-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[0-9]|1[1-9][0-9])`?') {
+            $q6005Fail.Add('qa-doc-missing-100-count')
+        }
+        if ($qaDoc100 -match 'integration-config-\*') {
+            $q6005Fail.Add('qa-doc-still-mentions-stale-integration-config-glob')
+        }
+        $q6005Ok = ($q6005Fail.Count -eq 0)
+
+        $ok100 = $q6001Ok -and $q6002Ok -and $q6003Ok -and $q6004Ok -and $q6005Ok
+        Add-HarnessTestResult `
+            -Id 'T100-AUDIT-6001' `
+            -Name 'AUDIT-6001 Q60-01..Q60-05 (BUG-46 narrow catch(Forbidden)/messageId DB check/V3 Case->Account; BUG-45 strict blocked & B0 outcomesValid gates; install-app & verify-live-bugs password-option known-flag guard; install-app pre-Installer isInstalled() non-mutation; router.php HTTP_ESPO_CGI_AUTH sync/unset, BUG-49 clearChanges() & docs100)' `
+            -Passed $ok100 `
+            -Detail "q6001=$q6001Ok([$($q6001Fail -join ';')]), q6002=$q6002Ok([$($q6002Fail -join ';')]), q6003=$q6003Ok([$($q6003Fail -join ';')]), q6004=$q6004Ok([$($q6004Fail -join ';')]), q6005=$q6005Ok([$($q6005Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t100Dir) { Remove-Item -LiteralPath $t100Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T100-AUDIT-6001' -Name 'AUDIT-6001 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -113,8 +113,10 @@ if ($isDeniedConfigPath($uriPath) || $isDeniedConfigPath($decodedUriPath)) {
     return true;
 }
 
-if (isset($_SERVER['HTTP_AUTHORIZATION']) && !isset($_SERVER['HTTP_ESPO_CGI_AUTH'])) {
+if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
     $_SERVER['HTTP_ESPO_CGI_AUTH'] = $_SERVER['HTTP_AUTHORIZATION'];
+} else {
+    unset($_SERVER['HTTP_ESPO_CGI_AUTH']);
 }
 
 $cwd = getcwd() ?: '.';

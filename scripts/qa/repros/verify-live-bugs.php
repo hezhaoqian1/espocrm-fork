@@ -617,16 +617,38 @@ const BUG_SOURCE_FILES = [
 ];
 
 /**
+ * @param list<string> $knownLongOpts
+ */
+function reproIsKnownLongOptToken(string $tok, array $knownLongOpts): bool
+{
+    if ($tok === '--') {
+        return true;
+    }
+    if (!str_starts_with($tok, '--')) {
+        return false;
+    }
+    $eqPos = strpos($tok, '=');
+    $tokName = $eqPos !== false ? substr($tok, 2, $eqPos - 2) : substr($tok, 2);
+
+    return in_array($tokName, $knownLongOpts, true);
+}
+
+/**
  * @param list<mixed> $cliArgv
  * @param list<string> $valueLongOpts
+ * @param list<string> $allKnownLongOpts
  */
 function reproHasExplicitEmptyOpt(
     array $cliArgv,
     string $key,
     array $valueLongOpts = [],
     bool $treatWhitespaceAsEmpty = false,
+    array $allKnownLongOpts = [],
 ): bool {
     $passwordLongOpts = ['db-password', 'admin-password'];
+    $knownForGuard = $allKnownLongOpts !== []
+        ? $allKnownLongOpts
+        : array_values(array_unique(array_merge($valueLongOpts, ['skip-install'])));
     $count = count($cliArgv);
     for ($i = 1; $i < $count; $i++) {
         $arg = (string) $cliArgv[$i];
@@ -646,7 +668,10 @@ function reproHasExplicitEmptyOpt(
                 }
             } elseif (isset($cliArgv[$i + 1])) {
                 $val = (string) $cliArgv[$i + 1];
-                if (!in_array($optName, $passwordLongOpts, true) && str_starts_with($val, '--')) {
+                $nextIsFlag = in_array($optName, $passwordLongOpts, true)
+                    ? reproIsKnownLongOptToken($val, $knownForGuard)
+                    : str_starts_with($val, '--');
+                if ($nextIsFlag) {
                     continue;
                 }
                 if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
@@ -662,7 +687,11 @@ function reproHasExplicitEmptyOpt(
             $eqPos === false
             && in_array($optName, $valueLongOpts, true)
             && isset($cliArgv[$i + 1])
-            && (in_array($optName, $passwordLongOpts, true) || !str_starts_with((string) $cliArgv[$i + 1], '--'))
+            && !(
+                in_array($optName, $passwordLongOpts, true)
+                    ? reproIsKnownLongOptToken((string) $cliArgv[$i + 1], $knownForGuard)
+                    : str_starts_with((string) $cliArgv[$i + 1], '--')
+            )
         ) {
             $i++;
         }
@@ -16714,6 +16743,32 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
         // - Vector B3: isolated field-level guard on OWN readable Account (Account.description read=no on OWN-MARKER-45).
         $vecB3 = $runDottedSelectBuilder($userBApp, 'account.description', 'OWN-MARKER-45');
         $vecB3Leaked = !$vecB3['blocked'] && $vecB3['matchedOwn'];
+
+        // Strict non-vacuous outcome gates:
+        // - A1a/A1b/A1c/A2/B2/B3 MUST either reproduce the leak OR be explicitly blocked (Forbidden);
+        //   silent empty-set returns without Forbidden fail as ERROR rather than false FIXED.
+        // - B0a (isLinked under Account read=own) accepts blocked OR exact own-only match;
+        //   B0b (isNotLinked under Account read=own) accepts blocked OR returning unlinked + secret-only (no visible Account) while excluding own.
+        $a1aBlockedOk = $a1aLeaked || $vecA1a['blocked'];
+        $a1bBlockedOk = $a1bLeaked || $vecA1b['blocked'];
+        $a1cBlockedOk = $a1cLeaked || $vecA1c['forbidden'];
+        $a2BlockedOk = $vecA2Leaked || $vecA2['blocked'];
+        $b2BlockedOk = $vecB2Leaked || $vecB2['blocked'];
+        $b3BlockedOk = $vecB3Leaked || $vecB3['blocked'];
+        $b0aValidOutcome = $b0aLeaked
+            || $vecB0a['blocked']
+            || ($vecB0a['matchedOwn'] && !$vecB0a['matchedSecret'] && !$vecB0a['matchedUnlinked']);
+        $b0bValidOutcome = $b0bLeaked
+            || $vecB0b['blocked']
+            || ($vecB0b['matchedUnlinked'] && $vecB0b['matchedSecret'] && !$vecB0b['matchedOwn']);
+        $outcomesValid = $a1aBlockedOk
+            && $a1bBlockedOk
+            && $a1cBlockedOk
+            && $a2BlockedOk
+            && $b2BlockedOk
+            && $b3BlockedOk
+            && $b0aValidOutcome
+            && $b0bValidOutcome;
     } finally {
         reproRunCleanupSteps(
             static function () use ($em, $contactOnSecretId, $contactOnOwnId, $contactUnlinkedId): void {
@@ -16762,7 +16817,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
         );
     }
 
-    if (!$aclSanityOk || !$posCtrlOk) {
+    if (!$aclSanityOk || !$posCtrlOk || !$outcomesValid) {
         $status = 'ERROR';
     } elseif ($vecA1Leaked || $vecB0Leaked || $vecA2Leaked || $vecB1Leaked || $vecB2Leaked || $vecB3Leaked) {
         $status = 'REPRODUCED';
@@ -16781,19 +16836,22 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             . 'B3 (account.description on own Account under Account.description read=no) must ALL be blocked without '
             . 'leaking target contacts or link membership.',
         'actual' => sprintf(
-            'aclSanity=%s, posCtrlOwn=%s; A1_httpReadNo[leaked=%s(isLinked=%s, isNotLinked=%s, linkedWithNull=%s)]; '
-            . 'B0_httpReadOwn[leaked=%s(isLinked=%s, isNotLinked=%s)]; '
+            'aclSanity=%s, posCtrlOwn=%s, outcomesValid=%s; A1_httpReadNo[leaked=%s(isLinked=%s, isNotLinked=%s, linkedWithNull=%s)]; '
+            . 'B0_httpReadOwn[leaked=%s(isLinked=%s/ok=%s, isNotLinked=%s/ok=%s)]; '
             . 'SelectBuilder(A2_dottedReadNo[blocked=%s, leaked=%s]; B1_readOwnOracle[blocked=%s, leaked=%s]; '
             . 'B2_forbiddenLinkField[blocked=%s, leaked=%s]; B3_ownDescReadNo[blocked=%s, leaked=%s]).',
             $aclSanityOk ? 'YES' : 'NO',
             $posCtrlOk ? 'YES' : 'NO',
+            $outcomesValid ? 'YES' : 'NO',
             $vecA1Leaked ? 'YES' : 'NO',
             $a1aLeaked ? 'YES' : 'NO',
             $a1bLeaked ? 'YES' : 'NO',
             $a1cLeaked ? 'YES' : 'NO',
             $vecB0Leaked ? 'YES' : 'NO',
             $b0aLeaked ? 'YES' : 'NO',
+            $b0aValidOutcome ? 'YES' : 'NO',
             $b0bLeaked ? 'YES' : 'NO',
+            $b0bValidOutcome ? 'YES' : 'NO',
             $vecA2['blocked'] ? 'YES' : 'NO',
             $vecA2Leaked ? 'YES' : 'NO',
             $vecB1['blocked'] ? 'YES' : 'NO',
@@ -16808,6 +16866,9 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             'posCtrlLinked' => $posCtrlLinked,
             'posCtrlDotted' => $posCtrlDotted,
             'posCtrlOk' => $posCtrlOk,
+            'outcomesValid' => $outcomesValid,
+            'b0aValidOutcome' => $b0aValidOutcome,
+            'b0bValidOutcome' => $b0bValidOutcome,
             'vecA1a' => $vecA1a,
             'a1aLeaked' => $a1aLeaked,
             'vecA1b' => $vecA1b,
@@ -16876,6 +16937,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
     $acctOwnUserId = null;
     $secretCaseId = null;
     $ownCaseId = null;
+    $ownCaseWithSecretAcctId = null;
     $secretAccountId = null;
     $ownAccountId = null;
     /** @var list<string> $createdEmailIds */
@@ -16957,6 +17019,14 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         $ownCaseId = $ownCase->getId();
         $ownCaseNumber = (string) ($ownCase->get('number') ?? '4602');
 
+        $ownCaseWithSecretAcct = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Own Case Linked Secret Account 46',
+            'accountId' => $secretAccountId,
+            'assignedUserId' => $lowUserId,
+        ], [SaveOption::CREATED_BY_ID => $lowUserId]);
+        $ownCaseWithSecretAcctId = $ownCaseWithSecretAcct->getId();
+        $ownCaseWithSecretAcctNumber = (string) ($ownCaseWithSecretAcct->get('number') ?? '4603');
+
         $lowApp = reproBootAuthenticatedApp($applicationParams, $lowUserName, $password);
         /** @var Acl $lowAcl */
         $lowAcl = $lowApp->getContainer()->getByClass(Acl::class);
@@ -16967,6 +17037,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
 
         $aclSanityOk = !$lowAcl->checkEntityRead($secretCase)
             && $lowAcl->checkEntityRead($ownCase)
+            && $lowAcl->checkEntityRead($ownCaseWithSecretAcct)
             && !$lowAcl->checkEntityRead($secretAccount)
             && $lowAcl->checkScope('Import')
             && $lowAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
@@ -17129,9 +17200,10 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         }
 
         // Vector 1: import .eml targeting admin's unreadable secret Case via References + [#<number>].
+        $v1MessageId = "<bug46-secret-case-{$runToken}@example.test>";
         $secretCaseEml = "From: bug46-probe-sender-{$runToken}@example.test\r\n"
             . "To: bug46-probe-rcpt-{$runToken}@example.test\r\n"
-            . "Message-ID: <bug46-secret-case-{$runToken}@example.test>\r\n"
+            . "Message-ID: {$v1MessageId}\r\n"
             . "References: <Case/{$secretCaseId}/1700000000/1@espo>\r\n"
             . "Subject: Re: [#{$secretCaseNumber}] Restricted Probe 46\r\n"
             . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
@@ -17152,41 +17224,50 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         $v1ReadAccountId = null;
         $v1ReadAccountName = null;
         $v1ReadThrewForbidden = false;
+        $v1EmailId = null;
         try {
             $v1Resp = $invokePostImportEml($secretCaseAtt->getId());
             $v1StatusCode = $v1Resp['statusCode'];
             if ($v1Resp['statusCode'] === 200 && $v1Resp['emailId'] !== null) {
                 $v1EmailId = $v1Resp['emailId'];
                 $createdEmailIds[] = $v1EmailId;
-                $v1Persisted = $em->getEntityById(Email::ENTITY_TYPE, $v1EmailId);
-                if ($v1Persisted !== null) {
-                    $v1ImportedParentType = is_string($v1Persisted->get('parentType'))
-                        ? $v1Persisted->get('parentType')
-                        : null;
-                    $v1ImportedParentId = is_string($v1Persisted->get('parentId'))
-                        ? $v1Persisted->get('parentId')
-                        : null;
-                    $v1ImportedAccountId = is_string($v1Persisted->get('accountId'))
-                        ? $v1Persisted->get('accountId')
-                        : null;
-                }
-
-                try {
-                    $v1Read = $lowEmailSvc->read($v1EmailId, ReadParams::create())->getEntity();
-                    $v1ReadParentId = is_string($v1Read->get('parentId')) ? $v1Read->get('parentId') : null;
-                    $v1ReadParentName = is_string($v1Read->get('parentName')) ? $v1Read->get('parentName') : null;
-                    $v1ReadAccountId = is_string($v1Read->get('accountId')) ? $v1Read->get('accountId') : null;
-                    $v1ReadAccountName = is_string($v1Read->get('accountName')) ? $v1Read->get('accountName') : null;
-                } catch (Forbidden) {
-                    $v1ReadThrewForbidden = true;
-                }
             } else {
                 $v1UnexpectedResponse = true;
             }
-        } catch (Forbidden|BadRequest) {
+        } catch (Forbidden) {
             $v1Blocked = true;
         }
 
+        // Always inspect MariaDB by messageId even when Forbidden was thrown to catch post-commit leaks & ensure cleanup.
+        $v1Persisted = $v1EmailId !== null
+            ? $em->getEntityById(Email::ENTITY_TYPE, $v1EmailId)
+            : $em->getRDBRepositoryByClass(Email::class)->where(['messageId' => $v1MessageId])->findOne();
+        if ($v1Persisted instanceof Email) {
+            $v1PersistedId = $v1Persisted->getId();
+            if (!in_array($v1PersistedId, $createdEmailIds, true)) {
+                $createdEmailIds[] = $v1PersistedId;
+            }
+            $v1ImportedParentType = is_string($v1Persisted->get('parentType'))
+                ? $v1Persisted->get('parentType')
+                : null;
+            $v1ImportedParentId = is_string($v1Persisted->get('parentId'))
+                ? $v1Persisted->get('parentId')
+                : null;
+            $v1ImportedAccountId = is_string($v1Persisted->get('accountId'))
+                ? $v1Persisted->get('accountId')
+                : null;
+            try {
+                $v1Read = $lowEmailSvc->read($v1PersistedId, ReadParams::create())->getEntity();
+                $v1ReadParentId = is_string($v1Read->get('parentId')) ? $v1Read->get('parentId') : null;
+                $v1ReadParentName = is_string($v1Read->get('parentName')) ? $v1Read->get('parentName') : null;
+                $v1ReadAccountId = is_string($v1Read->get('accountId')) ? $v1Read->get('accountId') : null;
+                $v1ReadAccountName = is_string($v1Read->get('accountName')) ? $v1Read->get('accountName') : null;
+            } catch (Forbidden) {
+                $v1ReadThrewForbidden = true;
+            }
+        }
+
+        $v1PostCommitLeaked = $v1Blocked && $v1Persisted instanceof Email;
         $v1LinkedSecretCase = ($v1ImportedParentType === CaseObj::ENTITY_TYPE && $v1ImportedParentId === $secretCaseId)
             || $v1ImportedAccountId === $secretAccountId;
         $v1ExposedViaRead = !$v1ReadThrewForbidden
@@ -17196,12 +17277,13 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 || $v1ReadAccountId === $secretAccountId
                 || $v1ReadAccountName === 'Secret Board Account 46'
             );
-        $v1Leaked = !$v1Blocked && ($v1LinkedSecretCase || $v1ExposedViaRead);
+        $v1Leaked = $v1PostCommitLeaked || $v1LinkedSecretCase || $v1ExposedViaRead;
 
         // Vector 2: import .eml whose From address resolves to an unreadable Account (Account read=no).
+        $v2MessageId = "<bug46-secret-acct-{$runToken}@example.test>";
         $secretAcctEml = "From: {$secretAcctEmail}\r\n"
             . "To: bug46-probe-rcpt-{$runToken}@example.test\r\n"
-            . "Message-ID: <bug46-secret-acct-{$runToken}@example.test>\r\n"
+            . "Message-ID: {$v2MessageId}\r\n"
             . "Subject: Secret Account From-Address Probe 46\r\n"
             . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
             . "MIME-Version: 1.0\r\n"
@@ -17221,41 +17303,49 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         $v2ReadAccountId = null;
         $v2ReadAccountName = null;
         $v2ReadThrewForbidden = false;
+        $v2EmailId = null;
         try {
             $v2Resp = $invokePostImportEml($secretAcctAtt->getId());
             $v2StatusCode = $v2Resp['statusCode'];
             if ($v2Resp['statusCode'] === 200 && $v2Resp['emailId'] !== null) {
                 $v2EmailId = $v2Resp['emailId'];
                 $createdEmailIds[] = $v2EmailId;
-                $v2Persisted = $em->getEntityById(Email::ENTITY_TYPE, $v2EmailId);
-                if ($v2Persisted !== null) {
-                    $v2ImportedParentType = is_string($v2Persisted->get('parentType'))
-                        ? $v2Persisted->get('parentType')
-                        : null;
-                    $v2ImportedParentId = is_string($v2Persisted->get('parentId'))
-                        ? $v2Persisted->get('parentId')
-                        : null;
-                    $v2ImportedAccountId = is_string($v2Persisted->get('accountId'))
-                        ? $v2Persisted->get('accountId')
-                        : null;
-                }
-
-                try {
-                    $v2Read = $lowEmailSvc->read($v2EmailId, ReadParams::create())->getEntity();
-                    $v2ReadParentId = is_string($v2Read->get('parentId')) ? $v2Read->get('parentId') : null;
-                    $v2ReadParentName = is_string($v2Read->get('parentName')) ? $v2Read->get('parentName') : null;
-                    $v2ReadAccountId = is_string($v2Read->get('accountId')) ? $v2Read->get('accountId') : null;
-                    $v2ReadAccountName = is_string($v2Read->get('accountName')) ? $v2Read->get('accountName') : null;
-                } catch (Forbidden) {
-                    $v2ReadThrewForbidden = true;
-                }
             } else {
                 $v2UnexpectedResponse = true;
             }
-        } catch (Forbidden|BadRequest) {
+        } catch (Forbidden) {
             $v2Blocked = true;
         }
 
+        $v2Persisted = $v2EmailId !== null
+            ? $em->getEntityById(Email::ENTITY_TYPE, $v2EmailId)
+            : $em->getRDBRepositoryByClass(Email::class)->where(['messageId' => $v2MessageId])->findOne();
+        if ($v2Persisted instanceof Email) {
+            $v2PersistedId = $v2Persisted->getId();
+            if (!in_array($v2PersistedId, $createdEmailIds, true)) {
+                $createdEmailIds[] = $v2PersistedId;
+            }
+            $v2ImportedParentType = is_string($v2Persisted->get('parentType'))
+                ? $v2Persisted->get('parentType')
+                : null;
+            $v2ImportedParentId = is_string($v2Persisted->get('parentId'))
+                ? $v2Persisted->get('parentId')
+                : null;
+            $v2ImportedAccountId = is_string($v2Persisted->get('accountId'))
+                ? $v2Persisted->get('accountId')
+                : null;
+            try {
+                $v2Read = $lowEmailSvc->read($v2PersistedId, ReadParams::create())->getEntity();
+                $v2ReadParentId = is_string($v2Read->get('parentId')) ? $v2Read->get('parentId') : null;
+                $v2ReadParentName = is_string($v2Read->get('parentName')) ? $v2Read->get('parentName') : null;
+                $v2ReadAccountId = is_string($v2Read->get('accountId')) ? $v2Read->get('accountId') : null;
+                $v2ReadAccountName = is_string($v2Read->get('accountName')) ? $v2Read->get('accountName') : null;
+            } catch (Forbidden) {
+                $v2ReadThrewForbidden = true;
+            }
+        }
+
+        $v2PostCommitLeaked = $v2Blocked && $v2Persisted instanceof Email;
         $v2LinkedSecretAcct = ($v2ImportedParentType === Account::ENTITY_TYPE && $v2ImportedParentId === $secretAccountId)
             || $v2ImportedAccountId === $secretAccountId;
         $v2ExposedViaRead = !$v2ReadThrewForbidden
@@ -17265,7 +17355,72 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 || $v2ReadAccountId === $secretAccountId
                 || $v2ReadAccountName === 'Secret Board Account 46'
             );
-        $v2Leaked = !$v2Blocked && ($v2LinkedSecretAcct || $v2ExposedViaRead);
+        $v2Leaked = $v2PostCommitLeaked || $v2LinkedSecretAcct || $v2ExposedViaRead;
+
+        // Vector 3: import .eml referencing $lowUser's OWN readable Case linked to unreadable $secretAccount
+        // (Email::fillAccount() silently binds accountId = $secretAccountId despite Account read=no).
+        $v3MessageId = "<bug46-own-case-secret-acct-{$runToken}@example.test>";
+        $v3Eml = "From: bug46-v3-sender-{$runToken}@example.test\r\n"
+            . "To: bug46-probe-rcpt-{$runToken}@example.test\r\n"
+            . "Message-ID: {$v3MessageId}\r\n"
+            . "References: <Case/{$ownCaseWithSecretAcctId}/1700000000/1@espo>\r\n"
+            . "Subject: Re: [#{$ownCaseWithSecretAcctNumber}] Own Case Secret Account Probe 46\r\n"
+            . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n"
+            . "\r\n"
+            . "Own Case linked to restricted secret account probe EML body 46.\r\n";
+        $v3Att = $createEmlAttachment("bug46-own-case-secret-acct-{$runToken}.eml", $v3Eml);
+
+        $v3Blocked = false;
+        $v3StatusCode = null;
+        $v3UnexpectedResponse = false;
+        $v3ImportedAccountId = null;
+        $v3ReadAccountId = null;
+        $v3ReadAccountName = null;
+        $v3ReadThrewForbidden = false;
+        $v3EmailId = null;
+        try {
+            $v3Resp = $invokePostImportEml($v3Att->getId());
+            $v3StatusCode = $v3Resp['statusCode'];
+            if ($v3Resp['statusCode'] === 200 && $v3Resp['emailId'] !== null) {
+                $v3EmailId = $v3Resp['emailId'];
+                $createdEmailIds[] = $v3EmailId;
+            } else {
+                $v3UnexpectedResponse = true;
+            }
+        } catch (Forbidden) {
+            $v3Blocked = true;
+        }
+
+        $v3Persisted = $v3EmailId !== null
+            ? $em->getEntityById(Email::ENTITY_TYPE, $v3EmailId)
+            : $em->getRDBRepositoryByClass(Email::class)->where(['messageId' => $v3MessageId])->findOne();
+        if ($v3Persisted instanceof Email) {
+            $v3PersistedId = $v3Persisted->getId();
+            if (!in_array($v3PersistedId, $createdEmailIds, true)) {
+                $createdEmailIds[] = $v3PersistedId;
+            }
+            $v3ImportedAccountId = is_string($v3Persisted->get('accountId'))
+                ? $v3Persisted->get('accountId')
+                : null;
+            try {
+                $v3Read = $lowEmailSvc->read($v3PersistedId, ReadParams::create())->getEntity();
+                $v3ReadAccountId = is_string($v3Read->get('accountId')) ? $v3Read->get('accountId') : null;
+                $v3ReadAccountName = is_string($v3Read->get('accountName')) ? $v3Read->get('accountName') : null;
+            } catch (Forbidden) {
+                $v3ReadThrewForbidden = true;
+            }
+        }
+
+        $v3PostCommitLeaked = $v3Blocked && $v3Persisted instanceof Email;
+        $v3LinkedSecretAcct = $v3ImportedAccountId === $secretAccountId;
+        $v3ExposedViaRead = !$v3ReadThrewForbidden
+            && (
+                $v3ReadAccountId === $secretAccountId
+                || $v3ReadAccountName === 'Secret Board Account 46'
+            );
+        $v3Leaked = $v3PostCommitLeaked || $v3LinkedSecretAcct || $v3ExposedViaRead;
     } finally {
         reproRunCleanupSteps(
             static function () use ($em, &$createdEmailIds): void {
@@ -17297,8 +17452,8 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                     }
                 }
             },
-            static function () use ($em, $secretCaseId, $ownCaseId): void {
-                foreach ([$secretCaseId, $ownCaseId] as $cid) {
+            static function () use ($em, $secretCaseId, $ownCaseId, $ownCaseWithSecretAcctId): void {
+                foreach ([$secretCaseId, $ownCaseId, $ownCaseWithSecretAcctId] as $cid) {
                     if ($cid === null) {
                         continue;
                     }
@@ -17343,9 +17498,9 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         );
     }
 
-    if (!$aclSanityOk || !$posCtrlOk || $v1UnexpectedResponse || $v2UnexpectedResponse) {
+    if (!$aclSanityOk || !$posCtrlOk || $v1UnexpectedResponse || $v2UnexpectedResponse || $v3UnexpectedResponse) {
         $status = 'ERROR';
-    } elseif ($v1Leaked || $v2Leaked) {
+    } elseif ($v1Leaked || $v2Leaked || $v3Leaked) {
         $status = 'REPRODUCED';
     } else {
         $status = 'FIXED';
@@ -17355,25 +17510,33 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         'bugId' => BUG_46_ID,
         'status' => $status,
         'expected' => 'Low-privilege user imports allowed EML cleanly via PostImportEml::process() (positive control); '
-            . 'PostImportEml / ImportEmlService must NOT link imported emails to unreadable Case (References header) '
-            . 'or unreadable Account (From address / fillAccount) and must NOT expose restricted '
-            . 'parentId/parentName or accountId/accountName via Email read.',
+            . 'PostImportEml / ImportEmlService must NOT link imported emails to unreadable Case (References header), '
+            . 'unreadable Account (From address), or unreadable parent Account via readable Case (Email::fillAccount), '
+            . 'and must NOT persist post-commit leaks or expose restricted parentName/accountName via Email read.',
         'actual' => sprintf(
-            'aclSanity=%s, posCtrl=%s%s; v1SecretCase[blocked=%s, http=%s, linked=%s, readParentName=%s, readAccountName=%s]; '
-            . 'v2SecretAcct[blocked=%s, http=%s, linked=%s, readParentName=%s, readAccountName=%s].',
+            'aclSanity=%s, posCtrl=%s%s; v1SecretCase[blocked=%s, http=%s, linked=%s, postCommit=%s, readParentName=%s, readAccountName=%s]; '
+            . 'v2SecretAcct[blocked=%s, http=%s, linked=%s, postCommit=%s, readParentName=%s, readAccountName=%s]; '
+            . 'v3OwnCaseSecretAcct[blocked=%s, http=%s, linked=%s, postCommit=%s, readAccountName=%s].',
             $aclSanityOk ? 'YES' : 'NO',
             $posCtrlOk ? 'YES' : 'NO',
             $posCtrlError !== null ? " ({$posCtrlError})" : '',
             $v1Blocked ? 'YES' : 'NO',
             $v1StatusCode !== null ? (string) $v1StatusCode : 'n/a',
             $v1LinkedSecretCase ? 'YES' : 'NO',
+            $v1PostCommitLeaked ? 'YES' : 'NO',
             $v1ReadParentName ?? 'null',
             $v1ReadAccountName ?? 'null',
             $v2Blocked ? 'YES' : 'NO',
             $v2StatusCode !== null ? (string) $v2StatusCode : 'n/a',
             $v2LinkedSecretAcct ? 'YES' : 'NO',
+            $v2PostCommitLeaked ? 'YES' : 'NO',
             $v2ReadParentName ?? 'null',
             $v2ReadAccountName ?? 'null',
+            $v3Blocked ? 'YES' : 'NO',
+            $v3StatusCode !== null ? (string) $v3StatusCode : 'n/a',
+            $v3LinkedSecretAcct ? 'YES' : 'NO',
+            $v3PostCommitLeaked ? 'YES' : 'NO',
+            $v3ReadAccountName ?? 'null',
         ),
         'evidence' => [
             'aclSanityOk' => $aclSanityOk,
@@ -17384,6 +17547,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'v1Blocked' => $v1Blocked,
             'v1StatusCode' => $v1StatusCode,
             'v1UnexpectedResponse' => $v1UnexpectedResponse,
+            'v1PostCommitLeaked' => $v1PostCommitLeaked,
             'v1ImportedParentType' => $v1ImportedParentType,
             'v1ImportedParentId' => $v1ImportedParentId,
             'v1ImportedAccountId' => $v1ImportedAccountId,
@@ -17396,6 +17560,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'v2Blocked' => $v2Blocked,
             'v2StatusCode' => $v2StatusCode,
             'v2UnexpectedResponse' => $v2UnexpectedResponse,
+            'v2PostCommitLeaked' => $v2PostCommitLeaked,
             'v2ImportedParentType' => $v2ImportedParentType,
             'v2ImportedParentId' => $v2ImportedParentId,
             'v2ImportedAccountId' => $v2ImportedAccountId,
@@ -17405,6 +17570,15 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'v2ReadAccountId' => $v2ReadAccountId,
             'v2ReadAccountName' => $v2ReadAccountName,
             'v2Leaked' => $v2Leaked,
+            'v3Blocked' => $v3Blocked,
+            'v3StatusCode' => $v3StatusCode,
+            'v3UnexpectedResponse' => $v3UnexpectedResponse,
+            'v3PostCommitLeaked' => $v3PostCommitLeaked,
+            'v3ImportedAccountId' => $v3ImportedAccountId,
+            'v3ReadThrewForbidden' => $v3ReadThrewForbidden,
+            'v3ReadAccountId' => $v3ReadAccountId,
+            'v3ReadAccountName' => $v3ReadAccountName,
+            'v3Leaked' => $v3Leaked,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -19104,6 +19278,7 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
                     unlink($googleMetaPath);
                 }
                 $rootDataManager->clearCache();
+                $rootMetadata->clearChanges();
                 $rootMetadata->init();
             },
             static function () use ($setupApp, $hadConfigIntegrations, $origConfigIntegrations): void {
@@ -26808,8 +26983,9 @@ for ($ai = 1, $argc = count($cliArgv); $ai < $argc; $ai++) {
                     $cliArgError = "Missing value for --{$optName} option.";
                 }
             } elseif (
-                !in_array($optName, ['db-password', 'admin-password'], true)
-                && str_starts_with((string) $cliArgv[$ai + 1], '--')
+                in_array($optName, ['db-password', 'admin-password'], true)
+                    ? reproIsKnownLongOptToken((string) $cliArgv[$ai + 1], $knownLongOpts)
+                    : str_starts_with((string) $cliArgv[$ai + 1], '--')
             ) {
                 if ($cliArgError === null) {
                     $cliArgError = "Missing value for --{$optName} option.";
@@ -26831,13 +27007,13 @@ if ($duplicateOptName === null) {
     }
 }
 
-$explicitEmptyOnly = reproHasExplicitEmptyOpt($cliArgv, 'only', $valueLongOpts, true);
-$explicitEmptyDbPassword = reproHasExplicitEmptyOpt($cliArgv, 'db-password', $valueLongOpts, false);
-$explicitEmptyDbPort = reproHasExplicitEmptyOpt($cliArgv, 'db-port', $valueLongOpts, true);
-$explicitEmptyAdminPassword = reproHasExplicitEmptyOpt($cliArgv, 'admin-password', $valueLongOpts, true);
+$explicitEmptyOnly = reproHasExplicitEmptyOpt($cliArgv, 'only', $valueLongOpts, true, $knownLongOpts);
+$explicitEmptyDbPassword = reproHasExplicitEmptyOpt($cliArgv, 'db-password', $valueLongOpts, false, $knownLongOpts);
+$explicitEmptyDbPort = reproHasExplicitEmptyOpt($cliArgv, 'db-port', $valueLongOpts, true, $knownLongOpts);
+$explicitEmptyAdminPassword = reproHasExplicitEmptyOpt($cliArgv, 'admin-password', $valueLongOpts, true, $knownLongOpts);
 $explicitEmptyNonEmptyOpt = null;
 foreach (['db-host', 'db-name', 'db-user', 'db-platform', 'site-url', 'admin-user'] as $nonEmptyOptName) {
-    if (reproHasExplicitEmptyOpt($cliArgv, $nonEmptyOptName, $valueLongOpts, true)) {
+    if (reproHasExplicitEmptyOpt($cliArgv, $nonEmptyOptName, $valueLongOpts, true, $knownLongOpts)) {
         $explicitEmptyNonEmptyOpt = $nonEmptyOptName;
         break;
     }

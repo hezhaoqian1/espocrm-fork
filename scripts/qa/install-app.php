@@ -77,8 +77,20 @@ $duplicateOptName = null;
 $cliArgError = null;
 $seenOptCounts = [];
 $passwordLongOpts = ['db-password', 'admin-password'];
-$isKnownOptionToken = static function (string $tok): bool {
+$isAnyLongOptionToken = static function (string $tok): bool {
     return str_starts_with($tok, '--');
+};
+$isKnownLongOptToken = static function (string $tok) use ($knownLongOpts): bool {
+    if ($tok === '--') {
+        return true;
+    }
+    if (!str_starts_with($tok, '--')) {
+        return false;
+    }
+    $eqPos = strpos($tok, '=');
+    $tokName = $eqPos !== false ? substr($tok, 2, $eqPos - 2) : substr($tok, 2);
+
+    return in_array($tokName, $knownLongOpts, true);
 };
 for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
     $arg = (string) $rawArgv[$ai];
@@ -113,7 +125,11 @@ for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
                 if ($cliArgError === null) {
                     $cliArgError = "Missing value for --{$optName} option.";
                 }
-            } elseif (!in_array($optName, $passwordLongOpts, true) && $isKnownOptionToken((string) $rawArgv[$ai + 1])) {
+            } elseif (
+                in_array($optName, $passwordLongOpts, true)
+                    ? $isKnownLongOptToken((string) $rawArgv[$ai + 1])
+                    : $isAnyLongOptionToken((string) $rawArgv[$ai + 1])
+            ) {
                 if ($cliArgError === null) {
                     $cliArgError = "Missing value for --{$optName} option.";
                 }
@@ -134,7 +150,7 @@ if ($duplicateOptName === null && is_array($options)) {
     }
 }
 
-$hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpty = false) use ($rawArgv, $knownLongOpts, $passwordLongOpts, $isKnownOptionToken): bool {
+$hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpty = false) use ($rawArgv, $knownLongOpts, $passwordLongOpts, $isAnyLongOptionToken, $isKnownLongOptToken): bool {
     $count = count($rawArgv);
     for ($i = 1; $i < $count; $i++) {
         $arg = (string) $rawArgv[$i];
@@ -154,7 +170,10 @@ $hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpt
                 }
             } elseif (isset($rawArgv[$i + 1])) {
                 $val = (string) $rawArgv[$i + 1];
-                if (!in_array($optName, $passwordLongOpts, true) && $isKnownOptionToken($val)) {
+                $nextIsFlag = in_array($optName, $passwordLongOpts, true)
+                    ? $isKnownLongOptToken($val)
+                    : $isAnyLongOptionToken($val);
+                if ($nextIsFlag) {
                     continue;
                 }
                 if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
@@ -170,7 +189,11 @@ $hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpt
             $eqPos === false
             && in_array($optName, $knownLongOpts, true)
             && isset($rawArgv[$i + 1])
-            && (in_array($optName, $passwordLongOpts, true) || !$isKnownOptionToken((string) $rawArgv[$i + 1]))
+            && !(
+                in_array($optName, $passwordLongOpts, true)
+                    ? $isKnownLongOptToken((string) $rawArgv[$i + 1])
+                    : $isAnyLongOptionToken((string) $rawArgv[$i + 1])
+            )
         ) {
             $i++;
         }
@@ -356,6 +379,14 @@ try {
         'user' => $dbUser,
         'password' => $dbPassword,
     ];
+
+    $installConfigFile = $realTargetDir . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'config.php';
+    $installConfigData = is_file($installConfigFile) ? (include $installConfigFile) : null;
+    $alreadyInstalled = (is_array($installConfigData) && !empty($installConfigData['isInstalled']))
+        || (class_exists(Application::class) && (new Application($applicationParams))->isInstalled());
+    if ($alreadyInstalled) {
+        throw new RuntimeException("Target directory is already installed: {$realTargetDir}");
+    }
 
     $installer = new Installer($applicationParams);
 
