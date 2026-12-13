@@ -170,16 +170,53 @@ class InboxServiceTest extends TestCase
         $this->aclManager->method('checkEntityRead')->willReturn(false);
 
         $secretEmail = $this->createMock(Email::class);
+        $secretEmail->method('getId')->willReturn('email-secret');
         $secretEmail->method('getGroupFolder')->willReturn(Link::create('gf-1'));
 
+        $currentIds = [];
+        $emailSb = $this->createMock(RDBSelectBuilder::class);
+        $emailSb->method('select')->willReturnSelf();
+        $emailSb->method('where')->willReturnCallback(static function (array $w) use (&$currentIds, $emailSb): RDBSelectBuilder {
+            $currentIds = is_array($w['id'] ?? null) ? $w['id'] : [];
+
+            return $emailSb;
+        });
+        $emailSb->method('order')->willReturnSelf();
+        $emailSb->method('forUpdate')->willReturnSelf();
+        $emailSb->method('find')->willReturnCallback(static function () use (&$currentIds, $secretEmail): EntityCollection {
+            return in_array('email-secret', $currentIds, true)
+                ? new EntityCollection([$secretEmail])
+                : new EntityCollection([]);
+        });
+
         $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('select')->willReturn($emailSb);
+        $emailRepo->method('where')->willReturn($emailSb);
         $emailRepo->method('getById')->willReturnCallback(
             fn (string $id): ?Email => $id === 'email-secret' ? $secretEmail : null
         );
 
-        $this->entityManager->method('getRDBRepositoryByClass')
-            ->with(Email::class)
-            ->willReturn($emailRepo);
+        $gfSb = $this->createMock(RDBSelectBuilder::class);
+        $gfSb->method('select')->willReturnSelf();
+        $gfSb->method('where')->willReturnSelf();
+        $gfSb->method('order')->willReturnSelf();
+        $gfSb->method('forShare')->willReturnSelf();
+        $gfSb->method('find')->willReturn(new EntityCollection([]));
+        $gfRepo = $this->createMock(RDBRepository::class);
+        $gfRepo->method('select')->willReturn($gfSb);
+        $gfRepo->method('where')->willReturn($gfSb);
+
+        $tm = $this->createMock(\Espo\ORM\TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
+        $defs = $this->createMock(\Espo\ORM\Defs::class);
+        $defs->method('tryGetEntity')->willReturn(null);
+
+        $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [Email::class, $emailRepo],
+            [GroupEmailFolder::class, $gfRepo],
+        ]);
+        $this->entityManager->method('getTransactionManager')->willReturn($tm);
+        $this->entityManager->method('getDefs')->willReturn($defs);
         // Must NEVER probe GroupEmailFolder or mutate DB when user lacks read access to email!
         $this->entityManager->expects($this->never())->method('getEntityById');
         $this->entityManager->expects($this->never())->method('getQueryExecutor');
@@ -210,21 +247,47 @@ class InboxServiceTest extends TestCase
         );
 
         $email = $this->createMock(Email::class);
+        $email->method('getId')->willReturn('email-own');
         $email->method('getGroupFolder')->willReturn(null);
         $this->aclManager->method('checkEntityRead')->willReturnCallback(
             static fn (User $u, $e): bool => $e === $email
         );
 
+        $emailSb = $this->createMock(RDBSelectBuilder::class);
+        $emailSb->method('select')->willReturnSelf();
+        $emailSb->method('where')->willReturnSelf();
+        $emailSb->method('order')->willReturnSelf();
+        $emailSb->method('forUpdate')->willReturnSelf();
+        $emailSb->method('find')->willReturn(new EntityCollection([$email]));
+
         $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('select')->willReturn($emailSb);
+        $emailRepo->method('where')->willReturn($emailSb);
         $emailRepo->method('getById')->with('email-own')->willReturn($email);
 
+        $folderSb = $this->createMock(RDBSelectBuilder::class);
+        $folderSb->method('select')->willReturnSelf();
+        $folderSb->method('where')->willReturnSelf();
+        $folderSb->method('order')->willReturnSelf();
+        $folderSb->method('forShare')->willReturnSelf();
+        $folderSb->method('find')->willReturn(new EntityCollection([]));
+
         $folderRepo = $this->createMock(RDBRepository::class);
+        $folderRepo->method('select')->willReturn($folderSb);
+        $folderRepo->method('where')->willReturn($folderSb);
         $folderRepo->method('getById')->with('gf-nonexistent')->willReturn(null);
+
+        $tm = $this->createMock(\Espo\ORM\TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
+        $defs = $this->createMock(\Espo\ORM\Defs::class);
+        $defs->method('tryGetEntity')->willReturn(null);
 
         $this->entityManager->method('getRDBRepositoryByClass')->willReturnMap([
             [Email::class, $emailRepo],
             [GroupEmailFolder::class, $folderRepo],
         ]);
+        $this->entityManager->method('getTransactionManager')->willReturn($tm);
+        $this->entityManager->method('getDefs')->willReturn($defs);
 
         $this->expectException(Forbidden::class);
         $this->service->moveToFolder('email-own', 'group:gf-nonexistent');

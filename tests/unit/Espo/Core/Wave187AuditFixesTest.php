@@ -774,10 +774,34 @@ class Wave187AuditFixesTest extends TestCase
         $danglingEmail->method('getId')->willReturn('em-dangling');
         $danglingEmail->method('getGroupFolder')->willReturn(Link::create('gf-deleted'));
 
+        $emailSb5d = $this->createMock(RDBSelectBuilder::class);
+        $emailSb5d->method('select')->willReturnSelf();
+        $emailSb5d->method('where')->willReturnSelf();
+        $emailSb5d->method('order')->willReturnSelf();
+        $emailSb5d->method('forUpdate')->willReturnSelf();
+        $emailSb5d->method('find')->willReturn(new EntityCollection([$danglingEmail]));
+
         $emailRepo5d = $this->createMock(RDBRepository::class);
+        $emailRepo5d->method('select')->willReturn($emailSb5d);
+        $emailRepo5d->method('where')->willReturn($emailSb5d);
         $emailRepo5d->method('getById')->with('em-dangling')->willReturn($danglingEmail);
+
+        $gfSb5d = $this->createMock(RDBSelectBuilder::class);
+        $gfSb5d->method('select')->willReturnSelf();
+        $gfSb5d->method('where')->willReturnSelf();
+        $gfSb5d->method('order')->willReturnSelf();
+        $gfSb5d->method('forShare')->willReturnSelf();
+        $gfSb5d->method('find')->willReturn(new EntityCollection([]));
+
         $gfRepo5d = $this->createMock(RDBRepository::class);
+        $gfRepo5d->method('select')->willReturn($gfSb5d);
+        $gfRepo5d->method('where')->willReturn($gfSb5d);
         $gfRepo5d->method('getById')->with('gf-deleted')->willReturn(null);
+
+        $tm5d = $this->createMock(TransactionManager::class);
+        $tm5d->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
+        $defs5d = $this->createMock(Defs::class);
+        $defs5d->method('tryGetEntity')->willReturn(null);
 
         $em5d = $this->createMock(EntityManager::class);
         $em5d->method('getRDBRepositoryByClass')->willReturnMap([
@@ -785,6 +809,8 @@ class Wave187AuditFixesTest extends TestCase
             [GroupEmailFolder::class, $gfRepo5d],
         ]);
         $em5d->method('getEntityById')->with(GroupEmailFolder::ENTITY_TYPE, 'gf-deleted')->willReturn(null);
+        $em5d->method('getTransactionManager')->willReturn($tm5d);
+        $em5d->method('getDefs')->willReturn($defs5d);
         $em5d->expects($this->exactly(2))->method('saveEntity');
 
         $aclAdmin = $this->createMock(AclManager::class);

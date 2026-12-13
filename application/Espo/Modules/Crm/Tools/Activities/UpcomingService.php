@@ -73,6 +73,7 @@ class UpcomingService
 
     private const UPCOMING_ACTIVITIES_FUTURE_DAYS = 1;
     private const UPCOMING_ACTIVITIES_TASK_FUTURE_DAYS = 7;
+    private const int MAX_BACKFILL_PAGES = 10;
 
     public function __construct(
         private WhereConverterFactory $whereConverterFactory,
@@ -179,49 +180,111 @@ class UpcomingService
 
         $totalCount = is_array($row) && isset($row['count']) ? (int) $row['count'] : 0;
 
-        $unionQuery = $builder
+        $orderedBuilder = $builder
             ->order('dateEndIsNull')
             ->order('order')
             ->order('dateStart')
             ->order('dateEnd')
             ->order('name')
-            ->limit($offset, $maxSize)
-            ->build();
-
-        $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
-
-        $rows = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            ->order('id');
 
         $collection = new EntityCollection();
 
-        foreach ($rows as $row) {
-            /** @var string $itemEntityType */
-            $itemEntityType = $row['entityType'];
-            /** @var string $itemId */
-            $itemId = $row['id'];
+        if ($maxSize === 0) {
+            /** @var RecordCollection<Entity> */
+            return RecordCollection::create($collection, $totalCount);
+        }
 
-            $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
+        /** @var array<string, true> $seenKeys */
+        $seenKeys = [];
+        $scanOffset = $offset;
+        $skippedCount = 0;
+        $reachedEnd = false;
 
-            if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
-                $totalCount = max(0, $totalCount - 1);
+        for ($page = 0; $page < self::MAX_BACKFILL_PAGES && count($collection) < $maxSize; $page++) {
+            $unionQuery = (clone $orderedBuilder)
+                ->limit($scanOffset, $maxSize)
+                ->build();
 
-                continue;
+            $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
+
+            $rows = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            $batchCount = count($rows);
+
+            if ($batchCount === 0) {
+                $reachedEnd = true;
+
+                break;
             }
 
-            if (
-                $entity instanceof CoreEntity &&
-                $entity->hasLinkParentField(Field::PARENT)
-            ) {
-                $this->loadParentNameSafely($entity, $itemEntityType);
+            $sawNewRow = false;
+            $inspectedInBatch = 0;
+
+            foreach ($rows as $row) {
+                $inspectedInBatch++;
+                /** @var string $itemEntityType */
+                $itemEntityType = $row['entityType'];
+                /** @var string $itemId */
+                $itemId = $row['id'];
+                $rowKey = $itemEntityType . ':' . $itemId;
+
+                if (isset($seenKeys[$rowKey])) {
+                    continue;
+                }
+
+                $seenKeys[$rowKey] = true;
+                $sawNewRow = true;
+
+                $entity = $this->entityManager->getEntityById($itemEntityType, $itemId);
+
+                if (!$entity || !$this->acl->tryCheck($entity, Table::ACTION_READ)) {
+                    $skippedCount++;
+
+                    continue;
+                }
+
+                if (
+                    $entity instanceof CoreEntity &&
+                    $entity->hasLinkParentField(Field::PARENT)
+                ) {
+                    $this->loadParentNameSafely($entity, $itemEntityType);
+                }
+
+                $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
+
+                $collection->append($entity);
+
+                if (count($collection) >= $maxSize) {
+                    break;
+                }
             }
 
-            $this->serviceContainer->get($itemEntityType)->prepareEntityForOutput($entity);
+            $consumedEnd = $scanOffset + $inspectedInBatch;
+            $scanOffset += $batchCount;
 
-            $collection->append($entity);
+            if (count($collection) >= $maxSize) {
+                $reachedEnd = ($batchCount < $maxSize && $inspectedInBatch === $batchCount) || $consumedEnd >= $totalCount;
+
+                break;
+            }
+
+            if ($batchCount < $maxSize || $scanOffset >= $totalCount || !$sawNewRow) {
+                $reachedEnd = $batchCount < $maxSize || $scanOffset >= $totalCount;
+
+                break;
+            }
+        }
+
+        if ($skippedCount > 0) {
+            $effectiveTotal = $reachedEnd
+                ? max(0, $totalCount - $skippedCount)
+                : RecordCollection::TOTAL_HAS_MORE;
+        } else {
+            $effectiveTotal = $totalCount;
         }
 
         /** @var RecordCollection<Entity> */
-        return RecordCollection::create($collection, $totalCount);
+        return RecordCollection::create($collection, $effectiveTotal);
     }
 
     /**

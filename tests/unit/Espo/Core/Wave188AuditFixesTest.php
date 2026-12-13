@@ -173,12 +173,25 @@ class Wave188AuditFixesTest extends TestCase
         $defs = $this->createMock(Defs::class);
         $defs->method('tryGetEntity')->willReturn(null);
 
+        $gf1 = $this->createMock(GroupEmailFolder::class);
+        $gf1->method('getId')->willReturn('gf-1');
+        $gfSb = $this->createMock(RDBSelectBuilder::class);
+        $gfSb->method('select')->willReturnSelf();
+        $gfSb->method('where')->willReturnSelf();
+        $gfSb->method('order')->willReturnSelf();
+        $gfSb->method('forShare')->willReturnSelf();
+        $gfSb->method('find')->willReturn(new EntityCollection([$gf1]));
+        $gfRepo = $this->createMock(RDBRepository::class);
+        $gfRepo->method('select')->willReturn($gfSb);
+        $gfRepo->method('where')->willReturn($gfSb);
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [Email::class, $emailRepo],
             [EmailFolder::class, $efRepo],
+            [GroupEmailFolder::class, $gfRepo],
         ]);
-        $em->method('getEntityById')->with(GroupEmailFolder::ENTITY_TYPE, 'gf-1')->willReturn($this->createMock(GroupEmailFolder::class));
+        $em->method('getEntityById')->with(GroupEmailFolder::ENTITY_TYPE, 'gf-1')->willReturn($gf1);
         $em->method('getTransactionManager')->willReturn($tm);
         $em->method('getDefs')->willReturn($defs);
         $em->expects($this->never())->method('getQueryExecutor');

@@ -286,10 +286,21 @@ class Wave184AuditFixesTest extends TestCase
         $email->method('getId')->willReturn('em-1');
         $email->method('getGroupFolder')->willReturn(null);
 
+        $emailSb = $this->createMock(RDBSelectBuilder::class);
+        $emailSb->method('select')->willReturnSelf();
+        $emailSb->method('where')->willReturnSelf();
+        $emailSb->method('order')->willReturnSelf();
+        $emailSb->method('forUpdate')->willReturnSelf();
+        $emailSb->method('find')->willReturn(new \Espo\ORM\EntityCollection([$email]));
+
         $emailRepo = $this->createMock(RDBRepository::class);
+        $emailRepo->method('select')->willReturn($emailSb);
+        $emailRepo->method('where')->willReturn($emailSb);
         $emailRepo->method('getById')->with('em-1')->willReturn($email);
 
         $folderSb = $this->createMock(RDBSelectBuilder::class);
+        $folderSb->method('select')->willReturnSelf();
+        $folderSb->method('forShare')->willReturnSelf();
         $folderSb->method('findOne')->willReturn(null);
         $personalFolderRepo = $this->createMock(RDBRepository::class);
         $personalFolderRepo->method('where')->with([
@@ -297,11 +308,18 @@ class Wave184AuditFixesTest extends TestCase
             'assignedUserId' => 'u-1',
         ])->willReturn($folderSb);
 
+        $tmPass = $this->createMock(TransactionManager::class);
+        $tmPass->method('run')->willReturnCallback(static fn (callable $fn): mixed => $fn());
+        $defsNull = $this->createMock(\Espo\ORM\Defs::class);
+        $defsNull->method('tryGetEntity')->willReturn(null);
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
             [Email::class, $emailRepo],
             [EmailFolder::class, $personalFolderRepo],
         ]);
+        $em->method('getTransactionManager')->willReturn($tmPass);
+        $em->method('getDefs')->willReturn($defsNull);
         $em->expects($this->never())->method('getQueryExecutor');
 
         $acl = $this->createMock(AclManager::class);
@@ -332,9 +350,28 @@ class Wave184AuditFixesTest extends TestCase
         $emailWithMissingGf->method('getId')->willReturn('em-2');
         $emailWithMissingGf->method('getGroupFolder')->willReturn(Link::create('gf-missing'));
 
+        $emailSb2 = $this->createMock(RDBSelectBuilder::class);
+        $emailSb2->method('select')->willReturnSelf();
+        $emailSb2->method('where')->willReturnSelf();
+        $emailSb2->method('order')->willReturnSelf();
+        $emailSb2->method('forUpdate')->willReturnSelf();
+        $emailSb2->method('find')->willReturn(new \Espo\ORM\EntityCollection([$emailWithMissingGf]));
+
         $emailRepo2 = $this->createMock(RDBRepository::class);
+        $emailRepo2->method('select')->willReturn($emailSb2);
+        $emailRepo2->method('where')->willReturn($emailSb2);
         $emailRepo2->method('getById')->with('em-2')->willReturn($emailWithMissingGf);
+
+        $gfSb = $this->createMock(RDBSelectBuilder::class);
+        $gfSb->method('select')->willReturnSelf();
+        $gfSb->method('where')->willReturnSelf();
+        $gfSb->method('order')->willReturnSelf();
+        $gfSb->method('forShare')->willReturnSelf();
+        $gfSb->method('find')->willReturn(new \Espo\ORM\EntityCollection([]));
+
         $gfRepo = $this->createMock(RDBRepository::class);
+        $gfRepo->method('select')->willReturn($gfSb);
+        $gfRepo->method('where')->willReturn($gfSb);
         $gfRepo->method('getById')->with('gf-missing')->willReturn(null);
 
         $em2 = $this->createMock(EntityManager::class);
@@ -342,6 +379,8 @@ class Wave184AuditFixesTest extends TestCase
             [Email::class, $emailRepo2],
             [GroupEmailFolder::class, $gfRepo],
         ]);
+        $em2->method('getTransactionManager')->willReturn($tmPass);
+        $em2->method('getDefs')->willReturn($defsNull);
 
         $acl2 = $this->createMock(AclManager::class);
         $acl2->method('checkScope')->willReturn(true);

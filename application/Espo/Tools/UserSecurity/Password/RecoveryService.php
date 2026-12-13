@@ -105,9 +105,58 @@ class RecoveryService
             throw new NotFound("Password recovery: Request not found by ID.");
         }
 
+        if ($this->isRequestExpired($request)) {
+            throw new NotFound("Password recovery: Request expired.");
+        }
+
         $request->getUserId();
 
         return $request;
+    }
+
+    public function isRequestExpired(PasswordChangeRequest $request): bool
+    {
+        $createdAt = $request->get('createdAt');
+
+        if (!is_string($createdAt) || $createdAt === '') {
+            return false;
+        }
+
+        try {
+            $created = DateTime::fromString($createdAt)->toDateTime();
+        } catch (Throwable) {
+            return false;
+        }
+
+        $lifetimes = [
+            $this->config->get('passwordRecoveryRequestLifetime') ?? self::REQUEST_LIFETIME,
+            $this->config->get('passwordChangeRequestNewUserLifetime') ?? self::NEW_USER_REQUEST_LIFETIME,
+            $this->config->get('passwordChangeRequestExistingUserLifetime') ?? self::EXISTING_USER_REQUEST_LIFETIME,
+        ];
+
+        $maxExpiry = null;
+
+        foreach ($lifetimes as $lifetime) {
+            if (!is_string($lifetime) || trim($lifetime) === '') {
+                continue;
+            }
+
+            try {
+                $candidate = $created->modify('+' . $lifetime);
+            } catch (Throwable) {
+                continue;
+            }
+
+            if ($maxExpiry === null || $candidate > $maxExpiry) {
+                $maxExpiry = $candidate;
+            }
+        }
+
+        if ($maxExpiry === null) {
+            return false;
+        }
+
+        return DateTime::createNow()->toDateTime() > $maxExpiry;
     }
 
     public function removeRequest(string $id): void

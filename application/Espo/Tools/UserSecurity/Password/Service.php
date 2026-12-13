@@ -151,15 +151,19 @@ class Service
                     throw new NotFound("Password recovery: Request not found by ID.");
                 }
 
+                if ($this->recovery->isRequestExpired($request)) {
+                    throw new NotFound("Password recovery: Request expired.");
+                }
+
                 $this->changePassword($initialUserId, $password);
 
                 $this->recovery->removeRequestsForUser($initialUserId);
 
+                $this->revokeAuthenticationTokensService->revokeAll($initialUserId);
+
                 return $request->getUrl();
             }
         );
-
-        $this->revokeAuthenticationTokensService->revokeAll($initialUserId);
 
         return $url;
     }
