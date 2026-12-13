@@ -1142,6 +1142,12 @@ class AccessChecker
             return false;
         }
 
+        $allFilterKey = $user->isPortal() ? 'portalAll' : 'all';
+
+        if (!empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', $allFilterKey]))) {
+            return false;
+        }
+
         $resolverKey = $user->isPortal()
             ? 'portalAccessControlFilterResolverClassName'
             : 'accessControlFilterResolverClassName';

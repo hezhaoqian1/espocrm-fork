@@ -3051,6 +3051,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
 
         if ($effectiveUser === null) {
             if (
+                !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'all'])) ||
+                !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'portalAll'])) ||
                 !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterResolverClassName'])) ||
                 !empty($this->metadata->get(['selectDefs', $entityType, 'portalAccessControlFilterResolverClassName'])) ||
                 !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName'])) ||
@@ -3060,6 +3062,12 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             return true;
+        }
+
+        $allFilterKey = $effectiveUser->isPortal() ? 'portalAll' : 'all';
+
+        if (!empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', $allFilterKey]))) {
+            return false;
         }
 
         $resolverKey = $effectiveUser->isPortal()

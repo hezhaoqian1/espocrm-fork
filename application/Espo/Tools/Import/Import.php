@@ -1120,6 +1120,10 @@ class Import
         );
 
         if (!$isTypedDecimal && !$isTypedScalar) {
+            if ($attribute !== Attribute::ID && $rawValue === '') {
+                return null;
+            }
+
             $lookupValue = $rawValue;
             $isUrl = $fieldType === FieldType::URL;
 
@@ -1651,6 +1655,11 @@ class Import
         if (is_string($sqlState) && $sqlState !== '') {
             if (str_starts_with($sqlState, '22')) {
                 return true;
+            }
+
+            // MariaDB/MySQL strict mode reports WARN_DATA_TRUNCATED (errno 1265) under SQLSTATE 01000.
+            if ($sqlState === '01000') {
+                return ($e->errorInfo[1] ?? null) === 1265;
             }
 
             // MariaDB/MySQL report certain data/charset truncation errors under HY000 with specific driver errnos.

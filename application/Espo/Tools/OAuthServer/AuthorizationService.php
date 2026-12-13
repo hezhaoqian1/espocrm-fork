@@ -268,7 +268,7 @@ class AuthorizationService
             $this->throwUserIsNotAllowed($authorizationRequest);
         }
 
-        if (!$user->isActive()) {
+        if (!$user->isActive() || $user->isImpersonated()) {
             $this->throwUserIsNotAllowed($authorizationRequest);
         }
 

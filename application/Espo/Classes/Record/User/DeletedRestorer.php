@@ -30,6 +30,7 @@
 namespace Espo\Classes\Record\User;
 
 use Espo\Core\Acl\Cache\Clearer;
+use Espo\Core\DataManager;
 use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Exceptions\Conflict;
@@ -73,24 +74,48 @@ class DeletedRestorer implements Restorer, EntityManagerAware, InjectableFactory
      */
     public function restore(Entity $entity): void
     {
-        if ($this->entityManager === null) {
+        $entityManager = $this->entityManager;
+
+        if ($entityManager === null) {
             throw new RuntimeException('EntityManager is required to restore User atomically with UserData.');
         }
 
-        $txManager = $this->entityManager->getTransactionManager();
+        $txManager = $entityManager->getTransactionManager();
 
         $txManager->run(
-            function () use ($entity, $txManager): void {
+            function () use ($entity, $entityManager, $txManager): void {
                 $this->processUserExistsChecking($entity);
                 $this->defaultRestorer->restore($entity);
                 $this->restoreUserData($entity->getId());
 
                 if ($this->injectableFactory !== null) {
                     $injectableFactory = $this->injectableFactory;
+                    $userId = $entity->getId();
+                    $hasType = $entity->has(User::FIELD_TYPE) && $entity->getType() !== null;
 
-                    $txManager->addAfterCommitCallback(static function () use ($injectableFactory, $entity): void {
-                        $injectableFactory->create(Clearer::class)->clearForUser($entity);
-                    });
+                    $txManager->addAfterCommitCallback(
+                        static function () use ($injectableFactory, $entityManager, $entity, $userId, $hasType): void {
+                            $clearer = $injectableFactory->create(Clearer::class);
+                            $targetUser = $hasType ? $entity : null;
+
+                            if ($targetUser === null && $userId !== '') {
+                                $loaded = $entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+
+                                if ($loaded instanceof User && $loaded->getType() !== null) {
+                                    $targetUser = $loaded;
+                                }
+                            }
+
+                            if ($targetUser !== null) {
+                                $clearer->clearForUser($targetUser);
+                            } else {
+                                $clearer->clearForUser($entity);
+                                $clearer->clearForAllPortalUsers();
+                            }
+
+                            $injectableFactory->create(DataManager::class)->updateCacheTimestamp();
+                        }
+                    );
                 }
             }
         );

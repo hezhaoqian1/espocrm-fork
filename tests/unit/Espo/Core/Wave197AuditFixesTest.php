@@ -251,6 +251,17 @@ class Wave197AuditFixesTest extends TestCase
             };
         });
 
+        $globalUserSb = $this->createMock(RDBSelectBuilder::class);
+        $globalUserSb->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
+        $globalUserRepo = $this->createMock(RDBRepository::class);
+        $globalUserRepo->method('clone')->willReturnCallback(static function (\Espo\ORM\Query\Select $q) use (&$events, $globalUserSb): RDBSelectBuilder {
+            if ($q->isForUpdate()) {
+                $events[] = 'User';
+            }
+
+            return $globalUserSb;
+        });
+
         $txManager = $this->createMock(TransactionManager::class);
         $txManager->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
 
@@ -258,6 +269,7 @@ class Wave197AuditFixesTest extends TestCase
         $em = $this->createMock(EntityManager::class);
         $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $globalUserRepo],
             [AuthorizationCode::class, $acRepo],
             [RefreshToken::class, $rtRepo],
             [AccessToken::class, $atRepo],

@@ -198,6 +198,13 @@ class AccessCheckerTest extends TestCase
 
         $admin = $this->createMock(User::class);
         $admin->method('isEffectiveAdmin')->willReturn(true);
+        $admin->method('isSuperAdmin')->willReturn(false);
+        $admin->method('isPortal')->willReturn(false);
+
+        $superAdmin = $this->createMock(User::class);
+        $superAdmin->method('isEffectiveAdmin')->willReturn(true);
+        $superAdmin->method('isSuperAdmin')->willReturn(true);
+        $superAdmin->method('isPortal')->willReturn(false);
 
         $parent = $this->createMock(Entity::class);
 
@@ -211,16 +218,25 @@ class AccessCheckerTest extends TestCase
             ['Account', 'a1', $parent],
         ]);
 
-        $state = (object) ['allowParentStream' => false];
+        $state = (object) ['allowParentStream' => false, 'allowAdminRead' => false];
         $aclManager = $this->createMock(AclManager::class);
         $aclManager->method('checkOwnershipOwn')->willReturn(true);
         $aclManager->method('tryCheck')->willReturnCallback(
             static function (User $u, string|Entity $subject, ?string $action = null) use (
                 $staff,
+                $admin,
                 $parent,
                 $state,
             ): bool {
-                if ($u !== $staff || $subject !== $parent) {
+                if ($subject !== $parent) {
+                    return false;
+                }
+
+                if ($u === $admin) {
+                    return $action === Table::ACTION_READ && $state->allowAdminRead;
+                }
+
+                if ($u !== $staff) {
                     return false;
                 }
 
@@ -259,7 +275,16 @@ class AccessCheckerTest extends TestCase
         $this->assertTrue($checker->checkEntityEdit($staff, $note, $scopeData));
         $this->assertTrue($checker->checkEntityDelete($staff, $note, $scopeData));
 
-        // Admin remains unrestricted.
+        // Super-admin remains unrestricted.
+        $this->assertTrue($checker->checkEntityEdit($superAdmin, $note, $scopeData));
+        $this->assertTrue($checker->checkEntityDelete($superAdmin, $note, $scopeData));
+
+        // Regular admin requires parent READ access for edit & delete (QA HIGH-1).
+        $state->allowAdminRead = false;
+        $this->assertFalse($checker->checkEntityEdit($admin, $note, $scopeData));
+        $this->assertFalse($checker->checkEntityDelete($admin, $note, $scopeData));
+
+        $state->allowAdminRead = true;
         $this->assertTrue($checker->checkEntityEdit($admin, $note, $scopeData));
         $this->assertTrue($checker->checkEntityDelete($admin, $note, $scopeData));
     }

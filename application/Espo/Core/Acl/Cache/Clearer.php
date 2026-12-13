@@ -38,6 +38,7 @@ use Espo\Entities\Portal;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 
 class Clearer
 {
@@ -89,7 +90,13 @@ class Clearer
     {
         $portals = $this->entityManager
             ->getRDBRepositoryByClass(Portal::class)
-            ->select(Attribute::ID)
+            ->clone(
+                SelectBuilder::create()
+                    ->from(Portal::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->withDeleted()
+                    ->build()
+            )
             ->find();
 
         foreach ($portals as $portal) {

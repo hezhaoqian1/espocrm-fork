@@ -29,7 +29,9 @@
 
 namespace Espo\Modules\Crm\Hooks\Account;
 
+use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterRemove;
+use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Modules\Crm\Entities\Account;
@@ -37,12 +39,16 @@ use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\RemoveOptions;
+use Espo\ORM\Repository\Option\UnrelateOptions;
 
 /**
+ * @implements AfterRelate<Account>
+ * @implements AfterUnrelate<Account>
  * @implements AfterRemove<Account>
  */
-class Contacts implements AfterRemove
+class Contacts implements AfterRelate, AfterUnrelate, AfterRemove
 {
     private const int REMOVE_BATCH_SIZE = 200;
 
@@ -56,38 +62,135 @@ class Contacts implements AfterRemove
         $this->entityManager = $entityManager;
     }
 
-    /**
-     * @param array<string, mixed> $options
-     * @param array<string, mixed> $data
-     */
-    public function afterRelate(Entity $entity, array $options = [], array $data = []): void
-    {
-        $relationName = $data['relationName'] ?? null;
-        $foreignEntity = $data['foreignEntity'] ?? null;
+    public function afterRelate(
+        Entity $entity,
+        string $relationName,
+        Entity $relatedEntity,
+        array $columnData,
+        RelateOptions $options,
+    ): void {
 
-        if ($relationName === 'contacts' && $foreignEntity) {
-            if (!$foreignEntity->get('accountId') && $foreignEntity->has('accountId')) {
-                $foreignEntity->set('accountId', $entity->getId());
-
-                $this->entityManager->saveEntity($foreignEntity);
-            }
+        if ($relationName !== 'contacts') {
+            return;
         }
+
+        $contact = $relatedEntity;
+
+        if (!$contact->has(Contact::ATTR_ACCOUNT_ID)) {
+            $loaded = $this->entityManager->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+
+            if (!$loaded instanceof Contact) {
+                return;
+            }
+
+            $contact = $loaded;
+        }
+
+        $rawAccountId = $contact->get(Contact::ATTR_ACCOUNT_ID);
+        $hasActivePrimary = is_string($rawAccountId) &&
+            $rawAccountId !== '' &&
+            $this->entityManager->getEntityById(Account::ENTITY_TYPE, $rawAccountId) !== null;
+
+        if ($hasActivePrimary) {
+            return;
+        }
+
+        $contact->set(Contact::ATTR_ACCOUNT_ID, $entity->getId());
+        $contact->set('accountName', $entity->has(Field::NAME) ? $entity->get(Field::NAME) : null);
+
+        $this->entityManager->saveEntity($contact);
     }
 
-    /**
-     * @param array<string, mixed> $options
-     * @param array<string, mixed> $data
-     */
-    public function afterUnrelate(Entity $entity, array $options = [], array $data = []): void
+    public function afterUnrelate(
+        Entity $entity,
+        string $relationName,
+        Entity $relatedEntity,
+        UnrelateOptions $options,
+    ): void {
+
+        if ($relationName !== 'contacts') {
+            return;
+        }
+
+        $contact = $relatedEntity;
+
+        if (!$contact->has(Contact::ATTR_ACCOUNT_ID)) {
+            $loaded = $this->entityManager->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+
+            if (!$loaded instanceof Contact) {
+                return;
+            }
+
+            $contact = $loaded;
+        }
+
+        if ($contact->get(Contact::ATTR_ACCOUNT_ID) !== $entity->getId()) {
+            return;
+        }
+
+        $this->pruneInMemoryAccountLink($contact, $entity->getId());
+
+        $nextAccount = $this->entityManager
+            ->getRelation($contact, Contact::FIELD_ACCOUNTS)
+            ->select([Attribute::ID, Field::NAME])
+            ->where([Attribute::ID . '!=' => $entity->getId()])
+            ->order(Attribute::ID)
+            ->findOne();
+
+        if ($nextAccount !== null) {
+            $contact->set(Contact::ATTR_ACCOUNT_ID, $nextAccount->getId());
+            $contact->set('accountName', $nextAccount->get(Field::NAME));
+        } else {
+            $contact->set(Contact::ATTR_ACCOUNT_ID, null);
+            $contact->set('accountName', null);
+        }
+
+        $this->entityManager->saveEntity($contact, [
+            SaveOption::SILENT => true,
+            'skipAccountUnrelate' => true,
+        ]);
+    }
+
+    private function pruneInMemoryAccountLink(Entity $contact, string $removedAccountId): void
     {
-        $relationName = $data['relationName'] ?? null;
-        $foreignEntity = $data['foreignEntity'] ?? null;
+        $idsAttr = Contact::FIELD_ACCOUNTS . 'Ids';
 
-        if ($relationName === 'contacts' && $foreignEntity) {
-            if ($foreignEntity->get('accountId') && $foreignEntity->get('accountId') === $entity->getId()) {
-                $foreignEntity->set('accountId', null);
+        if ($contact->has($idsAttr)) {
+            $ids = $contact->get($idsAttr);
 
-                $this->entityManager->saveEntity($foreignEntity);
+            if (is_array($ids)) {
+                $filtered = array_values(array_filter(
+                    $ids,
+                    static fn (mixed $id): bool => $id !== $removedAccountId
+                ));
+                $contact->set($idsAttr, $filtered);
+                $contact->setFetched($idsAttr, $filtered);
+            }
+        }
+
+        $namesAttr = Contact::FIELD_ACCOUNTS . 'Names';
+
+        if ($contact->has($namesAttr)) {
+            $names = $contact->get($namesAttr);
+
+            if ($names instanceof \stdClass) {
+                $clonedNames = clone $names;
+                unset($clonedNames->$removedAccountId);
+                $contact->set($namesAttr, $clonedNames);
+                $contact->setFetched($namesAttr, clone $clonedNames);
+            }
+        }
+
+        $columnsAttr = Contact::FIELD_ACCOUNTS . 'Columns';
+
+        if ($contact->has($columnsAttr)) {
+            $columns = $contact->get($columnsAttr);
+
+            if ($columns instanceof \stdClass) {
+                $clonedColumns = clone $columns;
+                unset($clonedColumns->$removedAccountId);
+                $contact->set($columnsAttr, $clonedColumns);
+                $contact->setFetched($columnsAttr, clone $clonedColumns);
             }
         }
     }

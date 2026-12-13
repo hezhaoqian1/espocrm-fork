@@ -35,6 +35,7 @@ use Espo\Core\DataManager;
 use Espo\Core\Di\EntityManagerAware;
 use Espo\Core\Hook\Hook\AfterMassRelate;
 use Espo\Core\Hook\Hook\AfterRelate;
+use Espo\Core\Hook\Hook\AfterRemove;
 use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
@@ -43,15 +44,17 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\MassRelateOptions;
 use Espo\ORM\Repository\Option\RelateOptions;
+use Espo\ORM\Repository\Option\RemoveOptions;
 use Espo\ORM\Repository\Option\UnrelateOptions;
 
 /**
+ * @implements AfterRemove<User>
  * @implements AfterRelate<User>
  * @implements AfterUnrelate<User>
  * @implements AfterMassRelate<User>
  * @noinspection PhpUnused
  */
-class ClearAclCache implements AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
+class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMassRelate, EntityManagerAware
 {
     private const array ACL_RELATIONS = [
         'roles',
@@ -71,6 +74,11 @@ class ClearAclCache implements AfterRelate, AfterUnrelate, AfterMassRelate, Enti
     public function setEntityManager(EntityManager $entityManager): void
     {
         $this->entityManager = $entityManager;
+    }
+
+    public function afterRemove(Entity $entity, RemoveOptions $options): void
+    {
+        $this->clearForUser($entity);
     }
 
     public function afterRelate(
@@ -108,7 +116,33 @@ class ClearAclCache implements AfterRelate, AfterUnrelate, AfterMassRelate, Enti
                 $this->entityManager->getQueryExecutor()->execute($update);
 
                 if ($hasDefaultTeam) {
+                    $prevDefaultTeamId = $defaultTeamId;
+                    $hasDefaultTeamName = $entity->has('defaultTeamName');
+                    $prevDefaultTeamName = $hasDefaultTeamName ? $entity->get('defaultTeamName') : null;
+                    $txManager = $this->entityManager->getTransactionManager();
+
+                    if ($txManager->getLevel() > 0) {
+                        $txManager->addAfterRollbackCallback(
+                            static function () use (
+                                $entity,
+                                $prevDefaultTeamId,
+                                $hasDefaultTeamName,
+                                $prevDefaultTeamName
+                            ): void {
+                                $entity->set('defaultTeamId', $prevDefaultTeamId);
+
+                                if ($hasDefaultTeamName) {
+                                    $entity->set('defaultTeamName', $prevDefaultTeamName);
+                                }
+                            }
+                        );
+                    }
+
                     $entity->set('defaultTeamId', null);
+
+                    if ($hasDefaultTeamName) {
+                        $entity->set('defaultTeamName', null);
+                    }
                 }
             }
         }
@@ -132,6 +166,11 @@ class ClearAclCache implements AfterRelate, AfterUnrelate, AfterMassRelate, Enti
             return;
         }
 
+        $this->clearForUser($user);
+    }
+
+    private function clearForUser(User $user): void
+    {
         $userId = $user->getId();
         $hasType = $user->has(User::FIELD_TYPE) && $user->getType() !== null;
 

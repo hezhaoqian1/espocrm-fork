@@ -794,10 +794,21 @@ class Processor
             return;
         }
 
-        $superParent = $noteForUser->getSuperParent();
+        $noteForbiddenFields = $aclManager->getScopeForbiddenFieldList($user, Note::ENTITY_TYPE);
+        $noteForbiddenLinks = $aclManager->getScopeForbiddenLinkList($user, Note::ENTITY_TYPE);
+        $noteForbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, Note::ENTITY_TYPE);
+        $canReadNoteSuperParentField =
+            $aclManager->checkField($user, Note::ENTITY_TYPE, 'superParent', Table::ACTION_READ) &&
+            !in_array('superParent', $noteForbiddenFields, true) &&
+            !in_array('superParent', $noteForbiddenLinks, true) &&
+            !in_array('superParentId', $noteForbiddenAttrs, true) &&
+            !in_array('superParentType', $noteForbiddenAttrs, true);
+
+        $superParent = $canReadNoteSuperParentField ? $noteForUser->getSuperParent() : null;
         $canReadSuperParent = $superParent !== null &&
             $aclManager->tryCheck($user, $superParent, Table::ACTION_READ);
         $canReadSuperParentName = $canReadSuperParent &&
+            !in_array('superParentName', $noteForbiddenAttrs, true) &&
             $this->canReadEntityName($aclManager, $user, $superParent->getEntityType());
 
         if ($canReadSuperParentName) {

@@ -836,7 +836,7 @@ class Wave204AuditFixesTest extends TestCase
             static fn (Entity $e): bool => $e === $meeting || $e->getId() === 'u-readable'
         );
         $acl->method('checkScope')->willReturnCallback(
-            static fn (string $scope): bool => $scope === User::ENTITY_TYPE
+            static fn (string $scope): bool => in_array($scope, [Meeting::ENTITY_TYPE, User::ENTITY_TYPE], true)
         );
         $acl->method('checkLink')->willReturn(true);
         // Field::NAME is allowed, but personName part 'lastName' is forbidden AND emailAddress is forbidden!

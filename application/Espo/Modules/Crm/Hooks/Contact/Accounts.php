@@ -33,8 +33,10 @@ use Espo\Core\Field\Link;
 use Espo\Core\Field\LinkMultipleItem;
 use Espo\Core\Hook\Hook\AfterRelate;
 use Espo\Core\Hook\Hook\AfterSave;
+use Espo\Core\Hook\Hook\AfterUnrelate;
 use Espo\Core\Hook\Hook\BeforeSave;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\Entity;
@@ -42,13 +44,15 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Option\RelateOptions;
 use Espo\ORM\Repository\Option\SaveOptions;
+use Espo\ORM\Repository\Option\UnrelateOptions;
 
 /**
  * @implements BeforeSave<Contact>
  * @implements AfterSave<Contact>
  * @implements AfterRelate<Contact>
+ * @implements AfterUnrelate<Contact>
  */
-class Accounts implements BeforeSave, AfterSave, AfterRelate
+class Accounts implements BeforeSave, AfterSave, AfterRelate, AfterUnrelate
 {
     private const string COLUMN_ROLE = Contact::COLUMN_ACCOUNTS_ROLE;
     private const string ATTR_TITLE = 'title';
@@ -57,7 +61,7 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
 
     public function beforeSave(Entity $entity, SaveOptions $options): void
     {
-        $this->setPrimary($entity);
+        $this->setPrimary($entity, $options);
         $this->restoreAccounts($entity);
     }
 
@@ -116,7 +120,7 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
         }
     }
 
-    private function setPrimary(Contact $entity): void
+    private function setPrimary(Contact $entity, SaveOptions $options): void
     {
         // Read raw accountId directly rather than $entity->getAccount(), because
         // RDBRelations::getPartiallyLoadedForeignEntity() returns null via deleted=0 lookup
@@ -147,6 +151,16 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
 
         $accountsIdsChanged = $entity->isAttributeChanged(Contact::FIELD_ACCOUNTS . 'Ids');
 
+        if (
+            $accountsIdsChanged &&
+            $currentAccountId !== null &&
+            !$entity->isAttributeChanged(Contact::ATTR_ACCOUNT_ID) &&
+            !$entity->getAccountsLinkMultiple()->hasId($currentAccountId)
+        ) {
+            $entity->setAccount(null);
+            $currentAccountId = null;
+        }
+
         // When rejecting a soft-deleted primary accountId without changing accountsIds, preserve
         // the original active fetched primary FIRST (never let unchanged hydrated accountsIds[0] overwrite it).
         if ($clearedSoftDeletedPrimary && $entity->hasId() && !$accountsIdsChanged) {
@@ -168,7 +182,11 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
             }
         }
 
-        if ($currentAccountId === null && $entity->getAccountsLinkMultiple()->getList()) {
+        if (
+            !$options->get('skipAccountUnrelate') &&
+            $currentAccountId === null &&
+            $entity->getAccountsLinkMultiple()->getList()
+        ) {
             foreach ($entity->getAccountsLinkMultiple()->getList() as $item) {
                 $activeAccount = $this->entityManager->getEntityById(Account::ENTITY_TYPE, $item->getId());
 
@@ -249,5 +267,103 @@ class Accounts implements BeforeSave, AfterSave, AfterRelate
         }
 
         $relation->relate($relatedEntity);
+    }
+
+    public function afterUnrelate(
+        Entity $entity,
+        string $relationName,
+        Entity $relatedEntity,
+        UnrelateOptions $options,
+    ): void {
+
+        if ($relationName !== Contact::FIELD_ACCOUNTS) {
+            return;
+        }
+
+        $contact = $entity;
+
+        if (!$contact->has(Contact::ATTR_ACCOUNT_ID)) {
+            $loaded = $this->entityManager->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+
+            if (!$loaded instanceof Contact) {
+                return;
+            }
+
+            $contact = $loaded;
+        }
+
+        $rawAccountId = $contact->get(Contact::ATTR_ACCOUNT_ID);
+
+        if (!is_string($rawAccountId) || $rawAccountId !== $relatedEntity->getId()) {
+            return;
+        }
+
+        $this->pruneInMemoryAccountLink($contact, $relatedEntity->getId());
+
+        $nextAccount = $this->entityManager
+            ->getRelation($contact, Contact::FIELD_ACCOUNTS)
+            ->select([Attribute::ID, Field::NAME])
+            ->where([Attribute::ID . '!=' => $relatedEntity->getId()])
+            ->order(Attribute::ID)
+            ->findOne();
+
+        if ($nextAccount !== null) {
+            $name = $nextAccount->get(Field::NAME);
+            $contact->setAccount(Link::create(
+                $nextAccount->getId(),
+                is_string($name) ? $name : null
+            ));
+        } else {
+            $contact->setAccount(null);
+        }
+
+        $this->entityManager->saveEntity($contact, [
+            SaveOption::SILENT => true,
+            'skipAccountUnrelate' => true,
+        ]);
+    }
+
+    private function pruneInMemoryAccountLink(Contact $contact, string $removedAccountId): void
+    {
+        $idsAttr = Contact::FIELD_ACCOUNTS . 'Ids';
+
+        if ($contact->has($idsAttr)) {
+            $ids = $contact->get($idsAttr);
+
+            if (is_array($ids)) {
+                $filtered = array_values(array_filter(
+                    $ids,
+                    static fn (mixed $id): bool => $id !== $removedAccountId
+                ));
+                $contact->set($idsAttr, $filtered);
+                $contact->setFetched($idsAttr, $filtered);
+            }
+        }
+
+        $namesAttr = Contact::FIELD_ACCOUNTS . 'Names';
+
+        if ($contact->has($namesAttr)) {
+            $names = $contact->get($namesAttr);
+
+            if ($names instanceof \stdClass) {
+                $clonedNames = clone $names;
+                unset($clonedNames->$removedAccountId);
+                $contact->set($namesAttr, $clonedNames);
+                $contact->setFetched($namesAttr, clone $clonedNames);
+            }
+        }
+
+        $columnsAttr = Contact::FIELD_ACCOUNTS . 'Columns';
+
+        if ($contact->has($columnsAttr)) {
+            $columns = $contact->get($columnsAttr);
+
+            if ($columns instanceof \stdClass) {
+                $clonedColumns = clone $columns;
+                unset($clonedColumns->$removedAccountId);
+                $contact->set($columnsAttr, $clonedColumns);
+                $contact->setFetched($columnsAttr, clone $clonedColumns);
+            }
+        }
     }
 }

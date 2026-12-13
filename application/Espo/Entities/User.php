@@ -120,6 +120,24 @@ class User extends Person
     /** @since 10.0.4 */
     public const string AUTH_METHOD_API_KEY = 'ApiKey';
 
+    private bool $isImpersonated = false;
+
+    /**
+     * @internal
+     */
+    public function isImpersonated(): bool
+    {
+        return $this->isImpersonated;
+    }
+
+    /**
+     * @internal
+     */
+    public function setIsImpersonated(bool $isImpersonated = true): void
+    {
+        $this->isImpersonated = $isImpersonated;
+    }
+
     public function get(string $attribute): mixed
     {
         if ($attribute === Field::NAME) {

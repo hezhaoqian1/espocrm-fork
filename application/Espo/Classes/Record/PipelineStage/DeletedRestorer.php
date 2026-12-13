@@ -38,6 +38,7 @@ use Espo\Entities\PipelineStage;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Pipeline\CacheClearer;
 use Espo\Tools\Pipeline\MoveService;
 use RuntimeException;
@@ -76,51 +77,102 @@ class DeletedRestorer implements Restorer, EntityManagerAware
 
         $txManager->run(function () use ($entity, $entityManager, $txManager): void {
             $pipelineId = $entity->get('pipelineId');
-            $order = $entity->get(PipelineStage::FIELD_ORDER);
-            $needsReorder = false;
 
-            if (is_string($pipelineId) && $pipelineId !== '') {
-                // Lock active parent Pipeline row FIRST: blocks restoring an orphan stage under a
-                // soft-deleted Pipeline AND serializes concurrent restores even when 0 active
-                // sibling stages exist (zero MariaDB gap-lock deadlock, zero PG 0-row race).
-                $parentPipeline = $entityManager
-                    ->getRDBRepositoryByClass(Pipeline::class)
-                    ->select([Attribute::ID])
-                    ->where([Attribute::ID => $pipelineId])
-                    ->forUpdate()
-                    ->findOne();
+            if (!is_string($pipelineId) || $pipelineId === '') {
+                throw new Conflict('Cannot restore a pipeline stage without a parent pipeline.');
+            }
 
-                if ($parentPipeline === null) {
-                    throw new Conflict('Cannot restore a pipeline stage whose parent pipeline is deleted or missing.');
+            // Lock active parent Pipeline row FIRST: blocks restoring an orphan stage under a
+            // soft-deleted Pipeline AND serializes concurrent restores even when 0 active
+            // sibling stages exist (zero MariaDB gap-lock deadlock, zero PG 0-row race).
+            $parentPipeline = $entityManager
+                ->getRDBRepositoryByClass(Pipeline::class)
+                ->select([Attribute::ID])
+                ->where([Attribute::ID => $pipelineId])
+                ->forUpdate()
+                ->findOne();
+
+            if ($parentPipeline === null) {
+                throw new Conflict('Cannot restore a pipeline stage whose parent pipeline is deleted or missing.');
+            }
+
+            // Lock all sibling stages (including soft-deleted target) in ascending-ID order BEFORE
+            // restoring to match MoveService::lockRows() (zero AB-BA lock inversion, zero TOCTOU).
+            $lockedRows = $entityManager
+                ->getRDBRepositoryByClass(PipelineStage::class)
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(PipelineStage::ENTITY_TYPE)
+                        ->select([Attribute::ID, PipelineStage::FIELD_ORDER, Attribute::DELETED])
+                        ->where(['pipelineId' => $pipelineId])
+                        ->withDeleted()
+                        ->order(Attribute::ID)
+                        ->forUpdate()
+                        ->build()
+                )
+                ->find();
+
+            $targetFound = false;
+            $alreadyActive = false;
+            $liveOrder = $entity->get(PipelineStage::FIELD_ORDER);
+            /** @var array<int, true> $activeOrderSet */
+            $activeOrderSet = [];
+            $activeCount = 0;
+            $hasSiblingAnomaly = false;
+
+            foreach ($lockedRows as $row) {
+                $isDeleted = (bool) $row->get(Attribute::DELETED);
+
+                if ($row->getId() === $entity->getId()) {
+                    $targetFound = true;
+                    $alreadyActive = !$isDeleted;
+                    $liveOrder = $row->get(PipelineStage::FIELD_ORDER);
+
+                    continue;
                 }
 
-                // Lock active sibling stages in ascending-ID order BEFORE restoring to match
-                // MoveService::lockRows() (zero AB-BA lock inversion, zero unlocked TOCTOU).
-                $lockedRows = $entityManager
-                    ->getRDBRepositoryByClass(PipelineStage::class)
-                    ->select([Attribute::ID, PipelineStage::FIELD_ORDER])
-                    ->where(['pipelineId' => $pipelineId])
-                    ->order(Attribute::ID)
-                    ->forUpdate()
-                    ->find();
+                if ($isDeleted) {
+                    continue;
+                }
 
-                $needsReorder = $order === null;
+                $activeCount++;
+                $rowOrder = $row->get(PipelineStage::FIELD_ORDER);
 
-                foreach ($lockedRows as $row) {
-                    if (
-                        !$needsReorder &&
-                        $row->getId() !== $entity->getId() &&
-                        $row->get(PipelineStage::FIELD_ORDER) !== null &&
-                        (int) $row->get(PipelineStage::FIELD_ORDER) === (int) $order
-                    ) {
-                        $needsReorder = true;
+                if ($rowOrder === null || !is_numeric($rowOrder) || (int) $rowOrder < 0) {
+                    $hasSiblingAnomaly = true;
+                } else {
+                    $intRowOrder = (int) $rowOrder;
+
+                    if (isset($activeOrderSet[$intRowOrder])) {
+                        $hasSiblingAnomaly = true;
                     }
+
+                    $activeOrderSet[$intRowOrder] = true;
+                }
+            }
+
+            if ($targetFound && $alreadyActive) {
+                return;
+            }
+
+            $needsReorder = $hasSiblingAnomaly ||
+                $liveOrder === null ||
+                !is_numeric($liveOrder) ||
+                (int) $liveOrder < 0 ||
+                (int) $liveOrder > $activeCount ||
+                isset($activeOrderSet[(int) $liveOrder]);
+
+            if (!$needsReorder && $activeOrderSet !== []) {
+                $combinedMax = max((int) $liveOrder, max(array_keys($activeOrderSet)));
+
+                if ($combinedMax > $activeCount) {
+                    $needsReorder = true;
                 }
             }
 
             $this->defaultRestorer->restore($entity);
 
-            if ($needsReorder && is_string($pipelineId) && $pipelineId !== '') {
+            if ($needsReorder) {
                 $this->moveService->reOrder(PipelineStage::class, $pipelineId);
 
                 $refreshed = $entityManager
@@ -130,6 +182,22 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     ->findOne();
 
                 if ($refreshed !== null) {
+                    $hadOrder = $entity->has(PipelineStage::FIELD_ORDER);
+                    $prevOrder = $hadOrder ? $entity->get(PipelineStage::FIELD_ORDER) : null;
+                    $prevFetchedOrder = $entity->getFetched(PipelineStage::FIELD_ORDER);
+
+                    $txManager->addAfterRollbackCallback(
+                        static function () use ($entity, $hadOrder, $prevOrder, $prevFetchedOrder): void {
+                            if ($hadOrder) {
+                                $entity->set(PipelineStage::FIELD_ORDER, $prevOrder);
+                            } else {
+                                $entity->clear(PipelineStage::FIELD_ORDER);
+                            }
+
+                            $entity->setFetched(PipelineStage::FIELD_ORDER, $prevFetchedOrder);
+                        }
+                    );
+
                     $refreshedOrder = $refreshed->get(PipelineStage::FIELD_ORDER);
                     $entity->set(PipelineStage::FIELD_ORDER, $refreshedOrder);
                     $entity->setFetched(PipelineStage::FIELD_ORDER, $refreshedOrder);

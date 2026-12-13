@@ -906,11 +906,11 @@ class PasswordHardeningTest extends TestCase
         $accessToken->method('getId')->willReturn('at-1');
         $accessToken->expects($this->once())->method('setRevoked');
 
-        $makeRepo = function (string $entityType, object $token, string $expectedJoin): RDBRepository {
+        $makeRepo = function (string $entityType, object $token): RDBRepository {
             $call = 0;
             $builder = $this->createMock(RDBSelectBuilder::class);
             $builder->expects($this->never())->method('sth');
-            $builder->expects($this->atLeastOnce())->method('join')->with($expectedJoin)->willReturnSelf();
+            $builder->expects($this->never())->method('join');
             $builder->method('where')->willReturnSelf();
             $builder->method('order')->willReturnSelf();
             $builder->method('limit')->willReturnSelf();
@@ -926,7 +926,6 @@ class PasswordHardeningTest extends TestCase
             );
 
             $repo = $this->createMock(RDBRepository::class);
-            // Calling $repo->join() and discarding the returned builder was the original bug!
             $repo->expects($this->never())->method('join');
             $repo->method('select')->willReturn($builder);
             $repo->method('where')->willReturn($builder);
@@ -934,12 +933,15 @@ class PasswordHardeningTest extends TestCase
             return $repo;
         };
 
-        $authCodeRepo = $makeRepo(AuthorizationCode::ENTITY_TYPE, $authCode, AuthorizationCode::FIELD_USER);
-        $refreshRepo = $makeRepo(RefreshToken::ENTITY_TYPE, $refreshToken, RefreshToken::FIELD_USER);
-        $accessRepo = $makeRepo(AccessToken::ENTITY_TYPE, $accessToken, AccessToken::FIELD_USER);
+        $authCodeRepo = $makeRepo(AuthorizationCode::ENTITY_TYPE, $authCode);
+        $refreshRepo = $makeRepo(RefreshToken::ENTITY_TYPE, $refreshToken);
+        $accessRepo = $makeRepo(AccessToken::ENTITY_TYPE, $accessToken);
+
+        $adminUser = $this->createMock(User::class);
+        $adminUser->method('getId')->willReturn('admin-1');
 
         $adminUserBuilder = $this->createMock(RDBSelectBuilder::class);
-        $adminUserBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([], User::ENTITY_TYPE));
+        $adminUserBuilder->expects($this->once())->method('find')->willReturn(new EntityCollection([$adminUser], User::ENTITY_TYPE));
         $adminUserRepo = $this->createMock(RDBRepository::class);
         $adminUserRepo->expects($this->once())
             ->method('clone')

@@ -26,5 +26,6 @@
     ],
     "afterUnlinkHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Role\\ClearCacheAfterUnlink"
-    ]
+    ],
+    "deletedRestorerClassName": "Espo\\Classes\\Record\\Role\\DeletedRestorer"
 }

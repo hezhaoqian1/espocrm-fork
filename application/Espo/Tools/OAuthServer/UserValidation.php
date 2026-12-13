@@ -46,7 +46,7 @@ class UserValidation
      */
     public function assertValid(User $user): void
     {
-        if ($user->getScopes() !== null || $user->isApi()) {
+        if ($user->getScopes() !== null || $user->isApi() || $user->isImpersonated()) {
             throw new Forbidden();
         }
     }

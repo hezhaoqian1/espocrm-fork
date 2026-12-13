@@ -64,17 +64,31 @@ class AfterUpdate implements SaveHook
             $entity->isAttributeChanged('contactId') ||
             $entity->isAttributeChanged('accountsIds')
         ) {
+            $switchedPortalScope = $entity->isAttributeChanged('type') &&
+                (($entity->getFetched('type') === User::TYPE_PORTAL) !== $entity->isPortal());
+            $previousType = $switchedPortalScope
+                ? ($entity->isPortal() ? User::TYPE_REGULAR : User::TYPE_PORTAL)
+                : null;
+
+            $clearFn = function () use ($entity, $previousType): void {
+                $this->clearer->clearForUser($entity);
+
+                if ($previousType !== null) {
+                    $previousScopeUser = clone $entity;
+                    $previousScopeUser->set(User::FIELD_TYPE, $previousType);
+                    $this->clearer->clearForUser($previousScopeUser);
+                }
+            };
+
             $txManager = $this->entityManager->getTransactionManager();
 
             if ($txManager->getLevel() > 0) {
-                $txManager->addAfterCommitCallback(function () use ($entity): void {
-                    $this->clearer->clearForUser($entity);
-                });
+                $txManager->addAfterCommitCallback($clearFn);
 
                 return;
             }
 
-            $this->clearer->clearForUser($entity);
+            $clearFn();
         }
     }
 

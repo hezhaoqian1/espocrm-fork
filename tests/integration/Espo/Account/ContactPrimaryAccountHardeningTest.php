@@ -177,4 +177,46 @@ class ContactPrimaryAccountHardeningTest extends BaseTestCase
         $this->expectException(Conflict::class);
         $service->delete($portalRole->getId(), DeleteParams::create());
     }
+
+    public function testUnrelatePrimaryAccountOnHydratedContactClearsAndPromotesWithoutResurrecting(): void
+    {
+        $em = $this->getEntityManager();
+
+        $acc1 = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Wave206 Hydrated Acc 1']);
+        $acc2 = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Wave206 Hydrated Acc 2']);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Wave206HydratedContact',
+            Contact::ATTR_ACCOUNT_ID => $acc1->getId(),
+        ]);
+        $em->getRelation($contact, Contact::FIELD_ACCOUNTS)->relate($acc2);
+
+        // Reload and hydrate accountsIds in memory (matches Record\Service::getEntity()).
+        $hydrated = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertInstanceOf(Contact::class, $hydrated);
+        $hydrated->loadLinkMultipleField(Contact::FIELD_ACCOUNTS);
+        $this->assertContains($acc1->getId(), $hydrated->get('accountsIds'));
+        $this->assertContains($acc2->getId(), $hydrated->get('accountsIds'));
+
+        // Unrelating primary acc1 from Contact side must promote acc2 AND prune acc1 from in-memory accountsIds.
+        $em->getRelation($hydrated, Contact::FIELD_ACCOUNTS)->unrelate($acc1);
+        $this->assertSame($acc2->getId(), $hydrated->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertNotContains($acc1->getId(), $hydrated->get('accountsIds'));
+
+        $reloadedMid = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertNotNull($reloadedMid);
+        $this->assertSame($acc2->getId(), $reloadedMid->get(Contact::ATTR_ACCOUNT_ID));
+
+        // Unrelating remaining primary acc2 on the SAME hydrated instance must clear to null (never resurrect acc1 or acc2!).
+        $em->getRelation($acc2, 'contacts')->unrelate($hydrated);
+        $this->assertNull($hydrated->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame([], $hydrated->get('accountsIds'));
+
+        $reloadedEnd = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertNotNull($reloadedEnd);
+        $this->assertNull(
+            $reloadedEnd->get(Contact::ATTR_ACCOUNT_ID),
+            'Wave #206 R2 Blocker: Unrelating last primary Account on hydrated Contact must persist account_id = NULL in DB.'
+        );
+    }
 }

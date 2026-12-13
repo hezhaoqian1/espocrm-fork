@@ -72,6 +72,14 @@ class Service
      */
     public function setAcceptance(string $entityType, string $id, string $status): void
     {
+        if (!in_array($entityType, [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE], true)) {
+            throw new BadRequest("Entity type not allowed.");
+        }
+
+        if (!$this->acl->checkScope($entityType, Table::ACTION_READ)) {
+            throw new Forbidden();
+        }
+
         /** @var string[] $statusList */
         $statusList = $this->entityManager
             ->getDefs()
@@ -91,6 +99,10 @@ class Service
 
         if (!$entity instanceof CoreEntity) {
             throw new LogicException();
+        }
+
+        if (!$this->acl->checkEntityRead($entity)) {
+            throw new Forbidden();
         }
 
         if (!$entity->hasLinkMultipleId(Meeting::LINK_USERS, $this->user->getId())) {
@@ -151,10 +163,15 @@ class Service
 
     /**
      * @param string[] $ids
+     * @throws BadRequest
      * @throws Forbidden
      */
     public function massSetHeld(string $entityType, array $ids): void
     {
+        if (!in_array($entityType, [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE], true)) {
+            throw new BadRequest("Entity type not allowed.");
+        }
+
         if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
             throw new Forbidden();
         }
@@ -178,10 +195,15 @@ class Service
 
     /**
      * @param string[] $ids
+     * @throws BadRequest
      * @throws Forbidden
      */
     public function massSetNotHeld(string $entityType, array $ids): void
     {
+        if (!in_array($entityType, [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE], true)) {
+            throw new BadRequest("Entity type not allowed.");
+        }
+
         if (!$this->acl->checkScope($entityType, Acl\Table::ACTION_EDIT)) {
             throw new Forbidden();
         }
@@ -212,11 +234,15 @@ class Service
      */
     public function getAttendees(string $entityType, string $id): RecordCollection
     {
-        $entity = $this->entityManager->getEntityById($entityType, $id);
-
-        if (!in_array($entityType, [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE])) {
+        if (!in_array($entityType, [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE], true)) {
             throw new LogicException();
         }
+
+        if (!$this->acl->checkScope($entityType, Table::ACTION_READ)) {
+            throw new Forbidden();
+        }
+
+        $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity) {
             throw new NotFound();

@@ -40,6 +40,7 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Repository\Option\MassRelateOptions;
 use Espo\ORM\Repository\Option\RelateOptions;
@@ -103,6 +104,56 @@ class ClearAclCache implements AfterRemove, AfterRelate, AfterUnrelate, AfterMas
         Entity $relatedEntity,
         UnrelateOptions $options
     ): void {
+        if ($relationName === 'users' && $this->entityManager !== null) {
+            $hasDefaultTeam = $relatedEntity->has('defaultTeamId');
+            $defaultTeamId = $hasDefaultTeam ? $relatedEntity->get('defaultTeamId') : null;
+
+            if (!$hasDefaultTeam || (is_string($defaultTeamId) && $defaultTeamId === $entity->getId())) {
+                $update = $this->entityManager
+                    ->getQueryBuilder()
+                    ->update()
+                    ->in(User::ENTITY_TYPE)
+                    ->set(['defaultTeamId' => null])
+                    ->where([
+                        Attribute::ID => $relatedEntity->getId(),
+                        'defaultTeamId' => $entity->getId(),
+                    ])
+                    ->build();
+
+                $this->entityManager->getQueryExecutor()->execute($update);
+
+                if ($hasDefaultTeam) {
+                    $prevDefaultTeamId = $defaultTeamId;
+                    $hasDefaultTeamName = $relatedEntity->has('defaultTeamName');
+                    $prevDefaultTeamName = $hasDefaultTeamName ? $relatedEntity->get('defaultTeamName') : null;
+                    $txManager = $this->entityManager->getTransactionManager();
+
+                    if ($txManager->getLevel() > 0) {
+                        $txManager->addAfterRollbackCallback(
+                            static function () use (
+                                $relatedEntity,
+                                $prevDefaultTeamId,
+                                $hasDefaultTeamName,
+                                $prevDefaultTeamName
+                            ): void {
+                                $relatedEntity->set('defaultTeamId', $prevDefaultTeamId);
+
+                                if ($hasDefaultTeamName) {
+                                    $relatedEntity->set('defaultTeamName', $prevDefaultTeamName);
+                                }
+                            }
+                        );
+                    }
+
+                    $relatedEntity->set('defaultTeamId', null);
+
+                    if ($hasDefaultTeamName) {
+                        $relatedEntity->set('defaultTeamName', null);
+                    }
+                }
+            }
+        }
+
         $this->clearForRelation($relationName, $relatedEntity);
     }
 

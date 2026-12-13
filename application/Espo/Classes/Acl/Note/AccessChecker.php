@@ -199,25 +199,33 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 if (is_string($creatorId) && $creatorId !== '') {
                     $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
 
-                    if ($creator !== null && !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
+                    if ($creator === null || !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
                         return false;
                     }
+                }
+
+                if ($targetUserIds === []) {
+                    return false;
                 }
 
                 foreach ($targetUserIds as $targetUserId) {
                     $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
 
-                    if ($targetUser !== null && $this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
-                        return true;
+                    if ($targetUser === null || !$this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
+                        return false;
                     }
                 }
 
-                return false;
+                return true;
+            }
+
+            if ($targetType === Note::TARGET_ALL) {
+                return $entity->isGlobal();
             }
 
             return in_array(
                 $targetType,
-                [Note::TARGET_ALL, Note::TARGET_TEAMS, Note::TARGET_PORTALS],
+                [Note::TARGET_TEAMS, Note::TARGET_PORTALS],
                 true
             );
         }
@@ -340,8 +348,8 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         if (
             !$isSuperAdmin &&
             (
-                $this->hasMandatoryAccessControlFilter($relatedType) ||
-                $this->hasCustomAccessChecker($relatedType)
+                $this->hasMandatoryAccessControlFilter($relatedType, $user) ||
+                $this->hasCustomAccessChecker($relatedType, $user)
             )
         ) {
             return false;
@@ -351,22 +359,31 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) === Table::LEVEL_ALL;
     }
 
-    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    private function hasMandatoryAccessControlFilter(string $entityType, User $user): bool
     {
         if ($this->metadata === null) {
             return true;
         }
 
-        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        $allFilterKey = $user->isPortal() ? 'portalAll' : 'all';
+        $resolverKey = $user->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', $allFilterKey])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, $resolverKey]));
     }
 
-    private function hasCustomAccessChecker(string $entityType): bool
+    private function hasCustomAccessChecker(string $entityType, User $user): bool
     {
         if ($this->metadata === null) {
             return true;
         }
 
-        return !empty($this->metadata->get(['aclDefs', $entityType, 'accessCheckerClassName']));
+        $checkerKey = $user->isPortal() ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+
+        return !empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]));
     }
 
     /**
@@ -374,8 +391,12 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
      */
     public function checkEntityEdit(User $user, Entity $entity, ScopeData $data): bool
     {
-        if ($user->isEffectiveAdmin()) {
-            return true;
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            if ($user->isSuperAdmin()) {
+                return true;
+            }
+
+            return $this->checkEntityRead($user, $entity, $data);
         }
 
         if (!$this->defaultAccessChecker->checkEntityEdit($user, $entity, $data)) {
@@ -419,8 +440,12 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
      */
     public function checkEntityDelete(User $user, Entity $entity, ScopeData $data): bool
     {
-        if ($user->isEffectiveAdmin()) {
-            return true;
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            if ($user->isSuperAdmin()) {
+                return true;
+            }
+
+            return $this->checkEntityRead($user, $entity, $data);
         }
 
         if (!$this->defaultAccessChecker->checkEntityDelete($user, $entity, $data)) {

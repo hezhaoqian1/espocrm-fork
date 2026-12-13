@@ -524,7 +524,9 @@ class ProcessorTest extends TestCase
             ->with($user, $superParent, Table::ACTION_READ)
             ->willReturn(false);
         $aclManager->method('checkField')->willReturnCallback(
-            static fn (User $u, string $scope, string $field): bool => $scope === 'Case' && $field === Field::NAME
+            static fn (User $u, string $scope, string $field): bool =>
+                ($scope === 'Case' && $field === Field::NAME) ||
+                ($scope === Note::ENTITY_TYPE && $field === 'superParent')
         );
 
         $this->userAclManagerProvider->method('get')->with($user)->willReturn($aclManager);

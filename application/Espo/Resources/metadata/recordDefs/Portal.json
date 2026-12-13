@@ -16,5 +16,6 @@
     ],
     "afterUpdateHookClassNameList": [
         "Espo\\Classes\\RecordHooks\\Portal\\AfterUpdate"
-    ]
+    ],
+    "deletedRestorerClassName": "Espo\\Classes\\Record\\Portal\\DeletedRestorer"
 }

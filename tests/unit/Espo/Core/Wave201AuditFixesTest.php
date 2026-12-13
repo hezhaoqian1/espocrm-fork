@@ -537,9 +537,9 @@ class Wave201AuditFixesTest extends TestCase
 
             return true;
         });
-        // Contact scope read is FORBIDDEN; User scope read is allowed
+        // Contact scope read is FORBIDDEN; Meeting & User scope read are allowed
         $acl->method('checkScope')->willReturnCallback(
-            static fn (string $scope): bool => $scope === User::ENTITY_TYPE
+            static fn (string $scope): bool => in_array($scope, [Meeting::ENTITY_TYPE, User::ENTITY_TYPE], true)
         );
         // Meeting link fields & links allowed, but User.name is forbidden!
         $acl->method('checkField')->willReturnCallback(

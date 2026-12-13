@@ -260,7 +260,10 @@ class Authentication
         }
 
         $loggedUser->set(User::FIELD_TOKEN, $authToken->getToken());
-        $loggedUser->set(User::ATTR_AUTH_TOKEN_ID, $authTokenId);
+
+        if ($authToken->getUserId() === $loggedUser->getId()) {
+            $loggedUser->set(User::ATTR_AUTH_TOKEN_ID, $authTokenId);
+        }
 
         $authLogRecord?->setAuthTokenId($authTokenId);
 
@@ -285,7 +288,11 @@ class Authentication
             $authLogRecord = $this->authLogRecordRepository->findOneByAuthTokenId($authToken->getId(), [Attribute::ID]);
         }
 
-        if ($authLogRecord) {
+        if (
+            $authLogRecord &&
+            !$loggedUser->isImpersonated() &&
+            ($authToken === null || $authToken->getUserId() === $loggedUser->getId())
+        ) {
             $loggedUser->set(User::ATTR_AUTH_LOG_RECORD_ID, $authLogRecord->getId());
         }
     }
@@ -678,6 +685,7 @@ class Authentication
         }
 
         $loggedUser->loadLinkMultipleField(Field::TEAMS);
+        $loggedUser->setIsImpersonated(true);
 
         return [$loggedUser, null];
     }

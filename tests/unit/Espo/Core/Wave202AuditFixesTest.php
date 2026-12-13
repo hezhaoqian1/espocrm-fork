@@ -607,7 +607,11 @@ class Wave202AuditFixesTest extends TestCase
 
         $siblingStage = $this->createMock(PipelineStage::class);
         $siblingStage->method('getId')->willReturn('stage-2');
-        $siblingStage->method('get')->with(PipelineStage::FIELD_ORDER)->willReturn(1);
+        $siblingStage->method('get')->willReturnCallback(static fn (string $attr): mixed => match ($attr) {
+            PipelineStage::FIELD_ORDER => 1,
+            Attribute::DELETED => false,
+            default => null,
+        });
 
         $events = [];
 
@@ -633,6 +637,17 @@ class Wave202AuditFixesTest extends TestCase
         $stageRepo = $this->createMock(RDBRepository::class);
         $stageRepo->method('select')->willReturn($stageSb);
         $stageRepo->method('where')->willReturn($stageSb);
+        $stageRepo->method('clone')->willReturnCallback(static function (Select $q) use (&$events, $stageSb): RDBSelectBuilder {
+            $raw = $q->getRaw();
+            if (($raw['orderBy'][0][0] ?? null) === Attribute::ID) {
+                $events[] = 'order:id';
+            }
+            if ($q->isForUpdate() && (bool) ($raw['withDeleted'] ?? false)) {
+                $events[] = 'forUpdate';
+            }
+
+            return $stageSb;
+        });
 
         $afterCommitCbs = [];
         $txManager = $this->createMock(TransactionManager::class);

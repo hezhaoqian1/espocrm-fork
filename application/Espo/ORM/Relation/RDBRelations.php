@@ -77,7 +77,6 @@ class RDBRelations implements Relations
     {
         $this->entity = null;
         $this->data = [];
-        $this->setData = [];
     }
 
     public function getEntity(): Entity

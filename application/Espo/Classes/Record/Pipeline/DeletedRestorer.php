@@ -74,8 +74,6 @@ class DeletedRestorer implements Restorer, EntityManagerAware
         $txManager = $entityManager->getTransactionManager();
 
         $txManager->run(function () use ($entity, $entityManager, $txManager): void {
-            $order = $entity->get(Pipeline::FIELD_ORDER);
-
             // Lock all Pipeline rows (including soft-deleted) in ascending-ID order BEFORE restoring
             // so concurrent restores serialize even when 0 active rows exist (zero AB-BA inversion,
             // zero 0-row PostgreSQL duplicate-order race).
@@ -92,16 +90,60 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                 )
                 ->find();
 
-            $needsReorder = $order === null;
+            $targetFound = false;
+            $alreadyActive = false;
+            $liveOrder = $entity->get(Pipeline::FIELD_ORDER);
+            /** @var array<int, true> $activeOrderSet */
+            $activeOrderSet = [];
+            $activeCount = 0;
+            $hasSiblingAnomaly = false;
 
             foreach ($lockedRows as $row) {
-                if (
-                    !$needsReorder &&
-                    !(bool) $row->get(Attribute::DELETED) &&
-                    $row->getId() !== $entity->getId() &&
-                    $row->get(Pipeline::FIELD_ORDER) !== null &&
-                    (int) $row->get(Pipeline::FIELD_ORDER) === (int) $order
-                ) {
+                $isDeleted = (bool) $row->get(Attribute::DELETED);
+
+                if ($row->getId() === $entity->getId()) {
+                    $targetFound = true;
+                    $alreadyActive = !$isDeleted;
+                    $liveOrder = $row->get(Pipeline::FIELD_ORDER);
+
+                    continue;
+                }
+
+                if ($isDeleted) {
+                    continue;
+                }
+
+                $activeCount++;
+                $rowOrder = $row->get(Pipeline::FIELD_ORDER);
+
+                if ($rowOrder === null || !is_numeric($rowOrder) || (int) $rowOrder < 0) {
+                    $hasSiblingAnomaly = true;
+                } else {
+                    $intRowOrder = (int) $rowOrder;
+
+                    if (isset($activeOrderSet[$intRowOrder])) {
+                        $hasSiblingAnomaly = true;
+                    }
+
+                    $activeOrderSet[$intRowOrder] = true;
+                }
+            }
+
+            if ($targetFound && $alreadyActive) {
+                return;
+            }
+
+            $needsReorder = $hasSiblingAnomaly ||
+                $liveOrder === null ||
+                !is_numeric($liveOrder) ||
+                (int) $liveOrder < 0 ||
+                (int) $liveOrder > $activeCount ||
+                isset($activeOrderSet[(int) $liveOrder]);
+
+            if (!$needsReorder && $activeOrderSet !== []) {
+                $combinedMax = max((int) $liveOrder, max(array_keys($activeOrderSet)));
+
+                if ($combinedMax > $activeCount) {
                     $needsReorder = true;
                 }
             }
@@ -118,6 +160,22 @@ class DeletedRestorer implements Restorer, EntityManagerAware
                     ->findOne();
 
                 if ($refreshed !== null) {
+                    $hadOrder = $entity->has(Pipeline::FIELD_ORDER);
+                    $prevOrder = $hadOrder ? $entity->get(Pipeline::FIELD_ORDER) : null;
+                    $prevFetchedOrder = $entity->getFetched(Pipeline::FIELD_ORDER);
+
+                    $txManager->addAfterRollbackCallback(
+                        static function () use ($entity, $hadOrder, $prevOrder, $prevFetchedOrder): void {
+                            if ($hadOrder) {
+                                $entity->set(Pipeline::FIELD_ORDER, $prevOrder);
+                            } else {
+                                $entity->clear(Pipeline::FIELD_ORDER);
+                            }
+
+                            $entity->setFetched(Pipeline::FIELD_ORDER, $prevFetchedOrder);
+                        }
+                    );
+
                     $refreshedOrder = $refreshed->get(Pipeline::FIELD_ORDER);
                     $entity->set(Pipeline::FIELD_ORDER, $refreshedOrder);
                     $entity->setFetched(Pipeline::FIELD_ORDER, $refreshedOrder);

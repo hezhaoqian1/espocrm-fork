@@ -55,41 +55,87 @@ class RevokeService
      */
     public function revoke(Params $params): void
     {
-        $where = $this->prepareWhere($params);
-        $isSingleUser = $params->userId !== null || $params->userName !== null;
+        $this->validateParams($params);
 
         $this->entityManager->getTransactionManager()->run(
-            function () use ($where, $params, $isSingleUser): void {
-                if ($isSingleUser) {
+            function () use ($params): void {
+                /** @var list<array<string, mixed>> $whereChunks */
+                $whereChunks = [];
+
+                if ($params->userName !== null) {
+                    $userIds = $this->lockTargetUsersForUpdate($params);
+
+                    if ($userIds === []) {
+                        throw new RuntimeException("User not found.");
+                    }
+
+                    foreach (array_chunk($userIds, self::BATCH_SIZE) as $chunk) {
+                        $whereChunks[] = [
+                            RefreshToken::FIELD_USER . 'Id' => count($chunk) === 1 ? $chunk[0] : $chunk,
+                        ];
+                    }
+                } elseif ($params->userId !== null) {
+                    $where = [RefreshToken::FIELD_USER . 'Id' => $params->userId];
                     // Canonical User -> AuthToken -> AC -> RT -> AT lock order serializes
                     // single-user revocation ahead of concurrent authorizeComplete() FOR SHARE.
                     $this->lockTargetUsersForUpdate($params, $where);
+                    $whereChunks[] = $where;
                 } elseif ($params->adminOnly) {
-                    // Canonical User -> AC -> RT -> AT lock order prevents AB-BA deadlocks
-                    // with concurrent User saves / authorizeComplete() when INNER JOIN user
-                    // runs with FOR UPDATE on token tables.
-                    $this->lockAdminUsersForUpdate();
+                    // Canonical User -> AC -> RT -> AT lock order with locked admin userIds
+                    // avoids FOR UPDATE on INNER JOIN user (zero PG join lock inversion).
+                    $adminUserIds = $this->lockAdminUsersForUpdate();
+
+                    if ($adminUserIds === []) {
+                        return;
+                    }
+
+                    foreach (array_chunk($adminUserIds, self::BATCH_SIZE) as $chunk) {
+                        $whereChunks[] = [
+                            RefreshToken::FIELD_USER . 'Id' => $chunk,
+                        ];
+                    }
+                } else {
+                    // Global revoke locks all User rows in ascending-ID order FIRST so concurrent
+                    // authorizeComplete() and concurrent RevokeService calls serialize at User
+                    // (zero new AC escape and zero same-table Pass 1 -> Pass 2 deadlock).
+                    $this->lockAllUsersForUpdate();
+                    $whereChunks[] = [];
                 }
 
-                $this->revokeAuthorizationCodes($where, $params->adminOnly);
-                $this->revokeRefreshTokens($where, $params->adminOnly);
+                foreach ($whereChunks as $where) {
+                    $this->revokeAuthorizationCodes($where);
+                }
+
+                foreach ($whereChunks as $where) {
+                    $this->revokeRefreshTokens($where);
+                }
+
                 // Verification sweep on RefreshToken strictly BEFORE touching AccessToken:
                 // preserves canonical AC -> RT -> AT lock DAG (ZERO AT -> RT back-edge with
                 // concurrent RefreshTokenGrant) and covers all modes (single-user, adminOnly,
                 // and global revocation) to catch concurrently rotated earlier-ID RT2.
-                $this->revokeRefreshTokens($where, $params->adminOnly);
-                $this->revokeAccessTokens($where, $params->adminOnly);
+                foreach ($whereChunks as $where) {
+                    $this->revokeRefreshTokens($where);
+                }
+
+                foreach ($whereChunks as $where) {
+                    $this->revokeAccessTokens($where);
+                }
+
                 // Same-table AccessToken verification sweep (AT -> AT only, strictly after all
                 // AC and RT rows are locked/revoked) catches any concurrently committed AT2.
-                $this->revokeAccessTokens($where, $params->adminOnly);
+                foreach ($whereChunks as $where) {
+                    $this->revokeAccessTokens($where);
+                }
             }
         );
     }
 
     /**
      * @param array<string, mixed> $resolvedWhere
+     * @return list<string>
      */
-    private function lockTargetUsersForUpdate(Params $params, array $resolvedWhere = []): void
+    private function lockTargetUsersForUpdate(Params $params, array $resolvedWhere = []): array
     {
         $userWhere = [];
 
@@ -102,7 +148,7 @@ class RevokeService
         }
 
         if ($userWhere === []) {
-            return;
+            return [];
         }
 
         $lockQuery = SelectBuilder::create()
@@ -119,12 +165,19 @@ class RevokeService
             ->clone($lockQuery)
             ->find();
 
-        foreach ($targetUsers as $_) {
-            // Drain SthCollection cursor cleanly to release statement handle before token queries.
+        $userIds = [];
+
+        foreach ($targetUsers as $user) {
+            $userIds[] = $user->getId();
         }
+
+        return $userIds;
     }
 
-    private function lockAdminUsersForUpdate(): void
+    /**
+     * @return list<string>
+     */
+    private function lockAdminUsersForUpdate(): array
     {
         $lockQuery = SelectBuilder::create()
             ->from(User::ENTITY_TYPE)
@@ -145,7 +198,31 @@ class RevokeService
             ->clone($lockQuery)
             ->find();
 
-        foreach ($adminUsers as $_) {
+        $adminUserIds = [];
+
+        foreach ($adminUsers as $user) {
+            $adminUserIds[] = $user->getId();
+        }
+
+        return $adminUserIds;
+    }
+
+    private function lockAllUsersForUpdate(): void
+    {
+        $lockQuery = SelectBuilder::create()
+            ->from(User::ENTITY_TYPE)
+            ->select([Attribute::ID])
+            ->withDeleted()
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->build();
+
+        $allUsers = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($lockQuery)
+            ->find();
+
+        foreach ($allUsers as $_) {
             // Drain SthCollection cursor cleanly to release statement handle before token queries.
         }
     }
@@ -153,7 +230,7 @@ class RevokeService
     /**
      * @param array<string, mixed> $where
      */
-    private function revokeAuthorizationCodes(array $where, bool $adminOnly): void
+    private function revokeAuthorizationCodes(array $where): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(AuthorizationCode::class);
         $lastId = null;
@@ -165,10 +242,6 @@ class RevokeService
                     AuthorizationCode::FIELD_STATUS => AuthorizationCode::STATUS_ACTIVE,
                 ])
                 ->where($where);
-
-            if ($adminOnly) {
-                $builder = $builder->join(AuthorizationCode::FIELD_USER);
-            }
 
             if ($lastId !== null) {
                 $builder = $builder->where([Attribute::ID . '>' => $lastId]);
@@ -205,7 +278,7 @@ class RevokeService
     /**
      * @param array<string, mixed> $where
      */
-    private function revokeRefreshTokens(array $where, bool $adminOnly): void
+    private function revokeRefreshTokens(array $where): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(RefreshToken::class);
         $lastId = null;
@@ -217,10 +290,6 @@ class RevokeService
                     RefreshToken::FIELD_STATUS => RefreshToken::STATUS_ACTIVE,
                 ])
                 ->where($where);
-
-            if ($adminOnly) {
-                $builder = $builder->join(RefreshToken::FIELD_USER);
-            }
 
             if ($lastId !== null) {
                 $builder = $builder->where([Attribute::ID . '>' => $lastId]);
@@ -257,7 +326,7 @@ class RevokeService
     /**
      * @param array<string, mixed> $where
      */
-    private function revokeAccessTokens(array $where, bool $adminOnly): void
+    private function revokeAccessTokens(array $where): void
     {
         $repository = $this->entityManager->getRDBRepositoryByClass(AccessToken::class);
         $lastId = null;
@@ -269,10 +338,6 @@ class RevokeService
                     AccessToken::FIELD_STATUS => AccessToken::STATUS_ACTIVE,
                 ])
                 ->where($where);
-
-            if ($adminOnly) {
-                $builder = $builder->join(AccessToken::FIELD_USER);
-            }
 
             if ($lastId !== null) {
                 $builder = $builder->where([Attribute::ID . '>' => $lastId]);
@@ -306,13 +371,8 @@ class RevokeService
         }
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private function prepareWhere(Params $params): array
+    private function validateParams(Params $params): void
     {
-        $where = [];
-
         if ($params->userName !== null) {
             if ($params->adminOnly) {
                 throw new RuntimeException("Parameter adminOnly cannot be used with username.");
@@ -321,36 +381,10 @@ class RevokeService
             if ($params->userId) {
                 throw new RuntimeException("Parameter userId cannot be used with username.");
             }
-
-            $user = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->where([
-                    User::FIELD_USER_NAME => $params->userName
-                ])
-                ->findOne();
-
-            if (!$user) {
-                throw new RuntimeException("User not found.");
-            }
-
-            $where[RefreshToken::FIELD_USER . 'Id'] = $user->getId();
         }
 
-        if ($params->userId !== null) {
-            if ($params->adminOnly) {
-                throw new RuntimeException("Parameter adminOnly cannot be used with userId.");
-            }
-
-            $where[RefreshToken::FIELD_USER . 'Id'] = $params->userId;
+        if ($params->userId !== null && $params->adminOnly) {
+            throw new RuntimeException("Parameter adminOnly cannot be used with userId.");
         }
-
-        if ($params->adminOnly) {
-            $where[RefreshToken::FIELD_USER . '.' . User::FIELD_TYPE] = [
-                User::TYPE_ADMIN,
-                User::TYPE_SUPER_ADMIN,
-            ];
-        }
-
-        return $where;
     }
 }
