@@ -31,9 +31,9 @@ namespace Espo\Core\Authentication\TwoFactor\Totp;
 
 use Espo\Core\Authentication\HeaderKey;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Entities\User;
 use Espo\Entities\UserData;
-use Espo\Repositories\UserData as UserDataRepository;
 use Espo\Core\Authentication\TwoFactor\Login;
 use Espo\Core\Authentication\Result;
 use Espo\Core\Authentication\Result\Data as ResultData;
@@ -85,34 +85,55 @@ class TotpLogin implements Login
 
     private function verifyCode(User $user, string $code): bool
     {
-        $userData = $this->getUserDataRepository()->getByUserId($user->getId());
+        /** @var bool $verified */
+        $verified = $this->entityManager->getTransactionManager()->run(
+            function () use ($user, $code): bool {
+                $lockedUser = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $user->getId()])
+                    ->forUpdate()
+                    ->findOne();
 
-        if (!$userData) {
-            return false;
-        }
+                if (!$lockedUser) {
+                    return false;
+                }
 
-        if (!$userData->get('auth2FA')) {
-            return false;
-        }
+                $userData = $this->entityManager
+                    ->getRDBRepositoryByClass(UserData::class)
+                    ->select([Attribute::ID, 'auth2FA', 'auth2FAMethod', 'auth2FATotpSecret'])
+                    ->where(['userId' => $user->getId()])
+                    ->forUpdate()
+                    ->findOne();
 
-        if ($userData->get('auth2FAMethod') !== self::NAME) {
-            return false;
-        }
+                if (!$userData) {
+                    return false;
+                }
 
-        $secret = $userData->get('auth2FATotpSecret');
+                if (!$userData->get('auth2FA')) {
+                    return false;
+                }
 
-        if (!$secret) {
-            return false;
-        }
+                if ($userData->get('auth2FAMethod') !== self::NAME) {
+                    return false;
+                }
 
-        return $this->totp->verifyCode($secret, $code);
-    }
+                $secret = $userData->get('auth2FATotpSecret');
 
-    private function getUserDataRepository(): UserDataRepository
-    {
-        /** @var UserDataRepository $repository */
-        $repository = $this->entityManager->getRepository(UserData::ENTITY_TYPE);
+                if (!is_string($secret) || $secret === '') {
+                    return false;
+                }
 
-        return $repository;
+                $timeSlice = $this->totp->verifyCodeWithTimeSlice($secret, $code);
+
+                if ($timeSlice === null) {
+                    return false;
+                }
+
+                return $this->totp->consumeTimeSlice($this->entityManager, $user->getId(), $secret, $timeSlice);
+            }
+        );
+
+        return $verified;
     }
 }
