@@ -109,9 +109,46 @@ class RecoveryService
             throw new NotFound("Password recovery: Request expired.");
         }
 
-        $request->getUserId();
+        $userId = $request->getUserId();
+
+        if (
+            $this->config->get('passwordRecoveryForInternalUsersDisabled') ||
+            $this->config->get('passwordRecoveryForAdminDisabled')
+        ) {
+            $user = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getById($userId);
+
+            if (!$user) {
+                throw new NotFound("Password recovery: User not found.");
+            }
+
+            $this->assertRecoveryAllowedForUser($user);
+        }
 
         return $request;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    public function assertRecoveryAllowedForUser(User $user): void
+    {
+        $this->assertNotDisabled();
+
+        if (
+            $this->config->get('passwordRecoveryForInternalUsersDisabled') &&
+            ($user->isRegular() || $user->isAdmin())
+        ) {
+            throw new Forbidden("Password recovery: Disabled for internal users.");
+        }
+
+        if (
+            $this->config->get('passwordRecoveryForAdminDisabled') &&
+            $user->isAdmin()
+        ) {
+            throw new Forbidden("Password recovery: Disabled for admin users.");
+        }
     }
 
     public function isRequestExpired(PasswordChangeRequest $request): bool

@@ -39,6 +39,7 @@ use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\Entities\UserReaction;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\DeleteBuilder;
 use Espo\Tools\UserReaction\NotificationService;
 
@@ -69,21 +70,37 @@ class MyReactionsService
             throw new Forbidden("Cannot react on non-post note.");
         }
 
-        $this->entityManager->getTransactionManager()->run(function () use ($type, $note) {
+        /** @var bool $changed */
+        $changed = $this->entityManager->getTransactionManager()->run(function () use ($type, $note): bool {
+            $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->select([Attribute::ID])
+                ->where([Attribute::ID => $this->user->getId()])
+                ->forUpdate()
+                ->findOne();
+
             $repository = $this->entityManager->getRDBRepositoryByClass(UserReaction::class);
 
-            $found = $repository
-                ->forUpdate()
+            $existingCollection = $repository
+                ->select([Attribute::ID, 'type'])
                 ->where([
                     'userId' => $this->user->getId(),
                     'parentType' => Note::ENTITY_TYPE,
                     'parentId' => $note->getId(),
-                    'type' => $type,
                 ])
-                ->findOne();
+                ->order(Attribute::ID)
+                ->forUpdate()
+                ->find();
 
-            if ($found) {
-                return;
+            /** @var list<UserReaction> $existing */
+            $existing = [];
+
+            foreach ($existingCollection as $row) {
+                $existing[] = $row;
+            }
+
+            if (count($existing) === 1 && $existing[0]->getType() === $type) {
+                return false;
             }
 
             $this->deleteAll($note);
@@ -97,7 +114,13 @@ class MyReactionsService
                 ->setType($type);
 
             $this->entityManager->saveEntity($reaction);
+
+            return true;
         });
+
+        if (!$changed) {
+            return;
+        }
 
         $this->webSocketSubmit($note);
         $this->notificationService->notifyNote($note, $type);
@@ -249,15 +272,28 @@ class MyReactionsService
 
         $parentType = $note->getParentType();
         $parentId = $note->getParentId();
+        $noteId = $note->getId();
 
-        if ($parentType && $parentId) {
-            $topic = "streamUpdate.$parentType.$parentId";
+        $emit = function () use ($parentType, $parentId, $noteId): void {
+            if ($parentType && $parentId) {
+                $topic = "streamUpdate.$parentType.$parentId";
 
-            $this->webSocketSubmission->submit($topic, null, ['noteId' => $note->getId()]);
+                $this->webSocketSubmission->submit($topic, null, ['noteId' => $noteId]);
+            }
+
+            $topicUpdate = "recordUpdate.Note.{$noteId}";
+
+            $this->webSocketSubmission->submit($topicUpdate);
+        };
+
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterCommitCallback($emit);
+
+            return;
         }
 
-        $topicUpdate = "recordUpdate.Note.{$note->getId()}";
-
-        $this->webSocketSubmission->submit($topicUpdate);
+        $emit();
     }
 }

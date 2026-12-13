@@ -69,6 +69,7 @@ use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\TransactionManager;
 use Espo\Tools\OAuthServer\Entities\AccessToken;
+use Espo\Tools\OAuthServer\Entities\AuthorizationCode;
 use Espo\Tools\OAuthServer\Entities\RefreshToken;
 use Espo\Tools\OAuthServer\Record\RevokeService;
 use Espo\Tools\OAuthServer\Record\RevokeService\Params as RevokeParams;
@@ -328,7 +329,7 @@ class PasswordHardeningTest extends TestCase
         $userLockSelect->method('findOne')->willReturn($inactiveUser);
 
         $userRepo = $this->createMock(RDBRepository::class);
-        $userRepo->method('select')->with([Attribute::ID])->willReturn($userLockSelect);
+        $userRepo->method('select')->with([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])->willReturn($userLockSelect);
         $userRepo->method('getById')->with('u-inactive')->willReturn($inactiveUser);
 
         $txManager = $this->createMock(TransactionManager::class);
@@ -375,7 +376,7 @@ class PasswordHardeningTest extends TestCase
         $userLockSelect2->method('findOne')->willReturn($inactiveUser);
 
         $userRepo2 = $this->createMock(RDBRepository::class);
-        $userRepo2->method('select')->with([Attribute::ID])->willReturn($userLockSelect2);
+        $userRepo2->method('select')->with([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])->willReturn($userLockSelect2);
 
         $txManager2 = $this->createMock(TransactionManager::class);
         $txManager2->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn): mixed => $fn());
@@ -438,7 +439,7 @@ class PasswordHardeningTest extends TestCase
         $userActiveLockSelect->method('findOne')->willReturn($activeUser);
 
         $userActiveRepo = $this->createMock(RDBRepository::class);
-        $userActiveRepo->method('select')->with([Attribute::ID])->willReturn($userActiveLockSelect);
+        $userActiveRepo->method('select')->with([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])->willReturn($userActiveLockSelect);
         $userActiveRepo->method('getById')->with('u-active')->willReturn($activeUser);
 
         $txManager3 = $this->createMock(TransactionManager::class);
@@ -482,10 +483,20 @@ class PasswordHardeningTest extends TestCase
         $user->method('isSystem')->willReturn(false);
         $user->method('getPassword')->willReturn('$2y$10$oldhash');
 
+        $userLockSelect = $this->createMock(RDBSelectBuilder::class);
+        $userLockSelect->method('where')->with([Attribute::ID => 'u-self'])->willReturnSelf();
+        $userLockSelect->expects($this->once())->method('forUpdate')->willReturnSelf();
+        $userLockSelect->method('findOne')->willReturn($user);
+
         $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('select')->with([Attribute::ID])->willReturn($userLockSelect);
         $userRepo->method('getById')->with('u-self')->willReturn($user);
 
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn): mixed => $fn());
+
         $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($txManager);
         $em->method('getRepositoryByClass')->willReturnMap([
             [User::class, $userRepo],
         ]);
@@ -497,6 +508,9 @@ class PasswordHardeningTest extends TestCase
         $recovery = $this->createMock(RecoveryService::class);
         $recovery->expects($this->once())->method('removeRequestsForUser')->with('u-self');
 
+        $revokeService = $this->createMock(RevokeAuthenticationTokensService::class);
+        $revokeService->expects($this->once())->method('revokeAll')->with('u-self');
+
         $passwordHash = $this->createMock(PasswordHash::class);
         $passwordHash->method('verify')->with('OldPass123!', '$2y$10$oldhash')->willReturn(true);
         $passwordHash->method('hash')->willReturn('$2y$10$newhash');
@@ -504,7 +518,7 @@ class PasswordHardeningTest extends TestCase
         $passwordService = $this->createPasswordService(
             $em,
             $recovery,
-            $this->createMock(RevokeAuthenticationTokensService::class),
+            $revokeService,
             passwordHash: $passwordHash,
         );
 
@@ -864,6 +878,10 @@ class PasswordHardeningTest extends TestCase
 
     public function testOAuthRevokeServiceRetainsAdminOnlyJoinAndAvoidsSthDuringSaves(): void
     {
+        $authCode = $this->createMock(AuthorizationCode::class);
+        $authCode->method('getId')->willReturn('ac-1');
+        $authCode->expects($this->once())->method('setRevoked');
+
         $refreshToken = $this->createMock(RefreshToken::class);
         $refreshToken->method('getId')->willReturn('rt-1');
         $refreshToken->expects($this->once())->method('setRevoked');
@@ -889,15 +907,17 @@ class PasswordHardeningTest extends TestCase
             return $repo;
         };
 
+        $authCodeRepo = $makeRepo(AuthorizationCode::ENTITY_TYPE, $authCode, AuthorizationCode::FIELD_USER);
         $refreshRepo = $makeRepo(RefreshToken::ENTITY_TYPE, $refreshToken, RefreshToken::FIELD_USER);
         $accessRepo = $makeRepo(AccessToken::ENTITY_TYPE, $accessToken, AccessToken::FIELD_USER);
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->willReturnMap([
+            [AuthorizationCode::class, $authCodeRepo],
             [RefreshToken::class, $refreshRepo],
             [AccessToken::class, $accessRepo],
         ]);
-        $em->expects($this->exactly(2))->method('saveEntity');
+        $em->expects($this->exactly(3))->method('saveEntity');
 
         $service = new RevokeService($em);
         $service->revoke(new RevokeParams(adminOnly: true));

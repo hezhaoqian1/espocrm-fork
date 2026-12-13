@@ -68,6 +68,8 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
     {
         $this->scrubNoteUserActor($note, $user, 'createdBy', true);
         $this->scrubNoteUserActor($note, $user, 'modifiedBy', false);
+        $this->scrubLinkNameField($note, $user, Field::PARENT);
+        $this->scrubLinkNameField($note, $user, Note::FIELD_RELATED);
 
         $type = $note->getType();
         $parentType = $note->getParentType();
@@ -785,6 +787,85 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
         if ($hasGender && !$canReadUserGender) {
             $note->clear($genderAttr);
         }
+    }
+
+    private function scrubLinkNameField(Note $note, User $user, string $field): void
+    {
+        $nameAttr = $field . 'Name';
+
+        if (!$note->has($nameAttr) || $note->get($nameAttr) === null) {
+            return;
+        }
+
+        $targetType = $note->get($field . 'Type');
+
+        if (!is_string($targetType) || $targetType === '') {
+            return;
+        }
+
+        $aclManager = $this->tryGetAclManager($user);
+
+        if (!$aclManager) {
+            $note->clear($nameAttr);
+
+            return;
+        }
+
+        if (!$this->canReadEntityName($aclManager, $user, $targetType)) {
+            $note->clear($nameAttr);
+        }
+    }
+
+    private function canReadEntityName(AclManager $aclManager, User $user, string $entityType): bool
+    {
+        try {
+            if (!$aclManager->checkScope($user, $entityType, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        $forbiddenFields = $aclManager->getScopeForbiddenFieldList($user, $entityType);
+        $forbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, $entityType);
+
+        if (
+            !$aclManager->checkField($user, $entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if (
+            $entityType === Email::ENTITY_TYPE &&
+            (
+                !$aclManager->checkField($user, $entityType, 'subject', Table::ACTION_READ) ||
+                in_array('subject', $forbiddenFields, true) ||
+                in_array('subject', $forbiddenAttrs, true)
+            )
+        ) {
+            return false;
+        }
+
+        if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === 'personName') {
+            $format = $this->config?->get('personNameFormat');
+            $nameParts = ($format === 'firstLast' || $format === 'lastFirst')
+                ? ['firstName', 'lastName']
+                : ['firstName', 'middleName', 'lastName'];
+
+            foreach ($nameParts as $part) {
+                if (
+                    !$aclManager->checkField($user, $entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private function canReadUserGender(AclManager $aclManager, User $user): bool

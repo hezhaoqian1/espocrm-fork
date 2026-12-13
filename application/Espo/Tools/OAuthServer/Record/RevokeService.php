@@ -33,6 +33,7 @@ use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\OAuthServer\Entities\AccessToken;
+use Espo\Tools\OAuthServer\Entities\AuthorizationCode;
 use Espo\Tools\OAuthServer\Entities\RefreshToken;
 use Espo\Tools\OAuthServer\Record\RevokeService\Params;
 use RuntimeException;
@@ -55,8 +56,54 @@ class RevokeService
     {
         $where = $this->prepareWhere($params);
 
+        $this->revokeAuthorizationCodes($where, $params->adminOnly);
         $this->revokeRefreshTokens($where, $params->adminOnly);
         $this->revokeAccessTokens($where, $params->adminOnly);
+    }
+
+    /**
+     * @param array<string, mixed> $where
+     */
+    private function revokeAuthorizationCodes(array $where, bool $adminOnly): void
+    {
+        $repository = $this->entityManager->getRDBRepositoryByClass(AuthorizationCode::class);
+        $lastId = null;
+
+        while (true) {
+            $builder = $repository
+                ->where([
+                    AuthorizationCode::FIELD_STATUS => AuthorizationCode::STATUS_ACTIVE,
+                ])
+                ->where($where);
+
+            if ($adminOnly) {
+                $builder = $builder->join(AuthorizationCode::FIELD_USER);
+            }
+
+            if ($lastId !== null) {
+                $builder = $builder->where([Attribute::ID . '>' => $lastId]);
+            }
+
+            $codes = $builder
+                ->order(Attribute::ID)
+                ->limit(0, self::BATCH_SIZE)
+                ->find();
+
+            $count = 0;
+
+            foreach ($codes as $code) {
+                $count++;
+                $lastId = $code->getId();
+
+                $code->setRevoked();
+
+                $this->entityManager->saveEntity($code);
+            }
+
+            if ($count < self::BATCH_SIZE) {
+                break;
+            }
+        }
     }
 
     /**

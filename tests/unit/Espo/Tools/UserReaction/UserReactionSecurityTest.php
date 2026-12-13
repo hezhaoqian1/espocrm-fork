@@ -1690,28 +1690,53 @@ class UserReactionSecurityTest extends TestCase
         $acl->method('checkField')->with(Note::ENTITY_TYPE, Note::FIELD_POST)->willReturn(true);
 
         $transactionManager = $this->createMock(TransactionManager::class);
+        $transactionManager->method('isStarted')->willReturn(false);
         $transactionManager->expects($this->once())->method('run')->willReturnCallback(
-            static function (callable $callback): void {
-                $callback();
-            }
+            static fn (callable $callback): mixed => $callback()
         );
         $entityManager->method('getTransactionManager')->willReturn($transactionManager);
 
+        /** @var RDBSelectBuilder<User>&MockObject $userSelectBuilder */
+        $userSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $userSelectBuilder->method('select')->willReturnSelf();
+        $userSelectBuilder->method('where')->willReturnSelf();
+        $userSelectBuilder->method('forUpdate')->willReturnSelf();
+        $userSelectBuilder->method('findOne')->willReturn(null);
+        /** @var RDBRepository<User>&MockObject $userRepo */
+        $userRepo = $this->createMock(RDBRepository::class);
+        $userRepo->method('select')->willReturn($userSelectBuilder);
+        $userRepo->method('where')->willReturn($userSelectBuilder);
+
         $existingReaction = $this->createMock(UserReaction::class);
+        $newReaction = $this->createMock(UserReaction::class);
+        $newReaction->method('setParent')->willReturnSelf();
+        $newReaction->method('setUser')->willReturnSelf();
+        $newReaction->method('setType')->willReturnSelf();
+
         /** @var RDBSelectBuilder<UserReaction>&MockObject $selectBuilder */
         $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
         $selectBuilder->method('forUpdate')->willReturnSelf();
         $selectBuilder->method('where')->willReturnSelf();
-        $selectBuilder->method('findOne')->willReturn($existingReaction);
+        $selectBuilder->method('order')->willReturnSelf();
+        $selectBuilder->method('find')->willReturn(new EntityCollection([], UserReaction::ENTITY_TYPE));
 
         /** @var RDBRepository<UserReaction>&MockObject $reactionRepo */
         $reactionRepo = $this->createMock(RDBRepository::class);
+        $reactionRepo->method('select')->willReturn($selectBuilder);
         $reactionRepo->method('forUpdate')->willReturn($selectBuilder);
         $reactionRepo->method('where')->willReturn($selectBuilder);
+        $reactionRepo->method('getNew')->willReturn($newReaction);
 
-        $entityManager->method('getRDBRepositoryByClass')
-            ->with(UserReaction::class)
-            ->willReturn($reactionRepo);
+        $executor = $this->createMock(QueryExecutor::class);
+        $executor->method('execute')->willReturn(new PDOStatement());
+        $entityManager->method('getQueryExecutor')->willReturn($executor);
+        $entityManager->expects($this->once())->method('saveEntity')->with($newReaction);
+
+        $entityManager->method('getRDBRepositoryByClass')->willReturnMap([
+            [User::class, $userRepo],
+            [UserReaction::class, $reactionRepo],
+        ]);
 
         $webSocket->expects($this->atLeastOnce())->method('submit');
         $notificationService->expects($this->once())->method('notifyNote');

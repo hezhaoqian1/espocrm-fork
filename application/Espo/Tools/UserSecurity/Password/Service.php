@@ -132,7 +132,7 @@ class Service
             function () use ($requestId, $initialUserId, $password): ?string {
                 $lockedUser = $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
-                    ->select([Attribute::ID])
+                    ->select([Attribute::ID, User::ATTR_TYPE, User::FIELD_IS_ACTIVE])
                     ->where([Attribute::ID => $initialUserId])
                     ->forUpdate()
                     ->findOne();
@@ -154,6 +154,8 @@ class Service
                 if ($this->recovery->isRequestExpired($request)) {
                     throw new NotFound("Password recovery: Request expired.");
                 }
+
+                $this->recovery->assertRecoveryAllowedForUser($lockedUser);
 
                 $this->changePassword($initialUserId, $password);
 
@@ -180,10 +182,22 @@ class Service
         #[SensitiveParameter] string $password,
         #[SensitiveParameter] string $currentPassword
     ): void {
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $password, $currentPassword): void {
+                $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::ID => $userId])
+                    ->forUpdate()
+                    ->findOne();
 
-        $this->changePasswordInternal($userId, $password, true, $currentPassword);
+                $this->changePasswordInternal($userId, $password, true, $currentPassword);
 
-        $this->recovery->removeRequestsForUser($userId);
+                $this->recovery->removeRequestsForUser($userId);
+
+                $this->revokeAuthenticationTokensService->revokeAll($userId);
+            }
+        );
     }
 
     /**
