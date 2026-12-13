@@ -4948,10 +4948,12 @@ function runBug07ImportServiceRevertDeleteAcl(
         ->fetchColumn();
 
     // User B Sub-check 2: Import\Service::removeDuplicates() (record-level Contact delete=own on Admin-reassigned Contact).
+    // Seed the existing Contact under User B so duplicate detection works legitimately under read=own
+    // (without relying on unfixed BUG-53), then reassign only the imported duplicate Contact to Admin.
     $userBExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
         'firstName' => 'BUG07UserBDup',
         'lastName' => 'RecordOwnDeleteDup',
-        'assignedUserId' => $admin->getId(),
+        'assignedUserId' => $userB->getId(),
     ]);
     $userBExistingContactId = $userBExistingContact->getId();
 
@@ -5068,11 +5070,11 @@ function runBug07ImportServiceRevertDeleteAcl(
         && $userBOwnRevertImportRemainingActive === 0;
 
     // User B Own-Record Positive Control 2: removeDuplicates() MUST still remove User B's OWN duplicate
-    // while leaving Admin's original Contact intact.
+    // while leaving User B's original Contact intact (assigned to User B so read=own duplicate check succeeds).
     $userBOwnExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
         'firstName' => 'BUG07UserBOwnDup',
         'lastName' => 'OwnDeleteDupPositive',
-        'assignedUserId' => $admin->getId(),
+        'assignedUserId' => $userB->getId(),
     ]);
     $userBOwnExistingContactId = $userBOwnExistingContact->getId();
 
@@ -26996,6 +26998,10 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     $v4BlockedBy = null;
     $v4ErrorTypes = [];
     $v4UpdatedCount = 0;
+    $v4CreatedCount = 0;
+    $v4TotalErrRows = 0;
+    $v4UnmappedErrRows = 0;
+    $v4ImportId = null;
     try {
         $v4Result = $v4Import
             ->setUser($impLoggedUser)
@@ -27011,6 +27017,7 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
             ->run();
 
         $v4UpdatedCount = $v4Result->getCountUpdated();
+        $v4CreatedCount = $v4Result->getCountCreated();
         $v4ImportId = $v4Result->getId();
         if (is_string($v4ImportId) && $v4ImportId !== '') {
             $errRows = $em->getRDBRepositoryByClass(ImportError::class)
@@ -27018,10 +27025,13 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
                 ->order('rowIndex')
                 ->find();
             foreach ($errRows as $errRow) {
+                $v4TotalErrRows++;
                 $rIdx = $errRow->get('rowIndex');
                 $rType = $errRow->get('type');
-                if (is_int($rIdx) && is_string($rType)) {
+                if (is_int($rIdx) && is_string($rType) && in_array($rIdx, [1, 2], true)) {
                     $v4ErrorTypes[$rIdx] = $rType;
+                } else {
+                    $v4UnmappedErrRows++;
                 }
             }
         }
@@ -27040,15 +27050,19 @@ function runBug61OptimisticConflictAndImportFloatLikeAclBypass(
     } else {
         $v4Row0Type = $v4ErrorTypes[1] ?? 'NONE';
         $v4Row1Type = $v4ErrorTypes[2] ?? 'NONE';
-        $v4Repro = ($v4Row0Type !== $v4Row1Type) || ($v4UpdatedCount > 0) || !$v4VictimUntouched;
+        $v4Repro = ($v4Row0Type !== $v4Row1Type) || ($v4UpdatedCount > 0) || ($v4CreatedCount > 0) || !$v4VictimUntouched;
         $v4AllowedUniformTypes = [
             ImportError::TYPE_NOT_FOUND,
             ImportError::TYPE_NO_ACCESS,
             ImportError::TYPE_VALIDATION,
             'NONE',
         ];
+        $v4ValidImportAndRows = is_string($v4ImportId)
+            && $v4ImportId !== ''
+            && $v4UnmappedErrRows === 0
+            && ($v4Row0Type !== 'NONE' || $v4TotalErrRows === 0);
         $v4OutcomeOk = $v4Repro
-            || ($v4Row0Type === $v4Row1Type && in_array($v4Row0Type, $v4AllowedUniformTypes, true));
+            || ($v4ValidImportAndRows && $v4Row0Type === $v4Row1Type && in_array($v4Row0Type, $v4AllowedUniformTypes, true));
     }
 
     $controlsOk = $v1PosOk && $v2PosOk && $v3PosOk && $v4PosOk && $v3OutcomeOk && $v4OutcomeOk;

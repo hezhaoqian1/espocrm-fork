@@ -817,6 +817,14 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $this->authenticate('dup-role-nonadmin');
             $nonAdminSvcContainer = $this->getContainer()->getByClass(ServiceContainer::class);
             foreach ($entitySpecs as [$entityClass, $entityType, $tableName, $name]) {
+                $activeCountBefore403 = $this->queryCount(
+                    "SELECT COUNT(*) FROM `{$tableName}` WHERE name = '{$name}' AND deleted = 0"
+                );
+                $this->assertSame(
+                    2,
+                    $activeCountBefore403,
+                    "Precondition: $entityType '$name' should have 2 active rows (initial + skipDuplicateCheck) before non-admin create."
+                );
                 $nonAdminEx = null;
                 try {
                     $nonAdminSvcContainer->getByClass($entityClass)->create(
@@ -832,6 +840,14 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                     "Non-admin creating duplicate $entityType '$name' must receive 403 Forbidden before 409 duplicate check."
                 );
                 $this->assertSame(403, $nonAdminEx->getCode());
+                $activeCountAfter403 = $this->queryCount(
+                    "SELECT COUNT(*) FROM `{$tableName}` WHERE name = '{$name}' AND deleted = 0"
+                );
+                $this->assertSame(
+                    $activeCountBefore403,
+                    $activeCountAfter403,
+                    "Rejected non-admin create on $entityType '$name' must leave active row count unchanged ($activeCountBefore403) in {$tableName}."
+                );
             }
         } finally {
             $this->authenticate(null);

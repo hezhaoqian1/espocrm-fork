@@ -409,6 +409,18 @@ try {
     // Verify DB connectivity (and create schema if absent).
     $installer->checkDatabaseConnection($databaseParams, true);
 
+    $dbRequirements = $installer->getSystemRequirementList('database', true, ['databaseParams' => $databaseParams]);
+    $unmetDbRequirements = [];
+    foreach ($dbRequirements as $reqName => $reqInfo) {
+        if (is_array($reqInfo) && !($reqInfo['acceptable'] ?? false)) {
+            $actual = isset($reqInfo['actual']) && is_scalar($reqInfo['actual']) ? (string) $reqInfo['actual'] : 'unacceptable';
+            $unmetDbRequirements[] = "{$reqName} ({$actual})";
+        }
+    }
+    if ($unmetDbRequirements !== []) {
+        throw new RuntimeException('Unmet required database system requirements: ' . implode(', ', $unmetDbRequirements));
+    }
+
     $saveDataOk = $installer->saveData([
         'database' => $databaseParams,
         'language' => $language,
@@ -448,7 +460,10 @@ try {
 
     /** @var Config $config */
     $config = $app->getContainer()->getByClass(Config::class);
-    $version = (string) ($config->get('version') ?? '');
+    $version = trim((string) ($config->get('version') ?? ''));
+    if ($version === '' || $version === '@@version') {
+        throw new RuntimeException("Installed EspoCRM reported invalid version '{$version}'.");
+    }
 
     /** @var EntityManager $entityManager */
     $entityManager = $app->getContainer()->getByClass(EntityManager::class);
@@ -458,8 +473,11 @@ try {
         ->findOne();
 
     $adminUserId = $userEntity?->getId();
-    if (!is_string($adminUserId) || $adminUserId === '') {
+    if (!$userEntity instanceof User || !is_string($adminUserId) || $adminUserId === '') {
         throw new RuntimeException("Admin user '{$adminUser}' could not be loaded after installation.");
+    }
+    if (!$userEntity->isAdmin() || !$userEntity->get('isActive')) {
+        throw new RuntimeException("Installed admin user '{$adminUser}' is not an active administrator.");
     }
 
     $emitJsonAndExit([

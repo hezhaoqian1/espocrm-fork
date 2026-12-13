@@ -5359,7 +5359,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '104\s*项\s*`?T1\.\.T104`?') -and ($qaDoc36 -notmatch '103\s*项\s*`?T1\.\.T103`?') -and ($qaDoc36 -notmatch '102\s*项\s*`?T1\.\.T102`?') -and ($qaDoc36 -notmatch '101\s*项\s*`?T1\.\.T101`?') -and ($qaDoc36 -notmatch '100\s*项\s*`?T1\.\.T100`?') -and ($qaDoc36 -notmatch '99\s*项\s*`?T1\.\.T99`?') -and ($qaDoc36 -notmatch '98\s*项\s*`?T1\.\.T98`?') -and ($qaDoc36 -notmatch '97\s*项\s*`?T1\.\.T97`?') -and ($qaDoc36 -notmatch '96\s*项\s*`?T1\.\.T96`?') -and ($qaDoc36 -notmatch '95\s*项\s*`?T1\.\.T95`?') -and ($qaDoc36 -notmatch '94\s*项\s*`?T1\.\.T94`?') -and ($qaDoc36 -notmatch '93\s*项\s*`?T1\.\.T93`?') -and ($qaDoc36 -notmatch '92\s*项\s*`?T1\.\.T92`?') -and ($qaDoc36 -notmatch '91\s*项\s*`?T1\.\.T91`?') -and ($qaDoc36 -notmatch '90\s*项\s*`?T1\.\.T90`?') -and ($qaDoc36 -notmatch '89\s*项\s*`?T1\.\.T89`?') -and ($qaDoc36 -notmatch '88\s*项\s*`?T1\.\.T88`?') -and ($qaDoc36 -notmatch '87\s*项\s*`?T1\.\.T87`?') -and ($qaDoc36 -notmatch '86\s*项\s*`?T1\.\.T86`?') -and ($qaDoc36 -notmatch '85\s*项\s*`?T1\.\.T85`?') -and ($qaDoc36 -notmatch '84\s*项\s*`?T1\.\.T84`?') -and ($qaDoc36 -notmatch '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -19038,7 +19038,7 @@ echo json_encode([
         if ($actualClsCount79 -lt 93) { $q4105Fail.Add("code-cls-cnt=$actualClsCount79") }
         if ($qaDoc79 -notmatch ("$actualRtCount79\s*项")) { $q4105Fail.Add("qa-missing-rt-$actualRtCount79") }
         if ($winDoc79 -notmatch ("$actualRtCount79\s*项")) { $q4105Fail.Add("win-missing-rt-$actualRtCount79") }
-        if ($qaDoc79 -match '104\s*项' -or $winDoc79 -match '104\s*项') { $q4105Fail.Add('stale-104-in-docs') }
+        if ($qaDoc79 -match '104\s*项(?!\s*`?T1\.\.T104`?)' -or $winDoc79 -match '104\s*项(?!\s*`?T1\.\.T104`?)') { $q4105Fail.Add('stale-104-in-docs') }
         if ($qaDoc79 -notmatch ("$actualClsCount79\s*项") -or $qaDoc79 -match '(?:全部\s*)?92\s*项(?:均不可|核心类)') { $q4105Fail.Add("qa-cls-mismatch-$actualClsCount79") }
         if ($winDoc79 -notmatch ("$actualClsCount79\s*项核心类") -or $winDoc79 -match '92\s*项核心类') { $q4105Fail.Add("win-cls-mismatch-$actualClsCount79") }
         if ($qaDoc79 -notmatch '(?:79|[8-9][0-9]|1[0-9]{2})\s*项\s*`?T1\.\.T(?:79|[8-9][0-9]|1[0-9]{2})`?' -or $qaDoc79 -match '78\s*项\s*`?T1\.\.T78`?') { $q4105Fail.Add('qa-harness-cnt-mismatch') }
@@ -25727,6 +25727,195 @@ echo json_encode(['deniedExact' => $deniedExact, 'deniedCase' => $deniedCase, 'a
 }
 catch {
     Add-HarnessTestResult -Id 'T103-AUDIT-6501' -Name 'AUDIT-6501 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T104-AUDIT-6601:
+#   Q66-01: BUG-07 User B (read=own, delete=own) assigns seeded duplicate Contacts to $userB->getId() (no reliance on unfixed BUG-53), while still reassigning only the imported duplicate to $admin for negative delete=own check.
+#   Q66-02: BUG-61 V4 tracks $v4TotalErrRows, $v4UnmappedErrRows, and $v4CreatedCount, rejects non-empty unmapped rows / empty importId / created>0, and accepts 'NONE' only when importId is non-empty and 0 ImportError rows exist.
+#   Q66-03: verify-repro.ps1 rejects whitespace-only orphan -ExpectedErrorPattern via IsNullOrEmpty, canonicalizes -TestPath under tests/integration/ (blocking tests and ../unit traversal), and resolves relative -OutputJson via GetUnresolvedProviderPathFromPSPath.
+#   Q66-04: run-live-repros.ps1 validates strict [string] + OrdinalIgnoreCase headSha in Test-LiveReproSkipBuildPackageValid, detects/blocks fatal stdout noise via Test-LiveReproStdoutNoise, and passes -ConsoleLogPath to Save-QaFailureArtifacts.
+#   Q66-05: install-app.php verifies database system requirements, non-empty non-placeholder version, and admin isAdmin()/isActive; UserWorkflowSequenceRegressionTest asserts preserved Lead status/createdAccountId/createdContactId after double-convert 409 (removing unused $adminContactSvc); DuplicateMergeRegressionTest asserts unchanged DB row counts after non-admin 403.
+#   Q66-06: docs/QA.md & docs/WINDOWS.md reconcile ESPO_QA_DB_PASSWORD PHP vs PowerShell behavior, document verify-repro HEAD-ancestor & -ExpectedErrorPattern rules, sync Core DEV_ENV.md 63f7abdbb2 (#190-#193 pitfalls), and update docs/QA.md to 104 checks.
+try {
+    $t104Dir = Join-Path $tmpRoot ("qa-harness-t104-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t104Dir -Force | Out-Null
+    try {
+        $vlbPath104 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $vlbSrc104 = Get-Content -LiteralPath $vlbPath104 -Raw -Encoding UTF8
+
+        # Q66-01: BUG-07 User B read=own seed Contact ownership
+        $q6601Fail = [System.Collections.Generic.List[string]]::new()
+        $b07M104 = [regex]::Match($vlbSrc104, '(?s)function\s+runBug07ImportServiceRevertDeleteAcl\b.*?(?=\r?\nfunction\s+runBug08)')
+        if (-not $b07M104.Success) {
+            $q6601Fail.Add('bug07-fn-not-found')
+        }
+        else {
+            $b07Body104 = $b07M104.Value
+            $ex1M = [regex]::Match($b07Body104, '(?s)\$userBExistingContact\s*=\s*\$em->createEntity\((?<body>.*?)\);')
+            $ex2M = [regex]::Match($b07Body104, '(?s)\$userBOwnExistingContact\s*=\s*\$em->createEntity\((?<body>.*?)\);')
+            if (-not $ex1M.Success -or $ex1M.Groups['body'].Value -notmatch '\$userB->getId\(\)' -or $ex1M.Groups['body'].Value -match '\$admin->getId\(\)') {
+                $q6601Fail.Add('bug07-userBExistingContact-not-assigned-to-userB')
+            }
+            if (-not $ex2M.Success -or $ex2M.Groups['body'].Value -notmatch '\$userB->getId\(\)' -or $ex2M.Groups['body'].Value -match '\$admin->getId\(\)') {
+                $q6601Fail.Add('bug07-userBOwnExistingContact-not-assigned-to-userB')
+            }
+            if ($b07Body104 -notmatch '\$userBDupContact->set\(\s*''assignedUserId''\s*,\s*\$admin->getId\(\)\s*\)') {
+                $q6601Fail.Add('bug07-missing-userBDupContact-admin-reassign')
+            }
+        }
+        $q6601Ok = ($q6601Fail.Count -eq 0)
+
+        # Q66-02: BUG-61 V4 anti-false-FIXED strictness
+        $q6602Fail = [System.Collections.Generic.List[string]]::new()
+        $b61M104 = [regex]::Match($vlbSrc104, '(?s)function\s+runBug61OptimisticConflictAndImportFloatLikeAclBypass\b.*?(?=\r?\n/\*\*|\r?\nfunction\s+runBug62|\z)')
+        if (-not $b61M104.Success) {
+            $q6602Fail.Add('bug61-fn-not-found')
+        }
+        else {
+            $b61Body104 = $b61M104.Value
+            if ($b61Body104 -notmatch '\$v4CreatedCount\s*=\s*\$v4Result->getCountCreated\(\)') { $q6602Fail.Add('bug61-v4-missing-createdCount') }
+            if ($b61Body104 -notmatch '\$v4TotalErrRows' -or $b61Body104 -notmatch '\$v4UnmappedErrRows') { $q6602Fail.Add('bug61-v4-missing-total-or-unmapped-errRows') }
+            if ($b61Body104 -notmatch '\$v4CreatedCount\s*>\s*0') { $q6602Fail.Add('bug61-v4-repro-missing-createdCount') }
+            if ($b61Body104 -notmatch '\$v4TotalErrRows\s*===\s*0') { $q6602Fail.Add('bug61-v4-NONE-missing-zero-errRows-check') }
+        }
+        $q6602Ok = ($q6602Fail.Count -eq 0)
+
+        # Q66-03: verify-repro.ps1 whitespace -ExpectedErrorPattern, canonical -TestPath under tests/integration/, relative -OutputJson resolution
+        $q6603Fail = [System.Collections.Generic.List[string]]::new()
+        $vrPath104 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $vrSrc104 = Get-Content -LiteralPath $vrPath104 -Raw -Encoding UTF8
+        $vrWsThrew104 = $false
+        try {
+            & $vrPath104 -FixCommit 'nonexistent-ref-t104' -TestPath 'tests/integration/Espo/Actions/ActionTest.php' -ExpectedErrorPattern '   ' *>&1 | Out-Null
+        }
+        catch {
+            $vrWsThrew104 = ($_.Exception.Message -match 'ExpectedErrorPattern.*AllowUnfixedError|AllowUnfixedError.*ExpectedErrorPattern')
+        }
+        if (-not $vrWsThrew104) { $q6603Fail.Add('vr-accepted-whitespace-orphan-ExpectedErrorPattern') }
+
+        $fnVrPath104 = Get-AstFunctionDefinition -ScriptPath $vrPath104 -FunctionName 'Test-QaReproIntegrationTestPath'
+        if ($null -eq $fnVrPath104) {
+            $q6603Fail.Add('vr-missing-Test-QaReproIntegrationTestPath')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($fnVrPath104.Extent.Text))
+                if (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath 'tests') { $q6603Fail.Add('vr-allowed-bare-tests-dir') }
+                if (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath 'tests/unit/Espo/Core/Utils/JsonTest.php') { $q6603Fail.Add('vr-allowed-tests-unit') }
+                if (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath 'tests/integration/../unit/Espo/Core/Utils/JsonTest.php') { $q6603Fail.Add('vr-allowed-dotdot-traversal-to-unit') }
+                if (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath 'C:\Windows\System32\drivers\etc\hosts') { $q6603Fail.Add('vr-allowed-outside-repo') }
+                if (-not (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath 'tests/integration/Espo/Actions/ActionTest.php')) { $q6603Fail.Add('vr-rejected-valid-integration-test') }
+            }
+        }
+        if ($vrSrc104 -notmatch 'GetUnresolvedProviderPathFromPSPath\(\s*\$OutputJson\s*\)') {
+            $q6603Fail.Add('vr-missing-OutputJson-GetUnresolvedProviderPathFromPSPath')
+        }
+        $q6603Ok = ($q6603Fail.Count -eq 0)
+
+        # Q66-04: run-live-repros.ps1 strict headSha, Test-LiveReproStdoutNoise, Save-QaFailureArtifacts -ConsoleLogPath
+        $q6604Fail = [System.Collections.Generic.List[string]]::new()
+        $rlrPath104 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $rlrSrc104 = Get-Content -LiteralPath $rlrPath104 -Raw -Encoding UTF8
+        $fnSkip104 = Get-AstFunctionDefinition -ScriptPath $rlrPath104 -FunctionName 'Test-LiveReproSkipBuildPackageValid'
+        $fnNoise104 = Get-AstFunctionDefinition -ScriptPath $rlrPath104 -FunctionName 'Test-LiveReproStdoutNoise'
+        if ($null -eq $fnSkip104) {
+            $q6604Fail.Add('rlr-missing-Test-LiveReproSkipBuildPackageValid')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($fnSkip104.Extent.Text))
+                $pkg104 = Join-Path $t104Dir 'pkg104'
+                foreach ($rf in @('bootstrap.php', 'public\api\v1\index.php', 'vendor\autoload.php', 'install\core\Installer.php', 'application\Espo\Resources\defaults\config.php')) {
+                    $dst = Join-Path $pkg104 $rf
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+                    [System.IO.File]::WriteAllText($dst, '<?php', [System.Text.UTF8Encoding]::new($false))
+                }
+                $fp104 = [PSCustomObject]@{ GitAvailable = $true; HeadSha = '1234567'; TreeHash = 'b' * 40; ComposerLockHash = 'c' * 64; VendorInstalledHash = 'd' * 64 }
+                # Non-string integer headSha MUST be rejected
+                [System.IO.File]::WriteAllText((Join-Path $pkg104 '.qa-build-meta.json'), ('{"headSha":1234567,"isOverlay":false,"dirtyAppInstall":false,"treeHash":"' + ('b' * 40) + '","composerLockHash":"' + ('c' * 64) + '","vendorInstalledHash":"' + ('d' * 64) + '"}'), [System.Text.UTF8Encoding]::new($false))
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg104 -CurrentHeadSha '1234567' -ExpectedFingerprint $fp104).Valid) {
+                    $q6604Fail.Add('rlr-accepted-nonstring-int-headSha')
+                }
+                # Soft-hyphen U+00AD in headSha MUST be rejected under OrdinalIgnoreCase
+                $shyHead = "123`u{00AD}4567"
+                [System.IO.File]::WriteAllText((Join-Path $pkg104 '.qa-build-meta.json'), ('{"headSha":"' + $shyHead + '","isOverlay":false,"dirtyAppInstall":false,"treeHash":"' + ('b' * 40) + '","composerLockHash":"' + ('c' * 64) + '","vendorInstalledHash":"' + ('d' * 64) + '"}'), [System.Text.UTF8Encoding]::new($false))
+                if ((Test-LiveReproSkipBuildPackageValid -PackageDir $pkg104 -CurrentHeadSha '1234567' -ExpectedFingerprint $fp104).Valid) {
+                    $q6604Fail.Add('rlr-accepted-soft-hyphen-headSha')
+                }
+            }
+        }
+        if ($null -eq $fnNoise104) {
+            $q6604Fail.Add('rlr-missing-Test-LiveReproStdoutNoise')
+        }
+        else {
+            & {
+                . ([scriptblock]::Create($fnNoise104.Extent.Text))
+                $nClean = Test-LiveReproStdoutNoise -StdoutText '{"ok":true}' -JsonStart 0 -JsonEnd 10
+                $nWarn = Test-LiveReproStdoutNoise -StdoutText "PHP Warning: minor`n{`"ok`":true}" -JsonStart 19 -JsonEnd 29
+                $nFatal = Test-LiveReproStdoutNoise -StdoutText "PHP Fatal error: boom`n{`"ok`":true}" -JsonStart 22 -JsonEnd 32
+                if ($nClean.HasNoise -or $nClean.HasFatalNoise) { $q6604Fail.Add('rlr-noise-false-positive-on-clean') }
+                if (-not $nWarn.HasNoise -or $nWarn.HasFatalNoise) { $q6604Fail.Add('rlr-noise-missed-warning') }
+                if (-not $nFatal.HasNoise -or -not $nFatal.HasFatalNoise) { $q6604Fail.Add('rlr-noise-missed-fatal') }
+            }
+        }
+        if ($rlrSrc104 -notmatch '-ConsoleLogPath\b') {
+            $q6604Fail.Add('rlr-Save-QaFailureArtifacts-missing-ConsoleLogPath')
+        }
+        $q6604Ok = ($q6604Fail.Count -eq 0)
+
+        # Q66-05: install-app.php post-install checks + UserWorkflow/DuplicateMerge DB invariants
+        $q6605Fail = [System.Collections.Generic.List[string]]::new()
+        $instSrc104 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'install-app.php') -Raw -Encoding UTF8
+        if ($instSrc104 -notmatch "getSystemRequirementList\(\s*'database'") { $q6605Fail.Add('install-app-missing-database-requirements-check') }
+        if ($instSrc104 -notmatch '@@version' -or $instSrc104 -notmatch 'isAdmin\(\)' -or $instSrc104 -notmatch "'isActive'") {
+            $q6605Fail.Add('install-app-missing-version-or-admin-active-check')
+        }
+        $uwSrc104 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\UserWorkflowSequenceRegressionTest.php') -Raw -Encoding UTF8
+        if ($uwSrc104 -match '\$adminContactSvc\b') { $q6605Fail.Add('uw-still-has-unused-adminContactSvc') }
+        if ($uwSrc104 -notmatch 'reloadedConvLead' -or $uwSrc104 -notmatch "get\('createdAccountId'\)" -or $uwSrc104 -notmatch "get\('createdContactId'\)") {
+            $q6605Fail.Add('uw-missing-post-409-lead-db-invariance-assertions')
+        }
+        $dmSrc104 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\DuplicateMergeRegressionTest.php') -Raw -Encoding UTF8
+        $dmLoopM104 = [regex]::Match($dmSrc104, '(?s)Non-admin creating duplicate.*?finally\s*\{')
+        if (-not $dmLoopM104.Success -or $dmLoopM104.Value -notmatch 'SELECT COUNT\(\*\) FROM') {
+            $q6605Fail.Add('dm-missing-post-403-db-row-count-invariance')
+        }
+        $q6605Ok = ($q6605Fail.Count -eq 0)
+
+        # Q66-06: ESPO_QA_DB_PASSWORD PHP vs PS docs, verify-repro ancestor docs, DEV_ENV.md 63f7abdbb2 sync, docs/QA.md 104
+        $q6606Fail = [System.Collections.Generic.List[string]]::new()
+        $qaDoc104 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc104 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        if ($qaDoc104 -notmatch 'check-env\.ps1[^\r\n]*清除|PowerShell[^\r\n]*--no-db-password|check-env\.ps1[^\r\n]*--no-db-password') {
+            $q6606Fail.Add('qa-doc-ESPO_QA_DB_PASSWORD-ps-behavior-unreconciled')
+        }
+        if ($winDoc104 -notmatch 'check-env\.ps1[^\r\n]*清除|PowerShell[^\r\n]*--no-db-password|check-env\.ps1[^\r\n]*--no-db-password') {
+            $q6606Fail.Add('win-doc-ESPO_QA_DB_PASSWORD-ps-behavior-unreconciled')
+        }
+        if ($qaDoc104 -notmatch 'merge-base --is-ancestor' -or $qaDoc104 -notmatch 'ExpectedErrorPattern') {
+            $q6606Fail.Add('qa-doc-missing-verify-repro-ancestor-or-ExpectedErrorPattern')
+        }
+        foreach ($tok in @('63f7abdbb2', 'RecordServiceContainer', 'PDO 2014', 'Attribute::DELETED', 'ActionRenderer', 'prepareEntityForOutput')) {
+            if ($winDoc104 -notmatch $tok) { $q6606Fail.Add("win-doc-missing-63f7abdbb2-$tok") }
+        }
+        if ($qaDoc104 -notmatch '(?:10[4-9]|1[1-9][0-9])\s*项\s*`?T1\.\.T(?:10[4-9]|1[1-9][0-9])`?') {
+            $q6606Fail.Add('qa-doc-missing-104-count')
+        }
+        $q6606Ok = ($q6606Fail.Count -eq 0)
+
+        $ok104 = $q6601Ok -and $q6602Ok -and $q6603Ok -and $q6604Ok -and $q6605Ok -and $q6606Ok
+        Add-HarnessTestResult `
+            -Id 'T104-AUDIT-6601' `
+            -Name 'AUDIT-6601 Q66-01..Q66-06 (BUG-07 User B read=own seed ownership; BUG-61 V4 anti-false-FIXED NONE/createdCount/unmapped checks; verify-repro whitespace ExpectedErrorPattern, canonical tests/integration path & OutputJson resolution; run-live-repros strict headSha, stdout noise guard & ConsoleLogPath artifacts; install-app DB req/version/admin checks + UserWorkflow/DuplicateMerge DB invariants; ESPO_QA_DB_PASSWORD/verify-repro docs, DEV_ENV 63f7abdbb2 sync & docs104)' `
+            -Passed $ok104 `
+            -Detail "q6601=$q6601Ok([$($q6601Fail -join ';')]), q6602=$q6602Ok([$($q6602Fail -join ';')]), q6603=$q6603Ok([$($q6603Fail -join ';')]), q6604=$q6604Ok([$($q6604Fail -join ';')]), q6605=$q6605Ok([$($q6605Fail -join ';')]), q6606=$q6606Ok([$($q6606Fail -join ';')])"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t104Dir) { Remove-Item -LiteralPath $t104Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T104-AUDIT-6601' -Name 'AUDIT-6601 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

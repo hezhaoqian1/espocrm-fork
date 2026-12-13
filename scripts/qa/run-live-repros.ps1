@@ -183,10 +183,42 @@ foreach ($k in $envKeysToSave) {
     $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
 }
 
+function Test-LiveReproStdoutNoise {
+    param(
+        [AllowEmptyString()][string]$StdoutText = '',
+        [int]$JsonStart = -1,
+        [int]$JsonEnd = -1
+    )
+
+    $prefix = if ($JsonStart -gt 0 -and $JsonStart -le $StdoutText.Length) {
+        $StdoutText.Substring(0, $JsonStart).Trim()
+    }
+    else {
+        ''
+    }
+    $suffix = if ($JsonEnd -ge 0 -and ($JsonEnd + 1) -lt $StdoutText.Length) {
+        $StdoutText.Substring($JsonEnd + 1).Trim()
+    }
+    else {
+        ''
+    }
+    $combinedParts = @($prefix, $suffix) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $combinedNoise = ($combinedParts -join "`n").Trim()
+    $hasNoise = -not [string]::IsNullOrWhiteSpace($combinedNoise)
+    $hasFatalNoise = $hasNoise -and ($combinedNoise -match '(?i)\b(?:Fatal error|Parse error|Uncaught\s+[A-Za-z_\\]+(?:Error|Exception)|Core Warning|Compile error)\b')
+
+    return [PSCustomObject]@{
+        HasNoise      = $hasNoise
+        HasFatalNoise = $hasFatalNoise
+        NoiseExcerpt  = if ($combinedNoise.Length -gt 400) { $combinedNoise.Substring(0, 400) + '...' } else { $combinedNoise }
+    }
+}
+
 $mariaDbHandle = $null
 $dbReady = $false
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $livePhpTmpDir = Join-Path $defaults.RunsRoot "php-tmp-live-$runId"
+$rlrConsoleLogPath = Join-Path $defaults.TmpRoot "espocrm-qa-live-repros-console-$runId.log"
 $exitCode = 1
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -232,8 +264,17 @@ function Test-LiveReproSkipBuildPackageValid {
     }
 
     $metaHeadProp = $meta.PSObject.Properties['headSha']
-    $metaHead = if ($null -ne $metaHeadProp -and $null -ne $metaHeadProp.Value) { [string]$metaHeadProp.Value } else { '' }
-    if ([string]::IsNullOrWhiteSpace($metaHead) -or $metaHead -ine $CurrentHeadSha) {
+    if ($null -eq $metaHeadProp -or ($metaHeadProp.Value -isnot [string])) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Manifest '.qa-build-meta.json' is missing strict string 'headSha' field."
+        }
+    }
+    $metaHead = $metaHeadProp.Value.Trim()
+    if (
+        [string]::IsNullOrWhiteSpace($metaHead) -or
+        (-not [string]::Equals($metaHead, $CurrentHeadSha.Trim(), [System.StringComparison]::OrdinalIgnoreCase))
+    ) {
         return [PSCustomObject]@{
             Valid  = $false
             Reason = "Package HEAD '$metaHead' does not match current HEAD '$CurrentHeadSha'."
@@ -631,12 +672,29 @@ try {
     $stdoutText = (@($rawOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
     $stderrText = (@($rawOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
 
+    try {
+        $consoleBody = "=== EXIT=$phpExitCode ===`n--- STDOUT ---`n$stdoutText`n--- STDERR ---`n$stderrText`n"
+        $rlrConsoleParent = Split-Path -Parent $rlrConsoleLogPath
+        if (-not [string]::IsNullOrWhiteSpace($rlrConsoleParent)) {
+            New-Item -ItemType Directory -Path $rlrConsoleParent -Force | Out-Null
+        }
+        [System.IO.File]::WriteAllText($rlrConsoleLogPath, $consoleBody, [System.Text.UTF8Encoding]::new($false))
+    }
+    catch { }
+
     if (-not [string]::IsNullOrWhiteSpace($stderrText)) {
         Write-Host "[STDERR]`n$stderrText" -ForegroundColor Yellow
     }
 
     $jsonStart = $stdoutText.IndexOf('{')
     $jsonEnd = $stdoutText.LastIndexOf('}')
+    $stdoutNoise = Test-LiveReproStdoutNoise -StdoutText $stdoutText -JsonStart $jsonStart -JsonEnd $jsonEnd
+    if ($stdoutNoise.HasNoise) {
+        Write-Host "[WARN] verify-live-bugs.php emitted non-JSON stdout outside JSON payload: $($stdoutNoise.NoiseExcerpt)" -ForegroundColor Yellow
+        if ($stdoutNoise.HasFatalNoise) {
+            throw "verify-live-bugs.php emitted fatal/uncaught PHP noise on stdout (exit=$phpExitCode): $($stdoutNoise.NoiseExcerpt)"
+        }
+    }
     $jsonSlice = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
         $stdoutText.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
     }
@@ -843,6 +901,7 @@ finally {
             $rlrArtDir = Save-QaFailureArtifacts `
                 -RepoRoot $repoRoot `
                 -RunId "live-repros-$runId" `
+                -ConsoleLogPath $(if (Test-Path -LiteralPath $rlrConsoleLogPath -PathType Leaf) { $rlrConsoleLogPath } else { '' }) `
                 -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
                 -ExtraLogDirs @((Join-Path $reproInstallDir 'data\logs')) `
                 -ExtraFiles @($rlrExtraFiles) `
@@ -883,6 +942,9 @@ finally {
 
     if (Test-Path -LiteralPath $livePhpTmpDir) {
         try { Remove-QaDirectorySafe -Path $livePhpTmpDir } catch { }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($rlrConsoleLogPath) -and (Test-Path -LiteralPath $rlrConsoleLogPath -PathType Leaf)) {
+        try { Remove-Item -LiteralPath $rlrConsoleLogPath -Force -ErrorAction SilentlyContinue } catch { }
     }
 
     foreach ($k in $envKeysToSave) {

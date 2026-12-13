@@ -38,7 +38,7 @@ if ($AllowUnfixedError) {
         throw "Invalid -ExpectedErrorPattern regex '$ExpectedErrorPattern': $($_.Exception.Message)"
     }
 }
-elseif (-not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern)) {
+elseif (-not [string]::IsNullOrEmpty($ExpectedErrorPattern)) {
     throw '-ExpectedErrorPattern cannot be used without -AllowUnfixedError.'
 }
 
@@ -886,12 +886,30 @@ function Test-QaCommitIsAncestor {
     throw "git merge-base --is-ancestor '$AncestorRef' '$DescendantRef' failed with exit code $ec."
 }
 
-# Validate TestPath is an integration test (swapping build/EspoCRM-<version> does not affect tests/unit).
-$normalizedTestPath = $TestPath.Replace('\', '/')
-if ($normalizedTestPath -match '(^|/)tests/unit(/|$)') {
-    throw "verify-repro.ps1 swaps build/EspoCRM-<version> without modifying repo application/ and therefore applies to integration tests under tests/integration/. Got: '$TestPath'."
+function Test-QaReproIntegrationTestPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$TestPath
+    )
+
+    if ([string]::IsNullOrWhiteSpace($TestPath)) {
+        return $false
+    }
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $integRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'tests\integration')).TrimEnd('\', '/')
+    $candidateRaw = if ([System.IO.Path]::IsPathRooted($TestPath)) { $TestPath } else { Join-Path $RepoRoot $TestPath }
+    $resolvedFull = [System.IO.Path]::GetFullPath($candidateRaw).TrimEnd('\', '/')
+    if ([string]::Equals($resolvedFull, $integRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+    return $resolvedFull.StartsWith($integRoot + $sep, [System.StringComparison]::OrdinalIgnoreCase)
 }
-$resolvedTestFull = if ([System.IO.Path]::IsPathRooted($TestPath)) { $TestPath } else { Join-Path $repoRoot $TestPath }
+
+# Validate TestPath is an integration test strictly under tests/integration/ (swapping build/EspoCRM-<version> does not affect tests/unit).
+if (-not (Test-QaReproIntegrationTestPath -RepoRoot $repoRoot -TestPath $TestPath)) {
+    throw "verify-repro.ps1 swaps build/EspoCRM-<version> without modifying repo application/ and therefore applies strictly to integration tests under tests/integration/. Got: '$TestPath'."
+}
+$resolvedTestFull = [System.IO.Path]::GetFullPath($(if ([System.IO.Path]::IsPathRooted($TestPath)) { $TestPath } else { Join-Path $repoRoot $TestPath }))
 if (-not (Test-Path -LiteralPath $resolvedTestFull)) {
     throw "TestPath not found: '$TestPath' (resolved: '$resolvedTestFull')."
 }
@@ -918,6 +936,9 @@ $consoleLogPath = Join-Path $runDir 'console.log'
 if ([string]::IsNullOrWhiteSpace($OutputJson)) {
     New-Item -ItemType Directory -Path $defaults.ArtifactsRoot -Force | Out-Null
     $OutputJson = Join-Path $defaults.ArtifactsRoot "repro-$shortSha-$runId.json"
+}
+else {
+    $OutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
 }
 
 $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir

@@ -1571,9 +1571,6 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             ->getByClass(ServiceContainer::class)
             ->getByClass(Lead::class);
         $adminConvertSvc = $this->getInjectableFactory()->create(ConvertService::class);
-        $adminContactSvc = $this->getContainer()
-            ->getByClass(ServiceContainer::class)
-            ->getByClass(Contact::class);
 
         $convLead = $adminLeadSvc->create((object) [
             'firstName' => 'DoubleConv',
@@ -1611,6 +1608,11 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         $this->assertSame(409, $doubleConvertException->getCode());
         $this->assertSame(1, $this->queryCount("SELECT COUNT(*) FROM account WHERE name = 'Double Convert Corp' AND deleted = 0"));
         $this->assertSame(1, $this->queryCount("SELECT COUNT(*) FROM contact WHERE first_name = 'DoubleConv' AND last_name = 'LeadTarget' AND deleted = 0"));
+        $reloadedConvLead = $this->getEntityManager()->getRDBRepositoryByClass(Lead::class)->getById($convLeadId);
+        $this->assertInstanceOf(Lead::class, $reloadedConvLead);
+        $this->assertSame(Lead::STATUS_CONVERTED, $reloadedConvLead->getStatus());
+        $this->assertSame($origConvAcctId, $reloadedConvLead->get('createdAccountId'));
+        $this->assertSame($origConvContactId, $reloadedConvLead->get('createdContactId'));
 
         $softDelLead = $adminLeadSvc->create((object) [
             'firstName' => 'DeletedConv',
