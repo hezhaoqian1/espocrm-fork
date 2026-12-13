@@ -73,6 +73,13 @@ class RDBRelations implements Relations
         $this->defs = $this->entityManager->getDefs();
     }
 
+    public function __clone(): void
+    {
+        $this->entity = null;
+        $this->data = [];
+        $this->setData = [];
+    }
+
     public function getEntity(): Entity
     {
         if (!$this->entity) {

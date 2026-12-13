@@ -63,8 +63,9 @@ class BaseEntity implements Entity
     private bool $isBeingSaved = false;
 
     protected ?EntityManager $entityManager;
+    private ?ValueAccessorFactory $valueAccessorFactory = null;
     private ?ValueAccessor $valueAccessor = null;
-    readonly protected Relations $relations;
+    protected Relations $relations;
     readonly private Loader $loader;
 
     /** @var array<string, bool> */
@@ -108,12 +109,33 @@ class BaseEntity implements Entity
         $this->attributesDefs = $defs['attributes'] ?? $this->attributesDefs;
         $this->relationsDefs = $defs[EntityParam::RELATIONS] ?? $this->relationsDefs;
 
+        $this->valueAccessorFactory = $valueAccessorFactory;
+
         if ($valueAccessorFactory) {
             $this->valueAccessor = $valueAccessorFactory->create($this);
         }
 
         $this->relations = $relations ?? new EmptyRelations();
         $this->loader = $loader ?? new EmptyLoader();
+    }
+
+    public function __clone(): void
+    {
+        $this->isBeingSaved = false;
+        $this->valuesContainer = $this->cloneStateContainer($this->valuesContainer);
+        $this->fetchedValuesContainer = $this->cloneStateContainer($this->fetchedValuesContainer);
+
+        if ($this->valueAccessorFactory !== null) {
+            $this->valueAccessor = $this->valueAccessorFactory->create($this);
+        } elseif ($this->valueAccessor !== null) {
+            $this->valueAccessor = null;
+        }
+
+        if ($this->relations instanceof RDBRelations) {
+            $relations = clone $this->relations;
+            $relations->setEntity($this);
+            $this->relations = $relations;
+        }
     }
 
     /**

@@ -221,14 +221,39 @@ class AssignmentProcessor
 
     private function loadParentNameFields(Entity $entity, User $user): void
     {
-        $fieldDefs = $this->metadata->get(['entityDefs', $entity->getEntityType(), 'fields'], []);
+        $entityType = $entity->getEntityType();
+        $fieldDefs = $this->metadata->get(['entityDefs', $entityType, 'fields'], []);
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, $entityType);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, $entityType);
 
         foreach ($fieldDefs as $field => $defs) {
             if (!isset($defs['type']) || $defs['type'] != FieldType::LINK_PARENT) {
                 continue;
             }
 
-            if (!$this->aclManager->checkField($user, $entity->getEntityType(), $field)) {
+            if (
+                !$this->aclManager->checkField($user, $entityType, $field, Table::ACTION_READ) ||
+                in_array($field, $forbiddenFields, true)
+            ) {
+                $entity->clear($field . 'Name');
+                $entity->clear($field . 'Id');
+                $entity->clear($field . 'Type');
+
+                continue;
+            }
+
+            $isIdForbidden = in_array($field . 'Id', $forbiddenAttrs, true);
+            $isTypeForbidden = in_array($field . 'Type', $forbiddenAttrs, true);
+
+            if ($isIdForbidden) {
+                $entity->clear($field . 'Id');
+            }
+
+            if ($isTypeForbidden) {
+                $entity->clear($field . 'Type');
+            }
+
+            if (in_array($field . 'Name', $forbiddenAttrs, true) || $isIdForbidden || $isTypeForbidden) {
                 $entity->clear($field . 'Name');
 
                 continue;
@@ -267,20 +292,41 @@ class AssignmentProcessor
 
     private function canReadEntityName(User $user, string $entityType): bool
     {
-        if (!$this->aclManager->checkField($user, $entityType, Field::NAME, Table::ACTION_READ)) {
+        $forbiddenFields = $this->aclManager->getScopeForbiddenFieldList($user, $entityType);
+        $forbiddenAttrs = $this->aclManager->getScopeForbiddenAttributeList($user, $entityType);
+
+        if (
+            !$this->aclManager->checkField($user, $entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
             return false;
         }
 
         if (
             $entityType === Email::ENTITY_TYPE &&
-            !$this->aclManager->checkField($user, $entityType, 'subject', Table::ACTION_READ)
+            (
+                !$this->aclManager->checkField($user, $entityType, 'subject', Table::ACTION_READ) ||
+                in_array('subject', $forbiddenFields, true) ||
+                in_array('subject', $forbiddenAttrs, true)
+            )
         ) {
             return false;
         }
 
         if ($this->metadata->get(['entityDefs', $entityType, 'fields', Field::NAME, 'type']) === FieldType::PERSON_NAME) {
-            foreach (['salutationName', 'firstName', 'middleName', 'lastName'] as $part) {
-                if (!$this->aclManager->checkField($user, $entityType, $part, Table::ACTION_READ)) {
+            $rawFormat = $this->config->get('personNameFormat');
+            $format = is_string($rawFormat) && $rawFormat !== '' ? $rawFormat : 'firstLast';
+            $nameParts = ($format === 'firstLast' || $format === 'lastFirst')
+                ? ['firstName', 'lastName']
+                : ['firstName', 'middleName', 'lastName'];
+
+            foreach ($nameParts as $part) {
+                if (
+                    !$this->aclManager->checkField($user, $entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
                     return false;
                 }
             }

@@ -703,7 +703,11 @@ class Processor
         }
 
         if ($portal) {
-            return rtrim($portal->get('url'), '/');
+            $portalUrl = $portal->get('url');
+
+            if (is_string($portalUrl) && $portalUrl !== '') {
+                return rtrim($portalUrl, '/');
+            }
         }
 
         return $this->applicationConfig->getSiteUrl();
@@ -790,11 +794,22 @@ class Processor
             return;
         }
 
-        $noteForUser->loadParentNameField('superParent');
-
         $superParent = $noteForUser->getSuperParent();
         $canReadSuperParent = $superParent !== null &&
             $aclManager->tryCheck($user, $superParent, Table::ACTION_READ);
+        $canReadSuperParentName = $canReadSuperParent &&
+            $this->canReadEntityName($aclManager, $user, $superParent->getEntityType());
+
+        if ($canReadSuperParentName) {
+            $noteForUser->loadParentNameField('superParent');
+        } else {
+            $noteForUser->clear('superParentName');
+
+            if (!$canReadSuperParent) {
+                $noteForUser->clear('superParentId');
+                $noteForUser->clear('superParentType');
+            }
+        }
 
         $userLanguage = $this->getUserLanguage($user);
         $htmlizer = $this->getHtmlizer($user);
@@ -805,8 +820,7 @@ class Processor
             '';
         $data['parentType'] = $parentType;
         $data['parentId'] = $parentId;
-        $data['superParentName'] = $canReadSuperParent &&
-            $this->canReadEntityName($aclManager, $user, $superParent->getEntityType()) ?
+        $data['superParentName'] = $canReadSuperParentName ?
             $noteForUser->get('superParentName') :
             null;
         $data['superParentType'] = $canReadSuperParent ? $noteForUser->getSuperParentType() : null;

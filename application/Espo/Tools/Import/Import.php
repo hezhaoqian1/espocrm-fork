@@ -78,6 +78,7 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
+use JsonException;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
 use Espo\Entities\Import as ImportEntity;
@@ -1119,11 +1120,22 @@ class Import
         );
 
         if (!$isTypedDecimal && !$isTypedScalar) {
-            if ($fieldType === FieldType::URL && $rawValue !== '') {
-                return self::encodeUrl($rawValue);
+            $lookupValue = $rawValue;
+            $isUrl = $fieldType === FieldType::URL;
+
+            if ($isUrl && $lookupValue !== '') {
+                $lookupValue = self::encodeUrl($lookupValue);
             }
 
-            return $rawValue;
+            if ($attrType === Entity::VARCHAR && $lookupValue !== '') {
+                $maxLength = $attrDefs?->getParam(AttributeParam::LEN);
+
+                if ($maxLength && is_numeric($maxLength)) {
+                    $lookupValue = $this->truncateVarcharString($lookupValue, (int) $maxLength, $isUrl);
+                }
+            }
+
+            return $lookupValue;
         }
 
         if (trim($rawValue) === '') {
@@ -1175,16 +1187,32 @@ class Import
             ->getEntity($entity->getEntityType())
             ->tryGetField($attribute);
 
+        $isDecimalField = $fieldDefs && (
+            (
+                $fieldDefs->getType() === FieldType::CURRENCY &&
+                $fieldDefs->getParam(FieldParam::DECIMAL)
+            ) ||
+            $fieldDefs->getType() === FieldType::DECIMAL
+        );
+
+        if (
+            trim($value) === '' &&
+            (
+                $isDecimalField ||
+                in_array(
+                    $type,
+                    [Entity::DATE, Entity::DATETIME, Entity::FLOAT, Entity::INT, Entity::JSON_OBJECT, Entity::JSON_ARRAY],
+                    true
+                )
+            )
+        ) {
+            return null;
+        }
+
         if ($fieldDefs) {
             $fieldType = $fieldDefs->getType();
 
-            if (
-                (
-                    $fieldType === FieldType::CURRENCY &&
-                    $fieldDefs->getParam(FieldParam::DECIMAL)
-                ) ||
-                $fieldType === FieldType::DECIMAL
-            ) {
+            if ($isDecimalField) {
                 $value = $this->transformDecimalString($decimalMark, $value);
 
                 if ($value === null) {
@@ -1203,7 +1231,7 @@ class Import
 
         switch ($type) {
             case Entity::DATE:
-                $dt = DateTime::createFromFormat($dateFormat, $value);
+                $dt = DateTime::createFromFormat('!' . $dateFormat, $value, new DateTimeZone('UTC'));
 
                 $errorData = DateTime::getLastErrors();
 
@@ -1224,7 +1252,7 @@ class Import
                     );
                 }
 
-                $dt = DateTime::createFromFormat($dateFormat . ' ' . $timeFormat, $value, $timezone);
+                $dt = DateTime::createFromFormat('!' . $dateFormat . ' ' . $timeFormat, $value, $timezone);
 
                 $errorData = DateTime::getLastErrors();
 
@@ -1270,32 +1298,58 @@ class Import
                 return false;
 
             case Entity::JSON_OBJECT:
-                return Json::decode($value);
-
-            case Entity::JSON_ARRAY:
-                if (!strlen($value)) {
-                    return [];
+                try {
+                    $decoded = Json::decode($value);
+                } catch (JsonException) {
+                    throw ValidationError::create(
+                        new Failure($entity->getEntityType(), $attribute, 'valid')
+                    );
                 }
 
-                $list = $value[0] === '[' ?
-                    Json::decode($value) :
-                    array_map(fn ($it) => trim($it), explode(',', $value));
+                if (!$decoded instanceof stdClass) {
+                    throw ValidationError::create(
+                        new Failure($entity->getEntityType(), $attribute, 'valid')
+                    );
+                }
 
-                if (is_array($list) && $fieldDefs?->getType() === FieldType::URL_MULTIPLE) {
+                return $decoded;
+
+            case Entity::JSON_ARRAY:
+                $trimmed = trim($value);
+
+                if ($trimmed[0] === '[') {
+                    try {
+                        $list = Json::decode($trimmed);
+                    } catch (JsonException) {
+                        throw ValidationError::create(
+                            new Failure($entity->getEntityType(), $attribute, 'valid')
+                        );
+                    }
+
+                    if (!is_array($list)) {
+                        throw ValidationError::create(
+                            new Failure($entity->getEntityType(), $attribute, 'valid')
+                        );
+                    }
+                } else {
+                    $list = array_map(fn ($it) => trim($it), explode(',', $value));
+                }
+
+                if ($fieldDefs?->getType() === FieldType::URL_MULTIPLE) {
                     $list = array_map(fn ($it) => is_string($it) ? self::encodeUrl($it) : $it, $list);
                 }
 
                 return $list;
         }
 
-        return $this->prepareAttributeValue($entity, $attribute, $value);
+        return $this->prepareAttributeValue($entity, $attribute, $value, $fieldDefs?->getType() === FieldType::URL);
     }
 
     /**
      * @param mixed $value
      * @return mixed
      */
-    private function prepareAttributeValue(CoreEntity $entity, string $attribute, $value)
+    private function prepareAttributeValue(CoreEntity $entity, string $attribute, $value, bool $isUrl = false)
     {
         if (
             is_string($value) &&
@@ -1304,15 +1358,27 @@ class Import
             $maxLength = $entity->getAttributeParam($attribute, AttributeParam::LEN);
 
             if ($maxLength && is_numeric($maxLength)) {
-                $maxLength = (int) $maxLength;
-
-                if ($maxLength > 0 && mb_strlen($value, 'UTF-8') > $maxLength) {
-                    $value = mb_substr($value, 0, $maxLength, 'UTF-8');
-                }
+                $value = $this->truncateVarcharString($value, (int) $maxLength, $isUrl);
             }
         }
 
         return $value;
+    }
+
+    private function truncateVarcharString(string $value, int $maxLength, bool $isUrl = false): string
+    {
+        if ($maxLength <= 0 || mb_strlen($value, 'UTF-8') <= $maxLength) {
+            return $value;
+        }
+
+        $truncated = mb_substr($value, 0, $maxLength, 'UTF-8');
+
+        if ($isUrl) {
+            // Avoid bisecting a trailing %XX percent-escape sequence produced by encodeUrl().
+            $truncated = (string) preg_replace('/%[0-9A-Fa-f]?\z/', '', $truncated);
+        }
+
+        return $truncated;
     }
 
     /**
