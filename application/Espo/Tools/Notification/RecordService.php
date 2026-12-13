@@ -1723,7 +1723,8 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 !is_array($item) ||
                 empty($item['entity']) ||
                 !empty($item['skipRebuild']) ||
-                $scope === Note::ENTITY_TYPE
+                $scope === Note::ENTITY_TYPE ||
+                $scope === Email::ENTITY_TYPE
             ) {
                 continue;
             }
@@ -1738,7 +1739,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 continue;
             }
 
-            if ($level !== Table::LEVEL_NO) {
+            if ($level !== Table::LEVEL_NO && $level !== Table::LEVEL_ALL) {
                 continue;
             }
 
@@ -1747,7 +1748,10 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             }
 
             $filterMap = $this->metadata->get(['selectDefs', $scope, 'accessControlFilterClassNameMap']);
-            $hasLevelSqlFilter = is_array($filterMap) && !empty($filterMap[$allFilterKey]);
+            $hasLevelSqlFilter = is_array($filterMap) && (
+                !empty($filterMap[$allFilterKey]) ||
+                ($level === Table::LEVEL_ALL && !empty($filterMap['mandatory']))
+            );
 
             if (!$hasLevelSqlFilter && $this->metadata->get(['aclDefs', $scope, $checkerKey])) {
                 $phpOnly[] = $scope;
@@ -2157,12 +2161,27 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
     private function buildNoteParentAclGuard(User $user): WhereItem
     {
         $acl = $this->getAcl();
+        $isRegularAdmin = $user->isEffectiveAdmin() && !$user->isSuperAdmin() && !$user->isPortal();
         $parentOrBranches = [];
 
         // Branch 1: parentless Note::TYPE_POST matching Note\AccessChecker / AclPortal\Note\AccessChecker.
         $parentlessTargetOr = [
             Cond::equal(Expr::column('createdById'), Expr::value($user->getId())),
         ];
+
+        $activePortalNoteSub = SelectBuilder::create()
+            ->from('NotePortal')
+            ->select(['noteId'])
+            ->where([
+                Attribute::DELETED => false,
+                'portalId=s' => SelectBuilder::create()
+                    ->from(Portal::ENTITY_TYPE)
+                    ->select([Attribute::ID])
+                    ->where([Attribute::DELETED => false])
+                    ->build(),
+            ])
+            ->where(Expr::isNotNull(Expr::column('noteId')))
+            ->build();
 
         if ($user->isPortal()) {
             $portalId = $user->getPortalId();
@@ -2179,6 +2198,97 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                                 'portalId' => $portalId,
                                 Attribute::DELETED => false,
                             ])
+                            ->build()
+                    )
+                );
+            }
+        } elseif ($isRegularAdmin) {
+            $parentlessTargetOr[] = AndGroup::create(
+                Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_ALL)),
+                Cond::equal(Expr::column('isGlobal'), Expr::value(true))
+            );
+
+            $parentlessTargetOr[] = AndGroup::create(
+                Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_TEAMS)),
+                Cond::in(
+                    Expr::column(Attribute::ID),
+                    SelectBuilder::create()
+                        ->from('NoteTeam')
+                        ->select(['noteId'])
+                        ->where([
+                            Attribute::DELETED => false,
+                            'teamId=s' => SelectBuilder::create()
+                                ->from(Team::ENTITY_TYPE)
+                                ->select([Attribute::ID])
+                                ->where([Attribute::DELETED => false])
+                                ->build(),
+                        ])
+                        ->where(Expr::isNotNull(Expr::column('noteId')))
+                        ->build()
+                )
+            );
+
+            $parentlessTargetOr[] = AndGroup::create(
+                Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_PORTALS)),
+                Cond::in(Expr::column(Attribute::ID), $activePortalNoteSub)
+            );
+
+            $parentlessTargetOr[] = AndGroup::create(
+                Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_USERS)),
+                Cond::in(
+                    Expr::column(Attribute::ID),
+                    SelectBuilder::create()
+                        ->from('NoteUser')
+                        ->select(['noteId'])
+                        ->where([
+                            'userId' => $user->getId(),
+                            Attribute::DELETED => false,
+                        ])
+                        ->where(Expr::isNotNull(Expr::column('noteId')))
+                        ->build()
+                )
+            );
+
+            if (
+                $this->entityManager->hasRepository(User::ENTITY_TYPE) &&
+                $this->entityManager->getRepository(User::ENTITY_TYPE) instanceof RDBRepository &&
+                $this->canReadScope(User::ENTITY_TYPE)
+            ) {
+                $readableUsersSub = $this->buildReadableEntityIdSubQuery(User::ENTITY_TYPE, $user);
+
+                $parentlessTargetOr[] = AndGroup::create(
+                    Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_SELF)),
+                    Expr::isNotNull(Expr::column('createdById')),
+                    Cond::in(Expr::column('createdById'), $readableUsersSub)
+                );
+
+                $parentlessTargetOr[] = AndGroup::create(
+                    Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_USERS)),
+                    Expr::isNotNull(Expr::column('createdById')),
+                    Cond::in(Expr::column('createdById'), $readableUsersSub),
+                    Cond::in(
+                        Expr::column(Attribute::ID),
+                        SelectBuilder::create()
+                            ->from('NoteUser')
+                            ->select(['noteId'])
+                            ->where([Attribute::DELETED => false])
+                            ->where(Expr::isNotNull(Expr::column('noteId')))
+                            ->where(Expr::isNotNull(Expr::column('userId')))
+                            ->where(Cond::notEqual(Expr::column('userId'), Expr::value('')))
+                            ->build()
+                    ),
+                    Cond::notIn(
+                        Expr::column(Attribute::ID),
+                        SelectBuilder::create()
+                            ->from('NoteUser')
+                            ->select(['noteId'])
+                            ->where([Attribute::DELETED => false])
+                            ->where(Expr::isNotNull(Expr::column('noteId')))
+                            ->where(Expr::isNotNull(Expr::column('userId')))
+                            ->where(Cond::notEqual(Expr::column('userId'), Expr::value('')))
+                            ->where(
+                                Cond::notIn(Expr::column('userId'), $readableUsersSub)
+                            )
                             ->build()
                     )
                 );
@@ -2226,9 +2336,9 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
             );
 
             if ($acl->getPermissionLevel(Permission::PORTAL) === Table::LEVEL_YES) {
-                $parentlessTargetOr[] = Cond::equal(
-                    Expr::column('targetType'),
-                    Expr::value(Note::TARGET_PORTALS)
+                $parentlessTargetOr[] = AndGroup::create(
+                    Cond::equal(Expr::column('targetType'), Expr::value(Note::TARGET_PORTALS)),
+                    Cond::in(Expr::column(Attribute::ID), $activePortalNoteSub)
                 );
             }
         }
@@ -2242,7 +2352,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 : OrGroup::create(...$parentlessTargetOr)
         );
 
-        // Branch 2: parented Note requiring live parent existence + ACTION_READ + ACTION_STREAM.
+        // Branch 2: parented Note requiring live parent existence + ACTION_READ (+ ACTION_STREAM for non-admins).
         $scopes = $this->metadata->get('scopes', []);
 
         if (is_array($scopes)) {
@@ -2258,6 +2368,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                 }
 
                 if (
+                    !$isRegularAdmin &&
                     empty($item['stream']) &&
                     empty($item['object']) &&
                     ($item['acl'] ?? null) !== true
@@ -2272,18 +2383,22 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     continue;
                 }
 
-                if (!$this->canReadScope($scope) || !$this->canStreamScope($scope)) {
+                if (!$this->canReadScope($scope)) {
+                    continue;
+                }
+
+                if (!$isRegularAdmin && !$this->canStreamScope($scope)) {
                     continue;
                 }
 
                 try {
                     $readLevel = $acl->getLevel($scope, Table::ACTION_READ);
-                    $streamLevel = $acl->getLevel($scope, Table::ACTION_STREAM);
+                    $streamLevel = $isRegularAdmin ? Table::LEVEL_ALL : $acl->getLevel($scope, Table::ACTION_STREAM);
                 } catch (AclNotImplemented) {
                     continue;
                 }
 
-                if ($readLevel === Table::LEVEL_NO || $streamLevel === Table::LEVEL_NO) {
+                if ($readLevel === Table::LEVEL_NO || (!$isRegularAdmin && $streamLevel === Table::LEVEL_NO)) {
                     continue;
                 }
 
@@ -2296,7 +2411,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     ),
                 ];
 
-                if ($streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
+                if (!$isRegularAdmin && $streamLevel !== Table::LEVEL_ALL && $streamLevel !== $readLevel) {
                     $streamSubQuery = $this->buildStreamableEntityIdSubQuery($scope, $user, $streamLevel);
 
                     if ($streamSubQuery === null) {
@@ -2536,7 +2651,7 @@ class RecordService implements Di\UserAware, Di\AclManagerAware, Di\InjectableFa
                     ]);
                 }
 
-                if (!$user->isEffectiveAdmin() || $user->isPortal()) {
+                if (!$user->isSuperAdmin() || !$user->isEffectiveAdmin() || $user->isPortal()) {
                     $noteSubBuilder->where($this->buildNoteParentAclGuard($user));
                 }
 

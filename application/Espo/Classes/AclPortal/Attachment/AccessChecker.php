@@ -420,7 +420,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if ($this->hasMandatoryAccessControlFilter($relatedType)) {
+        if ($this->hasMandatoryAccessControlFilter($relatedType) || $this->hasCustomPortalAccessChecker($relatedType)) {
             return false;
         }
 
@@ -434,7 +434,18 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return true;
         }
 
-        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'portalAll'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'portalAccessControlFilterResolverClassName']));
+    }
+
+    private function hasCustomPortalAccessChecker(string $entityType): bool
+    {
+        if ($this->metadata === null) {
+            return true;
+        }
+
+        return !empty($this->metadata->get(['aclDefs', $entityType, 'portalAccessCheckerClassName']));
     }
 
     private function isValidRdbEntityType(string $entityType): bool

@@ -157,7 +157,8 @@ class EmailReminder
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
         $userLanguage = $this->getUserLanguage($user);
-        $siteUrl = rtrim($this->config->get('siteUrl'), '/');
+        $rawSiteUrl = $this->config->get('siteUrl');
+        $siteUrl = is_string($rawSiteUrl) ? rtrim($rawSiteUrl, '/') : '';
         $translatedEntityType = $userLanguage->translateLabel($entityType, 'scopeNames');
 
         $data = [

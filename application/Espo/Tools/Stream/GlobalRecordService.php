@@ -421,22 +421,45 @@ class GlobalRecordService
             $this->acl->checkAdmin();
     }
 
+    private function isSuperAdmin(): bool
+    {
+        return $this->user->isSuperAdmin() && $this->isEffectiveCrmAdmin();
+    }
+
     private function hasMandatoryAccessControlFilter(string $entityType): bool
     {
-        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        $allFilterKey = $this->user->isPortal() ? 'portalAll' : 'all';
+        $resolverKey = $this->user->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', $allFilterKey])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, $resolverKey]));
+    }
+
+    private function hasCustomAccessChecker(string $entityType): bool
+    {
+        $checkerKey = $this->user->isPortal() ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+
+        return !empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]));
     }
 
     private function canReadMissingRelatedScope(string $scope): bool
     {
-        if ($this->isEffectiveCrmAdmin()) {
+        if ($this->isSuperAdmin()) {
             return true;
+        }
+
+        if ($scope === User::ENTITY_TYPE) {
+            return false;
         }
 
         if (!$this->hasAllReadLevel($scope)) {
             return false;
         }
 
-        if ($this->hasMandatoryAccessControlFilter($scope)) {
+        if ($this->hasMandatoryAccessControlFilter($scope) || $this->hasCustomAccessChecker($scope)) {
             return false;
         }
 

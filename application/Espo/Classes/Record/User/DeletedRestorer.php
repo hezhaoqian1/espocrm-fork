@@ -91,25 +91,37 @@ class DeletedRestorer implements Restorer, EntityManagerAware, InjectableFactory
                 if ($this->injectableFactory !== null) {
                     $injectableFactory = $this->injectableFactory;
                     $userId = $entity->getId();
-                    $hasType = $entity->has(User::FIELD_TYPE) && $entity->getType() !== null;
+                    $capturedType = $entity->has(User::FIELD_TYPE) ? $entity->getType() : null;
+                    $capturedSnapshot = $capturedType !== null ? clone $entity : null;
+                    $fallbackInternalUser = clone $entity;
+                    $fallbackInternalUser->set(User::FIELD_TYPE, User::TYPE_REGULAR);
 
                     $txManager->addAfterCommitCallback(
-                        static function () use ($injectableFactory, $entityManager, $entity, $userId, $hasType): void {
+                        static function () use ($injectableFactory, $entityManager, $fallbackInternalUser, $userId, $capturedSnapshot): void {
                             $clearer = $injectableFactory->create(Clearer::class);
-                            $targetUser = $hasType ? $entity : null;
+                            $committedUser = null;
 
-                            if ($targetUser === null && $userId !== '') {
+                            if ($userId !== '') {
                                 $loaded = $entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
                                 if ($loaded instanceof User && $loaded->getType() !== null) {
-                                    $targetUser = $loaded;
+                                    $committedUser = $loaded;
                                 }
                             }
 
-                            if ($targetUser !== null) {
-                                $clearer->clearForUser($targetUser);
+                            if ($committedUser !== null) {
+                                $clearer->clearForUser($committedUser);
+
+                                if (
+                                    $capturedSnapshot !== null &&
+                                    $capturedSnapshot->isPortal() !== $committedUser->isPortal()
+                                ) {
+                                    $clearer->clearForUser($capturedSnapshot);
+                                }
+                            } elseif ($capturedSnapshot !== null) {
+                                $clearer->clearForUser($capturedSnapshot);
                             } else {
-                                $clearer->clearForUser($entity);
+                                $clearer->clearForUser($fallbackInternalUser);
                                 $clearer->clearForAllPortalUsers();
                             }
 

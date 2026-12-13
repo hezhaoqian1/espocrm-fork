@@ -216,6 +216,7 @@ class AccessCheckerTest extends TestCase
         $this->configureValidRdbEntityTypes($entityManager, validTypes: ['Account']);
         $entityManager->method('getEntityById')->willReturnMap([
             ['Account', 'a1', $parent],
+            [User::ENTITY_TYPE, 'u1', $staff],
         ]);
 
         $state = (object) ['allowParentStream' => false, 'allowAdminRead' => false];
@@ -228,6 +229,10 @@ class AccessCheckerTest extends TestCase
                 $parent,
                 $state,
             ): bool {
+                if ($subject === $staff && $u === $admin && $action === Table::ACTION_READ) {
+                    return true;
+                }
+
                 if ($subject !== $parent) {
                     return false;
                 }
@@ -250,6 +255,7 @@ class AccessCheckerTest extends TestCase
 
         $note = $this->createMock(Note::class);
         $note->method('getType')->willReturn(Note::TYPE_POST);
+        $note->method('getCreatedById')->willReturn('u1');
         $note->method('getData')->willReturn(new stdClass());
         $note->method('getRelatedType')->willReturn(null);
         $note->method('getRelatedId')->willReturn(null);

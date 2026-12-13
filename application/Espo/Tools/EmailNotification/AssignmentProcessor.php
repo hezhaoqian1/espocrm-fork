@@ -49,6 +49,7 @@ use Espo\Entities\Email;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 
 use Exception;
 use LogicException;
@@ -249,39 +250,20 @@ class AssignmentProcessor
 
             $isIdForbidden = in_array($field . 'Id', $forbiddenAttrs, true);
             $isTypeForbidden = in_array($field . 'Type', $forbiddenAttrs, true);
-
-            if ($isIdForbidden) {
-                $entity->clear($field . 'Id');
-            }
-
-            if ($isTypeForbidden) {
-                $entity->clear($field . 'Type');
-            }
-
-            if (in_array($field . 'Name', $forbiddenAttrs, true) || $isIdForbidden || $isTypeForbidden) {
-                $entity->clear($field . 'Name');
-
-                continue;
-            }
+            $isNameForbidden = in_array($field . 'Name', $forbiddenAttrs, true);
 
             $parentType = $entity->get($field . 'Type');
             $parentId = $entity->get($field . 'Id');
 
-            if (
-                !is_string($parentType) ||
-                $parentType === '' ||
-                !is_string($parentId) ||
-                $parentId === '' ||
-                !$this->entityManager->hasRepository($parentType)
-            ) {
-                $entity->clear($field . 'Name');
-                $entity->clear($field . 'Id');
-                $entity->clear($field . 'Type');
+            $isValidParent = is_string($parentType) &&
+                $parentType !== '' &&
+                is_string($parentId) &&
+                $parentId !== '' &&
+                $this->isValidRdbEntityType($parentType);
 
-                continue;
-            }
-
-            $parentEntity = $this->entityManager->getEntityById($parentType, $parentId);
+            $parentEntity = $isValidParent
+                ? $this->entityManager->getEntityById($parentType, $parentId)
+                : null;
 
             if (
                 !$parentEntity ||
@@ -294,6 +276,20 @@ class AssignmentProcessor
                 continue;
             }
 
+            if ($isIdForbidden) {
+                $entity->clear($field . 'Id');
+            }
+
+            if ($isTypeForbidden) {
+                $entity->clear($field . 'Type');
+            }
+
+            if ($isNameForbidden || $isIdForbidden || $isTypeForbidden) {
+                $entity->clear($field . 'Name');
+
+                continue;
+            }
+
             if (!$this->canReadEntityName($user, $parentType)) {
                 $entity->clear($field . 'Name');
 
@@ -302,6 +298,24 @@ class AssignmentProcessor
 
             $entity->loadParentNameField($field);
         }
+    }
+
+    private function isValidRdbEntityType(string $entityType): bool
+    {
+        if (
+            !$this->entityManager->hasRepository($entityType) ||
+            !$this->entityManager->getRepository($entityType) instanceof RDBRepository
+        ) {
+            return false;
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if ($defs->hasEntity($entityType) && $defs->getEntity($entityType)->getParam('skipRebuild')) {
+            return false;
+        }
+
+        return true;
     }
 
     private function canReadEntityName(User $user, string $entityType): bool

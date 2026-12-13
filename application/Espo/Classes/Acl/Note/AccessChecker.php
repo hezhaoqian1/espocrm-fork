@@ -169,7 +169,9 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
-        if ($entity->getCreatedById() === $user->getId()) {
+        $creatorId = $this->resolveCreatorId($entity);
+
+        if ($creatorId === $user->getId()) {
             return true;
         }
 
@@ -177,9 +179,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             $targetType = $entity->getTargetType();
 
             if ($targetType === Note::TARGET_SELF) {
-                $creatorId = $entity->getCreatedById();
-
-                if (!is_string($creatorId) || $creatorId === '') {
+                if ($creatorId === null) {
                     return false;
                 }
 
@@ -195,14 +195,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                     return true;
                 }
 
-                $creatorId = $entity->getCreatedById();
+                if ($creatorId === null) {
+                    return false;
+                }
 
-                if (is_string($creatorId) && $creatorId !== '') {
-                    $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+                $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
 
-                    if ($creator === null || !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
-                        return false;
-                    }
+                if ($creator === null || !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
+                    return false;
                 }
 
                 if ($targetUserIds === []) {
@@ -257,7 +257,8 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
         if ($entity->getTargetType() === Note::TARGET_PORTALS) {
             return !$user->isPortal() &&
-                $this->aclManager->getPermissionLevel($user, Permission::PORTAL) === Table::LEVEL_YES;
+                $this->aclManager->getPermissionLevel($user, Permission::PORTAL) === Table::LEVEL_YES &&
+                $entity->getLinkMultipleIdList('portals') !== [];
         }
 
         return false;
@@ -498,9 +499,15 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $parentId = $entity->getParentId();
         $parentType = $entity->getParentType();
         $hasParent = is_string($parentId) && $parentId !== '' && is_string($parentType) && $parentType !== '';
-        $creatorId = $entity->getCreatedById();
+        $creatorId = $this->resolveCreatorId($entity);
+        $noteType = $entity->getType();
+        $isPostOrUnknownType = $noteType === null || $noteType === '' || $noteType === Note::TYPE_POST;
 
-        if (is_string($creatorId) && $creatorId !== '' && $creatorId !== $user->getId()) {
+        if ($creatorId === null) {
+            if (!$hasParent || $isPostOrUnknownType) {
+                return false;
+            }
+        } elseif ($creatorId !== $user->getId()) {
             $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
 
             if ($creator === null) {
@@ -508,7 +515,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             }
 
             if ($creator->isSystem()) {
-                if (!$hasParent || $entity->getType() === Note::TYPE_POST) {
+                if (!$hasParent || $isPostOrUnknownType) {
                     return false;
                 }
             } elseif (!$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
@@ -541,6 +548,27 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         }
 
         return true;
+    }
+
+    private function resolveCreatorId(Note $entity): ?string
+    {
+        $creatorId = $entity->getCreatedById();
+
+        if (is_string($creatorId) && $creatorId !== '') {
+            return $creatorId;
+        }
+
+        if (!$entity->has('createdById') && $entity->hasId() && $entity->getId() !== '') {
+            $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $entity->getId());
+
+            if ($loaded instanceof Note) {
+                $loadedCreatorId = $loaded->getCreatedById();
+
+                return is_string($loadedCreatorId) && $loadedCreatorId !== '' ? $loadedCreatorId : null;
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -297,10 +297,14 @@ class Wave174Audit170To172HardeningTest extends TestCase
             'relatedType' => 'Case',
             'relatedId' => 'case-hd',
         ]);
+        $otherUser = $this->createMock(User::class);
+        $otherUser->method('getId')->willReturn('u-other');
+
         $targetUsersNote = $this->makeNoteMock('n-tu', Note::TYPE_POST, [
             'targetType' => Note::TARGET_USERS,
             'createdById' => 'u-other',
         ]);
+        $targetUsersNote->method('getLinkMultipleIdList')->with('users')->willReturn(['u-other']);
 
         $emptySb = $this->createMock(RDBSelectBuilder::class);
         $emptySb->method('findOne')->willReturn(null);
@@ -317,6 +321,7 @@ class Wave174Audit170To172HardeningTest extends TestCase
             'Email:em-1' => $email,
             'Note:n-hd-case' => $hardDeletedCaseNote,
             'Note:n-tu' => $targetUsersNote,
+            'User:u-other' => $otherUser,
             default => null,
         });
 

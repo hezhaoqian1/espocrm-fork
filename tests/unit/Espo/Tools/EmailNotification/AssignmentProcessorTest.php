@@ -363,7 +363,7 @@ class AssignmentProcessorTest extends TestCase
 
         $this->mockUserRepository(['u1' => $user]);
         $this->entityManager->method('hasRepository')->willReturn(true);
-        $this->entityManager->method('getRepository')->with('Case')->willReturn($caseRepo);
+        $this->entityManager->method('getRepository')->willReturn($caseRepo);
         $this->entityManager->method('getRDBRepository')->with('Case')->willReturn($caseRepo);
         $this->entityManager->method('getDefs')->willReturn($defs);
         $this->entityManager->method('getRelation')

@@ -228,6 +228,7 @@ class Service
     /**
      * Get all attendees.
      *
+     * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
      * @return RecordCollection<Entity>
@@ -235,7 +236,7 @@ class Service
     public function getAttendees(string $entityType, string $id): RecordCollection
     {
         if (!in_array($entityType, [Meeting::ENTITY_TYPE, Call::ENTITY_TYPE], true)) {
-            throw new LogicException();
+            throw new BadRequest("Entity type '{$entityType}' is not supported.");
         }
 
         if (!$this->acl->checkScope($entityType, Table::ACTION_READ)) {

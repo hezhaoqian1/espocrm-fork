@@ -51,6 +51,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\Service as StreamService;
+use PDO;
 
 /**
  * @implements AccessEntityCREDChecker<Attachment>
@@ -84,7 +85,7 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return true;
         }
 
-        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+        if ($user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal()) {
             return true;
         }
 
@@ -100,6 +101,18 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
         $hasParentType = is_string($parentType) && $parentType !== '';
         $hasRelatedId = is_string($relatedId) && $relatedId !== '';
         $hasRelatedType = is_string($relatedType) && $relatedType !== '';
+
+        if (
+            $user->isEffectiveAdmin() &&
+            !$user->isPortal() &&
+            ($parentType === Settings::ENTITY_TYPE || $relatedType === Settings::ENTITY_TYPE) &&
+            (!$hasParentType || $parentType === Settings::ENTITY_TYPE) &&
+            (!$hasParentId || $parentType === Settings::ENTITY_TYPE) &&
+            (!$hasRelatedType || $relatedType === Settings::ENTITY_TYPE) &&
+            (!$hasRelatedId || $relatedType === Settings::ENTITY_TYPE)
+        ) {
+            return true;
+        }
 
         if (
             ($hasParentId && $hasRelatedType && !$hasRelatedId) ||
@@ -251,16 +264,85 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
                 return false;
             }
 
-            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_READ) &&
-                $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
+            if (!$this->aclManager->tryCheck($user, $parent, Table::ACTION_READ)) {
+                return false;
+            }
+
+            if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+                return true;
+            }
+
+            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
         }
 
         if ($noteType !== Note::TYPE_POST) {
             return false;
         }
 
-        if ($note->getCreatedById() === $user->getId()) {
+        $creatorId = $this->resolveNoteCreatorId($note);
+
+        if ($creatorId === $user->getId()) {
             return true;
+        }
+
+        if ($user->isEffectiveAdmin() && !$user->isPortal()) {
+            $targetType = $note->getTargetType();
+
+            if ($targetType === Note::TARGET_SELF) {
+                if ($creatorId === null) {
+                    return false;
+                }
+
+                $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+                return $creator !== null && $this->aclManager->tryCheck($user, $creator, Table::ACTION_READ);
+            }
+
+            if ($targetType === Note::TARGET_USERS) {
+                $targetUserIds = $this->getAllNoteTargetUserIds($note);
+
+                if (in_array($user->getId(), $targetUserIds, true)) {
+                    return true;
+                }
+
+                if ($creatorId === null) {
+                    return false;
+                }
+
+                $creator = $this->entityManager->getEntityById(User::ENTITY_TYPE, $creatorId);
+
+                if ($creator === null || !$this->aclManager->tryCheck($user, $creator, Table::ACTION_READ)) {
+                    return false;
+                }
+
+                if ($targetUserIds === []) {
+                    return false;
+                }
+
+                foreach ($targetUserIds as $targetUserId) {
+                    $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+
+                    if ($targetUser === null || !$this->aclManager->tryCheck($user, $targetUser, Table::ACTION_READ)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            if ($targetType === Note::TARGET_ALL) {
+                return $note->isGlobal();
+            }
+
+            if ($targetType === Note::TARGET_TEAMS) {
+                return $note->getLinkMultipleIdList(Field::TEAMS) !== [];
+            }
+
+            if ($targetType === Note::TARGET_PORTALS) {
+                return $note->getLinkMultipleIdList('portals') !== [];
+            }
+
+            return false;
         }
 
         if ($note->getTargetType() === Note::TARGET_TEAMS) {
@@ -287,10 +369,70 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
 
         if ($note->getTargetType() === Note::TARGET_PORTALS) {
             return !$user->isPortal() &&
-                $this->aclManager->getPermissionLevel($user, Permission::PORTAL) === Table::LEVEL_YES;
+                $this->aclManager->getPermissionLevel($user, Permission::PORTAL) === Table::LEVEL_YES &&
+                $note->getLinkMultipleIdList('portals') !== [];
         }
 
         return false;
+    }
+
+    private function resolveNoteCreatorId(Note $note): ?string
+    {
+        $creatorId = $note->getCreatedById();
+
+        if (is_string($creatorId) && $creatorId !== '') {
+            return $creatorId;
+        }
+
+        if (!$note->has('createdById') && $note->hasId() && $note->getId() !== '') {
+            $loaded = $this->entityManager->getEntityById(Note::ENTITY_TYPE, $note->getId());
+
+            if ($loaded instanceof Note) {
+                $loadedCreatorId = $loaded->getCreatedById();
+
+                return is_string($loadedCreatorId) && $loadedCreatorId !== '' ? $loadedCreatorId : null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getAllNoteTargetUserIds(Note $note): array
+    {
+        /** @var array<string, true> $idMap */
+        $idMap = [];
+
+        foreach ($note->getLinkMultipleIdList('users') as $uid) {
+            if ($uid !== '') {
+                $idMap[$uid] = true;
+            }
+        }
+
+        if ($note->hasId() && $note->getId() !== '') {
+            $select = SelectBuilder::create()
+                ->from('NoteUser')
+                ->select(['userId'])
+                ->where([
+                    'noteId' => $note->getId(),
+                    Attribute::DELETED => false,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_NUM))) {
+                $uid = $row[0] ?? null;
+
+                if (is_string($uid) && $uid !== '') {
+                    $idMap[$uid] = true;
+                }
+            }
+        }
+
+        return array_map('strval', array_keys($idMap));
     }
 
     private function canReadNoteAttachmentsField(User $user): bool
@@ -441,9 +583,14 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             return false;
         }
 
+        $isSuperAdmin = $user->isSuperAdmin() && $user->isEffectiveAdmin() && !$user->isPortal();
+
         if (
-            (!$user->isEffectiveAdmin() || $user->isPortal()) &&
-            $this->hasMandatoryAccessControlFilter($relatedType)
+            !$isSuperAdmin &&
+            (
+                $this->hasMandatoryAccessControlFilter($relatedType, $user) ||
+                $this->hasCustomAccessChecker($relatedType, $user)
+            )
         ) {
             return false;
         }
@@ -452,13 +599,31 @@ class AccessChecker implements AccessEntityCREDChecker, MetadataAware
             $this->aclManager->getLevel($user, $relatedType, Table::ACTION_READ) === Table::LEVEL_ALL;
     }
 
-    private function hasMandatoryAccessControlFilter(string $entityType): bool
+    private function hasMandatoryAccessControlFilter(string $entityType, User $user): bool
     {
         if ($this->metadata === null) {
             return true;
         }
 
-        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory']));
+        $allFilterKey = $user->isPortal() ? 'portalAll' : 'all';
+        $resolverKey = $user->isPortal()
+            ? 'portalAccessControlFilterResolverClassName'
+            : 'accessControlFilterResolverClassName';
+
+        return !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', 'mandatory'])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, 'accessControlFilterClassNameMap', $allFilterKey])) ||
+            !empty($this->metadata->get(['selectDefs', $entityType, $resolverKey]));
+    }
+
+    private function hasCustomAccessChecker(string $entityType, User $user): bool
+    {
+        if ($this->metadata === null) {
+            return true;
+        }
+
+        $checkerKey = $user->isPortal() ? 'portalAccessCheckerClassName' : 'accessCheckerClassName';
+
+        return !empty($this->metadata->get(['aclDefs', $entityType, $checkerKey]));
     }
 
     private function isValidRdbEntityType(string $entityType): bool
